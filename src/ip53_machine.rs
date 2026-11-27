@@ -465,7 +465,7 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
         disks: Box::new(move |f| f(&(0..2).filter_map(|channel| disks.bus_for_channel(channel)).collect::<Vec<_>>())),
         disc_changer: Some(scsi),
         scratch,
-        display: vpro.as_ref().map(|vpro| vpro.display()),
+        displays: vpro.iter().map(|vpro| vpro.display()).collect(),
         status: Some(status),
         fasttick: Some(fasttick),
         // The Ethernet holds a reply until the processor that sent the

@@ -280,7 +280,7 @@ fn a_fuel_without_graphics_has_no_widget_13() {
     let dir = TempPath::dir("fuel-no-vpro");
     with_machine(fuel_with_graphics(&dir, None), |m| {
         let pio = m.nodes[0].chip.pio();
-        assert!(m.io.display.is_none());
+        assert!(m.io.displays.is_empty());
         assert_ne!(pio.read32(VPRO_PIO | 4).status, BUS_OK);
         assert_eq!(pio.read32(pio_widget(0, VPRO_LINK_STATUS)).data & (1 << 31), 0);
     });

@@ -436,7 +436,7 @@ fn onyx2(
     status.set_scsi_wide(true);
     io.status = Some(status);
     if let Some(p) = pipe {
-        io.display = Some(p.display());
+        io.displays.push(p.display());
         io.devices.push(p.clone());
         io.monitor.push(p.clone());
         let reset = std::mem::replace(&mut io.reset, Box::new(|| {}));
