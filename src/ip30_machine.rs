@@ -1117,7 +1117,8 @@ impl Workstation for OctaneMachine {
     fn set_lifecycle(&mut self, state: crate::machine_state::GuestState) {
         self.lifecycle = state;
     }
-    fn get_display(&self) -> Option<Arc<dyn crate::gfx_display::GfxDisplay>> {
+    fn display(&self, n: usize) -> Option<Arc<dyn crate::gfx_display::GfxDisplay>> {
+        if n > 0 { return None; }
         match &self.vpro {
             Some(v) => Some(v.display()),
             None => self.gfx.as_ref().map(|g| g.display()),
@@ -1949,6 +1950,7 @@ mod snapshot_tests {
         fn lifecycle(&self) -> crate::machine_state::GuestState { self.0.lifecycle() }
         fn set_lifecycle(&mut self, state: crate::machine_state::GuestState) { self.0.set_lifecycle(state) }
         fn get_display(&self) -> Option<Arc<dyn crate::gfx_display::GfxDisplay>> { self.0.get_display() }
+        fn display(&self, n: usize) -> Option<Arc<dyn crate::gfx_display::GfxDisplay>> { self.0.display(n) }
         fn get_ps2(&self) -> Arc<crate::dev::ps2::Ps2Controller> { self.0.get_ps2() }
         fn register_monitor_device(&self, device: Arc<dyn crate::traits::Device>) { self.0.register_monitor_device(device) }
         fn get_timer_manager(&self) -> Arc<TimerManager> { self.0.get_timer_manager() }
