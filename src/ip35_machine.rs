@@ -296,7 +296,7 @@ fn build_baseio(
         }),
         disc_changer: None,
         scratch: None,
-        display: None,
+        displays: Vec::new(),
         status: None,
         fasttick: None,
         cpus: None,
@@ -437,7 +437,7 @@ fn build_bricks(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>], l1s: &
             }),
             Arc::new(move || reset.power_on()),
             Box::new(move |io| {
-                io.display = Some(vpro.display());
+                io.displays.push(vpro.display());
                 io.monitor.push(vpro.clone());
                 io.devices.push(vpro);
             }),
@@ -456,7 +456,7 @@ fn build_bricks(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>], l1s: &
             }),
             Arc::new(move || reset.power_on()),
             Box::new(move |io| {
-                io.display = Some(pipe.display());
+                io.displays.push(pipe.display());
                 io.monitor.push(pipe.clone());
                 io.devices.push(pipe);
             }),

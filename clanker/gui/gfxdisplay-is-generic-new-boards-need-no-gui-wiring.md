@@ -1,7 +1,7 @@
 # A new graphics board needs no `iris-gui` capture wiring
 
 `iris-gui` installs its capture renderer through `Workstation::get_display()`
-and `get_display_head1()`, which return `Option<Arc<dyn GfxDisplay>>`. The
+and `display(1)` for a second head, which return `Option<Arc<dyn GfxDisplay>>`. The
 selected machine implementation supplies its display, whether GIO, O2, XIO
 or an IP35 graphics brick. The `Machine` implementation still picks among
 its GR2, IMPACT and Newport boards internally.
