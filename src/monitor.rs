@@ -5,6 +5,7 @@ use std::thread;
 use std::net::{TcpListener, TcpStream};
 use std::io::{Write, BufReader, BufRead, BufWriter, Read};
 use crate::config::MachineConfig;
+use crate::slot_path::MachineSlotPath;
 use crate::traits::Device;
 
 /// The monitor's TCP port on 127.0.0.1 when the config names none.
@@ -449,6 +450,64 @@ fn watch(
     result
 }
 
+/// The names a monitor command can address the board in `at` by: its path and its aliases.
+fn slot_names(slots: &[crate::topology::MachineSlot], at: &MachineSlotPath) -> Vec<String> {
+    let aliases = slots.iter().find(|s| &s.path == at).map(|s| s.aliases.clone()).unwrap_or_default();
+    std::iter::once(at.to_string()).chain(aliases).collect()
+}
+
+/// Each board's monitor commands: alone it answers bare commands, and with a second each answers `CMD SLOT ...`.
+pub(crate) fn commands_by_slot(slots: &[crate::topology::MachineSlot], boards: Vec<(MachineSlotPath, Arc<dyn Device>)>) -> Vec<Arc<dyn Device>> {
+    let names: Vec<Vec<String>> = boards.iter().map(|(at, _)| slot_names(slots, at)).collect();
+    boards
+        .iter()
+        .enumerate()
+        .map(|(i, (_, board))| match boards.len() {
+            1 => board.clone(),
+            _ => Arc::new(SlotCommands {
+                board: board.clone(),
+                names: names[i].clone(),
+                others: names.iter().enumerate().filter(|(j, _)| *j != i).flat_map(|(_, n)| n.clone()).collect(),
+                first: i == 0,
+            }) as Arc<dyn Device>,
+        })
+        .collect()
+}
+
+/// One of two boards that answer the same monitor command: `vpro slot_d status` reaches the board in that slot, and a bare
+/// `vpro` the first.
+struct SlotCommands {
+    board: Arc<dyn Device>,
+    names: Vec<String>,
+    others: Vec<String>,
+    first: bool,
+}
+
+impl Device for SlotCommands {
+    fn step(&self, _cycles: u64) {}
+    fn stop(&self) {}
+    fn start(&self) {}
+    fn is_running(&self) -> bool { self.board.is_running() }
+
+    fn register_commands(&self) -> Vec<(String, String)> {
+        self.board.register_commands()
+    }
+
+    fn execute_command(&self, cmd: &str, args: &[&str], writer: Box<dyn std::io::Write + Send>) -> Result<(), String> {
+        let head = args.first().copied().unwrap_or_default();
+        if self.names.iter().any(|n| n == head) {
+            self.board.execute_command(cmd, &args[1..], writer)
+        } else if self.first && !self.others.iter().any(|n| n == head) {
+            if head.starts_with("slot_") || head.strip_prefix("xio").is_some_and(|n| n.parse::<u8>().is_ok()) {
+                return Err(format!("no {cmd} board in {head}"));
+            }
+            self.board.execute_command(cmd, args, writer)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -730,5 +789,31 @@ mod tests {
         let out = converse(b"watch nosuch\nwatch\n");
         assert!(out.contains("watch: unknown command nosuch"), "{out}");
         assert!(out.contains("run a command again"), "{out}");
+    }
+
+    /// Several boards answer one monitor command: a slot name picks one, and none means the first.
+    #[test]
+    fn a_monitor_command_reaches_the_board_it_names() {
+        struct Echo(&'static str);
+        impl Device for Echo {
+            fn step(&self, _: u64) {}
+            fn stop(&self) {}
+            fn start(&self) {}
+            fn is_running(&self) -> bool { true }
+            fn register_commands(&self) -> Vec<(String, String)> { vec![("vpro".into(), String::new())] }
+            fn execute_command(&self, _: &str, args: &[&str], mut w: Box<dyn std::io::Write + Send>) -> Result<(), String> {
+                write!(w, "{} {}", self.0, args.join(" ")).map_err(|e| e.to_string())
+            }
+        }
+        let monitor = Monitor::new();
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (a, b) = (names(&["xio11", "slot_b"]), names(&["xio10", "slot_d"]));
+        monitor.register_device(Arc::new(SlotCommands { board: Arc::new(Echo("first")), names: a.clone(), others: b.clone(), first: true }));
+        monitor.register_device(Arc::new(SlotCommands { board: Arc::new(Echo("second")), names: b, others: a, first: false }));
+        assert_eq!(monitor.run("vpro", &["status"]), "first status");
+        assert_eq!(monitor.run("vpro", &["slot_d", "status"]), "second status");
+        assert_eq!(monitor.run("vpro", &["xio11", "hash"]), "first hash");
+        assert_eq!(monitor.run("vpro", &[]), "first ");
+        assert!(monitor.run("vpro", &["slot_a", "status"]).contains("no vpro board in slot_a"));
     }
 }

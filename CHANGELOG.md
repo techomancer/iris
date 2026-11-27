@@ -262,6 +262,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   has them. `type = "none"` at `graphics` leaves the slot empty. `[graphics] board`, `heads`, `resolution` and
   `flash` and `--graphics` still load: iris turns them into the entries, names them in its one line on
   start, and iris-gui writes the new form when it saves.
+- An Octane takes a second graphics board in any XIO slot, as SGI's Dual Head module has it for the
+  Octane2: a `vpro` entry at `slot_cd` beside the first board in `slot_ab`.
 
 ### Disks and cards by slot
 
