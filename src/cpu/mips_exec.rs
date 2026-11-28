@@ -1474,14 +1474,21 @@ fn translate_64_user<T: Tlb, C: CpuModel>(e: &mut MipsExecutor<T,C>, va: u64, at
 unsafe impl<T: Tlb, C: CpuModel> Send for MipsExecutor<T, C> {}
 unsafe impl<T: Tlb, C: CpuModel> Sync for MipsExecutor<T, C> {}
 
-fn mips_executor_status_cb<T: Tlb, C: CpuModel>(ctx: *mut core::ffi::c_void, _old: u32, _new: u32) {
+fn mips_executor_status_cb<T: Tlb, C: CpuModel>(ctx: *mut core::ffi::c_void, old: u32, new: u32) {
     // SAFETY: ctx is `&mut MipsExecutor<T,C>` cast to void, alive for the executor's lifetime,
     // and only ever called from the CPU thread that exclusively owns the executor.
     //
-    // The (old, new) pair is `MipsCore::status_changed_cb`'s declared signature; the resync
-    // is unconditional, so neither is read. See `resync_privilege_state`.
+    // `MipsCore::write_cp0` only invokes this when `old != new`.
     let exec = unsafe { &mut *(ctx as *mut MipsExecutor<T, C>) };
-    exec.resync_privilege_state();
+    // Re-derive `translate_fn` / FPR mode unconditionally, but only pay the
+    // untagged-TLB barrier when a translation-relevant Status bit actually
+    // moved. A Status write that leaves privilege (EXL/ERL/KSU) and
+    // addressing mode (KX/SX/UX) untouched cannot invalidate any cached
+    // translation; flushing anyway would discard a live working set on every
+    // `MTC0 Status` for, e.g., interrupt-mask or FR changes. See
+    // `TRANSLATION_STATUS_MASK`. SMP-safe: nutlb/nanotlb are per-CPU.
+    let tlb_flush = (old ^ new) & crate::cpu::mips_core::TRANSLATION_STATUS_MASK != 0;
+    exec.resync_privilege_state_filtered(tlb_flush);
 }
 
 // ---- JIT v2 memory-access / exception-delivery trampolines ------
@@ -4008,15 +4015,38 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     /// so a stale `translate_fn` is not merely tolerated across a privilege change, it is
     /// guaranteed to be consulted.
     ///
-    /// Unconditional by design — no `(old ^ new)` guard. ERET and exception delivery
-    /// always toggle EXL/ERL, which `get_privilege_mode` reads, so a guard would fire on
-    /// 100% of the transitions that matter while adding a branch and a mask constant to
-    /// get subtly wrong. The flush it rides behind already costs far more.
+    /// Unconditional by design — no `(old ^ new)` guard for *re-deriving*
+    /// `translate_fn` and FPR mode, nor for flushing. ERET and exception
+    /// delivery always toggle EXL/ERL, which `get_privilege_mode` reads, so a
+    /// guard would fire on 100% of the transitions that matter while adding a
+    /// branch and a mask constant to get subtly wrong. The flush it rides
+    /// behind already costs far more.
+    ///
+    /// The one exception is the CP0 Status callback
+    /// ([`mips_executor_status_cb`]), which can *prove* no
+    /// translation-relevant bit changed and call
+    /// [`Self::resync_privilege_state_filtered`] with `tlb_flush=false`.
     #[inline]
     pub fn resync_privilege_state(&mut self) {
+        self.resync_privilege_state_filtered(true);
+    }
+
+    /// [`Self::resync_privilege_state`], but the caller decides whether the
+    /// untagged-TLB barrier (`nanotlb_invalidate`) must run.
+    ///
+    /// `tlb_flush=false` is only sound when *nothing* that a cached
+    /// translation depends on has changed — in particular no translation-
+    /// relevant CP0 Status bit (see `TRANSLATION_STATUS_MASK`) and no ASID.
+    /// `translate_fn` and FPR mode are re-derived regardless. The nanotlb +
+    /// nutlb are per-CPU, so this has no SMP interaction. Everyone else uses
+    /// [`Self::resync_privilege_state`].
+    #[inline]
+    pub fn resync_privilege_state_filtered(&mut self, tlb_flush: bool) {
         self.update_translate_fn();
         self.update_fpr_mode();
-        self.nanotlb_invalidate();
+        if tlb_flush {
+            self.nanotlb_invalidate();
+        }
         // The clock interrupt's mask, for the trace (IE and IM7; see
         // events::IP7_MASKED).
         crate::pf_level!(
