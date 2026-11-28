@@ -13,7 +13,7 @@ One known visual artifact — see "Open issues" below.
 
 ```bash
 # host
-cp iris.toml ...   # ensure [vino] source = "camera" (or "test_pattern")
+cp iris.toml ...   # ensure a `camera` device at `video` with backend "webcam:0" (or "test_pattern")
                    # ensure [scsi.2] scratch = true, size_mb = 16+
 ./target/release/iris --ci
 ./target/release/iris-ci start

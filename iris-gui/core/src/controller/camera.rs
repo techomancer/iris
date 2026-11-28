@@ -44,11 +44,12 @@ impl CameraTestController {
         // it is opened again (its Drop joins the capture thread).
         self.test = None;
         if action == CameraAction::Open {
-            let standard = match cfg.vino.standard {
+            let vino = cfg.vino();
+            let standard = match vino.standard {
                 VinoStandard::Ntsc => VideoStandard::Ntsc,
                 VinoStandard::Pal => VideoStandard::Pal,
             };
-            self.test = Some(CameraTest::start(standard, cfg.vino.camera_index));
+            self.test = Some(CameraTest::start(standard, vino.camera_index));
         }
     }
 }

@@ -158,6 +158,8 @@ mod tests {
             "|-- gfx (graphics) newport default",
             "|-- gio1 - takes: virtio devices",
             "|-- gio0 - takes: gio cards, virtio devices, a graphics board (newport)",
+            "|-- vino vino built-in",
+            "| `-- video (video) - takes: cameras",
             "|-- serial1 serial tcp:8881 default",
             "`-- serial2 serial tcp:8880 default",
         ]);

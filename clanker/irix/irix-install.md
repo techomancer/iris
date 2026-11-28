@@ -97,8 +97,7 @@ Launch with `--config <file> --ci --ci-display`.
 > iris-ci stays reachable while iris draws the Newport window
 > miniroot needs to see.
 
-The disk goes at SCSI 1, CD (or CD changer) at SCSI 4. `[vino]
-source = "camera"` is fine for the install.
+The disk goes at SCSI 1, CD (or CD changer) at SCSI 4. A `camera` device is fine for the install.
 
 **6.5.22:** CD changer on SCSI 4 with Overlay 1 active and the rest
 in cycle order:
@@ -128,8 +127,10 @@ discs = [
   "irix/IRIX 6.5 Foundation 2.iso",
 ]
 
-[vino]
-source = "camera"
+[[devices]]
+type    = "camera"
+at      = "video"
+backend = "webcam:0"
 
 [[port_forward]]
 proto = "tcp"; host_port = 2323; guest_port = 23; bind = "localhost"
@@ -176,8 +177,10 @@ discs = [
   "irix53/Developers Toolbox 6.0 Disc 3.iso",
 ]
 
-[vino]
-source = "camera"
+[[devices]]
+type    = "camera"
+at      = "video"
+backend = "webcam:0"
 
 [[port_forward]]
 proto = "tcp"; host_port = 2323; guest_port = 23; bind = "localhost"

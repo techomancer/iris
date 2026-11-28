@@ -165,7 +165,7 @@ pub fn visit_paths(cfg: &mut MachineConfig, mut visit: impl FnMut(&mut String)) 
             }
             DeviceModel::VirtioSerial(v) => v.ports.iter_mut().filter_map(|p| p.socket.as_mut()).for_each(&mut visit),
             DeviceModel::Board(b) => b.flash.iter_mut().for_each(&mut visit),
-            DeviceModel::Net(_) | DeviceModel::XioBoard(_) | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty => {}
+            DeviceModel::Net(_) | DeviceModel::Camera(_) | DeviceModel::XioBoard(_) | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty => {}
         }
     }
     if let Some(nfs) = &mut cfg.nfs {

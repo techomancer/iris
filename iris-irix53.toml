@@ -42,8 +42,10 @@ discs = [
   "irix53/Developers Toolbox 6.0 Disc 3.iso",
 ]
 
-[vino]
-source = "camera"
+[[devices]]
+type    = "camera"
+at      = "video"
+backend = "webcam:0"
 
 [[port_forward]]
 proto      = "tcp"

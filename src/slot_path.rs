@@ -23,6 +23,8 @@ const TAGS: &[(&str, bool)] = &[
     ("serial", true), // serial port N, as numbered on the case
     ("mace", false),
     ("ethernet", false), // the Ethernet port of the part above it
+    ("vino", false),
+    ("video", false), // the video input of the part above it
 ];
 
 const BARE: u8 = 3;

@@ -116,6 +116,7 @@ pub(super) const OLD_KEYS: &[OldKey] = &[
     fold("o2.forwards", When::Load, |c| took((!c.o2.forwards.is_empty()).then(|| std::mem::take(&mut c.o2.forwards)), |f| c.port_forward.extend(f))),
     group(&["graphics.board", "impact.gfx", "graphics.heads", "graphics.resolution", "graphics.flash"], When::Chosen, graphics),
     group(&["network.mode", "network.pcap_interface", "network.stream", "network.mac"], When::Chosen, network),
+    fold("vino", When::Chosen, vino),
     fold("o2.net", When::Chosen, o2_net),
     fold("octane.graphics", When::Load, |c| match c.octane.graphics.take() {
         Some(old) => Err(format!("octane.graphics has moved: write the board as a [[devices]] entry (was \"{}\")", old.trim())),
@@ -396,6 +397,24 @@ pub(super) fn net_flags(cfg: &mut MachineConfig, mode: Option<NetMode>, iface: O
             cfg.old_keys.push(flag);
         }
     }
+}
+
+/// The older `[vino]` table as the `camera` entry at the Indy's video input. What iris-gui saved as defaults says nothing; a
+/// source set where the machine has no video input is dropped, and one beside an entry there is refused.
+fn vino(cfg: &mut MachineConfig) -> Result<bool, String> {
+    let Some(vino) = cfg.legacy_vino.take() else { return Ok(false) };
+    if vino == VinoConfig::default() {
+        return Ok(false);
+    }
+    if !cfg.machine.profile.slots().iter().any(|s| s.aliases.iter().any(|a| a == "video")) {
+        eprintln!("iris: [vino] is ignored: this machine has no video input");
+        return Ok(false);
+    }
+    if cfg.port_device("video").is_some() {
+        return Err("[vino] and the entry at video both set the camera; keep one".into());
+    }
+    cfg.set_vino(vino);
+    Ok(true)
 }
 
 /// A bare drive id (`16 * controller + id`), the only way older versions
@@ -891,6 +910,18 @@ mod tests {
         assert!(!new.contains("[o2]"), "{new}");
         let e = MachineConfig::from_toml_str("[octane]\ngraphics = \"maximpact\"").unwrap_err().to_string();
         assert!(e.contains("octane.graphics has moved") && e.contains("[[devices]]") && e.contains("maximpact"), "{e}");
+    }
+
+    #[test]
+    fn the_older_vino_table_makes_the_camera_entry() {
+        let old = MachineConfig::from_toml_str("[vino]\nsource = \"camera\"\nstandard = \"pal\"\ncamera_index = 1\n").unwrap();
+        assert_eq!(old.vino(), VinoConfig { source: VinoSource::Camera, standard: VinoStandard::Pal, camera_index: 1 });
+        assert_eq!(old.old_keys, ["vino"]);
+        assert!(MachineConfig::from_toml_str("[vino]\nsource = \"off\"\n").unwrap().devices.iter().all(|d| d.device.spec().name != "camera"));
+        assert!(!toml::to_string_pretty(&old.for_writing()).unwrap().contains("[vino]"), "saved in the new form");
+        assert!(MachineConfig::from_toml_str("[vino]\nsource = \"off\"\n").unwrap().old_keys.is_empty(), "a default table says nothing");
+        let e = MachineConfig::from_toml_str("[vino]\nsource = \"black\"\n[[devices]]\ntype = \"camera\"\nat = \"video\"\nbackend = \"test_pattern\"\n").unwrap_err().to_string();
+        assert!(e.contains("keep one"), "{e}");
     }
 
     #[test]

@@ -53,5 +53,5 @@ Combined with the parking fix, idle graphical host CPU dropped ~130% → ~9%.
 
 Note a *live* VINO camera source genuinely keeps the guest busy (continuous video
 DMA → the guest blits each frame via REX3 → `fb_dirty` every frame), so "idle"
-with `[vino] source = "camera"` is not truly idle and will render at full rate —
+with a `camera` entry with `backend = "webcam:N"` is not truly idle and will render at full rate —
 that is correct.

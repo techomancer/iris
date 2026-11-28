@@ -849,7 +849,8 @@ impl SettingsController {
 
         // Video in: the Indy's VINO input.
         if p == MachineProfile::IndyIp24 {
-            let src = VINO_SOURCES.iter().position(|v| *v == cfg.vino.source).unwrap_or(0);
+            let vino = cfg.vino();
+            let src = VINO_SOURCES.iter().position(|v| *v == vino.source).unwrap_or(0);
             let mut f = vec![
                 Field {
                     id: field::VINO_SOURCE,
@@ -872,17 +873,17 @@ impl SettingsController {
                     help: None,
                     kind: FieldKind::Choice {
                         options: vec![t!("config-vino-ntsc"), t!("config-vino-pal")],
-                        selected: usize::from(cfg.vino.standard == VinoStandard::Pal),
+                        selected: usize::from(vino.standard == VinoStandard::Pal),
                     },
                     enabled: at_power_on(),
                 },
             ];
-            if cfg.vino.source == VinoSource::Camera {
+            if vino.source == VinoSource::Camera {
                 f.push(Field {
                     id: field::VINO_CAMERA,
                     label: t!("config-vino-camera"),
                     help: None,
-                    kind: FieldKind::Number { value: cfg.vino.camera_index as f64, min: 0.0, max: 15.0, step: 1.0, unit: String::new() },
+                    kind: FieldKind::Number { value: vino.camera_index as f64, min: 0.0, max: 15.0, step: 1.0, unit: String::new() },
                     enabled: at_power_on(),
                 });
             }
@@ -1318,6 +1319,18 @@ fn set_num<T: PartialEq>(slot: &mut T, v: T) -> bool {
     true
 }
 
+/// Change the video input's source in place; whether it differs.
+fn edit_vino(cfg: &mut MachineConfig, edit: impl FnOnce(&mut iris::config::VinoConfig)) -> bool {
+    let before = cfg.vino();
+    let mut vino = before.clone();
+    edit(&mut vino);
+    let changed = vino != before;
+    if changed {
+        cfg.set_vino(vino);
+    }
+    changed
+}
+
 fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
     let p = cfg.machine.profile;
     // The guest clock's offset: one signed amount per unit, and a reset.
@@ -1446,16 +1459,11 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
             },
         },
         (field::VINO_SOURCE, Value::Index(i)) => match VINO_SOURCES.get(i) {
-            Some(v) => set_num(&mut cfg.vino.source, v.clone()),
+            Some(v) => edit_vino(cfg, |c| c.source = v.clone()),
             None => false,
         },
-        (field::VINO_STANDARD, Value::Index(i)) => {
-            let v = if i == 1 { VinoStandard::Pal } else { VinoStandard::Ntsc };
-            let changed = v != cfg.vino.standard;
-            cfg.vino.standard = v;
-            changed
-        }
-        (field::VINO_CAMERA, Value::Number(n)) => set_num(&mut cfg.vino.camera_index, n.round().clamp(0.0, 15.0) as _),
+        (field::VINO_STANDARD, Value::Index(i)) => edit_vino(cfg, |c| c.standard = if i == 1 { VinoStandard::Pal } else { VinoStandard::Ntsc }),
+        (field::VINO_CAMERA, Value::Number(n)) => edit_vino(cfg, |c| c.camera_index = n.round().clamp(0.0, 15.0) as _),
         (field::AFFINITY, Value::Bool(b)) => set_num(&mut cfg.perf.thread_affinity, b),
         // A core this host has: 0 to its count less one.
         (field::CPU_CORE, Value::Number(n)) => set_num(&mut cfg.perf.cpu_core, Some(n.round().clamp(0.0, host_cores() as f64 - 1.0) as u32)),
@@ -1702,7 +1710,7 @@ mod tests {
             c.apply(action_for(id, v, &[], &[]).expect("an action"), cfg, None).0
         };
         assert!(set(&mut c, &mut cfg, field::VINO_SOURCE, Value::Index(2)));
-        assert_eq!(cfg.vino.source, VinoSource::Camera);
+        assert_eq!(cfg.vino().source, VinoSource::Camera);
         assert!(c.sections(&cfg, false).iter().flat_map(|s| &s.fields).any(|f| f.id == field::VINO_CAMERA));
         assert!(set(&mut c, &mut cfg, field::AFFINITY, Value::Bool(true)));
         assert!(set(&mut c, &mut cfg, field::REX3_CORE, Value::Number(3.0)));

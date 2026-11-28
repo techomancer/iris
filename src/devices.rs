@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::Arc;
 
 use crate::dev::serial_dev::{SerialDeviceConfig, SerialKind};
-use crate::config::{GraphicsBoard, MachineConfig, NetDevice, NvmeConfig, ScsiDeviceConfig, ScsiKind, Virtio9pConfig, VirtioSerialConfig};
+use crate::config::{CameraDevice, GraphicsBoard, MachineConfig, NetDevice, NvmeConfig, ScsiDeviceConfig, ScsiKind, Virtio9pConfig, VirtioSerialConfig};
 use crate::dev::ng1::vc2_timings::NewportResolution;
 use crate::dev::ice1724::{Ice1724, Variant};
 use crate::dev::isp2200::{card::Loop, Isp2200};
@@ -45,6 +45,8 @@ pub enum DeviceModel {
     Serial(SerialDeviceConfig),
     /// The host end of an Ethernet port.
     Net(NetDevice),
+    /// The picture at a video input.
+    Camera(CameraDevice),
 }
 
 /// What the test device's run-configuration register publishes and where its
@@ -165,6 +167,7 @@ pub const DEVICE_TYPES: &[DeviceTypeSpec] = &[
         slots: None,
     },
     DeviceTypeSpec { name: "net", family: DeviceFamily::Net, keys: &["backend", "mac"], parse: |_, o| options(o).and_then(|n: NetDevice| n.check().map(|_| DeviceModel::Net(n))), slots: None },
+    DeviceTypeSpec { name: "camera", family: DeviceFamily::Video, keys: &["backend", "standard"], parse: |_, o| options(o).and_then(|c: CameraDevice| c.end().map(|_| DeviceModel::Camera(c))), slots: None },
     DeviceTypeSpec { name: "serial", family: DeviceFamily::Serial, keys: &["backend"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "hostserial", family: DeviceFamily::Serial, keys: &["path"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "midi_synth", family: DeviceFamily::Serial, keys: &["path", "gain"], parse: serial_device, slots: None },
@@ -235,6 +238,7 @@ impl DeviceModel {
             DeviceModel::Virtio9p(_) => "virtio_9p",
             DeviceModel::Serial(d) => d.kind.name(),
             DeviceModel::Net(_) => "net",
+            DeviceModel::Camera(_) => "camera",
         };
         DEVICE_TYPES.iter().find(|t| t.name == name).expect("every variant has a type")
     }
@@ -269,6 +273,7 @@ impl DeviceModel {
             DeviceModel::Serial(s) if !s.backend.is_empty() => format!("serial {}", s.backend.join(" ")),
             DeviceModel::Board(b) if b.model != GraphicsBoard::Newport => format!("{} {}", self.spec().name, b.model),
             DeviceModel::Net(n) => format!("net {}", n.backend),
+            DeviceModel::Camera(c) => format!("camera {}", c.backend),
             _ => self.spec().name.to_string(),
         }
     }
@@ -290,6 +295,7 @@ impl DeviceModel {
             DeviceModel::Serial(d) => changed(d, keys),
             DeviceModel::Board(b) => changed(b, keys),
             DeviceModel::Net(d) => changed(d, keys),
+            DeviceModel::Camera(d) => changed(d, keys),
             DeviceModel::XioBoard(_) | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty => toml::Table::new(),
         }
     }

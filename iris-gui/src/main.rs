@@ -1857,7 +1857,7 @@ impl App {
     }
 
     /// Open (or restart) the live host-camera preview using the current
-    /// `[vino]` standard and camera index. Releases any previous test first.
+    /// camera standard and index. Releases any previous test first.
     fn open_camera_test(&mut self) {
         self.camera_test_tex = None;
         self.camera_test_seq = 0;

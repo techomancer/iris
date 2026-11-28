@@ -7,7 +7,7 @@ register map, i2c 0x56
 
 ## Symptom
 
-Live camera capture (`[vino] source = "camera"`) produced a recognisable but
+Live camera capture (a `camera` entry with `backend = "webcam:N"`) produced a recognisable but
 uniformly **green** image — luma and geometry correct, red and blue crushed to
 near zero. Reproduced on IRIX 6.5.22 with `vidtomem -f /tmp/cap -v 0`.
 

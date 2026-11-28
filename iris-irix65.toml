@@ -33,8 +33,10 @@ discs = [
   "irix/IRIX 6.5 Foundation 2.iso",
 ]
 
-[vino]
-source = "test_pattern"
+[[devices]]
+type    = "camera"
+at      = "video"
+backend = "test_pattern"
 
 [[port_forward]]
 proto      = "tcp"

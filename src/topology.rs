@@ -28,6 +28,8 @@ pub enum DeviceFamily {
     Serial,
     /// The host end of an Ethernet port.
     Net,
+    /// The picture at a video input.
+    Video,
     Empty,
 }
 
@@ -43,6 +45,7 @@ impl DeviceFamily {
             DeviceFamily::Virtio => "virtio devices",
             DeviceFamily::Serial => "serial devices",
             DeviceFamily::Net => "network backends",
+            DeviceFamily::Video => "cameras",
             DeviceFamily::Empty => "nothing",
         }
     }
@@ -287,6 +290,9 @@ impl MachineProfile {
                 boards(&mut s, "gio0", if self == P::IndyIp24 { &[GraphicsBoard::Newport] } else { GIO0_BOARDS }, None);
                 if self == P::IndyIp24 {
                     sole_board(&mut s, "gfx", "an IMPACT board is an Indigo2 option, and an Indy's GIO slots do not take one");
+                    // The Indy's VINO, with its one video input.
+                    fixed_slot(&mut s, "vino", "vino", &[]);
+                    open_slot(&mut s, "vino/video", &[DeviceFamily::Video], &["video"]);
                 }
             }
             P::O2Ip32 => crate::ip32_machine::slots(&mut s),
