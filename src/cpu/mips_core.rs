@@ -22,6 +22,21 @@ pub const STATUS_TS: u32 = 1 << 21;     // TLB Shutdown
 pub const STATUS_BEV: u32 = 1 << 22;    // Bootstrap Exception Vectors
 pub const STATUS_RE: u32 = 1 << 25;     // Reverse Endian
 pub const STATUS_FR: u32 = 1 << 26;     // FPU Register mode (32/64-bit)
+
+/// CP0 Status bits whose change can alter address translation, and therefore
+/// require the untagged TLB caches (nanotlb + nutlb) to be flushed.
+///
+/// Translation depends on privilege (`get_privilege_mode` reads EXL, ERL,
+/// KSU) and 64-bit mode (`is_64bit_mode` reads KX/SX/UX), and on ERL for
+/// `nutlb_fill`. Nothing else in Status affects `translate_fn` or which
+/// `nutlb` entry a VA hits. ASID lives in CP0 EntryHi, not here; ASID
+/// changes flush separately. `STATUS_RE` is reserved/unimplemented.
+///
+/// A write that does not change any of these bits cannot invalidate an
+/// already-cached translation, so `mips_executor_status_cb` can skip the
+/// TLB barrier for it (see `MipsExecutor::resync_privilege_state`).
+pub const TRANSLATION_STATUS_MASK: u32 = STATUS_EXL | STATUS_ERL | STATUS_KSU_MASK
+    | STATUS_UX | STATUS_SX | STATUS_KX;
 pub const STATUS_RP: u32 = 1 << 27;     // Reduced Power
 pub const STATUS_CU0: u32 = 1 << 28;    // Coprocessor 0 Usable
 pub const STATUS_CU1: u32 = 1 << 29;    // Coprocessor 1 (FPU) Usable
@@ -2044,7 +2059,8 @@ impl MipsCore {
     }
 
     /// Write CP0 register by index.
-    /// When reg 12 (Status) is written, invokes `status_changed_cb` with (old, new).
+    /// When reg 12 (Status) is written, invokes `status_changed_cb` with (old, new)
+    /// — but only if `old != new`.
     pub fn write_cp0(&mut self, reg: u32, value: u64) {
         match reg {
             // Index: slot field [5:0] plus the probe-failure bit [31]. Bits
@@ -2183,8 +2199,16 @@ impl MipsCore {
                 // mips_cpu_irq_controller masks IM7 on interrupt entry
                 // (irq_ack) and unmasks on EOI; if the unmask never comes, no
                 // further timer interrupt can ever be delivered.
-                if let Some((cb, ctx)) = self.status_changed_cb {
-                    cb(ctx, old, self.cp0_status);
+                //
+                // Fire the callback only when something actually changed: a
+                // write storing back the current Status re-derives nothing and
+                // flushes nothing, and resyncing on it is pure per-write cost
+                // (TLB barrier + translator rebuild) for no effect.
+                // Translation-relevant-bit filtering is done by the callback.
+                if old != self.cp0_status {
+                    if let Some((cb, ctx)) = self.status_changed_cb {
+                        cb(ctx, old, self.cp0_status);
+                    }
                 }
             }
             13 => {

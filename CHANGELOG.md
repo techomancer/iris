@@ -270,6 +270,13 @@ hashes are given where a change is easiest to understand by reading the commit.
   Newport. SideFX PRISMS's "smooth" and "facet" views now draw correctly
   (issue #798).
 
+### CPU
+
+- A `MTC0 Status` write that changes nothing, or changes only non-translation
+  bits (interrupt masks, `FR`, `BEV`, `CU*`, …), no longer discards the
+  address-translation cache. Guests on all machines, including SMP, keep a
+  hot translation working set across such writes; no behaviour change.
+
 ### jitv2 compile order
 
 - Under jitv2, code that turns hot while the compile workers are behind is
