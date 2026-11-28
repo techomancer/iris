@@ -20,8 +20,8 @@
 //! - The midplane one-wire part is not attached; the Hub's line reaches only the node's own net.
 //! - Origin 2000: node 2 has no I/O (its Crossbow carries six XIO slots, none attached); the Bridge
 //!   reaches only node 1's Hub.
-//! - Onyx2: the graphics slot holds an InfiniteReality2 or 2E pipe (`[graphics] board` `ir2`,
-//!   `ir2:2rm`, `ir2e`, `ir2e:2rm`) or, with `none`, a widget that answers only its identification.
+//! - Onyx2: the graphics slot holds an InfiniteReality2 or 2E pipe (a `kona` entry, `model` `ir2`
+//!   or `ir2e`, `raster_managers` 1 or 2) or, with `none`, a widget that answers only its identification.
 //!   Its DMA and interrupts reach the Hub at the widget the guest programs, as the Bridge's do; either
 //!   Hub's processor reaches the BaseIO-G, and the stock PROM's global master receives them.
 //! - Cached accesses to node numbers 1 and up route through the Hub, and a number no Hub holds
@@ -390,14 +390,14 @@ fn onyx2(
     xbow.serve_bridge(ONYX2_BASEIO_WIDGET, &bridge);
 
     let status = crate::status::MachineStatus::without_ticks(heartbeat.clone());
-    let pipe = match cfg.graphics_board().kona() {
-        Some((product, rm_count)) => {
+    let pipe = match cfg.graphics_entry().and_then(|b| Some((b.model.kona()?, b))) {
+        Some((product, board)) => {
             let pipe_hosts = Arc::new(PipeHosts { widget: OnceLock::new(), up: upstream() });
-            let kona_cfg = KonaConfig::new(product, rm_count)?
+            let kona_cfg = KonaConfig::new(product, board.raster_managers.into())?
                 .with_host_widget(owner_widget)?
                 .with_widget(GRAPHICS_WIDGET)?
                 .with_pool(cfg.graphics.threads, cfg.graphics.tile);
-            let flash = cfg.graphics.flash.as_deref().map(|p| crate::dev::kona::flash_file(Path::new(p))).transpose()?;
+            let flash = board.flash.as_deref().map(|p| crate::dev::kona::flash_file(Path::new(p))).transpose()?;
             let pipe = Kona::new(kona_cfg, pipe_hosts.clone(), pipe_hosts.clone(), status.clone(), flash)?;
             let _ = pipe_hosts.widget.set(pipe.dma_widget_handle());
             // The driver's adaptor reset link-resets the pipe's widget before it pulses the board's

@@ -104,7 +104,7 @@ fn the_configuration_refuses_what_the_row_does_not_hold() {
     cfg.set_disk(2, toml::from_str("path = \"d.raw\"").unwrap());
     assert!(refused(&cfg).contains("has no slot scsi0/t2"), "{}", refused(&cfg));
     let mut cfg = config(&dir, 1);
-    cfg.graphics.board = Some(crate::config::GraphicsBoard::V12);
+    cfg.set_graphics(Some(crate::devices::BoardConfig::new(crate::config::GraphicsBoard::V12)));
     assert!(refused(&cfg).contains("Origin 3200"));
 }
 /// `r12000` and `r12000_400` name the C-brick's processor, the 400 MHz part
@@ -161,7 +161,7 @@ fn the_loop_has_the_configured_disks() {
 
 fn onyx_config(dir: &Path, board: GraphicsBoard) -> MachineConfig {
     let mut cfg = headless(dir, MachineProfile::Onyx3000Ip35);
-    cfg.graphics.board = Some(board);
+    cfg.set_graphics(Some(crate::devices::BoardConfig::new(board)));
     cfg.onyx3000.l1_port = Some(0);
     cfg
 }
@@ -252,15 +252,22 @@ fn a_link_reset_of_the_pipes_port_leaves_the_boards_own_registers() {
 fn the_configuration_refuses_what_the_onyx_does_not_hold() {
     let dir = TempPath::dir("o3k-ir-config");
     onyx_config(&dir, GraphicsBoard::Ir3).validate().unwrap();
-    for board in [GraphicsBoard::Ir2, GraphicsBoard::Ir2e, GraphicsBoard::None, GraphicsBoard::V10, GraphicsBoard::V8] {
-        assert!(refused(&onyx_config(&dir, board)).contains("Onyx 3000"), "{}", board.as_str());
+    for board in [GraphicsBoard::Ir2, GraphicsBoard::Ir2e, GraphicsBoard::V10, GraphicsBoard::V8] {
+        assert!(refused(&onyx_config(&dir, board)).contains("no free slot for a graphics board"), "{}", board.as_str());
     }
-    // The C-bricks are `[onyx3000] c_bricks`, whichever the board: unset, one, or two with a V12.
+    let mut none = onyx_config(&dir, GraphicsBoard::Ir3);
+    none.set_graphics(None);
+    assert!(refused(&none).contains("Onyx 3000 needs a graphics board"), "{}", refused(&none));
+    // The C-bricks are `[onyx3000] c_bricks`: unset, one or two with a pipe, and two with a V12, which no I-brick port takes.
     for board in [GraphicsBoard::Ir3, GraphicsBoard::V12] {
         let mut cfg = onyx_config(&dir, board);
         assert_eq!(cfg.c_bricks(), if board == GraphicsBoard::V12 { 2 } else { 1 });
         for count in [1u8, 2] {
             cfg.onyx3000.c_bricks = Some(count);
+            if board == GraphicsBoard::V12 && count == 1 {
+                assert!(refused(&cfg).contains("no free slot for a graphics board"), "{}", refused(&cfg));
+                continue;
+            }
             cfg.validate().unwrap();
             assert_eq!((cfg.c_bricks(), node_specs(&cfg).unwrap().len()), (usize::from(count), usize::from(count)));
         }
@@ -278,9 +285,10 @@ fn the_configuration_refuses_what_the_onyx_does_not_hold() {
     assert_eq!(cfg.ip35_section().l1_port, Some(8882));
     assert_eq!(cfg.ip35_section().brick_serial, None, "`[origin3200]` is not read");
     let mut cfg = onyx_config(&dir, GraphicsBoard::Ir3);
-    cfg.graphics.board = None;
+    let p = cfg.machine.profile;
+    cfg.devices.retain(|d| !d.names_graphics(p));
     cfg.validate().unwrap();
-    assert_eq!(cfg.graphics_board(), GraphicsBoard::Ir3, "the default");
+    assert_eq!(cfg.graphics_board(), Some(GraphicsBoard::Ir3), "the default");
 }
 
 /// The V12 reads back at widget 8 of the second C-brick's crossbar; the first
@@ -315,21 +323,10 @@ fn each_c_bricks_controller_names_its_brick() {
     assert_eq!(g[0].l1.attached.map(|b| (b.type_code, b.graphics_bay)), Some((0x49, Some(G_BRICK_BAY))));
 }
 
-/// With one C-brick the V12 answers at widget 11 of the I-brick's crossbar, and the I-brick's
-/// controller names a brick on that port; a pipe with two C-bricks stays on the first.
+/// With two C-bricks the pipe stays on the first one's I-brick.
 #[test]
-fn either_board_takes_one_or_two_c_bricks() {
+fn a_pipe_stays_on_the_i_brick_with_two_c_bricks() {
     let dir = TempPath::dir("o3k-free-bricks");
-    let mut cfg = onyx_config(&dir, GraphicsBoard::V12);
-    cfg.onyx3000.c_bricks = Some(1);
-    let specs = node_specs(&cfg).unwrap();
-    assert_eq!(specs[0].l1.attached.map(|b| (b.type_code, b.graphics_bay)), Some((0x49, Some(G_BRICK_BAY))));
-    with_machine(cfg, |m| {
-        assert_eq!(m.nodes.len(), 1);
-        let id = m.nodes[0].chip.pio().read32(widget(u64::from(PIPE_WIDGET), 0x04));
-        assert_eq!(id.status, BUS_OK, "the V12 answers");
-        assert_ne!(id.data, 0xffff_ffff);
-    });
     let mut cfg = onyx_config(&dir, GraphicsBoard::Ir3);
     cfg.onyx3000.c_bricks = Some(2);
     let attached: Vec<_> = node_specs(&cfg).unwrap().iter().map(|s| s.l1.attached.map(|b| (b.type_code, b.graphics_bay))).collect();
@@ -341,12 +338,19 @@ fn either_board_takes_one_or_two_c_bricks() {
     });
 }
 
-/// A `graphics` device moves the board: a V12 in a brick of its own answers at the slot named,
+/// A board's `at` moves it: a V12 in a brick of its own answers at the slot named,
 /// and a pipe named onto the second C-brick answers there and not on the I-brick.
 #[test]
-fn a_graphics_device_places_the_board() {
+fn a_boards_at_places_it() {
     let dir = TempPath::dir("o3k-placement");
-    let at = |cfg: &mut MachineConfig, at: &str| cfg.devices.push(ConfiguredDevice::new(at, DeviceModel::Graphics));
+    let at = |cfg: &mut MachineConfig, at: &str| {
+        let p = cfg.machine.profile;
+        cfg.devices.iter_mut().find(|d| d.names_graphics(p)).expect("a board").at = Some(at.into());
+        // A board away from the graphics slot leaves the slot's default there; `none` drops it.
+        if at != "xio11" {
+            cfg.devices.push(ConfiguredDevice::new("graphics", DeviceModel::Empty));
+        }
+    };
     let mut cfg = onyx_config(&dir, GraphicsBoard::V12);
     at(&mut cfg, "node1/xio12");
     assert_eq!(graphics_port(&cfg), Ok(GraphicsPort { node: 1, widget: 12 }));
@@ -357,7 +361,7 @@ fn a_graphics_device_places_the_board() {
     });
     let mut cfg = onyx_config(&dir, GraphicsBoard::V12);
     at(&mut cfg, "xio11");
-    assert_eq!(graphics_port(&cfg), Ok(GraphicsPort { node: 0, widget: PIPE_WIDGET }));
+    assert!(refused(&cfg).contains("xio11 does not take the vpro v12"), "the I-brick's port B takes a pipe, not a V12");
     assert_eq!(graphics_port(&onyx_config(&dir, GraphicsBoard::V12)), Ok(GraphicsPort { node: 1, widget: VPRO_WIDGET }), "a V12 with no slot takes the V-brick");
     let mut cfg = onyx_config(&dir, GraphicsBoard::Ir3);
     cfg.onyx3000.c_bricks = Some(2);

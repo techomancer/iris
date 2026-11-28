@@ -264,9 +264,9 @@ pub struct Ip22Bus {
     pub rex3: Option<Arc<Rex3>>,
     /// Second Newport head, a `newport` device in GIO expansion slot 0.
     pub rex3_head1: Option<Arc<Rex3>>,
-    /// GR2 graphics (`graphics.board = xz | extreme`), see src/dev/gr2.
+    /// GR2 graphics (an `express` entry: `xz`, `elan` or `extreme`), see src/dev/gr2.
     pub gr2: Option<Arc<Gr2>>,
-    /// IMPACT/MGRAS graphics (`graphics.board = solidimpact | highimpact | maximpact`).
+    /// IMPACT/MGRAS graphics (an `impact` entry).
     pub mgras: Option<Arc<Mgras>>,
     pub ultra64: Option<Arc<Ultra64>>,
     /// Bare-metal test device, in GIO expansion slot 0.
