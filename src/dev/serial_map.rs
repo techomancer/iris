@@ -1,10 +1,10 @@
 //! The serial ports of the running machines and what each is connected to,
-//! for the monitor's `serial`.
+//! for the monitor's `devices`.
 //!
 //! A machine wraps each port's host end with [`mapped`] as it wires it: the
 //! port is in the map for as long as that backend lives, so it leaves with the
 //! machine. The map keeps only a weak reference, and asks the backend to
-//! describe itself when it is printed, so it shows who is connected and the
+//! describe itself when it is asked, so it shows who is connected and the
 //! line a host serial port is set to now, not at start.
 
 use std::io;
@@ -18,14 +18,13 @@ use crate::dev::serial_host::{LineConfig, ModemIn, ModemOut, SerialBackend};
 
 struct Entry {
     id: u64,
-    machine: String,
+    /// The machine's `MachineConfig::machine_id`.
+    machine: u64,
     /// The part and port on the board: "SCC channel B", "IOC4 0", "L1".
     port: String,
     /// N of `serialN`, the number on the case; the L1 has none.
     number: Option<u8>,
     console: bool,
-    /// The config section that put a device on the port.
-    section: Option<&'static str>,
     backend: Weak<dyn SerialBackend>,
 }
 
@@ -80,47 +79,23 @@ impl SerialBackend for Mapped {
     }
 }
 
-/// Put a port in the map and return its host end to wire: `machine` and
-/// `port` name it ("Indy", "SCC channel B"), `number` is the case's number for it,
-/// `console` marks the console port.
-pub fn mapped(machine: &str, port: &str, number: Option<u8>, console: bool, cfg: &MachineConfig, backend: Arc<dyn SerialBackend>) -> Arc<dyn SerialBackend> {
+/// Put a port in the map and return its host end to wire: `port` names it ("SCC channel B"), `number` is the case's
+/// number for it, `console` marks the console port.
+pub fn mapped(port: &str, number: Option<u8>, console: bool, cfg: &MachineConfig, backend: Arc<dyn SerialBackend>) -> Arc<dyn SerialBackend> {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let section = number.and_then(|n| crate::dev::serial_dev::section_at(cfg, n));
-    MAP.lock().push(Entry {
-        id,
-        machine: machine.to_string(),
-        port: port.to_string(),
-        number,
-        console,
-        section,
-        backend: Arc::downgrade(&backend),
-    });
+    MAP.lock().push(Entry { id, machine: cfg.machine_id, port: port.to_string(), number, console, backend: Arc::downgrade(&backend) });
     Arc::new(Mapped { inner: backend, id })
 }
 
-/// What `serial` prints: each machine's ports in the order they were wired.
-pub fn report() -> String {
+/// What `machine` has on `serialN`: the board's port, the console mark and what it is connected to.
+pub fn host_end(machine: u64, number: u8) -> Option<String> {
+    if machine == 0 {
+        return None;
+    }
     let map = MAP.lock();
-    if map.is_empty() {
-        return "No serial ports.\n".into();
-    }
-    let pw = map.iter().map(|e| e.port.len()).max().unwrap_or(0);
-    let mut out = String::new();
-    let mut machine = None;
-    for e in map.iter() {
-        if machine != Some(&e.machine) {
-            out += &format!("{}:\n", e.machine);
-            machine = Some(&e.machine);
-        }
-        let name = e.number.map_or_else(|| "-".to_string(), |n| format!("serial{n}"));
-        let host = e.backend.upgrade().map_or_else(|| "gone".to_string(), |b| b.describe());
-        let host = match e.section {
-            Some(s) => format!("[{s}] {host}"),
-            None => host,
-        };
-        out += &format!("  {name:7} {:pw$}  {:7}  {host}\n", e.port, if e.console { "console" } else { "" });
-    }
-    out
+    let e = map.iter().find(|e| e.machine == machine && e.number == Some(number))?;
+    let host = e.backend.upgrade().map_or_else(|| "gone".to_string(), |b| b.describe());
+    Some(format!("{}{}: {host}", e.port, if e.console { " (console)" } else { "" }))
 }
 
 #[cfg(test)]
@@ -128,19 +103,15 @@ mod tests {
     use super::*;
     use crate::dev::serial_host::null_serial_backend;
 
-    /// A port is listed while its backend lives, with its name and what
-    /// the backend says it is, and leaves the list when the backend goes.
+    /// A port is found while its backend lives, with the board's port, the console mark and what the backend says it is, and
+    /// leaves the map when the backend goes.
     #[test]
-    fn a_port_is_listed_while_its_backend_lives() {
-        let cfg = MachineConfig::default();
-        let a = mapped("Test machine", "UART 0", Some(1), true, &cfg, null_serial_backend());
-        let b = mapped("Test machine", "UART 2", None, false, &cfg, null_serial_backend());
-        let text = report();
-        assert!(text.contains("Test machine:"), "{text}");
-        assert!(text.lines().any(|l| l.contains("serial1") && l.contains("UART 0") && l.contains("console") && l.ends_with("nothing")), "{text}");
-        assert!(text.lines().any(|l| l.trim_start().starts_with("-") && l.contains("UART 2")), "{text}");
+    fn a_port_is_found_while_its_backend_lives() {
+        let cfg = MachineConfig { machine_id: u64::MAX - 1, ..Default::default() };
+        let a = mapped("UART 0", Some(7), true, &cfg, null_serial_backend());
+        assert_eq!(host_end(u64::MAX - 1, 7).as_deref(), Some("UART 0 (console): nothing"));
+        assert_eq!(host_end(u64::MAX - 2, 7), None);
         drop(a);
-        drop(b);
-        assert!(!report().contains("Test machine"), "gone with the machine");
+        assert_eq!(host_end(u64::MAX - 1, 7), None, "gone with the machine");
     }
 }

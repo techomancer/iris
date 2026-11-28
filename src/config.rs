@@ -2425,6 +2425,9 @@ pub struct MachineConfig {
     /// `--scsiN` and `--cdromN`, until `legacy` merges them into the devices.
     #[serde(skip)]
     pub legacy_shorthands: Vec<ConfiguredDevice>,
+    /// Which machine of this process the config built, set when it is built (0 before); never written back.
+    #[serde(skip)]
+    pub machine_id: u64,
 
     /// NFS share configuration. If present, the NAT's in-process NFS server
     /// (`src/net/nfsudp.rs`) exports `shared_dir` to the guest.
@@ -2675,6 +2678,7 @@ impl Default for MachineConfig {
             devices: default_disks(),
             legacy_scsi: None,
             legacy_shorthands: Vec::new(),
+            machine_id: 0,
             scale: default_scale(),
             nfs: None,
             port_forward: vec![],
@@ -3739,7 +3743,7 @@ pub struct Cli {
     #[arg(long = "device", value_name = "SPEC")]
     pub device: Vec<String>,
 
-    /// Print every slot on the machine, what is in it and what it takes, then exit
+    /// Print the machine's slots as a tree, what is in each and where it came from, then exit
     #[arg(long = "list-slots", default_value_t = false)]
     pub list_slots: bool,
 
@@ -4153,7 +4157,7 @@ pub fn load_config() -> (MachineConfig, u32) {
         std::process::exit(1);
     }
     if cli.list_slots {
-        print!("{}", DevicePlacement::new(&cfg).expect("resolve_slots checked every slot").list_slots());
+        anstream::print!("{}", crate::tree::render(&cfg, crate::tree::Look::stdout(), false).expect("resolve_slots checked every slot"));
         std::process::exit(0);
     }
     let scale = cfg.scale;
@@ -4928,14 +4932,14 @@ mod export_tests {
         }
         let mut cfg = MachineConfig::from_toml_str("[machine]\nprofile = \"octane_ip30\"\n").unwrap();
         cfg.devices.clear();
-        let listing = DevicePlacement::new(&cfg).unwrap().list_slots();
-        assert!(listing.lines().any(|l| l.starts_with("xio11 ") && l.contains("impact solid (default)")), "{listing}");
+        let listing = crate::tree::render(&cfg, crate::tree::Look::PLAIN, false).unwrap();
+        assert!(listing.lines().any(|l| l.contains("xio11 ") && l.contains("impact solid") && l.contains("default")), "{listing}");
         let mut none = cfg.clone();
         none.set_graphics(None);
-        let listing = DevicePlacement::new(&none).unwrap().list_slots();
-        assert!(listing.lines().any(|l| l.starts_with("xio11 ") && l.contains(" none ")), "{listing}");
-        let indy = DevicePlacement::new(&MachineConfig::from_toml_str("").unwrap()).unwrap().list_slots();
-        assert!(indy.contains("newport (default)") && indy.contains("a graphics board (newport)"), "{indy}");
+        let listing = crate::tree::render(&none, crate::tree::Look::PLAIN, false).unwrap();
+        assert!(listing.lines().any(|l| l.contains("xio11 ") && l.contains(" none ")), "{listing}");
+        let indy = crate::tree::render(&MachineConfig::from_toml_str("").unwrap(), crate::tree::Look::PLAIN, false).unwrap();
+        assert!(indy.contains("newport") && indy.contains("a graphics board (newport)"), "{indy}");
     }
 
     /// Each IP27 product reads the table named for it, and only that one.

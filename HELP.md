@@ -566,7 +566,7 @@ names its port. Most machines have `serial1` and
 `serial2`; on the Indy and Indigo2, `serial1` is SCC channel B, the console,
 and `serial2` channel A. The Tezro's DB9s are labelled 1 and 2, so `serial1`
 and `serial2`: the IOC4's first two ports (the L1 console is its own CONSOLE
-connector, and the IOC4's other two ports have no connector). `iris --list-slots` shows them. A port with one of
+connector, and the IOC4's other two ports have no connector). `iris --list-slots` shows them, and `devices` in the monitor shows what each is connected to. A port with one of
 these devices serves no TCP or Unix socket; the console's `serial_log`, if set,
 still records what the guest sends.
 
@@ -618,7 +618,7 @@ System Manager's serial device panel or with `startmidi`; a plain RS-232
 port needs `-p rs232` (`startmidi -n synth -d /dev/ttyd3 -p rs232`, with the `ttydN` IRIX
 made for that port on the install), and the
 interface then shows in `startmidi`'s list for MIDI programs to use.
-`serial` in the monitor counts the messages and notes the synth has played.
+`devices` in the monitor counts the messages and notes the synth has played.
 
 ### Connect to a serial port
 
@@ -849,8 +849,9 @@ cpu     = "r4400"           # unset: the machine's first. Indy, IP22: r4400/r500
 # `at` is a slot: scsi0/t1 is target 1 of the first SCSI controller, scsi1/t4 target 4
 # of the second (the Indigo2 and O2 have two), gio0 a GIO slot, or a full path such as
 # xio15/pci0/0/t1. Left out, a device takes the first free slot that fits, in file
-# order. `iris --list-slots` prints every slot on the machine, its aliases, what is in it and
-# what it takes. Valid targets: 1–7 (1–15 on the Octane); the controller is target 0.
+# order. `iris --list-slots` prints the machine's slots as a tree with their aliases, what is in
+# each and what it takes; the monitor's `devices` prints the same tree with the serial ports' host ends.
+# Valid targets: 1–7 (1–15 on the Octane); the controller is target 0.
 [[devices]]
 type    = "hdd"
 at      = "scsi0/t1"
@@ -1084,7 +1085,7 @@ Storage
   --device <SPEC>             Place a device: [NAME:]TYPE[@SLOT][,KEY=VALUE]..., as a [[devices]]
                               entry (hdd@scsi0/t1,path=irix65.raw, vpro@graphics,model=v12). One with the
                               name or the slot of the file's replaces it; `none@graphics` leaves the graphics slot empty
-  --list-slots                Print every slot on the machine, what is in it and what it takes
+  --list-slots                Print the machine's slots as a tree, what is in each and where it came from
   --no-write-cache            Turn every hard disk's and the NVMe card's write cache off (write_cache = false): slower, but a host crash loses no completed write
   --no-scsi-deferred-int      Disable deferred SCSI status interrupts
 
