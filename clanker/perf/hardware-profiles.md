@@ -9,7 +9,7 @@
 | Networking | Yes | NAT + pcap + port forward |
 | Audio tuning | Basic | TimerManager frame pacing, persistent output/resampling, underrun stats |
 | Indigo2 single-head | Yes (slow) | `profile = indigo2_ip22` — default build, no cargo feature |
-| Indigo2 dual-head | Yes (slow) | `profile = indigo2_ip22`, `graphics.heads = 2` |
+| Indigo2 dual-head | Yes (slow) | `profile = indigo2_ip22`, a second `newport` entry at `gio0` |
 
 Profiles in TOML:
 
@@ -23,7 +23,7 @@ profile = "indy_ip24"   # default — enforced at Machine::new (guinness=true)
 
 R4400, R5000, and R10000 are runtime CPU settings; all models are built in.
 Pair R10000 with `indigo2_ip28`, which has an embedded IP28 PROM. GR2 XZ/Extreme
-and IMPACT boards are built in; choose them with `[graphics] board`.
+and IMPACT boards are built in; choose them with an `express` or `impact` `[[devices]]` entry.
 
 ## RAM presets (stability)
 

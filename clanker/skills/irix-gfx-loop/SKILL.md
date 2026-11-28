@@ -27,11 +27,11 @@ shutdown), `debug.md` (every monitor command) and the board's notes in
 
 | Board | Config | Monitor prefix | Model |
 |---|---|---|---|
-| Newport (REX3) | `[graphics] board = "newport"` (Indy, Indigo2 IP22) | `rex`, plus `vc2`, `xmap`, `cmap`, `bt445`, `disp` | register-level REX3 (`src/dev/ng1/`), optional `rex-jit` |
-| GR2 XZ / Extreme | `board = "xz"` or `"extreme"` (Extreme on IP22 only) | `gr2`, `re3` | HQ2 command HLE + RE3 raster (`src/dev/gr2/`), optional `gr2-jit` |
-| IMPACT (MGRAS) | `board = "solidimpact"`, `"highimpact"`, `"maximpact"` (IP28) | `mgras`, `rss` | HQ3/GE HLE + RSS raster (`src/dev/mgras/`), optional `gr4-jit` |
+| Newport (REX3) | `newport` entry (Indy, Indigo2 IP22) | `rex`, plus `vc2`, `xmap`, `cmap`, `bt445`, `disp` | register-level REX3 (`src/dev/ng1/`), optional `rex-jit` |
+| GR2 XZ / Extreme | `express` entry, `model = "xz"` or `"extreme"` (Extreme on IP22 only) | `gr2`, `re3` | HQ2 command HLE + RE3 raster (`src/dev/gr2/`), optional `gr2-jit` |
+| IMPACT (MGRAS) | `impact` entry, `model = "solid"`, `"high"` or `"max"` (IP28) | `mgras`, `rss` | HQ3/GE HLE + RSS raster (`src/dev/mgras/`), optional `gr4-jit` |
 | O2 (CRIME RE, GBE) | `[machine] profile = "o2_ip32"` (the board is built in) | `re`, `gbe`, `crime`, `o2` | register-level engine on its own thread, memory through the tile TLBs (`src/dev/o2gfx.rs`) |
-| VPro V6/V8/V10/V12 (Odyssey) | `board = "v12"` and so on (Octane, IRIX 6.5.10+ with the VPro driver) | `vpro` | command-FIFO interpreter + software rasteriser on a front-end and a raster thread (`src/dev/odyssey/`); `vpro pix`, `raw`, `fbdump`, `hash` for pixels, `vpro state|tex|win|mem` for state |
+| VPro V6/V8/V10/V12 (Odyssey) | `vpro` entry, `model = "v12"` and so on (Octane, IRIX 6.5.10+ with the VPro driver) | `vpro` | command-FIFO interpreter + software rasteriser on a front-end and a raster thread (`src/dev/odyssey/`); `vpro pix`, `raw`, `fbdump`, `hash` for pixels, `vpro state|tex|win|mem` for state |
 
 On IMPACT, `[machine] profile = "indigo2_ip28"` and `cpu = "r10000"` (see
 `docs/indigo2-ip28.md`). GR2 and IMPACT need one head and

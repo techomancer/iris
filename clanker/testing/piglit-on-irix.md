@@ -37,7 +37,7 @@ boards 341 each. Regenerate with `irix/gen/gen.py` after changing
 Use `-t 300` in the emulator (some tests take minutes there). Compare the
 emulated board with the same model of real board: a V12 offers 12-bit
 visuals a V10 does not, which changes which visual a test gets. Set
-`[graphics] board = "v10"` to compare with a 32 MB V10.
+a `vpro` entry with `model = "v10"` to compare with a 32 MB V10.
 
 Tests that draw only open an override-redirect window at (0, 0); xdm's
 login box does not cover it, but some images' xdm grabs the server until

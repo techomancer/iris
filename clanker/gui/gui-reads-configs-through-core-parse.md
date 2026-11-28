@@ -17,8 +17,7 @@ the CPU count. A plain serde parse leaves the skip fields false and
 **Rule.**
 - Read with `machines::parse` (`machines::read` for a file):
   `MachineConfig::from_toml_str`, which is `parse_toml` made public, then
-  `fold_cards`, which turns the older card flags (`graphics.heads = 2`,
-  `[ultra64]`, `test_device`, `[virtio_*]`) into `[[devices]]` entries as a
+  `fold_cards`, which turns the older card flags (`[ultra64]`, `test_device`, `[virtio_*]`) into `[[devices]]` entries as a
   run does. Without the fold the GUI shows those cards as absent. See
   `gui-disks-and-cards-are-devices-by-slot.md`.
 - Write with `machines::to_toml`, which leaves `[jitv2] threads` out while it

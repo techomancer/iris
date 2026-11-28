@@ -406,7 +406,7 @@ Each phase lands on its own and leaves every board working.
    BUZZ revision), so IRIX hides formats there; as V10/V12 it offers all
    71. Then repeat a few formats as V6/V8 to see the other PLL's bytes.
    Newport formats are in `/usr/gfx/ucode/NG1/vof` in the guest; the
-   `[graphics] resolution` presets that pre-load a table must keep working.
+   `newport` entry `resolution` presets that pre-load a table must keep working.
 4. **Host lock** (section 3.3), once real timing is in: `sync = "auto"`.
 5. **Heads and host monitors.** One window per head in `iris`, head index
    for VNC and input, monitor enumeration and identity, `[display]` keys,

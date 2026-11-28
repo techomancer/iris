@@ -28,7 +28,7 @@ read is unchecked (the driver accepts the right bytes or a bus error; zero is wh
 breaks it).
 
 How to reproduce and look: `[machine] profile = "indigo2_ip28"`, banks
-`[256, 0, 0, 0]`, `[graphics] board = "highimpact"`, the sgi install69.iso
+`[256, 0, 0, 0]`, an `impact` entry with `model = "high"`, the sgi install69.iso
 on `[scsi.4]` with `cdrom = true`, `--ci`; dismiss the failed autoboot, open
 the PROM menu's Command Monitor and `boot -f
 scsi(0)cdrom(4)rdisk(0)partition(8)/sash64

@@ -2,7 +2,7 @@
 
 Status: reference (iris `src/dev/kona/`, 2026-11-08). The InfiniteReality
 pipe's host interface and the back end it drives. The Onyx2 machine fits it
-with `[graphics] board`.
+with a `kona` `[[devices]]` entry.
 
 **What it is.** The processor stores commands to a command page in the pipe's
 widget aperture. A Host Interface Processor on the board takes the words,

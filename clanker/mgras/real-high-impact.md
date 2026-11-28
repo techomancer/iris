@@ -23,7 +23,7 @@ run ...`. `ignore/ip28/ip28_6522_realhw.raw` is a clone of its disk.
   kills the script. Command lines over 219 characters: push a script.
 
 **The emulated twin.** A copy of `ignore/ip28/iris.toml` with
-`board = "highimpact"`, `overlay = true` on both disks, its own NVRAM
+an `impact` entry with `model = "high"`, `overlay = true` on both disks, its own NVRAM
 copies, `[nfs] shared_dir` at the NAS directory (both machines then see the
 same /shared), 512 MB. Not 4 x 256 MB banks: bank 3 comes up with a 16 MB
 limit on IP28. The cloned image needs, after every boot, from the

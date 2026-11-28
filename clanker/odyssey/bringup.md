@@ -9,8 +9,7 @@ IMPACT board otherwise sits. Everything goes through a command FIFO; there
 is no linear frame buffer. `public-references.md` lists the public code for
 the board.
 
-**Selecting it.** `[graphics] board = "v6" | "v8" | "v10" | "v12"` (also
-`vpro:v6` and so on). `impact` stays the Octane's default and the value is
+**Selecting it.** A `vpro` `[[devices]]` entry with `model = "v6" | "v8" | "v10" | "v12"`. `impact` stays the Octane's default and the value is
 refused on the other machines. `perfetto.md` in `docs/` lists the VPro
 tracks.
 

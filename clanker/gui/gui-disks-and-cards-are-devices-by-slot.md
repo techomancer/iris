@@ -24,8 +24,7 @@ save writes `[[devices]]`.
 - A profile switch needs the profile it leaves:
   `switch_profile(cfg, from)`, which keeps each disk at the same controller
   and target where the new machine has that slot.
-- **The folded card flags still compile and do nothing.** `graphics.heads`,
-  `ultra64.enabled`, `test_device`, `virtio_serial.enabled` and
+- **The folded card flags still compile and do nothing.** `ultra64.enabled`, `test_device`, `virtio_serial.enabled` and
   `virtio_9p.enabled` are reset by `fold_cards` when a file is read. Read
   `cfg.has_device("newport")` (the second head), `has_device("ultra64")`,
   and write with `cfg.set_device(ty, on)`. Grep for the old fields after a
