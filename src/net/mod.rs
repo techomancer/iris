@@ -187,7 +187,7 @@ pub trait NetBackend: Send {
 /// opened. Deliberately **not** feature-gated — `NatControl` always carries the
 /// field and non-`pcap` builds / the GUI reference the type unconditionally; it
 /// only ever leaves `Inactive` when the `pcap` feature is built and the active
-/// machine uses `[network] mode = "pcap"`.
+/// machine's `net` entry has a `pcap` backend.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[repr(u8)]
 pub enum PcapStatus {

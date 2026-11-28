@@ -19,8 +19,10 @@ nodes = 2
 console = "l1"
 l1_port = 18882
 
-[network]
-mode = "off"
+# Disconnected cable. For NAT, delete this entry.
+[[devices]]
+type = "none"
+at = "ethernet"
 
 # Where each serial port is served: TCP on 127.0.0.1, in place of 8880 and up.
 [[devices]]

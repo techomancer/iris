@@ -6,7 +6,7 @@ session. Behind IRIS's software NAT the guest isn't directly addressable, so a
 small application-layer gateway (ALG) makes it work — analogous to the FTP PASV
 gateway. Both **IRIX 5.3 and 6.5** speak XDMCP 1.0; there's no version skew.
 
-This applies to **NAT mode** (`[network] mode = "nat"`). In **PCAP bridged
+This applies to **NAT mode** (`net` backend `nat`). In **PCAP bridged
 mode** the guest is a real LAN host, so XDMCP works directly with no proxy.
 
 ## How it works

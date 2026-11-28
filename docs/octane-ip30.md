@@ -235,15 +235,15 @@ the built-in 4.17 is new enough for all four.
 
 The IOC3 Ethernet (an ICS1890 PHY at MII address 1) is on iris's NAT
 gateway, with the usual settings: `nat_subnet`, `[nfs]`, `[[port_forward]]`,
-`[network] mac` and `tftp_dir`. The gateway answers on host .1 of
+`tftp_dir`, and the `mac` of the `net` device at `ethernet`. The gateway answers on host .1 of
 `nat_subnet`, or, until the first packet routes, on whatever address in its
 /24 the guest asks for: an IRIX disk configured as 192.0.2.2 with a default
 route of 192.0.2.3 works with `nat_subnet = "192.0.2.0/24"` unchanged. When
-`[network] mac` is unset the station address is 08:00:69:12:34:56; set your
-own if more than one Octane shares a network. `[network] mode = "off"`
-unplugs the Ethernet; `pcap` bridges it onto a host interface instead, with
-no NAT services. `mode = "stream"` with `stream = "tcp:IP:PORT"` or
-`"unix:PATH"` puts it on a private segment served by another program. Both
+the `mac` is unset the station address is 08:00:69:12:34:56; set your
+own if more than one Octane shares a network. A `none` device at `ethernet`
+unplugs the Ethernet; `backend = "pcap"` bridges it onto a host interface instead, with
+no NAT services. `backend = "stream:tcp:IP:PORT"` or
+`"stream:unix:PATH"` puts it on a private segment served by another program. Both
 are described in [NETWORKING.md](../NETWORKING.md).
 
 ## Inspecting the machine

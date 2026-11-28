@@ -13,6 +13,7 @@ use iris::net::nfsudp::NfsVersion;
 use iris::dev::ng1::vc2_timings::NewportResolution;
 
 use crate::i18n::{subtitle, ResponseExt};
+use iris_gui_core::model::hardware::ethernet;
 use crate::ram::{ram_summary, ram_presets};
 
 /// Memory-tab context: whether the VM is running and what banks were last started with.
@@ -1062,7 +1063,7 @@ fn show_network(
     ui.heading(t!("config-tab-network"));
 
     // Only MC machines keep the editable Ethernet address in these battery
-    // files. Newer platforms use `[network] mac` or their generated default.
+    // files. Newer platforms use the `net` entry's mac or their generated default.
     if crate::extra_ui::mc_machine(cfg.machine.profile) {
         ethernet_address_row(ui, cfg, running);
     }
@@ -1073,12 +1074,13 @@ fn show_network(
     // without `--features pcap`, where NAT is the only backend — so PCAP must
     // not appear anywhere in the UI (a dangling, non-functional option risks an
     // App Store rejection). Such builds also force NAT at runtime regardless of
-    // a stale `mode = "pcap"` carried in from an imported config.
+    // a stale `pcap` backend carried in from an imported config.
+    let mut eth = ethernet(cfg);
     if build_features::PCAP {
         Grid::new("net_mode_grid").num_columns(2).striped(true).show(ui, |ui| {
             ui.label(t!("config-net-mode"));
             ComboBox::from_id_salt("net_mode")
-                .selected_text(match cfg.network.mode {
+                .selected_text(match eth.mode {
                     NetMode::Nat  => t!("config-net-mode-nat"),
                     NetMode::Pcap => t!("config-net-mode-pcap"),
                     // These backends and the stream peer are also editable in Advanced.
@@ -1086,20 +1088,26 @@ fn show_network(
                     NetMode::Stream => "stream".to_string(),
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut cfg.network.mode, NetMode::Nat, t!("config-net-mode-nat"));
-                    ui.selectable_value(&mut cfg.network.mode, NetMode::Pcap, t!("config-net-mode-pcap"));
+                    let (was, mut mode) = (eth.mode, eth.mode);
+                    ui.selectable_value(&mut mode, NetMode::Nat, t!("config-net-mode-nat"));
+                    ui.selectable_value(&mut mode, NetMode::Pcap, t!("config-net-mode-pcap"));
+                    if mode != was {
+                        cfg.set_net(mode, None);
+                        eth = ethernet(cfg);
+                    }
                 });
             ui.end_row();
         });
 
-        if cfg.network.mode == NetMode::Pcap {
-            let (a, iface_committed) = pcap_interface_picker(ui, cfg, pcap_ifaces);
+        if eth.mode == NetMode::Pcap {
+            let (a, iface_committed) = pcap_interface_picker(ui, cfg, pcap_ifaces, eth.iface.clone());
             if let ConfigAction::RefreshPcapIfaces = a {
                 out.action = a;
             }
             if iface_committed {
                 out.iface_changed = true;
                 out.changed = true;
+                eth = ethernet(cfg);
             }
 
             ui.colored_label(Color32::from_rgb(0xd0, 0xa0, 0x40), t!("config-net-pcap-note"));
@@ -1125,7 +1133,7 @@ fn show_network(
     // gateway. In PCAP bridged mode the guest is directly on your real LAN, so
     // they're meaningless — hide the whole block. (The NFS share further below
     // works in both modes.)
-    if cfg.network.mode != NetMode::Pcap {
+    if eth.mode != NetMode::Pcap {
     subtitle(ui, t!("config-net-nat-subtitle"));
     ui.add_space(6.0);
 
@@ -1351,7 +1359,7 @@ fn show_network(
     // on the bridged LAN (see `NfsVirtualHost`), so it needs its own IP on the
     // guest's subnet. NAT mode mounts from the gateway and doesn't use this. The
     // change takes effect on the next Start (the virtual host is built then).
-    if cfg.nfs.is_some() && cfg.network.mode == NetMode::Pcap {
+    if cfg.nfs.is_some() && eth.mode == NetMode::Pcap {
         out.changed |= pcap_nfs_ip_row(ui, cfg, host);
     }
     if let Some(nfs) = cfg.nfs.as_mut() {
@@ -1379,7 +1387,7 @@ fn show_network(
         // export is the single root, so the path is just "/". NAT: the gateway IP
         // of the configured subnet. PCAP: the in-process NFS server's own virtual
         // LAN IP (the guest is bridged, so there's no NAT gateway to mount from).
-        let gw = if cfg.network.mode == NetMode::Pcap {
+        let gw = if eth.mode == NetMode::Pcap {
             cfg.network.nfs_pcap_ip
                 .map(|ip| ip.to_string())
                 .unwrap_or_else(|| t!("config-nfs-ip-placeholder"))
@@ -1674,13 +1682,13 @@ fn pcap_interface_picker(
     ui: &mut Ui,
     cfg: &mut MachineConfig,
     pcap_ifaces: &Option<Result<Vec<PcapIface>, String>>,
+    current: Option<String>,
 ) -> (ConfigAction, bool) {
     let mut action = ConfigAction::None;
     let mut committed = false;
 
     // Selected text for the combo: the current name, "Auto-pick", or the raw
     // value if it's something not in the list (e.g. an index or manual name).
-    let current = cfg.network.pcap_interface.clone();
     let selected_text = match &current {
         None => t!("config-pcap-auto"),
         Some(v) if v.is_empty() => t!("config-pcap-auto"),
@@ -1697,7 +1705,7 @@ fn pcap_interface_picker(
                 // Auto-pick entry.
                 let mut is_auto = current.as_deref().unwrap_or("").is_empty();
                 if ui.selectable_label(is_auto, t!("config-pcap-auto")).clicked() {
-                    cfg.network.pcap_interface = None;
+                    cfg.set_net(NetMode::Pcap, None);
                     is_auto = true;
                     committed = true;
                 }
@@ -1709,7 +1717,7 @@ fn pcap_interface_picker(
                         for iface in list {
                             let selected = current.as_deref() == Some(iface.name.as_str());
                             if ui.selectable_label(selected, iface.summary()).clicked() {
-                                cfg.network.pcap_interface = Some(iface.name.clone());
+                                cfg.set_net(NetMode::Pcap, Some(&iface.name));
                                 committed = true;
                             }
                         }
@@ -1743,7 +1751,7 @@ fn pcap_interface_picker(
             .hint_text(t!("config-pcap-manual-hint"))
             .desired_width(260.0));
         if resp.changed() {
-            cfg.network.pcap_interface = if manual.trim().is_empty() { None } else { Some(manual) };
+            cfg.set_net(NetMode::Pcap, Some(manual.trim()).filter(|m| !m.is_empty()));
         }
         // Commit (reopen the live capture) only when the field loses focus, so a
         // running reswap doesn't fire on every keystroke.

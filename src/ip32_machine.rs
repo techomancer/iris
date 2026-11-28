@@ -155,6 +155,8 @@ pub const CPUS: &[&Part] = &[&parts::R5000_180, &parts::R10000_250, &parts::R120
 pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
     crate::topology::pci_bus_slots(s, "pci0", "O2 system board", crate::ip32::PCI0_SLOTS);
     crate::topology::fixed_slot(s, "gbe", "CRIME/GBE", &["graphics"]);
+    crate::topology::fixed_slot(s, "mace", "mace", &[]);
+    crate::topology::open_slot(s, "mace/ethernet", &[crate::topology::DeviceFamily::Net], &["ethernet"]);
 }
 
 
@@ -180,13 +182,10 @@ impl O2Machine {
         let kits = cfg.o2_kits();
         let mem = O2Memory::from_kits(&kits)?;
         // The PROM's flash, and so its environment, lives in `nvram`.
-        // `[network] mac` is the address in the 1-Wire ID chip. `headless`:
+        // The net entry's `mac` is the address in the 1-Wire ID chip. `headless`:
         // no keyboard, so the PROM and the OS take the serial console, as on
         // an O2 booted without one. The GBE stays: it is part of every O2.
-        let mac = match cfg.network.mac.as_deref() {
-            Some(mac) => Some(crate::config::parse_mac(mac).map_err(|e| format!("network.mac: {e}"))?),
-            None => None,
-        };
+        let mac = cfg.net_end().mac.as_deref().map(crate::config::parse_mac).transpose()?;
         // The SCSI devices: scsi0 is the internal bus, scsi1 the external
         // one. The buses are filled before the controllers exist.
         let scsi = [crate::dev::aic7880::Aic7880::new_bus(), crate::dev::aic7880::Aic7880::new_bus()];

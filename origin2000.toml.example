@@ -25,9 +25,10 @@ controller_store = "ignore/origin2000/controller.raw"
 # image here to override it.
 # io_prom = "ignore/origin2000/io6prom.img"
 
-[network]
-# Disconnected cable. For NAT, use mode = "nat".
-mode = "off"
+# Disconnected cable. For NAT, delete this entry.
+[[devices]]
+type = "none"
+at = "ethernet"
 
 # Where each serial port is served: TCP on 127.0.0.1, in place of 8880 and up.
 [[devices]]

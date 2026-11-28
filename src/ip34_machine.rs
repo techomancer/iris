@@ -119,6 +119,7 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
     for c in [0, 1] {
         crate::topology::scsi_bus_slots(s, &format!("xio{HEAD_F}/pci0/{SCSI_DEVICE}/c{c}"), "isp12160 channel", 15);
     }
+    crate::topology::open_slot(s, &format!("xio{HEAD_F}/pci0/4/ethernet"), &[crate::topology::DeviceFamily::Net], &["ethernet"]);
 }
 
 /// The Fuel's base I/O on its XBridge's head F: the ISP12160, the IOC3 and the OHCI controller. A

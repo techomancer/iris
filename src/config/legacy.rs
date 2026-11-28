@@ -113,9 +113,10 @@ pub(super) const OLD_KEYS: &[OldKey] = &[
     fold("o2.graphics", When::Load, |c| took(c.o2.graphics.take(), |on| c.headless |= !on)),
     // CP0 Count runs at half the CPU clock.
     fold("o2.cpu_mhz", When::Load, |c| took(c.o2.cpu_mhz.take(), |mhz| c.clock.fixed_mhz = c.clock.fixed_mhz.or(Some(f64::from(mhz) / 2.0)))),
-    fold("o2.net", When::Load, |c| took(c.o2.net.take(), |on| if !on { c.network.mode = NetMode::Off })),
     fold("o2.forwards", When::Load, |c| took((!c.o2.forwards.is_empty()).then(|| std::mem::take(&mut c.o2.forwards)), |f| c.port_forward.extend(f))),
     group(&["graphics.board", "impact.gfx", "graphics.heads", "graphics.resolution", "graphics.flash"], When::Chosen, graphics),
+    group(&["network.mode", "network.pcap_interface", "network.stream", "network.mac"], When::Chosen, network),
+    fold("o2.net", When::Chosen, o2_net),
     fold("octane.graphics", When::Load, |c| match c.octane.graphics.take() {
         Some(old) => Err(format!("octane.graphics has moved: write the board as a [[devices]] entry (was \"{}\")", old.trim())),
         None => Ok(false),
@@ -343,6 +344,58 @@ fn graphics(cfg: &mut MachineConfig) -> Result<Vec<&'static str>, String> {
     }
     cfg.devices.extend(entries);
     Ok(keys)
+}
+
+/// `o2.net = false` as an empty Ethernet port, unless the file already has an entry there.
+fn o2_net(cfg: &mut MachineConfig) -> Result<bool, String> {
+    let Some(on) = cfg.o2.net.take() else { return Ok(false) };
+    if !on {
+        if cfg.port_device("ethernet").is_some() {
+            return Err("o2.net = false and the entry at ethernet both set the Ethernet's host end; keep one".into());
+        }
+        cfg.set_net(NetMode::Off, None);
+    }
+    Ok(true)
+}
+
+/// The older `[network]` host-end keys as the `net` entry at the Ethernet port. What iris-gui saved as defaults leaves no entry
+/// and is dropped if one is there; any other key and an entry both set the host end, so the file is refused.
+fn network(cfg: &mut MachineConfig) -> Result<Vec<&'static str>, String> {
+    let n = &mut cfg.network;
+    let (mode, iface, stream, mac) = (n.legacy_mode.take(), n.legacy_pcap_interface.take(), n.legacy_stream.take(), n.legacy_mac.take());
+    let keys: Vec<&'static str> = [(mode.is_some(), "network.mode"), (iface.is_some(), "network.pcap_interface"), (stream.is_some(), "network.stream"), (mac.is_some(), "network.mac")]
+        .into_iter().filter_map(|(set, key)| set.then_some(key)).collect();
+    if keys.is_empty() {
+        return Ok(keys);
+    }
+    let mode = mode.unwrap_or(NetMode::Nat);
+    let arg = match mode {
+        NetMode::Pcap => iface,
+        NetMode::Stream => stream,
+        _ => None,
+    };
+    let net = NetDevice::of(mode, arg.as_deref(), mac);
+    if cfg.port_device("ethernet").is_some() {
+        return if net == NetDevice::default() { Ok(Vec::new()) } else { Err(format!("{} and the entry at ethernet both set the Ethernet's host end; keep one", keys.join(", "))) };
+    }
+    cfg.set_net_end(net);
+    Ok(keys)
+}
+
+/// `--net-mode` and `--pcap-interface` plug the Ethernet port over whatever the file set there; `--pcap-interface` alone means pcap.
+pub(super) fn net_flags(cfg: &mut MachineConfig, mode: Option<NetMode>, iface: Option<&str>) {
+    let (mode, flags) = match (mode, iface) {
+        (None, None) => return,
+        (m, i) => (m.unwrap_or(NetMode::Pcap), [m.map(|_| "--net-mode"), i.map(|_| "--pcap-interface")]),
+    };
+    let kept = cfg.net_end();
+    let arg = iface.or_else(|| kept.end().ok().filter(|e| e.0 == mode).and_then(|e| e.1));
+    cfg.set_net(mode, arg);
+    for flag in flags.into_iter().flatten() {
+        if !cfg.old_keys.contains(&flag) {
+            cfg.old_keys.push(flag);
+        }
+    }
 }
 
 /// A bare drive id (`16 * controller + id`), the only way older versions
@@ -832,11 +885,39 @@ mod tests {
         let cfg = MachineConfig::from_toml_str("[o2]\nram_mb = 256\ngraphics = false\nnet = false\ncpu_mhz = 200\n[machine]\nprofile = \"o2_ip32\"\n").unwrap();
         assert_eq!(cfg.old_keys, ["o2.ram_mb", "o2.graphics", "o2.cpu_mhz", "o2.net"]);
         let new = cfg.resolved().unwrap().to_toml(Dump::Minimal).unwrap();
-        for want in ["headless = true", "mode = \"off\"", "fixed_mhz = 100.0"] {
+        for want in ["headless = true", "type = \"none\"\nat = \"ethernet\"", "fixed_mhz = 100.0"] {
             assert!(new.contains(want), "{want} in\n{new}");
         }
         assert!(!new.contains("[o2]"), "{new}");
         let e = MachineConfig::from_toml_str("[octane]\ngraphics = \"maximpact\"").unwrap_err().to_string();
         assert!(e.contains("octane.graphics has moved") && e.contains("[[devices]]") && e.contains("maximpact"), "{e}");
+    }
+
+    #[test]
+    fn the_older_network_keys_and_flags_make_the_net_entry() {
+        let text = "[network]\nmode = \"pcap\"\npcap_interface = \"eth0\"\nmac = \"08:00:69:aa:bb:cc\"\n";
+        let old = MachineConfig::from_toml_str(text).unwrap();
+        assert_eq!(old.net_end(), NetDevice { backend: "pcap:eth0".into(), mac: Some("08:00:69:aa:bb:cc".into()) });
+        assert_eq!(old.old_keys, ["network.mode", "network.pcap_interface", "network.mac"]);
+        assert!(!toml::to_string_pretty(&old.for_writing()).unwrap().contains("pcap_interface"), "saved in the new form");
+        assert!(MachineConfig::from_toml_str("[network]\nmode = \"nat\"\n").unwrap().devices.iter().all(|d| d.device.spec().name != "net"), "the default says nothing");
+        let cli = Cli::parse_from(["iris", "--pcap-interface", "eth1"]);
+        assert_eq!(cli.apply(MachineConfig::default()).net_end().backend, "pcap:eth1");
+        let cli = Cli::parse_from(["iris", "--net-mode", "off"]);
+        assert_eq!(cli.apply(MachineConfig::default()).network().mode, NetMode::Off);
+    }
+
+    /// A flag beats the file's entry, and an older key that is not the default clashes with one rather than being dropped.
+    #[test]
+    fn a_net_flag_beats_the_entry_and_an_older_key_clashes_with_it() {
+        let entry = "[[devices]]\ntype = \"net\"\nat = \"ethernet\"\nbackend = \"nat\"\n";
+        let file = || MachineConfig::from_toml_str(entry).unwrap();
+        assert_eq!(Cli::parse_from(["iris", "--net-mode", "off"]).apply(file()).net_end().end().unwrap().0, NetMode::Off);
+        assert_eq!(Cli::parse_from(["iris", "--pcap-interface", "eth1"]).apply(file()).net_end().backend, "pcap:eth1");
+        assert!(MachineConfig::from_toml_str(&format!("[network]\nmode = \"nat\"\n{entry}")).unwrap().old_keys.is_empty(), "a default table says nothing");
+        for text in [format!("[network]\nmode = \"off\"\n{entry}"), format!("[o2]\nnet = false\n[machine]\nprofile = \"o2_ip32\"\n{entry}")] {
+            let e = MachineConfig::from_toml_str(&text).unwrap_err().to_string();
+            assert!(e.contains("keep one"), "{e}");
+        }
     }
 }

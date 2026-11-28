@@ -381,6 +381,7 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>, profile: MachineP
     for d in SCSI_DEVICES {
         crate::topology::scsi_bus_slots(s, &format!("xio{widget}/pci0/{d}"), "isp1040", 15);
     }
+    crate::topology::open_slot(s, &format!("xio{widget}/pci0/2/ethernet"), &[DeviceFamily::Net], &["ethernet"]);
 }
 
 /// The PCI devices both IP27 I/O boards carry behind their Bridge: two ISP1040s and an IOC3.

@@ -137,6 +137,8 @@ pub struct LibraryGroup {
 pub struct AppController {
     prefs: GuiSettings,
     cfg: MachineConfig,
+    /// The Ethernet read from `cfg`, dropped whenever `cfg` may change: the status bar asks every frame.
+    ethernet: std::cell::OnceCell<crate::model::hardware::Ethernet>,
     dirty_since: Option<Instant>,
     session: SessionController,
     display: super::display::DisplayController,
@@ -233,6 +235,7 @@ impl AppController {
         let mut app = Self {
             prefs,
             cfg,
+            ethernet: Default::default(),
             dirty_since: None,
             session: SessionController::spawn(notify.clone()),
             display: Default::default(),
@@ -281,7 +284,13 @@ impl AppController {
     /// form is driven by the settings controller.
     #[doc(hidden)]
     pub fn config_mut(&mut self) -> &mut MachineConfig {
+        self.ethernet.take();
         &mut self.cfg
+    }
+
+    /// Where the selected machine's Ethernet is plugged, read once per change of the config.
+    pub fn ethernet(&self) -> &crate::model::hardware::Ethernet {
+        self.ethernet.get_or_init(|| crate::model::hardware::ethernet(&self.cfg))
     }
 
     #[doc(hidden)]
@@ -598,6 +607,7 @@ impl AppController {
         match result {
             Ok(cfg) => {
                 self.cfg = cfg;
+                self.ethernet.take();
                 self.prefs.machines.insert(name.into(), self.cfg.clone());
                 self.prefs.active_machine = Some(name.into());
                 match self.prefs.save() {
@@ -704,6 +714,7 @@ impl AppController {
                 self.select(&next, fx);
             } else {
                 self.cfg = MachineConfig::default();
+                self.ethernet.take();
                 if let Err(e) = self.prefs.root().and_then(machines::enter) {
                     fx.push(Effect::Toast(e));
                 }
@@ -1012,6 +1023,7 @@ impl Controller for AppController {
                 };
                 let dir = self.machine_dir();
                 let disks_before = self.disk_paths();
+                self.ethernet.take();
                 let (changed, more) = self.settings.apply(a, &mut self.cfg, dir);
                 fx.extend(more);
                 // "New disk…" on a target opens the blank-image form.
@@ -1027,7 +1039,7 @@ impl Controller for AppController {
                             self.session.send(Cmd::SetNatSubnet(subnet));
                         }
                         self.session.send(Cmd::SetPortForwards(self.cfg.port_forward.clone()));
-                        self.session.send(Cmd::SetPcapInterface(self.cfg.network.pcap_interface.clone()));
+                        self.session.send(Cmd::SetPcapInterface(crate::model::hardware::ethernet(&self.cfg).iface));
                     }
                 }
             }

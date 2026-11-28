@@ -165,7 +165,7 @@ pub fn visit_paths(cfg: &mut MachineConfig, mut visit: impl FnMut(&mut String)) 
             }
             DeviceModel::VirtioSerial(v) => v.ports.iter_mut().filter_map(|p| p.socket.as_mut()).for_each(&mut visit),
             DeviceModel::Board(b) => b.flash.iter_mut().for_each(&mut visit),
-            DeviceModel::XioBoard(_) | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty => {}
+            DeviceModel::Net(_) | DeviceModel::XioBoard(_) | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty => {}
         }
     }
     if let Some(nfs) = &mut cfg.nfs {
@@ -584,8 +584,7 @@ pub(crate) mod tests {
         cfg.jitv2.cache_dir = dir.join("jit-cache").to_string_lossy().into_owned();
         cfg.ci_socket = "tcp:127.0.0.1:19851".into();
         cfg.debug.log = "scsi,l1d.*,-l1d.hit".into();
-        cfg.network.pcap_interface = Some("\\Device\\NPF_{example}".into());
-        cfg.network.mac = Some("08:00:69:12:34:56".into());
+        cfg.set_net_end(iris::config::NetDevice::of(iris::config::NetMode::Pcap, Some("\\Device\\NPF_{example}"), Some("08:00:69:12:34:56".into())));
         save(&root.0, "Indigo2 IP28", &mut cfg).unwrap();
         let path = config_path(&root.0, "Indigo2 IP28").unwrap();
         let back = read(&path).unwrap();
@@ -598,8 +597,7 @@ pub(crate) mod tests {
         assert_eq!(back.nveeprom, "nveeprom.bin");
         assert_eq!(back.ci_socket, "tcp:127.0.0.1:19851");
         assert_eq!(back.debug.log, cfg.debug.log);
-        assert_eq!(back.network.pcap_interface, cfg.network.pcap_interface);
-        assert_eq!(back.network.mac, cfg.network.mac);
+        assert_eq!(back.net_end(), cfg.net_end());
         assert_eq!(back.nfs.as_ref().unwrap().shared_dir, root.0.join("shared").to_string_lossy());
         assert_eq!(back.serial_log.as_deref(), Some("console.log"));
         assert!(dir.join("disks").is_dir());

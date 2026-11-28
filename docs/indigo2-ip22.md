@@ -19,7 +19,7 @@ No separate build is required — the same `iris` / `iris-gui` binary supports I
 - **NVRAM and MAC:** the Indigo2 keeps its PROM environment and Ethernet address
   in a 93CS56 serial EEPROM, not the Indy's DS1386. It is loaded from `nveeprom`
   (default `nveeprom.bin`, `--nveeprom`) and written back with the monitor's
-  `nveeprom save` or automatically on normal Stop. `[network] mac` is
+  `nveeprom save` or automatically on normal Stop. The `mac` of the `net` device at `ethernet` is
   injected into a blank slot before boot; an existing MAC is retained.
 - **SCSI:** two WD33C93A controllers. A device goes on the second one at
   `scsi1/tN` (so `scsi1/t1` is id 1 there, and id 1 can be on both);

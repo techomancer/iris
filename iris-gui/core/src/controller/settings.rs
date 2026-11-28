@@ -727,7 +727,7 @@ impl SettingsController {
 
         // Network.
         let modes = net_modes();
-        let mode = cfg.network.mode;
+        let hardware::Ethernet { mode, iface } = hardware::ethernet(cfg);
         let mut f = vec![Field {
             id: field::NET_MODE,
             label: t!("config-net-mode"),
@@ -775,7 +775,7 @@ impl SettingsController {
                     label: t!("settings-pcap-interface"),
                     help: Some(t!("settings-pcap-interface-help")),
                     kind: FieldKind::Text {
-                        value: cfg.network.pcap_interface.clone().unwrap_or_default(),
+                        value: iface.unwrap_or_default(),
                         placeholder: t!("common-auto"),
                         error: None,
                     },
@@ -1518,8 +1518,8 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
             true
         }
         (field::NET_MODE, Value::Index(i)) => match net_modes().get(i) {
-            Some(&m) if m != cfg.network.mode => {
-                cfg.network.mode = m;
+            Some(&m) if m != hardware::ethernet(cfg).mode => {
+                cfg.set_net(m, None);
                 true
             }
             _ => false,
@@ -1534,10 +1534,10 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
         }
         (field::PCAP_INTERFACE, Value::Text(s)) => {
             let v = (!s.trim().is_empty()).then(|| s.trim().to_string());
-            if v == cfg.network.pcap_interface {
+            if v == hardware::ethernet(cfg).iface {
                 return false;
             }
-            cfg.network.pcap_interface = v;
+            cfg.set_net(NetMode::Pcap, v.as_deref());
             true
         }
         // A value of the wrong kind for the field, or a field with no setter.

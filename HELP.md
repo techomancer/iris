@@ -136,13 +136,15 @@ Indigo2 keeps it in a serial EEPROM. A fresh or blank `nvram.bin` has no
 address, which prevents networking from working.
 
 **You usually don't have to do anything.** Before boot, IRIS writes a MAC into
-a blank `eaddr` slot: `[network] mac` from `iris.toml` if you set one, otherwise
+a blank `eaddr` slot: the `mac` of the `net` device from `iris.toml` if you set one, otherwise
 `08:00:69:12:34:56`. It never overwrites an address that is already there.
 iris-gui does the same and offers a guided prompt. Set one yourself when you run
 more than one emulated machine on the same network:
 
 ```toml
-[network]
+[[devices]]
+type = "net"
+at = "ethernet"
 mac = "08:00:69:de:ad:01"
 ```
 
@@ -893,11 +895,14 @@ path  = "cdrom4.iso"
 
 # ── Networking ───────────────────────────────────────────────────────────────
 
-[network]
-mode = "nat"                # or "pcap" (--features pcap), "stream" or "off"
-# pcap_interface = "1"      # index, name, or '\Device\NPF_{...}' on Windows
-# nfs_pcap_ip = "192.168.1.250"   # PCAP only: LAN IP the NFS server answers on
+# [[devices]]               # the Ethernet's host end; none is NAT
+# type = "net"
+# at = "ethernet"
+# backend = "nat"           # or "pcap:1" (--features pcap) or "stream:tcp:IP:PORT"; type = "none" unplugs
 # mac = "08:00:69:12:34:56" # ec0 MAC, injected into blank NVRAM before boot
+
+[network]
+# nfs_pcap_ip = "192.168.1.250"   # PCAP only: LAN IP the NFS server answers on
 # tftp_dir = "tftpboot"     # serve read-only over TFTP at the gateway
 # rsh_dir = "shared"        # `rsh <gateway> cat|ls|echo|pwd` on this dir, read-only
 
@@ -1112,8 +1117,7 @@ Display and audio
 
 Networking
   --nat-subnet <CIDR>         NAT subnet, e.g. 192.168.5.0/24
-  --net-mode <MODE>           nat (default), pcap, stream or off
-  --pcap-interface <IFACE>    Host interface to bridge onto (implies pcap)
+  --device net@ethernet,backend=B  The Ethernet's host end: nat (default), pcap:IFACE, stream:tcp:IP:PORT; none@ethernet unplugs it
   --list-net-interfaces       Print bridgeable interfaces and exit
   --nfs-dir <DIR>             Export DIR over the in-process NFS server
   --tftp-dir <DIR>            Serve DIR read-only over TFTP at the gateway

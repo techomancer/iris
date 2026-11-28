@@ -199,7 +199,7 @@ impl AppController {
         };
         // Where the guest mounts from: the NFS server's own address when
         // bridged; in NAT, the gateway IRIS adopted, else the subnet's.
-        let pcap = cfg.network.mode == iris::config::NetMode::Pcap;
+        let pcap = self.ethernet().mode == iris::config::NetMode::Pcap;
         let gw = if pcap {
             cfg.network.nfs_pcap_ip.map(|ip| ip.to_string()).unwrap_or_else(|| t!("help-nfs-no-server-ip"))
         } else {

@@ -55,7 +55,7 @@ keeps a broken DaynaPort from disturbing the onboard NIC.
 
 Inherited from the machine-wide config:
 
-- **Backend selection** (`[network] mode`): `nat` or, in a `--features pcap`
+- **Backend selection** (the `net` device at `ethernet`): `nat` or, in a `--features pcap`
   build, `pcap` — a DaynaPort can be bridged onto a real host interface exactly
   as `ec0` can. `stream` is refused: it names the onboard Ethernet's peer.
 - **The NFS export** (`[nfs]`), which is served in-process with no host sockets,

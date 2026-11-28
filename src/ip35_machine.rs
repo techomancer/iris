@@ -204,6 +204,7 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>, onyx: bool) {
     crate::topology::pci_bus_slots(s, &format!("xio{HEAD_E}/pci0"), "I-brick XBridge head E", HEAD_E_SLOTS);
     crate::topology::pci_bus_slots(s, &format!("xio{HEAD_F}/pci0"), "I-brick XBridge head F", HEAD_F_SLOTS);
     crate::topology::loop_slots(s, &fibre_at());
+    crate::topology::open_slot(s, &format!("xio{HEAD_F}/pci0/4/ethernet"), &[crate::topology::DeviceFamily::Net], &["ethernet"]);
     if onyx {
         graphics_slots(s);
     }

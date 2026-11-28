@@ -81,6 +81,7 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
     use GraphicsBoard as B;
     const OCTANE_BOARDS: &[GraphicsBoard] = &[B::SolidImpact, B::HighImpact, B::MaxImpact, B::V6, B::V8, B::V10, B::V12];
     crate::topology::pci_bus_slots(s, &format!("xio{}/pci0", crate::ip30::WIDGET_BRIDGE), "Octane system board", SYSTEM_SLOTS);
+    crate::topology::open_slot(s, &format!("xio{}/pci0/2/ethernet", crate::ip30::WIDGET_BRIDGE), &[DeviceFamily::Net], &["ethernet"]);
     for (w, aliases) in XIO_SLOTS {
         crate::topology::open_slot(s, &format!("xio{w}"), &[DeviceFamily::Xio, DeviceFamily::Gfx], aliases);
     }
@@ -1547,7 +1548,7 @@ mod snapshot_tests {
         cfg.headless = true;
         // Not CI mode: its overlays share one path per process, and the
         // tests run in parallel; this way each sits beside its own disk.
-        cfg.network.mode = crate::config::NetMode::Off;
+        cfg.set_net(crate::config::NetMode::Off, None);
         let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         cfg.monitor_port = Some(held.local_addr().unwrap().port());
         let disk = dir.join("disk.raw");
@@ -2204,6 +2205,13 @@ mod snapshot_tests {
         octane_with_boards(&format!("{main}{}[[devices]]\ntype = \"pci_shoehorn\"\n", extra("vpro", "v12", "slot_cd"))).unwrap();
         let e = octane_with_boards(&format!("{main}{}", extra("vpro", "v12", "slot_ab"))).unwrap_err();
         assert!(e.contains("no free slot"), "{e}");
+    }
+
+    /// `none` at a slot that takes a board keeps the default out and leaves the slot free for one.
+    #[test]
+    fn a_none_at_a_second_board_slot_leaves_it_free() {
+        let none = "[[devices]]\ntype = \"none\"\nat = \"slot_c\"\n[[devices]]\ntype = \"vpro\"\nmodel = \"v12\"\nat = \"slot_c\"\n";
+        octane_with_boards(none).unwrap();
     }
 
     /// An IMPACT is a second board in any slot but the one a board holds, beside any first board.

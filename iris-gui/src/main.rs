@@ -597,9 +597,9 @@ impl App {
                     let started = self.app.session().started_config().cloned();
                     self.started_banks = started.as_ref().map(|c| c.banks);
                     self.started_cpu = started.as_ref().map(|c| c.cpu());
-                    self.launched_net = started.as_ref().map(|c| match c.network.mode {
+                    self.launched_net = started.as_ref().map(|c| match c.network().mode {
                         iris::config::NetMode::Pcap if !iris::build_features::PCAP => (iris::config::NetMode::Nat, None),
-                        mode => (mode, c.network.pcap_interface.clone()),
+                        mode => (mode, c.network().pcap_interface),
                     });
                     // Drop the previous run's textures so its last frame never
                     // flashes before the new run renders.
@@ -1265,7 +1265,7 @@ impl App {
             _ => (t!("status-net"), t!("status-net-off-tip")),
         };
         // A machine with no Ethernet has no light: nothing can carry traffic.
-        let net_mode = if running { backend.as_ref().map(|(m, _)| *m) } else { Some(self.app.config().network.mode) };
+        let net_mode = if running { backend.as_ref().map(|(m, _)| *m) } else { Some(self.app.ethernet().mode) };
         let unplugged = net_mode == Some(NetMode::Off);
         // "check" diagnoses the guest IP against the NAT subnet — only meaningful
         // in NAT mode, so it's hidden in PCAP.
@@ -1844,9 +1844,9 @@ impl App {
         if out.net.iface_changed
             && matches!(self.launched_net.as_ref(), Some((iris::config::NetMode::Pcap, _)))
         {
-            self.app.session().handle().send(Cmd::SetPcapInterface(self.app.config().network.pcap_interface.clone()));
+            self.app.session().handle().send(Cmd::SetPcapInterface(iris_gui_core::model::hardware::ethernet(&self.app.config()).iface));
             if let Some((_, iface)) = self.launched_net.as_mut() {
-                *iface = self.app.config().network.pcap_interface.clone();
+                *iface = iris_gui_core::model::hardware::ethernet(&self.app.config()).iface;
             }
         }
         if let Some(p) = out.net.prompt {
@@ -2116,7 +2116,7 @@ impl App {
         // gateway (there is none). NAT mode: the gateway IRIS live-adopted while
         // running, else the gateway derived from the configured subnet, else the
         // documented default. (Matches network_check_window's derivation.)
-        let pcap = self.app.config().network.mode == iris::config::NetMode::Pcap;
+        let pcap = self.app.ethernet().mode == iris::config::NetMode::Pcap;
         let gw = if pcap {
             self.app.config()
                 .network
@@ -2435,7 +2435,7 @@ impl App {
             ui.end_row();
             ui.label(t!("welcome-network"));
             // On a build without PCAP support, the runtime always uses NAT
-            // regardless of any imported `mode = "pcap"`, and the UI must never
+            // regardless of any imported `pcap` backend, and the UI must never
             // surface PCAP (`summary::network` reports NAT there).
             ui.label(match summary::network(&self.app.config(), iris::build_features::PCAP) {
                 summary::Network::Bridged(iface) => {

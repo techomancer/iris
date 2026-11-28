@@ -168,10 +168,10 @@ bind       = "localhost"
 #camera_index = 0
 
 # ── Networking backend ────────────────────────────────────────────────────────
-# mode = "nat"  (default) : built-in software NAT gateway (DHCP/DNS/ICMP/TCP/UDP
+# backend = "nat" (default): built-in software NAT gateway (DHCP/DNS/ICMP/TCP/UDP
 #                           + the [[port_forward]] rules above). No host
 #                           privileges or extra libraries needed.
-# mode = "pcap"           : bridge the guest's raw Ethernet frames onto a real
+# backend = "pcap"        : bridge the guest's raw Ethernet frames onto a real
 #                           host interface (requires building with --features
 #                           pcap and elevated privileges). The guest becomes a
 #                           real L2 host on your LAN; NAT services and port
@@ -180,7 +180,7 @@ bind       = "localhost"
 # List candidate interfaces:  iris --list-net-interfaces
 #   (or, in the monitor:      net interfaces)
 #
-# pcap_interface accepts EITHER:
+# "pcap:IFACE" takes EITHER:
 #   - a 1-based index from --list-net-interfaces, e.g. "1"  (easiest, esp. Windows)
 #   - an exact device name, e.g. "eth0" / "en0"
 #   - omit it entirely: if launched from a terminal you'll get an interactive
@@ -191,20 +191,19 @@ bind       = "localhost"
 # escape characters inside a normal "double-quoted" TOML string, so you MUST use a
 # 'single-quoted' TOML *literal* string (no escaping), or just use the index.
 #
-# NOTE: the [network] header below is REQUIRED. If you uncomment `mode`/
-# `pcap_interface` but leave `[network]` commented out, the keys land in the
-# top-level table and are rejected as unknown (the emulator will refuse to
-# start) — they only take effect under the [network] table.
-
-[network]
-mode           = "nat"
-#pcap_interface = "1"                                          # by index (recommended)
-#pcap_interface = "wlan0"                                     # by name (Linux/macOS)
-#pcap_interface = '\Device\NPF_{385F30D0-9166-45D3-BBC6-F1D9C5300AF9}'  # Windows (literal '...' string!)
+# The host end is a `net` device at the Ethernet port, which is NAT unless
+# you place one: backend = "nat", "pcap", "pcap:IFACE", "stream:tcp:IP:PORT",
+# or "stream:unix:PATH". `type = "none"` at the port unplugs it; the MAC is then the
+# machine's own.
+#
 # Ethernet station address for ec0. Defaults to 08:00:69:12:34:56 (SGI's OUI)
 # when unset. Backdoor-injected into NVRAM (Indy) / serial EEPROM (Indigo2)
 # before boot — no need to `setenv eaddr` by hand at the PROM monitor.
-#mac            = "08:00:69:12:34:56"
+#[[devices]]
+#type    = "net"
+#at      = "ethernet"
+#backend = "nat"
+#mac     = "08:00:69:12:34:56"
 
 # N64 development board (Ultra64 GIO card). Needs the ultra64 branch of
 # github.com/techomancer/gopher64, which maps the shared-memory bridge

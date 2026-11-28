@@ -69,11 +69,11 @@ pub enum Network {
 /// What the machine's Ethernet is attached to. A build without PCAP runs
 /// NAT whatever the file says, so `pcap_built` false never reports a bridge.
 pub fn network(cfg: &MachineConfig, pcap_built: bool) -> Network {
-    match cfg.network.mode {
-        NetMode::Pcap if pcap_built => Network::Bridged(
-            cfg.network.pcap_interface.clone().filter(|s| !s.is_empty())),
+    let eth = super::hardware::ethernet(cfg);
+    match eth.mode {
+        NetMode::Pcap if pcap_built => Network::Bridged(eth.iface.filter(|s| !s.is_empty())),
         NetMode::Off => Network::Off,
-        NetMode::Stream => Network::Stream(cfg.network.stream.clone()),
+        NetMode::Stream => Network::Stream(cfg.net_end().end().ok().and_then(|(_, peer)| peer).map(String::from)),
         NetMode::Nat | NetMode::Pcap => Network::Nat(cfg.nat_subnet.clone()),
     }
 }
@@ -135,6 +135,14 @@ mod tests {
     }
 
     fn none_readable(_: &str) -> bool { false }
+
+    /// The settings panel writes the subnet as it is typed, and the summary reads the network on each change.
+    #[test]
+    fn a_half_typed_subnet_does_not_stop_the_network_summary() {
+        let mut cfg = MachineConfig::default();
+        cfg.nat_subnet = Some("192.168.5".into());
+        assert_eq!(network(&cfg, false), Network::Nat(Some("192.168.5".into())));
+    }
 
     #[test]
     fn o2_summary_lists_its_own_buses_by_placement() {
@@ -281,13 +289,11 @@ mod tests {
     fn network_row_follows_the_mode() {
         let mut cfg = parse("[machine]\nprofile = \"o2_ip32\"\n");
         assert_eq!(network(&cfg, true), Network::Nat(None));
-        cfg.network.mode = NetMode::Off;
+        cfg.set_net(NetMode::Off, None);
         assert_eq!(network(&cfg, true), Network::Off);
-        cfg.network.mode = NetMode::Stream;
-        cfg.network.stream = Some("tcp:127.0.0.1:5555".into());
+        cfg.set_net(NetMode::Stream, Some("tcp:127.0.0.1:5555"));
         assert_eq!(network(&cfg, true), Network::Stream(Some("tcp:127.0.0.1:5555".into())));
-        cfg.network.mode = NetMode::Pcap;
-        cfg.network.pcap_interface = Some(String::new());
+        cfg.set_net(NetMode::Pcap, Some(""));
         assert_eq!(network(&cfg, true), Network::Bridged(None));
         assert_eq!(network(&cfg, false), Network::Nat(None));
     }

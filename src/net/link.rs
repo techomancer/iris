@@ -121,7 +121,7 @@ pub struct Link {
 }
 
 impl Link {
-    /// `None` for `mode = "off"`: an adapter left unplugged.
+    /// `None` for an unplugged port.
     pub fn open(net: &NetworkConfig) -> Result<Option<Link>, String> {
         Self::with_gateway(GatewayConfig::from_network(net))
     }

@@ -266,7 +266,7 @@ jitv2_smc_check = ["jitv2"]
 #                 as Npcap. IRIS links dynamically and never bundles the driver,
 #                 so the runtime driver's license does not attach to IRIS.
 # Off by default — enable with `cargo build --features pcap`. Select at runtime
-# with `[network] mode = "pcap"` in iris.toml.
+# with a `net` device with `backend = "pcap"` in iris.toml.
 pcap = ["dep:pcap"]
 # Host services for IRIX programs, reached through the private system calls
 # 3000-3009 (iris-hostcall/): the trap in `exec_syscall` and the self-test

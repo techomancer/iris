@@ -37,7 +37,7 @@ PROM/kernel from the `eaddr` environment variable, which real hardware stores
 in battery-backed NVRAM (Indy: DS1386) or a serial EEPROM (Indigo2: 93CS56).
 Real hardware always ships with one burned in — there's no way to leave it
 unset — so `Machine::new` (`src/machine.rs`, right after `Hpc3::with_net`)
-backdoor-injects `[network] mac` (default `08:00:69:12:34:56`, see
+backdoor-injects the `net` device's `mac` (default `08:00:69:12:34:56`, see
 `config::DEFAULT_MAC`) directly into the emulated chip before the CPU ever
 runs, rather than requiring a guest-side `setenv`:
 
@@ -114,12 +114,11 @@ bind = "localhost"
 ## PCAP bridged networking (alternative to NAT)
 
 Build with `cargo build --features pcap`. Then in `iris.toml`, set
-`[network] mode = "pcap"` and optionally specify a host interface with
-`pcap_interface = "<name-or-index>"`. The interface choice can be a numeric
+a `net` device at `ethernet` with `backend = "pcap"`, optionally `"pcap:<name-or-index>"`. The interface choice can be a numeric
 index (recommended, esp. on Windows where names are `\Device\NPF_{GUID}`), an
 exact name, or omitted to auto-pick. On Windows, a literal name must use a TOML
 *single-quoted* literal string because backslashes are escapes in
-`"double-quoted"` strings: `pcap_interface = '\Device\NPF_{...}'`.
+`"double-quoted"` strings: `backend = 'pcap:\Device\NPF_{...}'`.
 
 In PCAP mode the guest is a real L2 host on the physical LAN — there is NO
 built-in DHCP/DNS/NFS/port-forward. Configure IRIX networking for your real

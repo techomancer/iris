@@ -85,8 +85,8 @@ pub fn format_interfaces() -> String {
             }
             let mut out = String::new();
             out.push_str("Available network interfaces for PCAP bridging:\n");
-            out.push_str("(configure with `[network] pcap_interface = \"<index-or-name>\"` in iris.toml;\n");
-            out.push_str(" e.g. pcap_interface = \"1\" selects the first interface below)\n\n");
+            out.push_str("(configure with `backend = \"pcap:<index-or-name>\"` on the `net` [[devices]] entry;\n");
+            out.push_str(" e.g. pcap:1 selects the first interface below)\n\n");
             for (idx, i) in ifaces.iter().enumerate() {
                 let mut tags = Vec::new();
                 if i.up { tags.push("up"); }
@@ -114,7 +114,7 @@ pub fn format_interfaces() -> String {
     }
 }
 
-/// Resolve `[network] pcap_interface` to a concrete device name.
+/// Resolve the `pcap:` backend's interface to a concrete device name.
 ///
 /// The configured value may be:
 ///   - a 1-based index into the `--list-net-interfaces` listing (e.g. "1"),
@@ -145,7 +145,7 @@ fn select_interface(configured: &Option<String>) -> Result<String, String> {
 }
 
 /// Interactively prompt on stdin for a host interface to bridge onto, for use
-/// when `[network] mode = "pcap"` is set but no `pcap_interface` is configured.
+/// when the `net` entry's backend is `pcap` with no interface named.
 ///
 /// Returns the chosen device name, or `None` to defer to auto-pick (blank input,
 /// EOF, no interactive console, or enumeration failure). Must be called once at
@@ -203,7 +203,7 @@ fn auto_pick(ifaces: &[NetInterface]) -> Result<String, String> {
         .find(|i| i.up && i.running && !i.loopback && !i.addresses.is_empty())
         .or_else(|| ifaces.iter().find(|i| i.up && !i.loopback))
         .map(|i| i.name.clone())
-        .ok_or_else(|| "no suitable non-loopback interface found; set [network] pcap_interface".to_string())
+        .ok_or_else(|| "no suitable non-loopback interface found; name one as backend = \"pcap:IFACE\"".to_string())
 }
 
 /// True when stdin is connected to an interactive terminal.
@@ -238,7 +238,7 @@ fn prompt_interface(ifaces: &[NetInterface]) -> Option<String> {
         return None;
     }
     eprintln!();
-    eprintln!("PCAP networking: no [network] pcap_interface configured.");
+    eprintln!("PCAP networking: the net backend names no interface.");
     eprintln!("Select the host interface to bridge the guest onto:");
     eprintln!();
     for (idx, i) in ifaces.iter().enumerate() {
@@ -353,7 +353,7 @@ impl NetBackend for PcapEngine {
                 // vs. just report a bad/absent device. See `classify_open_error`.
                 self.ctl.set_pcap_status(classify_open_error(&e));
                 eprintln!("iris: PCAP backend disabled: {}", e);
-                eprintln!("iris: the guest will have NO networking. Use `[network] mode = \"nat\"` for the software gateway.");
+                eprintln!("iris: the guest will have NO networking. Use backend = \"nat\" on the `net` entry for the software gateway.");
                 // Drain TX so the guest's ring doesn't back up, but produce no RX.
                 while self.running.load(Ordering::Relaxed) {
                     {

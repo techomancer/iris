@@ -45,7 +45,7 @@ impl AppController {
     pub fn status_bar(&self) -> session::StatusBar {
         // No serial light: the toolbar has the console, and its activity says
         // nothing the user needs.
-        self.session().status_bar(self.config(), self.is_dirty())
+        self.session().status_bar(self.config(), self.ethernet(), self.is_dirty())
     }
 
     pub(crate) fn session_apply(&mut self, action: SessionAction, fx: &mut Vec<Effect>) {
