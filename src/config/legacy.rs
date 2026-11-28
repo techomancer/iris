@@ -1,5 +1,5 @@
-//! The keys older versions of iris wrote, read with a warning and turned into their current form. `[scsi.N]`, `--scsiN`,
-//! `--cdromN` and the bare drive number live only here; the card flags keep their fields in `config.rs`.
+//! The keys older versions of iris wrote, each declared once in [`OLD_KEYS`]: read and turned into its current form, or
+//! refused with what to write. `--scsiN`, `--cdromN` and the bare drive number live here too.
 
 use super::*;
 use crate::dev::ng1::vc2_timings::NewportResolution;
@@ -21,102 +21,235 @@ pub enum VirtioGioSlot {
     Exp1,
 }
 
-/// The older GIO flags (`[ultra64]`, `test_device`) as
-/// `[[devices]]` entries in the slot they named, once the machine is known.
-pub(super) fn gio_cards(cfg: &mut MachineConfig) -> Result<(), String> {
-    if cfg.test_device_run_config.is_some() && !cfg.test_device {
-        return Err("test_device_run_config needs test_device".into());
+/// When a row's fold runs: as the file is read, once `--machine` has picked the machine (before `--device`), or once the
+/// devices are placed.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum When {
+    Load,
+    Chosen,
+    Placed,
+}
+
+type Taken = fn(&mut MachineConfig) -> Result<Vec<&'static str>, String>;
+
+/// An older key, declared once: its translation and its error both come from the row.
+pub(super) struct OldKey {
+    when: When,
+    how: How,
+}
+
+pub(super) enum How {
+    /// A key moved into its current form, as a file writes it, which the run's warning names; true when the config had it.
+    Fold(&'static str, fn(&mut MachineConfig) -> Result<bool, String>),
+    /// Keys whose translations depend on each other: the fold returns the ones the config had.
+    Group(&'static [&'static str], Taken),
+    /// An unknown field in `sections` (none: anywhere) that iris does not translate; `instead` says what to write.
+    Refuse { key: &'static str, sections: &'static [&'static str], instead: &'static str },
+}
+
+const fn fold(key: &'static str, when: When, f: fn(&mut MachineConfig) -> Result<bool, String>) -> OldKey {
+    OldKey { when, how: How::Fold(key, f) }
+}
+
+const fn group(keys: &'static [&'static str], when: When, f: Taken) -> OldKey {
+    OldKey { when, how: How::Group(keys, f) }
+}
+
+const fn refuse(key: &'static str, sections: &'static [&'static str], instead: &'static str) -> OldKey {
+    OldKey { when: When::Load, how: How::Refuse { key, sections, instead } }
+}
+
+fn took<T>(old: Option<T>, f: impl FnOnce(T)) -> Result<bool, String> {
+    Ok(old.map(f).is_some())
+}
+
+fn banks_from(c: &mut MachineConfig, kits: &[u32]) {
+    if c.banks == default_banks() && !kits.is_empty() && kits.len() <= MAX_BANKS {
+        c.banks = [0; MAX_BANKS];
+        c.banks[..kits.len()].copy_from_slice(kits);
     }
-    if !slots_take(&cfg.machine.profile.slots(), DeviceFamily::Gio) {
-        return Ok(());
+}
+
+/// A card flag as a `[[devices]]` entry at gio0, on a machine that has GIO slots; the flag stays set where it has none.
+fn gio_card(c: &mut MachineConfig, on: bool, card: impl FnOnce(&mut MachineConfig) -> Result<DeviceModel, String>) -> Result<bool, String> {
+    if !on || !slots_take(&c.machine.profile.slots(), DeviceFamily::Gio) {
+        return Ok(false);
     }
-    let mut cards: Vec<(&str, DeviceModel)> = Vec::new();
-    let mut moved: Vec<&str> = Vec::new();
-    if cfg.ultra64.enabled {
-        cards.push(("gio0", DeviceModel::Ultra64));
-        moved.push("[ultra64] -> ultra64");
-    }
-    if cfg.test_device {
-        let run = TestDeviceConfig { dump: cfg.test_device_dump.clone(), run_config: cfg.test_device_run_config.clone() };
-        run.run()?;
-        cards.push(("gio0", DeviceModel::TestDevice(run)));
-    }
-    cfg.ultra64.enabled = false;
-    (cfg.test_device, cfg.test_device_dump, cfg.test_device_run_config) = (false, None, None);
-    cfg.devices.extend(cards.into_iter().map(|(at, d)| ConfiguredDevice::new(at, d)));
-    if !moved.is_empty() {
-        eprintln!("iris: deprecated keys folded into [[devices]] ({}); move them in the config to silence this", moved.join(", "));
+    let card = card(c)?;
+    c.devices.push(ConfiguredDevice::new("gio0", card));
+    Ok(true)
+}
+
+/// A virtio flag as a `[[devices]]` entry in the GIO slot it named, else wherever the machine has a slot for it.
+fn virtio_card(c: &mut MachineConfig, slot: Option<VirtioGioSlot>, card: DeviceModel) -> Result<bool, String> {
+    let gio = slots_take(&c.machine.profile.slots(), DeviceFamily::Gio);
+    let at = gio.then(|| if slot == Some(VirtioGioSlot::Exp0) { "gio0" } else { "gio1" }.to_string());
+    c.devices.push(ConfiguredDevice { at, ..ConfiguredDevice::new("", card) });
+    Ok(true)
+}
+
+/// Every key an older iris wrote and a current one still reads, or refuses with what to write instead.
+pub(super) const OLD_KEYS: &[OldKey] = &[
+    fold("scsi", When::Load, scsi_tables),
+    fold("o2.prom", When::Load, |c| took(c.o2.prom.take(), |p| if c.prom == DEFAULT_PROM { c.prom = p })),
+    fold("o2.flash", When::Load, |c| took(c.o2.flash.take(), |f| if c.nvram == DEFAULT_NVRAM { c.nvram = f })),
+    fold("o2.ram_mb", When::Load, |c| {
+        took(c.o2.ram_mb.take(), |mb| match crate::dev::crime_mem::kits_for(mb) {
+            Ok(kits) => banks_from(c, &kits),
+            Err(e) => eprintln!("iris: o2.ram_mb = {mb}: {e}; ignored"),
+        })
+    }),
+    fold("o2.dimms", When::Load, |c| took(c.o2.dimms.take(), |kits| banks_from(c, &kits))),
+    fold("o2.disks", When::Load, |c| {
+        took((!c.o2.disks.is_empty()).then(|| std::mem::take(&mut c.o2.disks)), |disks| {
+            for d in disks {
+                let kind = if d.cdrom { ScsiKind::Cdrom } else { ScsiKind::Disk };
+                let dev = ScsiDeviceConfig { path: d.path, cdrom: d.cdrom, kind_field: kind, overlay: d.overlay, ..Default::default() };
+                c.devices.push(ConfiguredDevice::new(&format!("scsi{}/t{}", d.bus, d.id), DeviceModel::Scsi(dev)));
+            }
+        })
+    }),
+    fold("o2.serial_log", When::Load, |c| took(c.o2.serial_log.take(), |l| c.serial_log = c.serial_log.take().or(Some(l)))),
+    fold("o2.graphics", When::Load, |c| took(c.o2.graphics.take(), |on| c.headless |= !on)),
+    // CP0 Count runs at half the CPU clock.
+    fold("o2.cpu_mhz", When::Load, |c| took(c.o2.cpu_mhz.take(), |mhz| c.clock.fixed_mhz = c.clock.fixed_mhz.or(Some(f64::from(mhz) / 2.0)))),
+    fold("o2.net", When::Load, |c| took(c.o2.net.take(), |on| if !on { c.network.mode = NetMode::Off })),
+    fold("o2.forwards", When::Load, |c| took((!c.o2.forwards.is_empty()).then(|| std::mem::take(&mut c.o2.forwards)), |f| c.port_forward.extend(f))),
+    group(&["graphics.board", "impact.gfx", "graphics.heads", "graphics.resolution", "graphics.flash"], When::Chosen, graphics),
+    fold("octane.graphics", When::Load, |c| match c.octane.graphics.take() {
+        Some(old) => Err(format!("octane.graphics has moved: write the board as a [[devices]] entry (was \"{}\")", old.trim())),
+        None => Ok(false),
+    }),
+    fold("ultra64", When::Placed, |c| {
+        gio_card(c, c.ultra64.enabled, |c| {
+            c.ultra64.enabled = false;
+            Ok(DeviceModel::Ultra64)
+        })
+    }),
+    fold("test_device", When::Placed, |c| {
+        if c.test_device_run_config.is_some() && !c.test_device {
+            return Err("test_device_run_config needs test_device".into());
+        }
+        gio_card(c, c.test_device, |c| {
+            let run = TestDeviceConfig { dump: c.test_device_dump.take(), run_config: c.test_device_run_config.take() };
+            run.run()?;
+            c.test_device = false;
+            Ok(DeviceModel::TestDevice(run))
+        })
+    }),
+    fold("virtio_serial", When::Placed, |c| match c.virtio_serial.enabled {
+        true => {
+            let v = std::mem::take(&mut c.virtio_serial);
+            virtio_card(c, v.slot, DeviceModel::VirtioSerial(v))
+        }
+        false => Ok(false),
+    }),
+    fold("virtio_9p", When::Placed, |c| match c.virtio_9p.enabled {
+        true => {
+            let v = std::mem::take(&mut c.virtio_9p);
+            virtio_card(c, v.slot, DeviceModel::Virtio9p(v))
+        }
+        false => Ok(false),
+    }),
+    fold("serial_port_a", When::Placed, |c| {
+        let end = c.serial_port_a.take().map(|p| format!("tcp:{p}"));
+        serial_end(c, 'a', end)
+    }),
+    fold("serial_port_b", When::Placed, |c| {
+        let end = c.serial_port_b.take().map(|p| format!("tcp:{p}"));
+        serial_end(c, 'b', end)
+    }),
+    fold("o2.serial_port", When::Placed, |c| {
+        let end = c.o2.serial_port.take().map(|p| format!("tcp:{p}"));
+        serial_end(c, 'a', end)
+    }),
+    fold("serial_socket_a", When::Placed, |c| {
+        let end = c.serial_socket_a.take().map(|p| format!("unix:{p}"));
+        serial_end(c, 'a', end)
+    }),
+    fold("serial_socket_b", When::Placed, |c| {
+        let end = c.serial_socket_b.take().map(|p| format!("unix:{p}"));
+        serial_end(c, 'b', end)
+    }),
+    fold("serial_log_a", When::Placed, |c| {
+        let end = c.serial_log_a.take().map(|p| format!("log:{p}"));
+        serial_end(c, 'a', end)
+    }),
+    fold("serial_log_b", When::Placed, |c| {
+        let end = c.serial_log_b.take().map(|p| format!("log:{p}"));
+        serial_end(c, 'b', end)
+    }),
+    refuse("xio_board", &[], "a `pci_cage` or `pci_shoehorn` [[devices]] entry at the XIO slot"),
+    refuse("nvme", &[], "an `nvme` [[devices]] entry"),
+    refuse("fibre_channel", &[], "a `qla2200` [[devices]] entry, with its disks as `hdd` entries at CARD/loopN"),
+    refuse("audio_card", &[], "an `ice1724` [[devices]] entry"),
+    refuse("audio", &["fuel", "tezro", "origin3200", "onyx3000"], "an `ice1724` [[devices]] entry"),
+    refuse("node", &["graphics"], "the `at` of the board's [[devices]] entry"),
+    refuse("widget", &["graphics"], "the `at` of the board's [[devices]] entry"),
+    refuse("bridge_slot", &[], "the `at` of the virtio [[devices]] entry"),
+    // The old names `ioc3_a`..`ioc4_d` are not mapped, and `ioc4_c` and `ioc4_d` have no port.
+    refuse("console", &["fuel", "tezro", "origin3200", "onyx3000"], "`console = \"serial1\"`, `\"serial2\"` or `\"l1\"` under [machine]; the old values are not translated"),
+    // The Tezro's IOC4 ports 2 and 3 have no connector, so no slot to attach an entry to.
+    refuse("serial_port_c", &[], "nothing: the Tezro's case has two serial ports, serial1 and serial2"),
+    refuse("serial_port_d", &[], "nothing: the Tezro's case has two serial ports, serial1 and serial2"),
+];
+
+/// Run each row's fold of `when`, noting the keys the config had.
+pub(super) fn fold_all(cfg: &mut MachineConfig, when: When) -> Result<(), String> {
+    for old in OLD_KEYS.iter().filter(|o| o.when == when) {
+        match old.how {
+            How::Fold(key, f) => {
+                if f(cfg)? {
+                    cfg.old_keys.push(key);
+                }
+            }
+            How::Group(keys, f) => {
+                let taken = f(cfg)?;
+                debug_assert!(taken.iter().all(|k| keys.contains(k)), "{taken:?} not in {keys:?}");
+                cfg.old_keys.extend(taken);
+            }
+            How::Refuse { .. } => {}
+        }
     }
     Ok(())
 }
 
-/// An enabled `[virtio_serial]` or `[virtio_9p]` as a `[[devices]]` entry, in the GIO slot it named,
-/// else wherever the machine has a slot for it.
-pub(super) fn virtio_cards(cfg: &mut MachineConfig) {
-    let gio = slots_take(&cfg.machine.profile.slots(), DeviceFamily::Gio);
-    let at = |slot: Option<VirtioGioSlot>| gio.then(|| if slot == Some(VirtioGioSlot::Exp0) { "gio0" } else { "gio1" }.to_string());
-    let mut moved: Vec<&str> = Vec::new();
-    if cfg.virtio_serial.enabled {
-        let serial = std::mem::take(&mut cfg.virtio_serial);
-        cfg.devices.push(ConfiguredDevice { at: at(serial.slot), ..ConfiguredDevice::new("", DeviceModel::VirtioSerial(serial)) });
-        moved.push("[virtio_serial] -> virtio_serial");
-    }
-    if cfg.virtio_9p.enabled {
-        let p9 = std::mem::take(&mut cfg.virtio_9p);
-        cfg.devices.push(ConfiguredDevice { at: at(p9.slot), ..ConfiguredDevice::new("", DeviceModel::Virtio9p(p9)) });
-        moved.push("[virtio_9p] -> virtio_9p");
-    }
-    if !moved.is_empty() {
-        eprintln!("iris: deprecated keys folded into [[devices]] ({}); move them in the config to silence this", moved.join(", "));
+impl MachineConfig {
+    /// The one line a run says when it translated older keys, naming them.
+    pub fn old_keys_warning(&self) -> Option<String> {
+        (!self.old_keys.is_empty()).then(|| format!("iris: older config keys or options in use ({}), translated for this run; `--config-dump FILE` writes the new form", self.old_keys.join(", ")))
     }
 }
 
-/// What replaces each key that placement dropped, and the sections it was valid in (none: anywhere).
-const DROPPED: &[(&str, &[&str], &str)] = &[
-    ("xio_board", &[], "a `pci_cage` or `pci_shoehorn` [[devices]] entry at the XIO slot"),
-    ("nvme", &[], "an `nvme` [[devices]] entry"),
-    ("fibre_channel", &[], "a `qla2200` [[devices]] entry, with its disks as `hdd` entries at CARD/loopN"),
-    ("audio_card", &[], "an `ice1724` [[devices]] entry"),
-    ("audio", &["fuel", "tezro", "origin3200", "onyx3000"], "an `ice1724` [[devices]] entry"),
-    ("node", &["graphics"], "the `at` of the board's [[devices]] entry"),
-    ("widget", &["graphics"], "the `at` of the board's [[devices]] entry"),
-    ("bridge_slot", &[], "the `at` of the virtio [[devices]] entry"),
-    ("console", &["fuel", "tezro", "origin3200", "onyx3000"], "`console = \"serial1\"`, `\"serial2\"` or `\"l1\"` under [machine]"),
-    ("serial_port_c", &[], "nothing: the Tezro's case has two serial ports, serial1 and serial2"),
-    ("serial_port_d", &[], "nothing: the Tezro's case has two serial ports, serial1 and serial2"),
-];
-
-/// The serial keys a `serial` [[devices]] entry replaced: the UART channel the key named, and the backend kind its value
-/// becomes.
-const SERIAL_KEYS: &[(&str, &[&str], char, &str)] = &[
-    ("serial_port_a", &[], 'a', "tcp"),
-    ("serial_port_b", &[], 'b', "tcp"),
-    ("serial_socket_a", &[], 'a', "unix"),
-    ("serial_socket_b", &[], 'b', "unix"),
-    ("serial_log_a", &[], 'a', "log"),
-    ("serial_log_b", &[], 'b', "log"),
-    ("serial_port", &["o2"], 'a', "tcp"),
-];
-
-/// The slot of a machine's UART channel `a` or `b`: the one that listened on 8880 or 8881 by default.
-fn serial_slot(profile: MachineProfile, channel: char) -> String {
+/// An older serial key as an end of the `serial` entry at its channel's port (A listened on 8880, B on 8881). A socket or log
+/// key was served beside the default listener, so a new entry starts with `tcp:` at the default.
+fn serial_end(c: &mut MachineConfig, channel: char, end: Option<String>) -> Result<bool, String> {
+    use crate::dev::serial_dev::{SerialDeviceConfig, SerialKind};
+    let Some(end) = end else { return Ok(false) };
     let default = Some(if channel == 'a' { 8880 } else { 8881 });
-    let n = crate::dev::serial_dev::ports(profile).iter().find(|p| p.1 == default).map_or(0, |p| p.0);
-    format!("serial{n}")
+    let (n, tcp) = crate::dev::serial_dev::ports(c.machine.profile).iter().find(|p| p.1 == default).map(|p| (p.0, p.1.unwrap_or(0))).ok_or_else(|| format!("{end}: this machine has no serial channel {channel}"))?;
+    let at = format!("serial{n}");
+    if end.starts_with("log:") && crate::dev::serial_dev::console(c)? == Some(n) {
+        return Err(format!("{at} is the console here; its log is serial_log, not a {end} end"));
+    }
+    let entry = c.devices.iter_mut().find(|d| d.at.as_deref() == Some(&at) && matches!(d.device, DeviceModel::Serial(_)));
+    match entry.map(|d| &mut d.device) {
+        Some(DeviceModel::Serial(s)) if s.kind == SerialKind::Line => {
+            if end.starts_with("tcp:") && s.tcp_port().is_some() {
+                return Err(format!("{at} has a tcp end in its [[devices]] entry already, and the older key sets {end}"));
+            }
+            s.backend.push(end);
+        }
+        Some(DeviceModel::Serial(s)) => return Err(format!("{at} has a {} device, which takes no {end} end", s.kind.name())),
+        _ => {
+            let backend = if end.starts_with("tcp:") { vec![end] } else { vec![format!("tcp:{tcp}"), end] };
+            c.devices.push(ConfiguredDevice::new(&at, DeviceModel::Serial(SerialDeviceConfig { kind: SerialKind::Line, backend, ..Default::default() })));
+        }
+    }
+    Ok(true)
 }
 
-/// The `[[devices]]` text that stands in for a serial key with `value`.
-fn serial_entry(profile: MachineProfile, key: &(&str, &[&str], char, &str), value: &str) -> String {
-    format!("a `serial` [[devices]] entry:\n[[devices]]\ntype = \"serial\"\nat = \"{}\"\nbackend = \"{}:{value}\"", serial_slot(profile, key.2), key.3)
-}
-
-/// The `[machine] profile` a config text names.
-fn profile_in(text: &str) -> Option<MachineProfile> {
-    let named = text.parse::<toml::Table>().ok()?;
-    MachineProfile::from_name(named.get("machine")?.get("profile")?.as_str()?).ok()
-}
-
-/// A parse error for a dropped key, with what to write instead; any other error as it was.
+/// A parse error for a refused key, with what to write instead; any other error as it was.
 pub(super) fn name_replacement(e: toml::de::Error, text: &str) -> toml::de::Error {
     let key = e.message().strip_prefix("unknown field `").and_then(|m| m.split('`').next());
     let section = || {
@@ -124,39 +257,14 @@ pub(super) fn name_replacement(e: toml::de::Error, text: &str) -> toml::de::Erro
         let header = before.lines().rev().find_map(|l| l.trim().strip_prefix('['))?;
         header.trim_start_matches('[').split(']').next()
     };
-    let here = |sections: &[&str]| sections.is_empty() || section().is_some_and(|s| sections.contains(&s));
-    let serial = key.and_then(|k| SERIAL_KEYS.iter().find(|d| d.0 == k && here(d.1))).map(|d| {
-        let value = text.get(e.span().map_or(0, |s| s.start)..).and_then(|t| t.lines().next()?.split_once('=')).map_or("VALUE", |v| v.1.trim().trim_matches('"'));
-        let profile = if d.1 == ["o2"] { MachineProfile::O2Ip32 } else { profile_in(text).unwrap_or_default() };
-        (d.0, serial_entry(profile, d, value))
+    let refused = OLD_KEYS.iter().find_map(|o| match o.how {
+        How::Refuse { key: k, sections, instead } if Some(k) == key && (sections.is_empty() || section().is_some_and(|s| sections.contains(&s))) => Some((k, instead)),
+        _ => None,
     });
-    let dropped = key.and_then(|k| DROPPED.iter().find(|d| d.0 == k && here(d.1))).map(|d| (d.0, d.2.to_string()));
-    match serial.or(dropped) {
+    match refused {
         Some((key, instead)) => <toml::de::Error as serde::de::Error>::custom(format!("{e}\n`{key}` is no longer read: write {instead}")),
         None => e,
     }
-}
-
-/// The first removed serial flag in `args`, with the `--device` that replaces it.
-pub(super) fn removed_flag(args: impl IntoIterator<Item = String>) -> Option<String> {
-    let args: Vec<String> = args.into_iter().collect();
-    let value = |flag: &str| args.iter().enumerate().find_map(|(i, a)| a.strip_prefix(&format!("{flag}=")).or_else(|| (a == flag).then(|| args.get(i + 1))?.map(String::as_str)));
-    // The machine that would run: `--machine` or `--ip22`, else the config file's.
-    let profile = if args.iter().any(|a| a == "--ip22") {
-        MachineProfile::Indigo2Ip22
-    } else if let Some(m) = value("--machine") {
-        MachineProfile::from_name(m).unwrap_or_default()
-    } else {
-        std::fs::read_to_string(value("--config").unwrap_or(super::DEFAULT_CONFIG)).ok().and_then(|t| profile_in(&t)).unwrap_or_default()
-    };
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        let (flag, inline) = arg.split_once('=').map_or((arg.as_str(), None), |(f, v)| (f, Some(v)));
-        let Some(d) = SERIAL_KEYS.iter().find(|d| d.1.is_empty() && flag.strip_prefix("--") == Some(&d.0.replace('_', "-"))) else { continue };
-        let value = inline.or_else(|| rest.next().map(String::as_str)).unwrap_or("VALUE");
-        return Some(format!("{flag} is no longer read: write --device serial@{},backend={}:{value}", serial_slot(profile, d.2), d.3));
-    }
-    None
 }
 
 /// The board an older `[graphics] board` name stands for and its raster managers; the inner none is `none`.
@@ -192,38 +300,25 @@ fn board_entry(board: Option<(GraphicsBoard, u8)>, resolution: NewportResolution
     }
 }
 
-/// An entry as one line of its TOML keys, for the warning.
-fn entry_line(e: &ConfiguredDevice) -> String {
-    format!("[[devices]] {}", toml::to_string(e).unwrap_or_default().lines().collect::<Vec<_>>().join(" "))
-}
-
-/// An entry as a `--device` argument.
-fn device_arg(e: &ConfiguredDevice) -> String {
-    let t = toml::Table::try_from(e).unwrap_or_default();
-    let text = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let at = Some(text("at")).filter(|at| !at.is_empty()).map_or(String::new(), |at| format!("@{at}"));
-    let keys: String = t.iter().filter(|(k, _)| !["type", "at"].contains(&k.as_str())).map(|(k, v)| format!(",{k}={}", v.as_str().map_or(v.to_string(), str::to_string))).collect();
-    format!("{}{at}{keys}", text("type"))
-}
-
-/// `--graphics BOARD` as the entry it stands for, said on stderr.
-pub(super) fn graphics_flag(name: &str) -> Result<ConfiguredDevice, String> {
+/// `--graphics BOARD` as the entry it stands for; the run's one line names the option.
+pub(super) fn graphics_flag(cfg: &mut MachineConfig, name: &str) -> Result<ConfiguredDevice, String> {
     let board = old_board(name).ok_or_else(|| format!("--graphics \"{name}\" is not a graphics board"))?;
-    let e = board_entry(board, NewportResolution::default(), None);
-    eprintln!("iris: --graphics is an old flag; this command line now reads as: --device {}", device_arg(&e));
-    Ok(e)
+    if !cfg.old_keys.contains(&"--graphics") {
+        cfg.old_keys.push("--graphics");
+    }
+    Ok(board_entry(board, NewportResolution::default(), None))
 }
 
-/// The older `[graphics]` board keys and `[impact] gfx` as `[[devices]]` entries, with one warning naming the replacement.
-pub(super) fn graphics(cfg: &mut MachineConfig) -> Result<(), String> {
+/// The older `[graphics]` board keys and `[impact] gfx` as `[[devices]]` entries, read against the machine the config has now.
+fn graphics(cfg: &mut MachineConfig) -> Result<Vec<&'static str>, String> {
     let impact = cfg.impact.take().and_then(|i| i.gfx).filter(|g| ["solid", "high", "max"].contains(&g.to_ascii_lowercase().as_str()));
     let g = &mut cfg.graphics;
-    let board_key = if g.board.is_none() && impact.is_some() { "[impact] gfx" } else { "[graphics] board" };
+    let board_key = if g.board.is_none() && impact.is_some() { "impact.gfx" } else { "graphics.board" };
     let (board, heads, res, flash) = (g.board.take().or(impact), g.heads.take().filter(|&h| h != 1), g.resolution.take().filter(|r| !r.is_guest()), g.flash.take());
-    let keys: Vec<&str> = [(board.is_some(), board_key), (heads.is_some(), "[graphics] heads"), (res.is_some(), "[graphics] resolution"), (flash.is_some(), "[graphics] flash")]
+    let keys: Vec<&'static str> = [(board.is_some(), board_key), (heads.is_some(), "graphics.heads"), (res.is_some(), "graphics.resolution"), (flash.is_some(), "graphics.flash")]
         .into_iter().filter_map(|(set, key)| set.then_some(key)).collect();
     if keys.is_empty() {
-        return Ok(());
+        return Ok(keys);
     }
     if !matches!(heads, None | Some(2)) {
         return Err("graphics.heads must be 1 or 2".into());
@@ -246,19 +341,8 @@ pub(super) fn graphics(cfg: &mut MachineConfig) -> Result<(), String> {
     if heads.is_some() {
         entries.push(ConfiguredDevice::new("gio0", DeviceModel::Board(BoardConfig { resolution: res.unwrap_or_default(), ..Default::default() })));
     }
-    eprintln!("{}", graphics_warning(&keys, &entries));
     cfg.devices.extend(entries);
-    Ok(())
-}
-
-fn graphics_warning(keys: &[&str], entries: &[ConfiguredDevice]) -> String {
-    let what = if keys.len() == 1 { format!("{} is an old key", keys[0]) } else { format!("{} are old keys", keys.join(", ")) };
-    if entries.is_empty() {
-        return format!("iris: {what}; the machine's own board needs no entry\n      remove it from the config");
-    }
-    let entries: Vec<_> = entries.iter().map(entry_line).collect();
-    // `--config-dump` is not here yet: the GUI writes the new form when it saves.
-    format!("iris: {what}; this config now reads as: {}\n      save the config from iris-gui to write the new form, or replace the old keys with the entries above", entries.join("; "))
+    Ok(keys)
 }
 
 /// A bare drive id (`16 * controller + id`), the only way older versions
@@ -269,90 +353,20 @@ pub(crate) fn drive_number(spec: &str) -> Option<usize> {
     Some(n)
 }
 
-/// The current form of every older key: `[scsi.N]` tables become `[[devices]]` entries at `scsiC/tN`, and the old `[o2]`
-/// spellings move to the shared keys that are still at their defaults.
-pub(super) fn fold(cfg: &mut MachineConfig) -> Result<(), String> {
-    fold_keys(cfg)?;
-    graphics(cfg)
-}
-
-/// [`fold`] without the graphics keys, which `from_toml_str` and `Cli::apply` translate once the machine is known.
-pub(super) fn fold_keys(cfg: &mut MachineConfig) -> Result<(), String> {
-    if let Some(tables) = cfg.legacy_scsi.take() {
-        let mut keys: Vec<(u8, toml::Table)> = Vec::new();
-        for (key, t) in tables {
-            let n = key.parse::<u8>().map_err(|_| format!("[scsi.{key}]: the key is not a SCSI id"))?;
-            let toml::Value::Table(t) = t else { return Err(format!("[scsi.{key}] is not a table")) };
-            keys.push((n, t));
-        }
-        keys.sort_by_key(|k| k.0);
-        for (key, t) in keys {
-            cfg.devices.push(scsi_table(key, t)?);
-        }
+/// The older `[scsi.N]` tables as `[[devices]]` entries at `scsiC/tN`.
+fn scsi_tables(cfg: &mut MachineConfig) -> Result<bool, String> {
+    let Some(tables) = cfg.legacy_scsi.take() else { return Ok(false) };
+    let mut keys: Vec<(u8, toml::Table)> = Vec::new();
+    for (key, t) in tables {
+        let n = key.parse::<u8>().map_err(|_| format!("[scsi.{key}]: the key is not a SCSI id"))?;
+        let toml::Value::Table(t) = t else { return Err(format!("[scsi.{key}] is not a table")) };
+        keys.push((n, t));
     }
-    let mut moved: Vec<&str> = Vec::new();
-    if let Some(prom) = cfg.o2.prom.take() {
-        if cfg.prom == DEFAULT_PROM { cfg.prom = prom; }
-        moved.push("o2.prom -> prom");
+    keys.sort_by_key(|k| k.0);
+    for (key, t) in keys {
+        cfg.devices.push(scsi_table(key, t)?);
     }
-    if let Some(flash) = cfg.o2.flash.take() {
-        if cfg.nvram == DEFAULT_NVRAM { cfg.nvram = flash; }
-        moved.push("o2.flash -> nvram");
-    }
-    if let Some(mb) = cfg.o2.ram_mb.take() {
-        match crate::dev::crime_mem::kits_for(mb) {
-            Ok(kits) if cfg.banks == default_banks() => {
-                cfg.banks = [0; MAX_BANKS];
-                cfg.banks[..kits.len()].copy_from_slice(&kits);
-            }
-            Ok(_) => {}
-            Err(e) => eprintln!("iris: o2.ram_mb = {mb}: {e}; ignored"),
-        }
-        moved.push("o2.ram_mb -> banks");
-    }
-    if let Some(kits) = cfg.o2.dimms.take() {
-        if cfg.banks == default_banks() && !kits.is_empty() && kits.len() <= MAX_BANKS {
-            cfg.banks = [0; MAX_BANKS];
-            cfg.banks[..kits.len()].copy_from_slice(&kits);
-        }
-        moved.push("o2.dimms -> banks");
-    }
-    if !cfg.o2.disks.is_empty() {
-        for d in std::mem::take(&mut cfg.o2.disks) {
-            let kind = if d.cdrom { ScsiKind::Cdrom } else { ScsiKind::Disk };
-            let dev = ScsiDeviceConfig { path: d.path, cdrom: d.cdrom, kind_field: kind, overlay: d.overlay, ..Default::default() };
-            cfg.devices.push(ConfiguredDevice::new(&format!("scsi{}/t{}", d.bus, d.id), DeviceModel::Scsi(dev)));
-        }
-        moved.push("o2.disks -> [[devices]]");
-    }
-    if let Some(log) = cfg.o2.serial_log.take() {
-        if cfg.serial_log.is_none() { cfg.serial_log = Some(log); }
-        moved.push("o2.serial_log -> serial_log");
-    }
-    if let Some(graphics) = cfg.o2.graphics.take() {
-        if !graphics { cfg.headless = true; }
-        moved.push("o2.graphics -> headless (inverted)");
-    }
-    if let Some(mhz) = cfg.o2.cpu_mhz.take() {
-        if cfg.clock.fixed_mhz.is_none() { cfg.clock.fixed_mhz = Some(mhz as f64 / 2.0); }
-        moved.push("o2.cpu_mhz -> [clock] fixed_mhz (half: CP0 Count)");
-    }
-    if let Some(net) = cfg.o2.net.take() {
-        if !net { cfg.network.mode = NetMode::Off; }
-        moved.push("o2.net -> [network] mode = \"off\"");
-    }
-    if !cfg.o2.forwards.is_empty() {
-        let forwards = std::mem::take(&mut cfg.o2.forwards);
-        cfg.port_forward.extend(forwards);
-        moved.push("o2.forwards -> [[port_forward]]");
-    }
-    if !moved.is_empty() {
-        eprintln!(
-            "iris: deprecated [o2] keys folded into the shared settings ({}); move them in the config to silence this",
-            moved.join(", ")
-        );
-    }
-    Ok(())
+    Ok(true)
 }
 
 /// One `[scsi.KEY]` table: keys 1-15 are ids on `controller` (default 0),
@@ -373,9 +387,7 @@ fn scsi_table(key: u8, mut t: toml::Table) -> Result<ConfiguredDevice, String> {
     let mut dev: ScsiDeviceConfig = toml::Value::Table(t).try_into().map_err(|e: toml::de::Error| format!("[scsi.{key}]: {}", e.message()))?;
     dev.kind_field = dev.kind();
     dev.cdrom = dev.is_cdrom();
-    let e = ConfiguredDevice::new(&format!("scsi{controller}/t{id}"), DeviceModel::Scsi(dev));
-    eprintln!("iris: [scsi.{key}] is an older spelling of [[devices]] type = \"{}\" at = \"{}\"", e.device.spec().name, e.at.as_deref().unwrap_or(""));
-    Ok(e)
+    Ok(ConfiguredDevice::new(&format!("scsi{controller}/t{id}"), DeviceModel::Scsi(dev)))
 }
 
 /// `--scsiN PATH` and `--cdromN ISO`: a disk at `scsi0/tN`, which replaces
@@ -383,6 +395,9 @@ fn scsi_table(key: u8, mut t: toml::Table) -> Result<ConfiguredDevice, String> {
 pub(super) fn shorthand(cfg: &mut MachineConfig, id: u8, path: String, cdrom: bool, discs: Vec<String>) {
     let kind = if cdrom { ScsiKind::Cdrom } else { ScsiKind::Disk };
     let dev = ScsiDeviceConfig { path, cdrom, kind_field: kind, discs, ..Default::default() };
+    if !cfg.old_keys.contains(&"--scsiN/--cdromN") {
+        cfg.old_keys.push("--scsiN/--cdromN");
+    }
     cfg.legacy_shorthands.push(ConfiguredDevice::new(&format!("scsi0/t{id}"), DeviceModel::Scsi(dev)));
 }
 
@@ -522,6 +537,36 @@ mod tests {
             let e = MachineConfig::from_toml_str(text).unwrap_err().to_string();
             assert!(e.contains("unknown field") && !e.contains("no longer read"), "{text}: {e}");
         }
+    }
+
+    /// Each older serial key becomes an end of the `serial` entry at its channel's port (A is `serial2` on the Indy and `serial1`
+    /// on the Octane and O2): a port key sets `tcp:`, a socket or log key joins the default listener.
+    #[test]
+    fn the_older_serial_keys_become_a_serial_entry_per_channel() {
+        let ends = |text: &str, at: &str| -> Vec<String> {
+            let cfg = MachineConfig::from_toml_str(text).unwrap().resolved().unwrap();
+            cfg.devices.iter().find_map(|d| match (&d.device, d.at.as_deref()) {
+                (DeviceModel::Serial(s), Some(a)) if a == at => Some(s.backend.clone()),
+                _ => None,
+            }).unwrap_or_default()
+        };
+        let all = "serial_port_a = 8890\nserial_socket_a = \"/run/a.sock\"\nserial_log_a = \"a.log\"\nserial_socket_b = \"/run/b.sock\"\n";
+        assert_eq!(ends(all, "serial2"), ["tcp:8890", "unix:/run/a.sock", "log:a.log"]);
+        assert_eq!(ends(all, "serial1"), ["tcp:8881", "unix:/run/b.sock"], "beside the default listener, not instead of it");
+        let octane = "[machine]\nprofile = \"octane_ip30\"\n";
+        assert_eq!(ends(&format!("serial_log_b = \"b.log\"\n{octane}"), "serial2"), ["tcp:8881", "log:b.log"]);
+        assert_eq!(ends("[o2]\nserial_port = 2291\n[machine]\nprofile = \"o2_ip32\"\n", "serial1"), ["tcp:2291"]);
+        let cfg = Cli::parse_from(["iris", "--serial-port-b", "9001"]).apply(MachineConfig::default()).resolved().unwrap();
+        assert_eq!(cfg.old_keys, ["serial_port_b"]);
+        // The console's log is `serial_log`, and a second `tcp:` end or a device on the port is a clash.
+        let e = |text: &str| MachineConfig::from_toml_str(text).unwrap().resolved().unwrap_err();
+        assert!(e("serial_log_b = \"x.log\"\n").contains("serial1 is the console"));
+        assert!(e(&format!("serial_log_a = \"x.log\"\n{octane}")).contains("serial1 is the console"));
+        assert!(e("serial_port_a = 1\n[[devices]]\ntype = \"serial\"\nat = \"serial2\"\nbackend = \"tcp:2\"\n").contains("tcp end"));
+        assert!(e("serial_port_a = 1\n[[devices]]\ntype = \"hostserial\"\nat = \"serial2\"\npath = \"/dev/ttyUSB0\"\n").contains("takes no tcp:1 end"));
+        // The Tezro's ports 2 and 3 have no slot, so those keys stay refused.
+        let e = MachineConfig::from_toml_str("serial_port_c = 1\n").unwrap_err().to_string();
+        assert!(e.contains("`serial_port_c` is no longer read: write nothing"), "{e}");
     }
 
     /// A front end that folds the flags when it reads a file sees the cards, and the run's own fold finds
@@ -679,38 +724,42 @@ mod tests {
     }
 
     #[test]
-    fn the_graphics_flag_is_said_as_a_device_argument() {
-        let arg = |name: &str| device_arg(&graphics_flag(name).unwrap());
-        assert_eq!((arg("vpro:v12").as_str(), arg("ir2:2rm").as_str(), arg("none").as_str()), ("vpro,model=v12", "kona,model=ir2,raster_managers=2", "none@graphics"));
-        for name in ["xz", "ir2e:2rm", "maximumimpact", "none"] {
-            let e = graphics_flag(name).unwrap();
-            assert_eq!(toml::to_string(&ConfiguredDevice::from_arg(&device_arg(&e)).unwrap()).unwrap(), toml::to_string(&e).unwrap(), "{name}");
+    fn the_graphics_flag_is_the_entry_a_device_argument_would_be() {
+        let entry = |name: &str| toml::to_string(&graphics_flag(&mut MachineConfig::default(), name).unwrap()).unwrap();
+        let arg = |arg: &str| toml::to_string(&ConfiguredDevice::from_arg(arg).unwrap()).unwrap();
+        for (name, device) in [("vpro:v12", "vpro,model=v12"), ("ir2:2rm", "kona,model=ir2,raster_managers=2"), ("none", "none@graphics"), ("maximumimpact", "impact,model=max")] {
+            assert_eq!(entry(name), arg(device), "{name}");
         }
+        let mut cfg = MachineConfig::default();
+        graphics_flag(&mut cfg, "xz").unwrap();
+        assert_eq!(cfg.old_keys, ["--graphics"]);
     }
 
-    /// `heads`, `resolution` and `flash` become the keys of the entries they stood for, and the warning shows them.
+    /// `heads`, `resolution` and `flash` become the keys of the entries they stood for, and the run's one line names each key.
     #[test]
-    fn the_older_graphics_keys_become_entries_with_one_warning() {
-        for (text, entry) in [
-            ("[graphics]\nboard = \"ir2:2rm\"\n", "[[devices]] type = \"kona\" model = \"ir2\" raster_managers = 2"),
-            ("[graphics]\nboard = \"v12\"\n", "[[devices]] type = \"vpro\" model = \"v12\""),
-            ("[graphics]\nboard = \"none\"\n", "[[devices]] type = \"none\" at = \"graphics\""),
-            ("[graphics]\nheads = 2\n", "[[devices]] type = \"newport\" at = \"gio0\""),
-            ("[graphics]\nresolution = \"1024x768\"\n", "[[devices]] type = \"newport\" resolution = \"1024x768\""),
-            ("[machine]\nprofile = \"onyx2_ip27\"\n[graphics]\nboard = \"ir2\"\nflash = \"p.bin\"\n", "[[devices]] type = \"kona\" flash = \"p.bin\" model = \"ir2\""),
+    fn the_older_graphics_keys_become_entries_and_are_named_once() {
+        for (text, entry, keys) in [
+            ("[graphics]\nboard = \"ir2:2rm\"\n", "[[devices]] type = \"kona\" model = \"ir2\" raster_managers = 2", vec!["graphics.board"]),
+            ("[graphics]\nboard = \"v12\"\n", "[[devices]] type = \"vpro\" model = \"v12\"", vec!["graphics.board"]),
+            ("[graphics]\nboard = \"none\"\n", "[[devices]] type = \"none\" at = \"graphics\"", vec!["graphics.board"]),
+            ("[graphics]\nheads = 2\n", "[[devices]] type = \"newport\" at = \"gio0\"", vec!["graphics.heads"]),
+            ("[graphics]\nresolution = \"1024x768\"\n", "[[devices]] type = \"newport\" resolution = \"1024x768\"", vec!["graphics.resolution"]),
+            ("[impact]\ngfx = \"high\"\n", "[[devices]] type = \"impact\" model = \"high\"", vec!["impact.gfx"]),
+            ("[impact]\ngfx = \"high\"\n[graphics]\nboard = \"v8\"\n", "[[devices]] type = \"vpro\" model = \"v8\"", vec!["graphics.board"]),
+            ("[machine]\nprofile = \"onyx2_ip27\"\n[graphics]\nboard = \"ir2\"\nflash = \"p.bin\"\n", "[[devices]] type = \"kona\" flash = \"p.bin\" model = \"ir2\"", vec!["graphics.board", "graphics.flash"]),
         ] {
             let cfg = MachineConfig::from_toml_str(text).unwrap();
-            let entries: Vec<_> = cfg.devices.iter().filter(|d| matches!(d.device, DeviceModel::Board(_) | DeviceModel::Empty)).cloned().collect();
-            let line = graphics_warning(&["[graphics] board"], &entries);
-            assert!(line.starts_with("iris: [graphics] board is an old key; this config now reads as: ") && line.contains(entry), "{text}:\n{line}");
-            assert!(!line.contains("HELP.md"), "{line}");
+            let entries: Vec<_> = cfg.devices.iter().filter(|d| matches!(d.device, DeviceModel::Board(_) | DeviceModel::Empty)).map(|e| format!("[[devices]] {}", toml::to_string(e).unwrap().lines().collect::<Vec<_>>().join(" "))).collect();
+            assert!(entries.iter().any(|e| e == entry), "{text}:\n{entries:?}");
+            assert_eq!(cfg.old_keys, keys, "{text}");
+            assert!(cfg.old_keys_warning().unwrap().contains(&keys.join(", ")), "{text}");
         }
+        // The machine's own board is no entry, but the key is still an old one.
+        let own = MachineConfig::from_toml_str("[graphics]\nboard = \"newport\"\nheads = 1\n").unwrap();
+        assert!(boards(&own).is_empty() && own.old_keys == ["graphics.board"], "{:?}", own.old_keys);
         let defaults = "[graphics]\nheads = 1\nresolution = \"guest\"\n";
-        assert!(MachineConfig::from_toml_str(defaults).unwrap().devices.iter().all(|d| !matches!(d.device, DeviceModel::Board(_))));
-        assert_eq!(
-            graphics_warning(&["[graphics] board", "[graphics] heads"], &[]),
-            "iris: [graphics] board, [graphics] heads are old keys; the machine's own board needs no entry\n      remove it from the config"
-        );
+        let cfg = MachineConfig::from_toml_str(defaults).unwrap();
+        assert!(cfg.devices.iter().all(|d| !matches!(d.device, DeviceModel::Board(_))) && cfg.old_keys.is_empty());
     }
 
     /// What the GUI wrote for every machine still loads: its own default board or a board for a machine with no slot is no
@@ -738,5 +787,56 @@ mod tests {
         let mut cfg = MachineConfig::from_toml_str(&format!("{octane}[graphics]\nheads = 2\n")).unwrap();
         assert!(cfg.resolve_slots().unwrap_err().contains("has no slot gio0"));
         assert!(MachineConfig::from_toml_str("[graphics]\nheads = 3\n").unwrap_err().to_string().contains("heads must be 1 or 2"));
+    }
+
+    /// An Indigo2 config from before slots and devices: every key in it is translated, the run says so once and names
+    /// them, and a dump of the result is the new form, which reads back with nothing to say.
+    #[test]
+    fn an_older_indigo2_config_translates_and_dumps_the_new_form() {
+        let old = r#"
+            [machine]
+            profile = "indigo2_ip22"
+            [graphics]
+            heads = 2
+            [impact]
+            gfx = "max"
+            [virtio_serial]
+            enabled = true
+            [scsi.1]
+            path = "irix.raw"
+            [scsi.20]
+            path = "cd.iso"
+            cdrom = true
+        "#;
+        let mut cfg = MachineConfig::from_toml_str(old).unwrap();
+        cfg.fold_cards().unwrap();
+        let cfg = cfg.resolved().unwrap();
+        assert_eq!(cfg.old_keys, ["scsi", "impact.gfx", "graphics.heads", "virtio_serial"]);
+        let line = cfg.old_keys_warning().unwrap();
+        assert!(line.contains("scsi, impact.gfx, graphics.heads, virtio_serial") && line.contains("--config-dump FILE"), "{line}");
+        let new = cfg.to_toml(Dump::Minimal).unwrap();
+        for gone in ["[scsi", "[impact]", "[virtio_serial]", "heads"] {
+            assert!(!new.contains(gone), "{gone} in\n{new}");
+        }
+        for want in ["type = \"impact\"", "model = \"max\"", "type = \"newport\"", "type = \"virtio_serial\"", "at = \"scsi1/t4\"", "type = \"cdrom\""] {
+            assert!(new.contains(want), "{want} in\n{new}");
+        }
+        let again = MachineConfig::from_toml_str(&new).unwrap().resolved().unwrap();
+        assert!(again.old_keys.is_empty() && again.old_keys_warning().is_none());
+        assert_eq!(again.to_toml(Dump::Minimal).unwrap(), new);
+    }
+
+    /// The O2's own section and an Octane's section spell what `[machine]` and the shared keys now hold.
+    #[test]
+    fn an_older_o2_config_translates_its_section() {
+        let cfg = MachineConfig::from_toml_str("[o2]\nram_mb = 256\ngraphics = false\nnet = false\ncpu_mhz = 200\n[machine]\nprofile = \"o2_ip32\"\n").unwrap();
+        assert_eq!(cfg.old_keys, ["o2.ram_mb", "o2.graphics", "o2.cpu_mhz", "o2.net"]);
+        let new = cfg.resolved().unwrap().to_toml(Dump::Minimal).unwrap();
+        for want in ["headless = true", "mode = \"off\"", "fixed_mhz = 100.0"] {
+            assert!(new.contains(want), "{want} in\n{new}");
+        }
+        assert!(!new.contains("[o2]"), "{new}");
+        let e = MachineConfig::from_toml_str("[octane]\ngraphics = \"maximpact\"").unwrap_err().to_string();
+        assert!(e.contains("octane.graphics has moved") && e.contains("[[devices]]") && e.contains("maximpact"), "{e}");
     }
 }

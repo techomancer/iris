@@ -147,9 +147,9 @@ hashes are given where a change is easiest to understand by reading the commit.
   list of `tcp:PORT`, `unix:PATH` and `log:PATH`. A port with no entry keeps its
   default listener, and under `--ci` every port but the console takes any free
   TCP port. `machine.console` names the console port (`serial1`, `serial2`, `l1`).
-  The `serial_port_*`, `serial_socket_*`, `serial_log_a`/`_b` and
-  `serial_port_c`/`_d` keys and the `--serial-port-*` flags are refused with the
-  entry that replaces them.
+  The older `serial_port_*`, `serial_socket_*` and `serial_log_a`/`_b` keys and
+  options still load as an end of the entry at their channel's port; `serial_port_c`/`_d`
+  are refused.
 - A serial port can carry a device in place of its socket, on every machine:
   `[[devices]]` entries at `serialN`, the number printed on the machine's case. `hostserial`
   passes a host serial port through with the guest's rate, framing and modem
@@ -191,6 +191,10 @@ hashes are given where a change is easiest to understand by reading the commit.
   built-in, a default or from your config, and what each serial port is connected to. It
   replaces `serial map`. `iris --list-slots` prints the same tree before a machine runs, in
   box characters and colour on a terminal that shows them, plain ASCII otherwise.
+- Older config keys that still load (`[scsi.N]`, `[o2]`, `[impact]`, `[ultra64]`, `[virtio_*]`, `[graphics]`,
+  `serial_*`, `test_device`) are declared in one table, and a run that read any of them, or `--graphics`,
+  prints one line naming them instead of one line per group; `--config-dump FILE` writes the file in the current form.
+  `[octane] graphics` is now refused when the file is read, with the board to write, not at validation.
 - `--config-show` prints, and `--config-dump FILE` writes, the effective config as a short
   iris.toml holding only what differs from the machine's defaults, with every device at the
   slot it took; the monitor's `config show` and `config dump PATH` do the same for a running
@@ -256,8 +260,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 - Every graphics board is a `[[devices]]` entry: `newport`, `express`, `impact`, `vpro` or `kona`, with a
   `model` (`xz`, `solid`, `v12`, `ir2e`), and `raster_managers`, `flash` and `resolution` where the board
   has them. `type = "none"` at `graphics` leaves the slot empty. `[graphics] board`, `heads`, `resolution` and
-  `flash` and `--graphics` still load: iris turns them into the entries, says which on start, and
-  iris-gui writes the new form when it saves.
+  `flash` and `--graphics` still load: iris turns them into the entries, names them in its one line on
+  start, and iris-gui writes the new form when it saves.
 
 ### Disks and cards by slot
 

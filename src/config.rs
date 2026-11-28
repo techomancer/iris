@@ -1468,6 +1468,9 @@ pub struct O2Section {
     /// Deprecated: `[scsi.N]` with `controller` = bus.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disks: Vec<O2Disk>,
+    /// Deprecated: a `serial` device's `tcp:` end at the first port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_port: Option<u16>,
     /// Deprecated: `serial_log`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serial_log: Option<String>,
@@ -1495,6 +1498,7 @@ impl O2Section {
             && self.ram_mb.is_none()
             && self.dimms.is_none()
             && self.disks.is_empty()
+            && self.serial_port.is_none()
             && self.serial_log.is_none()
             && self.graphics.is_none()
             && self.cpu_mhz.is_none()
@@ -1610,6 +1614,7 @@ impl Default for O2Section {
             ram_mb: None,
             dimms: None,
             disks: Vec::new(),
+            serial_port: None,
             serial_log: None,
             graphics: None,
             cpu_mhz: None,
@@ -2430,6 +2435,23 @@ pub struct MachineConfig {
     /// Which machine of this process the config built, set when it is built (0 before); never written back.
     #[serde(skip)]
     pub machine_id: u64,
+    /// The older keys the config had and translated, which `old_keys_warning` names; never written back.
+    #[serde(skip)]
+    pub old_keys: Vec<&'static str>,
+    /// The older per-channel serial keys, until `legacy` makes each an end of a `serial` device; never written back. A is
+    /// `serial1` on the Octane and O2, `serial2` on the Indy and Indigo2.
+    #[serde(default, skip_serializing)]
+    pub serial_port_a: Option<u16>,
+    #[serde(default, skip_serializing)]
+    pub serial_port_b: Option<u16>,
+    #[serde(default, skip_serializing)]
+    pub serial_socket_a: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub serial_socket_b: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub serial_log_a: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub serial_log_b: Option<String>,
 
     /// NFS share configuration. If present, the NAT's in-process NFS server
     /// (`src/net/nfsudp.rs`) exports `shared_dir` to the guest.
@@ -2681,6 +2703,13 @@ impl Default for MachineConfig {
             legacy_scsi: None,
             legacy_shorthands: Vec::new(),
             machine_id: 0,
+            old_keys: Vec::new(),
+            serial_port_a: None,
+            serial_port_b: None,
+            serial_socket_a: None,
+            serial_socket_b: None,
+            serial_log_a: None,
+            serial_log_b: None,
             scale: default_scale(),
             nfs: None,
             port_forward: vec![],
@@ -2752,7 +2781,7 @@ impl MachineConfig {
     /// an unset thread count.
     pub fn from_toml_str(text: &str) -> Result<Self, toml::de::Error> {
         let mut cfg = Self::parse_toml(text)?;
-        legacy::graphics(&mut cfg).map_err(<toml::de::Error as serde::de::Error>::custom)?;
+        legacy::fold_all(&mut cfg, legacy::When::Chosen).map_err(<toml::de::Error as serde::de::Error>::custom)?;
         Ok(cfg)
     }
 
@@ -2763,7 +2792,7 @@ impl MachineConfig {
         let table = toml::from_str::<toml::Table>(text)?;
         cfg.banks_set = table.contains_key("banks");
         cfg.jitv2_threads_set = table.get("jitv2").and_then(|j| j.get("threads")).is_some();
-        legacy::fold_keys(&mut cfg).map_err(<toml::de::Error as serde::de::Error>::custom)?;
+        legacy::fold_all(&mut cfg, legacy::When::Load).map_err(<toml::de::Error as serde::de::Error>::custom)?;
         // A written `devices = []` is a machine with no disks.
         let none = matches!(table.get("devices"), Some(toml::Value::Array(a)) if a.is_empty());
         if !table.contains_key("scsi") && !none && cfg.devices.is_empty() {
@@ -3034,7 +3063,8 @@ impl MachineConfig {
 
     /// Read the keys an older iris wrote, saying so (see `legacy`).
     pub fn fold_deprecated(&mut self) -> Result<(), String> {
-        legacy::fold(self)
+        legacy::fold_all(self, legacy::When::Load)?;
+        legacy::fold_all(self, legacy::When::Chosen)
     }
 
     /// The O2's memory as the kit in each DIMM pair from pair A: `banks` with
@@ -3312,9 +3342,7 @@ impl MachineConfig {
     /// Turn the older card flags (`[ultra64]`, `test_device`, `[virtio_*]`) into `[[devices]]`
     /// entries. A front end that reads a file itself calls this, so it sees what a run builds; a second fold adds nothing.
     pub fn fold_cards(&mut self) -> Result<(), String> {
-        legacy::gio_cards(self)?;
-        legacy::virtio_cards(self);
-        Ok(())
+        legacy::fold_all(self, legacy::When::Placed)
     }
 
     /// The config with every slot settled, as the command line settles it: what a front end
@@ -3455,9 +3483,6 @@ impl MachineConfig {
                 if !MachineProfile::OctaneIp30.bank_sizes().contains(&sz) {
                     return Err(format!("bank{i} size {sz} MB is invalid for an Octane (valid: 64, 128, 256, 512, 1024, 2048)"));
                 }
-            }
-            if let Some(old) = &self.octane.graphics {
-                return Err(format!("octane.graphics has moved: write the board as a [[devices]] entry (was \"{}\")", old.trim()));
             }
         } else {
             for (i, &sz) in self.banks.iter().enumerate().take(bank_count) {
@@ -3878,6 +3903,20 @@ pub struct Cli {
     #[arg(long = "vnc-password-file", value_name = "FILE")]
     pub vnc_password_file: Option<String>,
 
+    /// The older serial options, each an end of a `serial` device (see `legacy`).
+    #[arg(long = "serial-port-a", value_name = "PORT", hide = true)]
+    pub serial_port_a: Option<u16>,
+    #[arg(long = "serial-port-b", value_name = "PORT", hide = true)]
+    pub serial_port_b: Option<u16>,
+    #[arg(long = "serial-socket-a", value_name = "PATH", hide = true)]
+    pub serial_socket_a: Option<String>,
+    #[arg(long = "serial-socket-b", value_name = "PATH", hide = true)]
+    pub serial_socket_b: Option<String>,
+    #[arg(long = "serial-log-a", value_name = "FILE", hide = true)]
+    pub serial_log_a: Option<String>,
+    #[arg(long = "serial-log-b", value_name = "FILE", hide = true)]
+    pub serial_log_b: Option<String>,
+
     /// Physical host keyboard: `ansi` (default), `iso` or `jis`. Use `jis`
     /// for a Japanese keyboard with the PROM's `keybd` set to JP.
     #[arg(long = "keyboard", value_name = "LAYOUT")]
@@ -4016,8 +4055,8 @@ impl Cli {
             std::process::exit(1);
         };
         // The file's older graphics keys, read against the machine the command line settled on.
-        legacy::graphics(&mut cfg).unwrap_or_else(|e| bad(e));
-        let board = self.graphics.as_deref().map(|b| legacy::graphics_flag(b).unwrap_or_else(|e| bad(e)));
+        legacy::fold_all(&mut cfg, legacy::When::Chosen).unwrap_or_else(|e| bad(e));
+        let board = self.graphics.as_deref().map(|b| legacy::graphics_flag(&mut cfg, b).unwrap_or_else(|e| bad(e)));
         for e in board.into_iter().chain(self.device.iter().map(|arg| ConfiguredDevice::from_arg(arg).unwrap_or_else(|e| bad(e)))) {
             // A device replaces the file's of its name or its slot; a board with no slot is for the graphics slot.
             let same = |d: &ConfiguredDevice| match (&d.name, &e.name) {
@@ -4072,6 +4111,12 @@ impl Cli {
         if let Some(p) = self.monitor_port { cfg.monitor_port = Some(p); }
         if let Some(a) = &self.vnc { cfg.vnc.listen = Some(a.clone()); }
         if let Some(f) = &self.vnc_password_file { cfg.vnc.password_file = Some(f.clone()); }
+        cfg.serial_port_a = self.serial_port_a.or(cfg.serial_port_a);
+        cfg.serial_port_b = self.serial_port_b.or(cfg.serial_port_b);
+        cfg.serial_socket_a = self.serial_socket_a.clone().or(cfg.serial_socket_a.take());
+        cfg.serial_socket_b = self.serial_socket_b.clone().or(cfg.serial_socket_b.take());
+        cfg.serial_log_a = self.serial_log_a.clone().or(cfg.serial_log_a.take());
+        cfg.serial_log_b = self.serial_log_b.clone().or(cfg.serial_log_b.take());
         if let Some(k) = self.keyboard { cfg.keyboard = k; }
         if let Some(ref p) = self.load_elf { cfg.load_elf = Some(p.clone()); }
         if let Some(ref p) = self.perfetto { cfg.perfetto = Some(p.clone()); }
@@ -4106,9 +4151,6 @@ impl Cli {
 /// to clap's derive, which wants a constant, so it is set on the command here.
 /// No machine is configured yet, so only the model-neutral words can appear.
 fn parse_cli() -> Cli {
-    if let Some(e) = legacy::removed_flag(std::env::args().skip(1)) {
-        Cli::command().error(clap::error::ErrorKind::UnknownArgument, e).exit();
-    }
     let mut matches = Cli::command().about(crate::machine::emulator_name()).get_matches();
     Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|e| e.format(&mut Cli::command()).exit())
 }
@@ -4157,6 +4199,9 @@ pub fn load_config() -> (MachineConfig, u32) {
         let mut cfg = cli.apply(toml_cfg);
         // A placement error is reported by the check below.
         let _ = cfg.resolve_slots();
+        if let Some(line) = cfg.old_keys_warning() {
+            eprintln!("{line}");
+        }
         std::process::exit(crate::validate_config::report(&cli.config, &cfg));
     }
 
@@ -4165,6 +4210,9 @@ pub fn load_config() -> (MachineConfig, u32) {
     if let Err(e) = cfg.resolve_slots() {
         eprintln!("Configuration error: {e}");
         std::process::exit(1);
+    }
+    if let Some(line) = cfg.old_keys_warning().filter(|_| !cli.config_show && cli.config_dump.is_none()) {
+        eprintln!("{line}");
     }
     if cli.list_slots {
         anstream::print!("{}", crate::tree::render(&cfg, crate::tree::Look::stdout(), false).expect("resolve_slots checked every slot"));
@@ -4363,7 +4411,7 @@ mod export_tests {
         for (t, m) in [("express", "xz"), ("express", "extreme"), ("newport", "")] {
             assert!(octane(&entry(t, m)).validate().is_err(), "{t} {m} is not modelled on the Octane");
         }
-        let err = octane("[octane]\ngraphics = \"maximpact\"").validate().unwrap_err();
+        let err = MachineConfig::from_toml_str("[octane]\ngraphics = \"maximpact\"").unwrap_err().to_string();
         assert!(err.contains("[[devices]]"), "the retired key names its replacement: {err}");
         // Elsewhere the default stays Newport, and none is the Octane's alone.
         let mut cfg: MachineConfig = toml::from_str("").expect("parse");
@@ -5123,29 +5171,6 @@ mod export_tests {
         assert!(words[0].starts_with('I') && words[2].starts_with('I') && words[3].starts_with('S'), "{words:?}");
         assert_eq!(words[1], "Rust");
         assert!(!help.contains("SGI Indy"));
-    }
-
-    /// A removed serial key is refused with the `[[devices]]` entry that replaces it, at the port its channel is on that
-    /// machine, and so is its flag.
-    #[test]
-    fn the_older_serial_keys_name_their_replacement() {
-        let hint = |text: &str| MachineConfig::from_toml_str(text).unwrap_err().to_string();
-        let e = hint("serial_socket_b = \"/run/b.sock\"\n");
-        assert!(e.contains("type = \"serial\"\nat = \"serial1\"") && e.contains("backend = \"unix:/run/b.sock\""), "the Indy's channel B is its console: {e}");
-        assert!(hint("serial_port_a = 8890\n").contains("at = \"serial2\"\nbackend = \"tcp:8890\""), "and channel A is serial2");
-        assert!(hint("serial_log_a = \"a.log\"\n[machine]\nprofile = \"octane_ip30\"\n").contains("at = \"serial1\""), "the Octane's is serial1");
-        assert!(hint("serial_port_b = 1\n[machine]\nprofile = \"tezro_ip53\"\n").contains("at = \"serial2\""), "the Tezro's second is serial2");
-        let e = hint("[o2]\nserial_port = 2291\n");
-        assert!(e.contains("`serial_port` is no longer read") && e.contains("serial1"), "{e}");
-        let flag = |args: &[&str]| legacy::removed_flag(args.iter().map(|a| a.to_string()));
-        assert_eq!(flag(&["--serial-port-a", "8890"]).unwrap(), "--serial-port-a is no longer read: write --device serial@serial2,backend=tcp:8890");
-        assert!(flag(&["--machine=o2_ip32", "--serial-port-a=8890"]).unwrap().contains("serial@serial1,backend=tcp:8890"));
-        assert!(flag(&["--serial-log=x.log", "--ci"]).is_none(), "the console's log flag stays");
-        assert!(hint("[fuel]\nconsole = \"ioc3_b\"\n").contains("`console` is no longer read: write `console = \"serial1\"`"), "a section's console key");
-        let file = crate::test_temp::TempPath::file("octane-profile", b"[machine]\nprofile = \"octane_ip30\"\n");
-        let path = file.to_string_lossy().into_owned();
-        assert!(flag(&["--config", &path, "--serial-port-a", "9000"]).unwrap().contains("serial@serial1,"), "the Octane's channel A, from the config file");
-        assert!(flag(&["--config", &path, "--ip22", "--serial-port-a", "9000"]).unwrap().contains("serial@serial2,"), "--ip22 beats the file");
     }
 
     /// Every old `[o2]` key lands on the shared key it stood for, and the

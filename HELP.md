@@ -538,10 +538,11 @@ PATH on 127.0.0.1:PORT` and the monitor's `ports` give it. A port a `serial`
 device names keeps the port it asks for. With a `unix:` end the console still
 feeds the control socket's `serial-read` and `wait-serial`, and either side may type.
 
-The older `serial_port_a`, `serial_port_b`, `serial_socket_a`, `serial_socket_b`,
-`serial_log_a`, `serial_log_b` and `serial_port_c`/`_d` keys, and the
-`--serial-port-a` and `--serial-port-b` flags, are no longer read: iris says
-which `[[devices]]` entry to write instead.
+The older `serial_port_a`/`_b`, `serial_socket_a`/`_b` and `serial_log_a`/`_b` keys,
+`[o2] serial_port` and the matching `--serial-*` options still load: each becomes an
+end of the `serial` entry at its channel's port (A is `serial2` on the Indy and Indigo2,
+`serial1` elsewhere), and `--config-dump` writes the entry. `serial_port_c`/`_d` have no
+port to attach to and are refused.
 
 ```bash
 socat - UNIX-CONNECT:/tmp/octane-console.sock
@@ -1011,8 +1012,8 @@ will never find.
 ### Graphics boards
 
 The graphics board is a `[[devices]]` entry (or `--device`), as in the configuration above. These older
-spellings still load: iris reads each as the entry in the right column, prints one warning that shows it, and
-iris-gui writes the new form when it saves. They will be removed in a later release.
+spellings still load: iris reads each as the entry in the right column, says so in one line (see [Old keys](#old-keys)),
+and iris-gui writes the new form when it saves. They will be removed in a later release.
 
 | Before | Now |
 |---|---|
@@ -1028,11 +1029,12 @@ iris-gui writes the new form when it saves. They will be removed in a later rele
 
 ### Old keys
 
-The keys iris wrote before `[[devices]]` still load, with a warning that says
-what each became, and will be removed in a later release. `[scsi.N]` tables
+The keys iris wrote before `[[devices]]` still load, and will be removed in a later
+release. A run that reads any prints one line naming them; `iris --config old.toml
+--config-dump new.toml` writes the file in the current form. `[scsi.N]` tables
 (`[scsi.17]` is target 1 of `scsi1`), `controller`, `kind` and `cdrom` in them,
 `[ultra64]`, `[virtio_serial]` and `[virtio_9p]` with their `slot`,
-`test_device` and the `[graphics]` board keys ([Graphics boards](#graphics-boards))
+`test_device`, `[impact] gfx` and the `[graphics]` board keys ([Graphics boards](#graphics-boards))
 become `[[devices]]` entries; the
 command-line `--scsi1`, `--cdrom4`, `--test-device` and `--graphics` and their relatives
 become `--device` overrides. Snapshots from before this change are refused.
