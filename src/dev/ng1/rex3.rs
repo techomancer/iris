@@ -2126,7 +2126,7 @@ impl Rex3 {
         self.fb_dirty.store(true, Ordering::Release);
     }
 
-    /// Program VC2 with a host-side Newport timing preset (see `[graphics] resolution`).
+    /// Program VC2 with a host-side Newport timing preset (see a `newport` entry's `resolution`).
     pub fn apply_display_resolution(&self, mode: crate::dev::ng1::vc2_timings::NewportResolution) {
         #[cfg(feature = "wgpu")]
         if self.resident_active() {

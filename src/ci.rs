@@ -658,7 +658,7 @@ fn cmd_screenshot(server: &CiServer, args: &Value) -> Response {
     };
     let Some(display) = display else {
         return Response::err(format!(
-            "screenshot: display head {} not present (headless or graphics.heads < 2?)",
+            "screenshot: display head {} not present (headless, or no second newport entry?)",
             head
         ));
     };

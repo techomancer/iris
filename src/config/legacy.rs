@@ -2,7 +2,8 @@
 //! `--cdromN` and the bare drive number live only here; the card flags keep their fields in `config.rs`.
 
 use super::*;
-use crate::devices::{ConfiguredDevice, DeviceModel, TestDeviceConfig};
+use crate::dev::ng1::vc2_timings::NewportResolution;
+use crate::devices::{BoardConfig, ConfiguredDevice, DeviceModel, TestDeviceConfig};
 use crate::topology::{slots_take, DeviceFamily, DevicePlacement};
 
 /// The older `[ultra64]` section.
@@ -20,28 +21,17 @@ pub enum VirtioGioSlot {
     Exp1,
 }
 
-/// The older GIO flags (`[ultra64]`, `graphics.heads`, `test_device`) as
+/// The older GIO flags (`[ultra64]`, `test_device`) as
 /// `[[devices]]` entries in the slot they named, once the machine is known.
 pub(super) fn gio_cards(cfg: &mut MachineConfig) -> Result<(), String> {
-    if cfg.graphics.heads != 1 && cfg.graphics.heads != 2 {
-        return Err(format!("graphics.heads {} is invalid (valid: 1, 2)", cfg.graphics.heads));
-    }
     if cfg.test_device_run_config.is_some() && !cfg.test_device {
         return Err("test_device_run_config needs test_device".into());
     }
-    let slots = cfg.machine.profile.slots();
-    if !slots_take(&slots, DeviceFamily::Gio) {
-        return match cfg.graphics.heads == 2 {
-            true => Err(format!("graphics.heads = 2: the {} has no GIO slot for a second head", cfg.machine.profile.product_name().unwrap_or(cfg.machine.profile.label()))),
-            false => Ok(()),
-        };
+    if !slots_take(&cfg.machine.profile.slots(), DeviceFamily::Gio) {
+        return Ok(());
     }
     let mut cards: Vec<(&str, DeviceModel)> = Vec::new();
     let mut moved: Vec<&str> = Vec::new();
-    if cfg.graphics.heads == 2 && !cfg.headless {
-        cards.push(("gio0", DeviceModel::Newport));
-        moved.push("graphics.heads = 2 -> newport");
-    }
     if cfg.ultra64.enabled {
         cards.push(("gio0", DeviceModel::Ultra64));
         moved.push("[ultra64] -> ultra64");
@@ -51,7 +41,6 @@ pub(super) fn gio_cards(cfg: &mut MachineConfig) -> Result<(), String> {
         run.run()?;
         cards.push(("gio0", DeviceModel::TestDevice(run)));
     }
-    cfg.graphics.heads = 1;
     cfg.ultra64.enabled = false;
     (cfg.test_device, cfg.test_device_dump, cfg.test_device_run_config) = (false, None, None);
     cfg.devices.extend(cards.into_iter().map(|(at, d)| ConfiguredDevice::new(at, d)));
@@ -89,8 +78,8 @@ const DROPPED: &[(&str, &[&str], &str)] = &[
     ("fibre_channel", &[], "a `qla2200` [[devices]] entry, with its disks as `hdd` entries at CARD/loopN"),
     ("audio_card", &[], "an `ice1724` [[devices]] entry"),
     ("audio", &["fuel", "tezro", "origin3200", "onyx3000"], "an `ice1724` [[devices]] entry"),
-    ("node", &["graphics"], "the `at` of a `graphics` [[devices]] entry"),
-    ("widget", &["graphics"], "the `at` of a `graphics` [[devices]] entry"),
+    ("node", &["graphics"], "the `at` of the board's [[devices]] entry"),
+    ("widget", &["graphics"], "the `at` of the board's [[devices]] entry"),
     ("bridge_slot", &[], "the `at` of the virtio [[devices]] entry"),
     ("console", &["fuel", "tezro", "origin3200", "onyx3000"], "`console = \"serial1\"`, `\"serial2\"` or `\"l1\"` under [machine]"),
     ("serial_port_c", &[], "nothing: the Tezro's case has two serial ports, serial1 and serial2"),
@@ -170,6 +159,108 @@ pub(super) fn removed_flag(args: impl IntoIterator<Item = String>) -> Option<Str
     None
 }
 
+/// The board an older `[graphics] board` name stands for and its raster managers; the inner none is `none`.
+fn old_board(name: &str) -> Option<Option<(GraphicsBoard, u8)>> {
+    let k = name.trim().to_ascii_lowercase().replace(['_', '-'], ":");
+    let k = k.strip_prefix("vpro:").unwrap_or(&k);
+    let (k, rms) = match (k.strip_suffix(":2rm"), k) {
+        (Some(k), _) => (k, 2),
+        (_, "ir2x2") => ("ir2", 2),
+        _ => (k.strip_suffix(":1rm").unwrap_or(k), 1),
+    };
+    let model = match k {
+        "none" => return Some(None),
+        "xl" => "newport",
+        "gr2" | "gr2:xz" => "xz",
+        "gr2:elan" => "elan",
+        "gr2:extreme" => "extreme",
+        "impact:solid" | "solid:impact" => "solid",
+        "impact:high" | "high:impact" => "high",
+        "impact:max" | "max:impact" | "maximum:impact" | "maximumimpact" => "max",
+        "infinitereality2" => "ir2",
+        "infinitereality3" => "ir3",
+        k => k,
+    };
+    Some(Some((model.parse().ok()?, rms)))
+}
+
+/// The entry an old board name stands for: no `at` for a board, `graphics` for none.
+fn board_entry(board: Option<(GraphicsBoard, u8)>, resolution: NewportResolution, flash: Option<String>) -> ConfiguredDevice {
+    match board {
+        Some((model, raster_managers)) => ConfiguredDevice { at: None, ..ConfiguredDevice::new("", DeviceModel::Board(BoardConfig { model, raster_managers, resolution, flash })) },
+        None => ConfiguredDevice::new("graphics", DeviceModel::Empty),
+    }
+}
+
+/// An entry as one line of its TOML keys, for the warning.
+fn entry_line(e: &ConfiguredDevice) -> String {
+    format!("[[devices]] {}", toml::to_string(e).unwrap_or_default().lines().collect::<Vec<_>>().join(" "))
+}
+
+/// An entry as a `--device` argument.
+fn device_arg(e: &ConfiguredDevice) -> String {
+    let t = toml::Table::try_from(e).unwrap_or_default();
+    let text = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let at = Some(text("at")).filter(|at| !at.is_empty()).map_or(String::new(), |at| format!("@{at}"));
+    let keys: String = t.iter().filter(|(k, _)| !["type", "at"].contains(&k.as_str())).map(|(k, v)| format!(",{k}={}", v.as_str().map_or(v.to_string(), str::to_string))).collect();
+    format!("{}{at}{keys}", text("type"))
+}
+
+/// `--graphics BOARD` as the entry it stands for, said on stderr.
+pub(super) fn graphics_flag(name: &str) -> Result<ConfiguredDevice, String> {
+    let board = old_board(name).ok_or_else(|| format!("--graphics \"{name}\" is not a graphics board"))?;
+    let e = board_entry(board, NewportResolution::default(), None);
+    eprintln!("iris: --graphics is an old flag; this command line now reads as: --device {}", device_arg(&e));
+    Ok(e)
+}
+
+/// The older `[graphics]` board keys and `[impact] gfx` as `[[devices]]` entries, with one warning naming the replacement.
+pub(super) fn graphics(cfg: &mut MachineConfig) -> Result<(), String> {
+    let impact = cfg.impact.take().and_then(|i| i.gfx).filter(|g| ["solid", "high", "max"].contains(&g.to_ascii_lowercase().as_str()));
+    let g = &mut cfg.graphics;
+    let board_key = if g.board.is_none() && impact.is_some() { "[impact] gfx" } else { "[graphics] board" };
+    let (board, heads, res, flash) = (g.board.take().or(impact), g.heads.take().filter(|&h| h != 1), g.resolution.take().filter(|r| !r.is_guest()), g.flash.take());
+    let keys: Vec<&str> = [(board.is_some(), board_key), (heads.is_some(), "[graphics] heads"), (res.is_some(), "[graphics] resolution"), (flash.is_some(), "[graphics] flash")]
+        .into_iter().filter_map(|(set, key)| set.then_some(key)).collect();
+    if keys.is_empty() {
+        return Ok(());
+    }
+    if !matches!(heads, None | Some(2)) {
+        return Err("graphics.heads must be 1 or 2".into());
+    }
+    // What the GUI wrote for every machine: the machine's own board, or a board for a machine with no slot, is no entry.
+    let profile = cfg.machine.profile;
+    let default = profile.default_board().map(|m| (m, 1));
+    let named = board.as_deref().map(|b| old_board(b).ok_or_else(|| format!("[graphics] board \"{b}\" is not a graphics board"))).transpose()?;
+    let want = named.unwrap_or(default);
+    if want.is_none() && (res.is_some() || flash.is_some()) {
+        return Err("[graphics] resolution and flash need a board".into());
+    }
+    if res.is_some() && want.map(|w| w.0) != Some(GraphicsBoard::Newport) {
+        return Err("[graphics] resolution presets require a newport board".into());
+    }
+    let mut entries = Vec::new();
+    if !profile.graphics_boards().is_empty() && (want != default || res.is_some() || flash.is_some()) {
+        entries.push(board_entry(want, res.unwrap_or_default(), flash));
+    }
+    if heads.is_some() {
+        entries.push(ConfiguredDevice::new("gio0", DeviceModel::Board(BoardConfig { resolution: res.unwrap_or_default(), ..Default::default() })));
+    }
+    eprintln!("{}", graphics_warning(&keys, &entries));
+    cfg.devices.extend(entries);
+    Ok(())
+}
+
+fn graphics_warning(keys: &[&str], entries: &[ConfiguredDevice]) -> String {
+    let what = if keys.len() == 1 { format!("{} is an old key", keys[0]) } else { format!("{} are old keys", keys.join(", ")) };
+    if entries.is_empty() {
+        return format!("iris: {what}; the machine's own board needs no entry\n      remove it from the config");
+    }
+    let entries: Vec<_> = entries.iter().map(entry_line).collect();
+    // `--config-dump` is not here yet: the GUI writes the new form when it saves.
+    format!("iris: {what}; this config now reads as: {}\n      save the config from iris-gui to write the new form, or replace the old keys with the entries above", entries.join("; "))
+}
+
 /// A bare drive id (`16 * controller + id`), the only way older versions
 /// named a drive to load or eject.
 pub(crate) fn drive_number(spec: &str) -> Option<usize> {
@@ -181,6 +272,12 @@ pub(crate) fn drive_number(spec: &str) -> Option<usize> {
 /// The current form of every older key: `[scsi.N]` tables become `[[devices]]` entries at `scsiC/tN`, and the old `[o2]`
 /// spellings move to the shared keys that are still at their defaults.
 pub(super) fn fold(cfg: &mut MachineConfig) -> Result<(), String> {
+    fold_keys(cfg)?;
+    graphics(cfg)
+}
+
+/// [`fold`] without the graphics keys, which `from_toml_str` and `Cli::apply` translate once the machine is known.
+pub(super) fn fold_keys(cfg: &mut MachineConfig) -> Result<(), String> {
     if let Some(tables) = cfg.legacy_scsi.take() {
         let mut keys: Vec<(u8, toml::Table)> = Vec::new();
         for (key, t) in tables {
@@ -248,18 +345,6 @@ pub(super) fn fold(cfg: &mut MachineConfig) -> Result<(), String> {
         let forwards = std::mem::take(&mut cfg.o2.forwards);
         cfg.port_forward.extend(forwards);
         moved.push("o2.forwards -> [[port_forward]]");
-    }
-    if let Some(impact) = cfg.impact.take() {
-        let board = match impact.gfx.as_deref().map(str::to_ascii_lowercase).as_deref() {
-            Some("solid") => Some(GraphicsBoard::SolidImpact),
-            Some("high") => Some(GraphicsBoard::HighImpact),
-            Some("max") => Some(GraphicsBoard::MaxImpact),
-            _ => None,
-        };
-        if let Some(board) = board {
-            if cfg.graphics.board.is_none() { cfg.graphics.board = Some(board); }
-            eprintln!("iris: deprecated [impact] gfx folded into [graphics] board = \"{}\"; move it in the config to silence this", board.as_str());
-        }
     }
     if !moved.is_empty() {
         eprintln!(
@@ -512,17 +597,146 @@ mod tests {
         assert_eq!(cfg.validate().unwrap_err(), e);
         let mut cfg = MachineConfig::from_toml_str("test_device = true\n[graphics]\nheads = 2\n").unwrap();
         assert!(cfg.resolve_slots().unwrap_err().contains("gio0 is taken by the newport"));
-        // Without a window there is no second head to take the slot.
-        let mut cfg = MachineConfig::from_toml_str("test_device = true\nheadless = true\n[graphics]\nheads = 2\n").unwrap();
-        cfg.resolve_slots().unwrap();
+    }
+
+    fn boards(cfg: &MachineConfig) -> Vec<(String, GraphicsBoard, u8, bool)> {
+        let board = |d: &ConfiguredDevice| match &d.device {
+            DeviceModel::Board(b) => Some((d.device.spec().name.to_string(), b.model, b.raster_managers, d.at.is_some())),
+            _ => None,
+        };
+        cfg.devices.iter().filter_map(board).collect()
+    }
+
+    /// Every `[graphics] board` spelling an older iris took, and `--graphics` with it, is the entry it always meant.
+    #[test]
+    fn every_old_board_spelling_translates_to_its_entry() {
+        use GraphicsBoard as B;
+        let table: &[(&[&str], &str, B, u8)] = &[
+            (&["xz", "gr2", "gr2:xz", "gr2_xz", "gr2-xz"], "express", B::Xz, 1),
+            (&["elan", "gr2:elan"], "express", B::Elan, 1),
+            (&["extreme", "gr2:extreme", "gr2_extreme", "gr2-extreme"], "express", B::Extreme, 1),
+            (&["solidimpact", "solid", "impact:solid", "solid_impact", "Solid-Impact"], "impact", B::SolidImpact, 1),
+            (&["highimpact", "high", "impact:high", "high_impact"], "impact", B::HighImpact, 1),
+            (&["maximpact", "max", "impact:max", "max_impact", "maximumimpact"], "impact", B::MaxImpact, 1),
+            (&["v6", "vpro:v6", "vpro_v6"], "vpro", B::V6, 1),
+            (&["v8", "vpro:v8"], "vpro", B::V8, 1),
+            (&["v10", "vpro:v10"], "vpro", B::V10, 1),
+            (&["v12", "vpro:v12", "vpro_v12"], "vpro", B::V12, 1),
+            (&["ir2", "ir2:1rm", "ir2_1rm", "infinitereality2"], "kona", B::Ir2, 1),
+            (&["ir2:2rm", "ir2_2rm", "ir2x2"], "kona", B::Ir2, 2),
+            (&["ir2e"], "kona", B::Ir2e, 1),
+            (&["ir2e:2rm"], "kona", B::Ir2e, 2),
+            (&["ir3", "infinitereality3"], "kona", B::Ir3, 1),
+        ];
+        for (names, family, model, rms) in table {
+            for name in *names {
+                let text = format!("[machine]\nprofile = \"indigo2_ip22\"\n[graphics]\nboard = \"{name}\"\n");
+                assert_eq!(boards(&MachineConfig::from_toml_str(&text).unwrap()), [(family.to_string(), *model, *rms, false)], "board = {name}");
+                assert_eq!(boards(&Cli::parse_from(["iris", "--graphics", name]).apply(MachineConfig::default())), [(family.to_string(), *model, *rms, false)], "--graphics {name}");
+            }
+        }
+        // The machine's own board is no entry, another machine's is one, and none empties the slot.
+        for name in ["newport", "xl"] {
+            assert!(boards(&MachineConfig::from_toml_str(&format!("[graphics]\nboard = \"{name}\"\n")).unwrap()).is_empty());
+            let octane = format!("[machine]\nprofile = \"octane_ip30\"\n[graphics]\nboard = \"{name}\"\n");
+            assert_eq!(boards(&MachineConfig::from_toml_str(&octane).unwrap())[0].1, B::Newport);
+        }
+        let none = MachineConfig::from_toml_str("[graphics]\nboard = \"none\"\n").unwrap();
+        assert!(none.devices.iter().any(|d| matches!(d.device, DeviceModel::Empty) && d.at.as_deref() == Some("graphics")));
+        assert!(MachineConfig::from_toml_str("[graphics]\nboard = \"v14\"\n").unwrap_err().to_string().contains("not a graphics board"));
+    }
+
+    /// The GUI's oldest saved format is JSON, and its migration loses the board if only a file's load translated it.
+    #[test]
+    fn a_saved_json_machine_keeps_its_older_graphics_keys() {
+        let mut cfg: MachineConfig = serde_json::from_str(r#"{"machine":{"profile":"octane_ip30"},"graphics":{"board":"v12"}}"#).unwrap();
+        cfg.fold_deprecated().unwrap();
+        assert_eq!(boards(&cfg), [("vpro".to_string(), GraphicsBoard::V12, 1, false)]);
+    }
+
+    /// A `resolution` is Newport's, a lone `flash` needs a board, and `--machine` can change the machine the file's keys are read against.
+    #[test]
+    fn the_older_graphics_keys_are_read_against_the_final_machine() {
+        let file = MachineConfig::parse_toml("[graphics]\nboard = \"newport\"\n").unwrap();
+        let octane = Cli::parse_from(["iris", "--machine", "octane_ip30"]).apply(file.clone());
+        assert_eq!(boards(&octane)[0].1, GraphicsBoard::Newport, "not the Octane's");
+        assert!(boards(&Cli::parse_from(["iris"]).apply(file)).is_empty(), "the Indy's own board");
+        for text in [
+            "[graphics]\nresolution = \"1024x768\"\n[machine]\nprofile = \"octane_ip30\"\n",
+            "[graphics]\nboard = \"solidimpact\"\nresolution = \"1024x768\"\n",
+            "[graphics]\nboard = \"none\"\nflash = \"p.bin\"\n",
+        ] {
+            assert!(MachineConfig::from_toml_str(text).is_err(), "{text}");
+        }
+    }
+
+    /// `--graphics` replaces the board the file placed, as `--device` does.
+    #[test]
+    fn the_graphics_flag_replaces_the_files_board() {
+        let file = MachineConfig::from_toml_str("[machine]\nprofile = \"octane_ip30\"\n[graphics]\nboard = \"v8\"\n").unwrap();
+        let cfg = Cli::parse_from(["iris", "--graphics", "v12"]).apply(file);
+        assert_eq!(boards(&cfg), [("vpro".to_string(), GraphicsBoard::V12, 1, false)]);
+    }
+
+    #[test]
+    fn the_graphics_flag_is_said_as_a_device_argument() {
+        let arg = |name: &str| device_arg(&graphics_flag(name).unwrap());
+        assert_eq!((arg("vpro:v12").as_str(), arg("ir2:2rm").as_str(), arg("none").as_str()), ("vpro,model=v12", "kona,model=ir2,raster_managers=2", "none@graphics"));
+        for name in ["xz", "ir2e:2rm", "maximumimpact", "none"] {
+            let e = graphics_flag(name).unwrap();
+            assert_eq!(toml::to_string(&ConfiguredDevice::from_arg(&device_arg(&e)).unwrap()).unwrap(), toml::to_string(&e).unwrap(), "{name}");
+        }
+    }
+
+    /// `heads`, `resolution` and `flash` become the keys of the entries they stood for, and the warning shows them.
+    #[test]
+    fn the_older_graphics_keys_become_entries_with_one_warning() {
+        for (text, entry) in [
+            ("[graphics]\nboard = \"ir2:2rm\"\n", "[[devices]] type = \"kona\" model = \"ir2\" raster_managers = 2"),
+            ("[graphics]\nboard = \"v12\"\n", "[[devices]] type = \"vpro\" model = \"v12\""),
+            ("[graphics]\nboard = \"none\"\n", "[[devices]] type = \"none\" at = \"graphics\""),
+            ("[graphics]\nheads = 2\n", "[[devices]] type = \"newport\" at = \"gio0\""),
+            ("[graphics]\nresolution = \"1024x768\"\n", "[[devices]] type = \"newport\" resolution = \"1024x768\""),
+            ("[machine]\nprofile = \"onyx2_ip27\"\n[graphics]\nboard = \"ir2\"\nflash = \"p.bin\"\n", "[[devices]] type = \"kona\" flash = \"p.bin\" model = \"ir2\""),
+        ] {
+            let cfg = MachineConfig::from_toml_str(text).unwrap();
+            let entries: Vec<_> = cfg.devices.iter().filter(|d| matches!(d.device, DeviceModel::Board(_) | DeviceModel::Empty)).cloned().collect();
+            let line = graphics_warning(&["[graphics] board"], &entries);
+            assert!(line.starts_with("iris: [graphics] board is an old key; this config now reads as: ") && line.contains(entry), "{text}:\n{line}");
+            assert!(!line.contains("HELP.md"), "{line}");
+        }
+        let defaults = "[graphics]\nheads = 1\nresolution = \"guest\"\n";
+        assert!(MachineConfig::from_toml_str(defaults).unwrap().devices.iter().all(|d| !matches!(d.device, DeviceModel::Board(_))));
+        assert_eq!(
+            graphics_warning(&["[graphics] board", "[graphics] heads"], &[]),
+            "iris: [graphics] board, [graphics] heads are old keys; the machine's own board needs no entry\n      remove it from the config"
+        );
+    }
+
+    /// What the GUI wrote for every machine still loads: its own default board or a board for a machine with no slot is no
+    /// entry, and `flash` alone belongs on the default board.
+    #[test]
+    fn the_guis_saved_boards_load_on_every_machine() {
+        let load = |profile: &str, graphics: &str| MachineConfig::from_toml_str(&format!("[machine]\nprofile = \"{profile}\"\n[graphics]\n{graphics}")).unwrap();
+        for (profile, board) in [("o2_ip32", "newport"), ("origin200_ip29", "none"), ("origin2000_ip27", "none"), ("origin3200_ip35", "none"), ("indy_ip24", "newport"), ("octane_ip30", "solidimpact")] {
+            let cfg = load(profile, &format!("board = \"{board}\"\nheads = 1\nresolution = \"guest\"\n"));
+            assert!(cfg.devices.iter().all(|d| !matches!(d.device, DeviceModel::Board(_) | DeviceModel::Empty)), "{profile}");
+            DevicePlacement::new(&cfg).unwrap_or_else(|e| panic!("{profile}: {e}"));
+        }
+        let kona = load("onyx3000_ip35", "flash = \"p.bin\"\n").graphics_entry().unwrap();
+        assert_eq!((kona.model, kona.flash.as_deref()), (GraphicsBoard::Ir3, Some("p.bin")));
+        let cfg = MachineConfig::from_toml_str("[machine]\nprofile = \"onyx3000_ip35\"\nnodes = 1\n[graphics]\nboard = \"v12\"\n").unwrap();
+        assert!(DevicePlacement::new(&cfg).map(drop).unwrap_err().contains("no free slot for a graphics board"));
+        for name in ["xl", "gr2_xz", "vpro:v12", "impact:solid", "ir2x2", "maximumimpact"] {
+            assert!(MachineConfig::from_toml_str(&format!("[graphics]\nboard = \"{name}\"\n")).is_ok(), "{name}");
+        }
     }
 
     #[test]
     fn a_machine_without_gio_slots_refuses_a_second_head() {
         let octane = "[machine]\nprofile = \"octane_ip30\"\n";
         let mut cfg = MachineConfig::from_toml_str(&format!("{octane}[graphics]\nheads = 2\n")).unwrap();
-        assert!(cfg.resolve_slots().unwrap_err().contains("no GIO slot"));
-        let mut three = MachineConfig::from_toml_str("[graphics]\nheads = 3\n").unwrap();
-        assert!(three.resolve_slots().unwrap_err().contains("heads 3 is invalid"));
+        assert!(cfg.resolve_slots().unwrap_err().contains("has no slot gio0"));
+        assert!(MachineConfig::from_toml_str("[graphics]\nheads = 3\n").unwrap_err().to_string().contains("heads must be 1 or 2"));
     }
 }

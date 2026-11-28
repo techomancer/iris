@@ -1,7 +1,7 @@
 //! The Fuel (IP34 board, IP35 software platform): an R14000 on Bedrock, XBridge and the base I/O,
 //! selected with `[machine] profile = "fuel_ip34"`; `[fuel]` selects the console and flash. The
-//! IOC3 carries PS/2 (default) and the OHCI controller can take a USB pair. `[graphics] board`
-//! "v12" or "v10" puts a VPro at crossbar widget 13. The node's approximations are in `ip35::node`.
+//! IOC3 carries PS/2 (default) and the OHCI controller can take a USB pair. A `vpro` entry
+//! with `model` "v12" or "v10" puts a VPro at crossbar widget 13. The node's approximations are in `ip35::node`.
 //!
 //! # What is approximated here
 //!
@@ -71,10 +71,10 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
     let status = crate::status::MachineStatus::new(heartbeat.clone(), fasttick.clone());
     status.set_scsi_wide(true);
     let graphics = cfg.graphics_board();
-    let vpro = (graphics != GraphicsBoard::None)
-        .then(|| attach_vpro(cfg, bedrock, WIDGET_VPRO, bedrock.interrupt_sender(WIDGET_VPRO, None), &status, |vpro| Ok(xbridge.attach_widget(WIDGET_VPRO, vpro))))
+    let vpro = graphics
+        .map(|_| attach_vpro(cfg, bedrock, WIDGET_VPRO, bedrock.interrupt_sender(WIDGET_VPRO, None), &status, |vpro| Ok(xbridge.attach_widget(WIDGET_VPRO, vpro))))
         .transpose()?;
-    eprintln!("iris: {}", if vpro.is_some() { graphics.label() } else { "no graphics" });
+    eprintln!("iris: {}", graphics.map_or("no graphics", GraphicsBoard::label));
     let mut io = build_baseio(cfg, &l1s[0], &xbridge, clock, timers, heartbeat, vpro.clone())?;
     io.status = Some(status);
     io.fasttick = Some(fasttick);
@@ -110,7 +110,8 @@ pub(crate) const HEAD_F_SLOTS: &[(u8, MachineSlotKind, Option<&str>)] = &[
 
 /// The Fuel's slots.
 pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
-    crate::topology::open_slot(s, &format!("xio{WIDGET_VPRO}"), &[crate::topology::DeviceFamily::Gfx], &[]);
+    crate::topology::open_slot(s, &format!("xio{WIDGET_VPRO}"), &[crate::topology::DeviceFamily::Gfx], &["graphics"]);
+    crate::topology::boards(s, &format!("xio{WIDGET_VPRO}"), &[GraphicsBoard::V10, GraphicsBoard::V12], None);
     crate::topology::pci_bus_slots(s, &format!("xio{HEAD_E}/pci0"), "Fuel XBridge head E", HEAD_E_SLOTS);
     crate::topology::pci_bus_slots(s, &format!("xio{HEAD_F}/pci0"), "Fuel XBridge head F", HEAD_F_SLOTS);
     // The ISP12160's two channels.

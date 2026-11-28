@@ -117,7 +117,7 @@ pub enum Product {
 /// present differently stays a shared constant above.
 pub struct ProductSpec {
     pub product: Product,
-    /// The name `[graphics] board` and a recording's board record use.
+    /// The name a `kona` entry's `model` and a recording's board record use.
     pub name: &'static str,
     /// The name the guest's `hinv` prints for the board.
     pub label: &'static str,

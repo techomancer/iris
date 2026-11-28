@@ -179,7 +179,7 @@ static SLOTS: Mutex<Option<SlotPoints>> = Mutex::new(None);
 
 /// The trace points of each slot of `cfg`'s machine.
 pub fn slots_of(cfg: &MachineConfig) -> SlotPoints {
-    DevicePlacement::lenient(cfg, &cfg.devices).trace_points(cfg.graphics_board())
+    DevicePlacement::lenient(cfg, &cfg.devices).trace_points()
 }
 
 /// Let patterns name the slots of `cfg`'s machine.
@@ -551,7 +551,7 @@ mod tests {
         let on = |profile, board| {
             let mut cfg = MachineConfig::default();
             cfg.machine.profile = profile;
-            cfg.graphics.board = Some(board);
+            cfg.set_graphics(Some(crate::devices::BoardConfig::new(board)));
             slots_of(&cfg)
         };
         let indy = on(MachineProfile::Indigo2Ip22, GraphicsBoard::Newport);
