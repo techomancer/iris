@@ -327,7 +327,7 @@ IMPACT (MGRAS/GR4): HQ3/GE HLE, RSS raster, pixel memory, the raster JIT. Hardwa
 
 ## odyssey/
 
-Odyssey (VPro V6/V8/V10/V12): the Octane2/Fuel/Tezro graphics board. Modelled on the Octane (`[graphics] board = "v12"` and the other three).
+Odyssey (VPro V6/V8/V10/V12): the Octane2/Fuel/Tezro graphics board. Modelled on the Octane (a `vpro` `[[devices]]` entry with `model = "v12"` and the other three).
 
 | Note | Kind | Title |
 |---|---|---|
@@ -412,7 +412,7 @@ Host GL pass-through for guest GL programs (`iris-hostgl`).
 | [gl-teardown-must-run-on-the-refresh-thread.md](gui/gl-teardown-must-run-on-the-refresh-thread.md) | rule | GL teardown must run on the REX3-Refresh thread |
 | [gui_mouse_integration.md](gui/gui_mouse_integration.md) | design | GUI mouse integration — current approach, and the classic-Mac absolute-mouse pattern |
 | [gui-reads-configs-through-core-parse.md](gui/gui-reads-configs-through-core-parse.md) | rule | iris-gui must read configs with `machines::parse` (`from_toml_str` + `fold_cards`) and write them with `machines::to_toml`, or automatic thread counts, unset banks and older card flags are lost |
-| [gui-disks-and-cards-are-devices-by-slot.md](gui/gui-disks-and-cards-are-devices-by-slot.md) | rule | Disks and cards are `[[devices]]` keyed by `scsi_slot`; use `disk`/`set_disk`/`disks()`; the folded card flags (`graphics.heads`, `ultra64.enabled`, ...) compile but are dead |
+| [gui-disks-and-cards-are-devices-by-slot.md](gui/gui-disks-and-cards-are-devices-by-slot.md) | rule | Disks and cards are `[[devices]]` keyed by `scsi_slot`; use `disk`/`set_disk`/`disks()`; the folded card flags (`ultra64.enabled`, ...) compile but are dead |
 | [i18n-catalog-gotchas.md](gui/i18n-catalog-gotchas.md) | rule | GUI text catalogs (i18n) gotchas |
 | [keyboard-capture-egui-steals-tab-arrows-esc-and-ctrl-cxv.md](gui/keyboard-capture-egui-steals-tab-arrows-esc-and-ctrl-cxv.md) | rule | Keyboard capture: egui steals Tab/arrows/Esc, and egui-winit eats Ctrl+C/X/V |
 | [keyboard-layout-send-physical-keys-not-logical.md](gui/keyboard-layout-send-physical-keys-not-logical.md) | rule | Non-US keyboard layouts: send physical key positions, never logical keys |

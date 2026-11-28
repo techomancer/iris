@@ -8,7 +8,7 @@ progress record and plan below are retained as history.
 
 Progress record, 2026-11-10. The Origin 200, Origin 2000 and Onyx2 (one and two
 nodes) boot IRIX 6.5.30 to a login. The Onyx2 takes the InfiniteReality
-pipe with `[graphics] board = "ir2"`, `"ir2:2rm"`, `"ir2e"` or `"ir2e:2rm"`,
+pipe with a `kona` `[[devices]]` entry (`model` `ir2` or `ir2e`, `raster_managers` 1 or 2),
 and reaches the 4Dwm desktop. The PROM console and the desktop are within one
 level of their captures, and the GL demo frames are pinned by replay. The
 back end draws triangles, lines and points, textures (including volume

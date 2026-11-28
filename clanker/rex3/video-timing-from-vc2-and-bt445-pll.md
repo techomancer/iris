@@ -7,7 +7,7 @@ Status: in use (2026-11-15). `Vc2::totals`, `Bt445::pixel_clock_hz`,
   write or the video entry pointer moved `Vc2::timing_gen`. A line is in the
   picture while the composite blank to the XMAPs (second word, bit 6) is off.
   1280x1024_60 on a revision 0 board: 1682 x 1065, 1024 visible. Tables with
-  no vertical blank are ignored: the host's `[graphics] resolution` presets
+  no vertical blank are ignored: the host's `newport` entry `resolution` presets
   load such a stand-in.
 - Clock: 20 MHz x M / ((N + 1) x 2^P); M is rate register 0, N the low six
   bits of rate register 1 and P its top two. Fitted: the format files
