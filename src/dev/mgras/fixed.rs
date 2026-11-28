@@ -66,6 +66,51 @@ pub fn to_byte(c: i32) -> u32 {
     (clamp(c) >> 20) as u32
 }
 
+/// Four clamped colours packed little-endian into one byte-pixel `u32`
+/// (R in bits 0..8, G 8..16, B 16..24, A 24..32) — what `fragment_color`
+/// stores. Scalar reference; [`to_byte4`] is the SIMD form, bit-for-bit.
+#[inline]
+pub fn to_byte4_scalar(c: [i32; 4]) -> u32 {
+    to_byte(c[0]) | to_byte(c[1]) << 8 | to_byte(c[2]) << 16 | to_byte(c[3]) << 24
+}
+
+/// [`to_byte4_scalar`] on host SIMD. `c` four 12.16 components; clamp to
+/// `[0, MAX]`, `>>20`, pack. Integer-only, so it is bit-exact with the
+/// scalar reference on every `fearless_simd` level (SSE4.2/AVX2/NEON/
+/// fallback). Generic over `Simd`; callers dispatch on `Level`.
+#[inline(always)]
+pub fn to_byte4<S: fearless_simd::Simd>(s: S, c: [i32; 4]) -> u32 {
+    let v = s.load_array_i32x4(c);
+    let v = s.max_i32x4(v, s.splat_i32x4(0));
+    let v = s.min_i32x4(v, s.splat_i32x4(MAX));
+    let v = s.shr_i32x4(v, 20);
+    let b = s.as_array_i32x4(v);
+    (b[0] as u32) | (b[1] as u32) << 8 | (b[2] as u32) << 16 | (b[3] as u32) << 24
+}
+
+/// Dispatch [`to_byte4`] on the host's best SIMD level. On a target with
+/// the best level known at build time this folds to a direct call.
+#[inline]
+pub fn to_byte4_dispatch(c: [i32; 4]) -> u32 {
+    let level = fearless_simd::Level::new();
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        if let Some(avx2) = level.as_avx2() {
+            return fearless_simd::Simd::vectorize(avx2, || to_byte4(avx2, c));
+        }
+        if let Some(sse) = level.as_sse4_2() {
+            return fearless_simd::Simd::vectorize(sse, || to_byte4(sse, c));
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if let Some(neon) = level.as_neon() {
+            return fearless_simd::Simd::vectorize(neon, || to_byte4(neon, c));
+        }
+    }
+    fearless_simd::Simd::vectorize(fearless_simd::Fallback::new(), || to_byte4(fearless_simd::Fallback::new(), c))
+}
+
 /// A clamped colour as a 12-bit colour index.
 #[inline]
 pub fn to_index(c: i32) -> u32 {
@@ -210,6 +255,25 @@ pub fn scale31(v: i64, c: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `to_byte4_dispatch` (and every SIMD level) matches `to_byte4_scalar`.
+    #[test]
+    fn to_byte4_matches_scalar() {
+        let mut seed = 0x9e37_79b9u32;
+        let mut next = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
+        // edges + clamping + random
+        let edges = [i32::MIN, -1, 0, 1, MAX - 1, MAX, MAX + 1, i32::MAX, 1 << 19, (1 << 20) - 1, 1 << 20, (1 << 28) - 1, 1 << 28];
+        for &a in &edges {
+            for &b in &edges {
+                let c = [a, b, a.wrapping_add(b), a ^ b];
+                assert_eq!(to_byte4_dispatch(c), to_byte4_scalar(c), "{c:?}");
+            }
+        }
+        for _ in 0..100_000 {
+            let c = [next() as i32, next() as i32, next() as i32, next() as i32];
+            assert_eq!(to_byte4_dispatch(c), to_byte4_scalar(c), "{c:?}");
+        }
+    }
 
     #[test]
     fn white_survives_to_a_byte() {

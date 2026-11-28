@@ -2701,7 +2701,11 @@ impl Rss {
             } else {
                 rgba
             };
-            fixed::to_byte(c[0]) | fixed::to_byte(c[1]) << 8 | fixed::to_byte(c[2]) << 16 | fixed::to_byte(c[3]) << 24
+            // SIMD (SSE4.2/AVX2/NEON, run-time dispatched): clamp + >>20 +
+            // little-endian RGBA pack, bit-exact with scalar `fixed::to_byte`
+            // (see `fixed::to_byte4`). `fixed::mul` in `blend_rgba` stays
+            // scalar — 12.16 needs a 64-bit product `fearless_simd` lacks.
+            fixed::to_byte4_dispatch([c[0], c[1], c[2], c[3]])
         } else {
             fixed::to_index(rgba[0]) & 0xFFF
         };
