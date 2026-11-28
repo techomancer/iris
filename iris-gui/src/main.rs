@@ -1772,7 +1772,7 @@ impl App {
         let banks_before = self.app.config().banks;
         let banks_set_before = self.app.config().banks_set;
         let debug_before = self.app.config().debug.clone();
-        let cfg_before = crate::machines::to_toml(&self.app.config()).unwrap_or_default();
+        let cfg_before = self.app.config().to_toml(iris::config::Dump::Full).unwrap_or_default();
         let running = self.app.session().is_running();
         let out = show_tab(
             ui,
@@ -1825,7 +1825,7 @@ impl App {
         // than discovering at exit that the disk can't be compacted.
         if out.disk_picked { self.check_chd_folder_grants(); }
         if out.net.changed { self.mark_dirty(); }
-        if crate::machines::to_toml(&self.app.config()).unwrap_or_default() != cfg_before {
+        if self.app.config().to_toml(iris::config::Dump::Full).unwrap_or_default() != cfg_before {
             self.mark_dirty();
         }
         if out.net.forwards_changed && self.app.session().handle().is_running() {

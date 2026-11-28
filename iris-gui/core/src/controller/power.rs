@@ -367,13 +367,13 @@ impl AppController {
         };
         // Files edited by hand can hold absolute paths; normalise them before
         // either the GUI or the emulator uses the saved config.
-        let before = machines::to_toml(&cfg).unwrap_or_default();
+        let before = cfg.to_toml(iris::config::Dump::Full).unwrap_or_default();
         let Ok(dir) = self.prefs().machine_dir(&name) else { return };
         if let Err(e) = machines::make_relative(&mut cfg, &dir) {
             fx.push(Effect::Toast(e));
             return;
         }
-        if machines::to_toml(&cfg).unwrap_or_default() != before {
+        if cfg.to_toml(iris::config::Dump::Full).unwrap_or_default() != before {
             if let Err(e) = self.prefs_mut().save_machine(&name, &mut cfg) {
                 fx.push(Effect::Toast(e));
                 return;
