@@ -580,7 +580,7 @@ impl Hal2 {
         let mut timers = self.timers.lock();
         if timers[engine].is_some() { return; }
         let mut pacer = Pacer::new(rate, self.tm.clock());
-        timers[engine] = Some(self.tm.add_recurring(Instant::now() + PACE_PERIOD, PACE_PERIOD, move || tick(&mut pacer)));
+        timers[engine] = Some(self.tm.add_recurring(PACE_PERIOD, PACE_PERIOD, move || tick(&mut pacer)));
     }
 
     fn stop_timer(&self, engine: usize) {
