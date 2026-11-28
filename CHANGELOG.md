@@ -265,6 +265,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 - An Octane takes a second graphics board in any XIO slot, as SGI's Dual Head module has it for the
   Octane2: a `vpro` entry at `slot_cd` beside the first board in `slot_ab`. The CI socket's `screenshot`
   takes `head=N`, and the GUI shows both heads side by side for any machine with a second head.
+- An Octane's IMPACT board now reports at XIO widget 12 (slot A) as on real Octanes, where it was at widget 11;
+  snapshots of an Octane with an IMPACT board taken before cannot be loaded.
 
 ### Disks and cards by slot
 
