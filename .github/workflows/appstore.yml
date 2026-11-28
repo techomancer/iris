@@ -5,10 +5,13 @@
 # not on every commit.
 #
 # Version: CFBundleShortVersionString is the release, from
-# scripts/dist/appstore-version (2.0), the same for every upload until the
-# next release, so only the first TestFlight build of a version waits for
-# Beta App Review. It must match the version being prepared in App Store
-# Connect. The `version` input overrides it (X.Y or X.Y.Z).
+# scripts/dist/appstore-version (20261129), the same for every upload until
+# the next release, so only the first TestFlight build of a version waits for
+# Beta App Review. It must be above 20260824.1231, the date-style version
+# Apple approved before, so it stays date-shaped (YYYYMMDD of the day the
+# release started). The `version` input overrides it. The release's name
+# (2.0, scripts/dist/appstore-name) is what About shows, with the build
+# number, and what App Store Connect's version field says.
 #
 # Build: CFBundleVersion is 20261129.<run number>. A Mac build number must be
 # above every build ever uploaded for the app, whatever its version, and the
@@ -84,12 +87,15 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       bundle_version: ${{ steps.version.outputs.bundle_version }}
+      name: ${{ steps.version.outputs.name }}
     steps:
       # Stamp the version here, in the first job, so the arm64/x64 build jobs can
-      # bake it into the binary (RELEASE_VERSION → APP_VERSION, shown in About)
-      # AND the packaging job writes the *same* value into Info.plist's
-      # CFBundleShortVersionString. Generating it in the later package job left the builds
-      # with no RELEASE_VERSION, so About fell back to CARGO_PKG_VERSION (0.1.0).
+      # bake the release's name and build into the binary (RELEASE_VERSION →
+      # APP_VERSION, shown in About) AND the packaging job writes the version
+      # and build into Info.plist. Generating them in the later package job left
+      # the builds with no RELEASE_VERSION, so About fell back to
+      # CARGO_PKG_VERSION (0.1.0). A version Apple would refuse fails here,
+      # before the builds.
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.build_branch || 'main' }}
@@ -103,9 +109,11 @@ jobs:
           # (scripts/dist/version.sh says why it starts with 20261129).
           BUNDLE_VERSION=$(scripts/dist/version.sh appstore-build "${{ github.run_number }}")
           VERSION=$(scripts/dist/version.sh appstore "$VERSION_INPUT")
+          NAME=$(scripts/dist/version.sh appstore-name)
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "bundle_version=$BUNDLE_VERSION" >> $GITHUB_OUTPUT
-          echo "App Store build $VERSION ($BUNDLE_VERSION)" >> $GITHUB_STEP_SUMMARY
+          echo "name=$NAME" >> $GITHUB_OUTPUT
+          echo "App Store build $NAME: version $VERSION, build $BUNDLE_VERSION" >> $GITHUB_STEP_SUMMARY
       - name: Verify certificates, provisioning profile, and API key
         env:
           APP_STORE_APP_CERT: ${{ secrets.APP_STORE_APP_CERT }}
@@ -338,9 +346,9 @@ jobs:
 
       - name: Build the Mac app for both arches (lightning, App Store)
         env:
-          # Shown in About. Must equal the CFBundleShortVersionString the
-          # packaging job writes.
-          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+          # Shown in About: the release's name and the build, e.g.
+          # "2.0 (20261129.5)". The Info.plist carries the version and build.
+          RELEASE_VERSION: ${{ needs.preflight.outputs.name }} (${{ needs.preflight.outputs.bundle_version }})
           # macOS 11 is the app's floor (LSMinimumSystemVersion).
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |

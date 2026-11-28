@@ -235,5 +235,10 @@ jobs:
         [ "$(scripts/dist/version.sh release v1.2.3)" = 1.2.3 ]
         [ "$(scripts/dist/version.sh nightly 2026-01-05)" = nightly.2026.01.05 ]
         ! scripts/dist/version.sh release v1.2 2>/dev/null
+        [ "$(scripts/dist/version.sh appstore-build 7)" = 20261129.7 ]
+        scripts/dist/version.sh appstore >/dev/null
+        [ "$(scripts/dist/version.sh appstore 20270101)" = 20270101 ]
+        ! scripts/dist/version.sh appstore 2.0 2>/dev/null
+        ! scripts/dist/version.sh appstore 20260824.1231 2>/dev/null
     - name: Release notes render
       run: scripts/dist/release-notes.sh --channel nightly --version nightly.2026.01.05 --tag nightly
