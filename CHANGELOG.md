@@ -177,6 +177,11 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### IndyCam
 
+- The camera is a `camera` device at the Indy's `video` input: `backend` is
+  `webcam:N`, `test_pattern` or `black`, and `standard` is `ntsc` or `pal`. No
+  entry, no camera, as before. The `[vino]` table is read with a warning and
+  saved as the entry; beside an entry at the port it is an error.
+
 - The host camera works with cameras that offer only MJPEG, NV12, RGB or gray
   at a usable size, such as high-resolution laptop webcams on Windows
   (techomancer/iris#70), and on Linux with cameras that have no YUYV mode.

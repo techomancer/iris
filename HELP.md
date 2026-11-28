@@ -918,10 +918,11 @@ path  = "cdrom4.iso"
 
 # ── Devices ──────────────────────────────────────────────────────────────────
 
-[vino]                      # IndyCam video-in
-source       = "off"        # "off" (default) | "test_pattern" | "black" | "camera"
-standard     = "ntsc"       # or "pal"
-camera_index = 0            # host camera, source = "camera" only
+# [[devices]]               # the Indy's IndyCam; no entry, no camera
+# type     = "camera"
+# at       = "video"
+# backend  = "webcam:0"     # host camera N, or "test_pattern" or "black"
+# standard = "ntsc"         # or "pal"
 
 [audio]
 # host = "default"          # or "pulse", "wasapi", "coreaudio", "null" (discard)

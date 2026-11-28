@@ -519,10 +519,10 @@ impl NetDevice {
 }
 
 /// Where VINO's video-in capture should come from.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum VinoSource {
-    /// Live host camera capture (built in; selected through `[vino] source`).
+    /// Live host camera capture (`webcam:N`).
     /// First run on macOS triggers the camera permission dialog.
     Camera,
     /// SMPTE-style colour bars + animated luma ramp.  No host capture needed.
@@ -530,16 +530,12 @@ pub enum VinoSource {
     /// Solid black field.  Useful when you want IRIX video drivers to attach
     /// but don't want any host camera permission prompt or test pattern.
     Black,
-    /// Video-In disabled: VINO stays memory-mapped (IRIX can still probe it)
-    /// but no video source is installed and the DMA pump thread is never
-    /// started.  Use this to skip Video-In entirely.
+    /// No `camera` entry: VINO stays memory-mapped (IRIX can still probe it)
+    /// but no video source is installed and the DMA pump thread is never started.
     Off,
 }
 
 impl Default for VinoSource {
-    // Off by default: most users don't need IndyCam, and this avoids a host
-    // camera permission prompt, the test-pattern source, and VINO's DMA pump
-    // thread. Set a source explicitly (`[vino] source = "..."`) to enable it.
     fn default() -> Self { VinoSource::Off }
 }
 
@@ -555,6 +551,38 @@ pub enum VinoStandard {
 
 impl Default for VinoStandard {
     fn default() -> Self { VinoStandard::Ntsc }
+}
+
+/// A `camera` entry: the picture at a video input.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CameraDevice {
+    /// `webcam:N` (host camera N), `test_pattern` or `black`.
+    #[serde(default = "webcam")]
+    pub backend: String,
+    /// Field rate (60 or 50 Hz) and field size.
+    #[serde(default)]
+    pub standard: VinoStandard,
+}
+
+fn webcam() -> String { "webcam:0".into() }
+
+impl Default for CameraDevice {
+    fn default() -> Self { CameraDevice { backend: webcam(), standard: VinoStandard::default() } }
+}
+
+impl CameraDevice {
+    /// The source `backend` names, and the host camera's number.
+    pub fn end(&self) -> Result<(VinoSource, u32), String> {
+        match self.backend.as_str() {
+            "test_pattern" => Ok((VinoSource::TestPattern, 0)),
+            "black" => Ok((VinoSource::Black, 0)),
+            b => match crate::backend::split(b)? {
+                ("webcam", n) => n.parse().map(|n| (VinoSource::Camera, n)).map_err(|_| format!("backend {b}: the camera number is not a number")),
+                (kind, _) => Err(format!("backend \"{b}\": no source {kind}; the sources are webcam:N, test_pattern and black")),
+            },
+        }
+    }
 }
 
 /// One virtio-serial port and the host end it is connected to.
@@ -2123,18 +2151,13 @@ pub struct VncConfig {
     pub password_file: Option<String>,
 }
 
-/// VINO video-in configuration.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// VINO video-in as the machine reads it: the `camera` entry at its video input. Also the older `[vino]` table.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct VinoConfig {
-    /// Where the IndyCam feed comes from.
-    #[serde(default)]
     pub source: VinoSource,
-    /// Broadcast standard.  Affects field rate (60 vs 50 Hz) and field size.
-    #[serde(default)]
     pub standard: VinoStandard,
-    /// Index of the host camera to open (0 = default).  Only meaningful when
-    /// `source = "camera"`.
-    #[serde(default)]
+    /// The host camera to open, for `VinoSource::Camera`.
     pub camera_index: u32,
 }
 
@@ -2283,7 +2306,7 @@ impl TezroSection {
 /// Field order matters for TOML export: the `toml` serializer requires every
 /// scalar/inline-value field to be emitted before any table or array-of-table
 /// field, so all scalars are declared first and the table-valued fields
-/// (`scsi`, `nfs`, `port_forward`, `vino`) come last.
+/// (`scsi`, `nfs`, `port_forward`) come last.
 ///
 /// `deny_unknown_fields` makes typos and misplaced keys a hard parse error
 /// instead of silently ignoring them. This catches a common footgun: writing
@@ -2481,6 +2504,9 @@ pub struct MachineConfig {
     /// The older `[scsi.N]` tables, until `legacy` turns them into devices.
     #[serde(default, rename = "scsi", skip_serializing)]
     pub legacy_scsi: Option<toml::Table>,
+    /// The older `[vino]` table, until `legacy` turns it into a `camera` entry.
+    #[serde(default, rename = "vino", skip_serializing)]
+    pub legacy_vino: Option<VinoConfig>,
     /// `--scsiN` and `--cdromN`, until `legacy` merges them into the devices.
     #[serde(skip)]
     pub legacy_shorthands: Vec<ConfiguredDevice>,
@@ -2513,10 +2539,6 @@ pub struct MachineConfig {
     /// Port forwarding rules (host port → guest port).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub port_forward: Vec<PortForwardConfig>,
-
-    /// VINO video-in configuration (IndyCam emulation source).
-    #[serde(default)]
-    pub vino: VinoConfig,
 
     /// Built-in VNC server (`[vnc]` section).
     #[serde(default)]
@@ -2753,6 +2775,7 @@ impl Default for MachineConfig {
             jitv2_threads_reason: String::new(),
             devices: default_disks(),
             legacy_scsi: None,
+            legacy_vino: None,
             legacy_shorthands: Vec::new(),
             machine_id: 0,
             old_keys: Vec::new(),
@@ -2785,7 +2808,6 @@ impl Default for MachineConfig {
             serial_log: None,
             serial_log_overwrite: false,
             serial_log_timestamps: Default::default(),
-            vino: VinoConfig::default(),
             vnc: VncConfig::default(),
             network: NetworkSection::default(),
             mouse_scroll_pixels_per_line: default_scroll_pixels_per_line(),
@@ -3733,6 +3755,28 @@ impl MachineConfig {
             (None, Some(d)) => self.devices.push(ConfiguredDevice::new(alias, d)),
             (None, None) => {}
         }
+    }
+
+    /// The `camera` entry at the video input, as VINO reads it: no entry, no source.
+    pub fn vino(&self) -> VinoConfig {
+        match self.port_device("video") {
+            Some(DeviceModel::Camera(c)) => {
+                let (source, camera_index) = c.end().expect("camera: parse and set_vino build a valid backend");
+                VinoConfig { source, standard: c.standard, camera_index }
+            }
+            _ => VinoConfig::default(),
+        }
+    }
+
+    /// Plug `vino`'s source into the video input; `Off` unplugs it.
+    pub fn set_vino(&mut self, vino: VinoConfig) {
+        let backend = match vino.source {
+            VinoSource::Camera => format!("webcam:{}", vino.camera_index),
+            VinoSource::TestPattern => "test_pattern".into(),
+            VinoSource::Black => "black".into(),
+            VinoSource::Off => return self.set_port_device("video", None),
+        };
+        self.set_port_device("video", Some(DeviceModel::Camera(CameraDevice { backend, standard: vino.standard, ..Default::default() })));
     }
 
     /// The `net` entry at the Ethernet port: the one a file places there, else the default.
@@ -5320,6 +5364,27 @@ mod export_tests {
         let e = MachineConfig::from_toml_str("[[devices]]\ntype = \"net\"\nat = \"scsi0/t4\"\n").unwrap().resolved().unwrap_err();
         assert!(e.contains("does not take a net"), "{e}");
         assert!(MachineConfig::from_toml_str("[[devices]]\ntype = \"net\"\nbackend = \"tap:x\"\n").is_err());
+    }
+
+    /// The Indy's camera is a `camera` entry at its `video` input.
+    #[test]
+    fn the_indys_camera_is_a_camera_entry_at_its_video_input() {
+        let indy = MachineConfig::from_toml_str("[[devices]]\ntype = \"camera\"\nat = \"video\"\nbackend = \"webcam:2\"\nstandard = \"pal\"\n").unwrap();
+        let v = indy.vino();
+        assert_eq!((v.source, v.camera_index, v.standard), (VinoSource::Camera, 2, VinoStandard::Pal));
+        assert_eq!(MachineConfig::default().vino().source, VinoSource::Off, "no entry, no camera");
+        let mut cfg = MachineConfig::default();
+        cfg.set_vino(VinoConfig { source: VinoSource::TestPattern, ..Default::default() });
+        assert_eq!(cfg.vino().source, VinoSource::TestPattern);
+        cfg.set_vino(VinoConfig::default());
+        assert!(cfg.devices.iter().all(|d| d.device.spec().name != "camera"), "Off removes the entry");
+        let cli = Cli::parse_from(["iris", "--device", "camera@video,backend=black"]);
+        assert_eq!(cli.apply(MachineConfig::default()).vino().source, VinoSource::Black);
+        let at = |profile: &str, text: &str| MachineConfig::from_toml_str(&format!("[machine]\nprofile = \"{profile}\"\n{text}")).unwrap().resolved();
+        let cam = "[[devices]]\ntype = \"camera\"\nat = \"video\"\n";
+        assert!(at("o2_ip32", cam).unwrap_err().contains("has no slot video"), "the O2 models no video input");
+        assert!(at("indigo2_ip22", cam).unwrap_err().contains("has no slot video"), "nor does the Indigo2");
+        assert!(MachineConfig::from_toml_str("[[devices]]\ntype = \"camera\"\nbackend = \"webcam:x\"\n").is_err());
     }
 
     /// Every old `[o2]` key lands on the shared key it stood for, and the

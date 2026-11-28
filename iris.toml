@@ -159,13 +159,15 @@ bind       = "localhost"
 #at   = "scsi0/t4"
 #path = "cdrom4.iso"   # optional — omit to start with an empty tray
 
-# VINO video-in (IndyCam). Off by default.
-# source:   "off" | "test_pattern" | "black" | "camera"
+# VINO video-in (IndyCam): a `camera` device at the Indy's `video` input. No
+# entry, no camera.
+# backend:  "webcam:N" (host camera N) | "test_pattern" | "black"
 # standard: "ntsc" | "pal"
-#[vino]
-#source       = "camera"
-#standard     = "ntsc"
-#camera_index = 0
+#[[devices]]
+#type     = "camera"
+#at       = "video"
+#backend  = "webcam:0"
+#standard = "ntsc"
 
 # ── Networking backend ────────────────────────────────────────────────────────
 # backend = "nat" (default): built-in software NAT gateway (DHCP/DNS/ICMP/TCP/UDP

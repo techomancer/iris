@@ -657,7 +657,7 @@ impl Machine {
         hpc3.set_phys(phys.clone());
 
         // Connect VINO to System Memory, install a video source, start DMA.
-        // Source kind + broadcast standard come from `[vino]` in iris.toml.
+        // Source kind + broadcast standard come from the `camera` entry at `video`.
         board.vino.set_phys(phys.clone());
         if let Some(mgras) = &board.mgras { mgras.set_phys(phys.clone()); }
         if let Some(mgras) = &board.mgras_head1 { mgras.set_phys(phys.clone()); }
@@ -670,14 +670,15 @@ impl Machine {
         if board.mgras_head1.is_some() {
             eprintln!("iris: host GL is not available on the IMPACT board in gio0");
         }
-        let standard = match cfg.vino.standard {
+        let vino = cfg.vino();
+        let standard = match vino.standard {
             crate::config::VinoStandard::Ntsc => crate::video_source::VideoStandard::Ntsc,
             crate::config::VinoStandard::Pal  => crate::video_source::VideoStandard::Pal,
         };
-        let source: Option<Arc<dyn crate::video_source::VideoSource>> = match cfg.vino.source {
+        let source: Option<Arc<dyn crate::video_source::VideoSource>> = match vino.source {
             crate::config::VinoSource::Camera => {
                 {
-                    let idx = cfg.vino.camera_index;
+                    let idx = vino.camera_index;
                     match crate::dev::camera::CameraSource::new_with_index(standard, idx) {
                         Ok(c)  => Some(Arc::new(c)),
                         Err(e) => {

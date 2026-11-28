@@ -4,7 +4,7 @@ Consolidates guidance from `clanker/irix/vino-*.md`.
 
 ## Prerequisites
 
-- `[vino]` configured in TOML; host camera support is built in (no `camera` feature)
+- a `camera` device at `video` configured in TOML; host camera support is built in (no `camera` feature)
 - MC SYSID bit 4 set (`clanker/video/vino-attach-via-sysid-bit4.md`)
 - GIO alias `0x1F080000` → VINO (`clanker/video/vino-gio-alias-offset.md`)
 

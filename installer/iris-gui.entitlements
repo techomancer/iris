@@ -21,7 +21,7 @@
 
     <!-- Host-camera capture for the emulated IndyCam (VINO video-in source).
          User-facing: Video-In tab → "Test Camera" (live preview), and
-         [vino] source = "camera" once IRIX is booted. Requires the matching
+         a `camera` device at the video input once IRIX is booted. Requires the matching
          NSCameraUsageDescription in Info.plist. See
          docs/appstore-review-response.md. -->
     <key>com.apple.security.device.camera</key>

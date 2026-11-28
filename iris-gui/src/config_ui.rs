@@ -155,7 +155,7 @@ pub enum ConfigAction {
     /// profile's built-in PROM loader in `iris::dev::prom::Prom`).
     RequestEmbeddedProm,
     /// User clicked "Test Camera" on the Video-In tab; the app should open the
-    /// host camera and show a live preview (using the current `[vino]` standard
+    /// host camera and show a live preview (using the current camera standard
     /// and camera index).
     TestCamera,
     /// User clicked "Refresh" on the Network tab's PCAP selector; the app should
@@ -1770,37 +1770,42 @@ fn pcap_interface_picker(
 
 fn show_vino(ui: &mut Ui, cfg: &mut MachineConfig) -> ConfigAction {
     let mut action = ConfigAction::None;
+    let before = cfg.vino();
+    let mut vino = before.clone();
     ui.heading(t!("config-vino"));
     Grid::new("vino_grid").num_columns(2).striped(true).show(ui, |ui| {
         ui.label(t!("config-vino-source"));
         ComboBox::from_id_salt("vino_src")
-            .selected_text(match cfg.vino.source {
+            .selected_text(match vino.source {
                 VinoSource::Camera      => t!("config-vino-source-camera"),
                 VinoSource::TestPattern => t!("config-vino-source-test"),
                 VinoSource::Black       => t!("config-vino-source-black"),
                 VinoSource::Off         => t!("config-vino-source-off"),
             })
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut cfg.vino.source, VinoSource::Off, t!("config-vino-source-off"));
-                ui.selectable_value(&mut cfg.vino.source, VinoSource::TestPattern, t!("config-vino-source-test"));
-                ui.selectable_value(&mut cfg.vino.source, VinoSource::Camera, t!("config-vino-source-camera"));
-                ui.selectable_value(&mut cfg.vino.source, VinoSource::Black, t!("config-vino-source-black"));
+                ui.selectable_value(&mut vino.source, VinoSource::Off, t!("config-vino-source-off"));
+                ui.selectable_value(&mut vino.source, VinoSource::TestPattern, t!("config-vino-source-test"));
+                ui.selectable_value(&mut vino.source, VinoSource::Camera, t!("config-vino-source-camera"));
+                ui.selectable_value(&mut vino.source, VinoSource::Black, t!("config-vino-source-black"));
             });
         ui.end_row();
 
         ui.label(t!("config-vino-standard"));
         ComboBox::from_id_salt("vino_std")
-            .selected_text(match cfg.vino.standard { VinoStandard::Ntsc => t!("config-vino-ntsc"), VinoStandard::Pal => t!("config-vino-pal") })
+            .selected_text(match vino.standard { VinoStandard::Ntsc => t!("config-vino-ntsc"), VinoStandard::Pal => t!("config-vino-pal") })
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut cfg.vino.standard, VinoStandard::Ntsc, t!("config-vino-ntsc"));
-                ui.selectable_value(&mut cfg.vino.standard, VinoStandard::Pal, t!("config-vino-pal"));
+                ui.selectable_value(&mut vino.standard, VinoStandard::Ntsc, t!("config-vino-ntsc"));
+                ui.selectable_value(&mut vino.standard, VinoStandard::Pal, t!("config-vino-pal"));
             });
         ui.end_row();
 
         ui.label(t!("config-vino-camera"));
-        ui.add(DragValue::new(&mut cfg.vino.camera_index).range(0..=15));
+        ui.add(DragValue::new(&mut vino.camera_index).range(0..=15));
         ui.end_row();
     });
+    if vino != before {
+        cfg.set_vino(vino);
+    }
 
     // Live host-camera test: opens the selected camera directly (no IRIX boot
     // needed) so the user can confirm the capture path works — and, on macOS,
