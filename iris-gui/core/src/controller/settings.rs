@@ -1001,7 +1001,7 @@ impl SettingsController {
                     id: field::TOML,
                     label: t!("settings-toml"),
                     help: Some(t!("settings-toml-help")),
-                    kind: FieldKind::Toml { text: crate::model::machines::to_toml(cfg).unwrap_or_default() },
+                    kind: FieldKind::Toml { text: cfg.to_toml(iris::config::Dump::Full).unwrap_or_default() },
                     enabled: at_power_on(),
                 },
             ]

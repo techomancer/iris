@@ -84,7 +84,7 @@ workers, 4 guest CPUs still get 4.
   running one.
 - **`settle_jitv2_threads()` now always writes `jitv2.threads`.** Before,
   it left an explicitly configured value alone; now it writes the same
-  value back (and the reason). The GUI's `machines::to_toml` still leaves
+  value back (and the reason). `MachineConfig::to_toml(Dump::Full)` still leaves
   the key out while it is automatic, so the auto value is never frozen into
   a config file.
 

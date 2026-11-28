@@ -412,7 +412,7 @@ Host GL pass-through for guest GL programs (`iris-hostgl`).
 | [gui-owns-the-winit-event-loop.md](gui/gui-owns-the-winit-event-loop.md) | rule | iris-gui must not create a `winit::EventLoop` — eframe owns the process's one, which is why `IRIS_GUI_GL` always fell back |
 | [gl-teardown-must-run-on-the-refresh-thread.md](gui/gl-teardown-must-run-on-the-refresh-thread.md) | rule | GL teardown must run on the REX3-Refresh thread |
 | [gui_mouse_integration.md](gui/gui_mouse_integration.md) | design | GUI mouse integration — current approach, and the classic-Mac absolute-mouse pattern |
-| [gui-reads-configs-through-core-parse.md](gui/gui-reads-configs-through-core-parse.md) | rule | iris-gui must read configs with `machines::parse` (`from_toml_str` + `fold_cards`) and write them with `machines::to_toml`, or automatic thread counts, unset banks and older card flags are lost |
+| [gui-reads-configs-through-core-parse.md](gui/gui-reads-configs-through-core-parse.md) | rule | iris-gui must read configs with `machines::parse` (`from_toml_str` + `fold_cards`) and write them with `MachineConfig::to_toml(Dump::Full)`, or automatic thread counts, unset banks and older card flags are lost |
 | [gui-disks-and-cards-are-devices-by-slot.md](gui/gui-disks-and-cards-are-devices-by-slot.md) | rule | Disks and cards are `[[devices]]` keyed by `scsi_slot`; use `disk`/`set_disk`/`disks()`; the folded card flags (`ultra64.enabled`, ...) compile but are dead |
 | [i18n-catalog-gotchas.md](gui/i18n-catalog-gotchas.md) | rule | GUI text catalogs (i18n) gotchas |
 | [keyboard-capture-egui-steals-tab-arrows-esc-and-ctrl-cxv.md](gui/keyboard-capture-egui-steals-tab-arrows-esc-and-ctrl-cxv.md) | rule | Keyboard capture: egui steals Tab/arrows/Esc, and egui-winit eats Ctrl+C/X/V |
