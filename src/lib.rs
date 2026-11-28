@@ -163,6 +163,7 @@ pub mod backend;
 pub mod devices;
 pub mod slot_path;
 pub mod topology;
+pub mod tree;
 pub mod identity;
 pub mod traits;
 #[macro_use]

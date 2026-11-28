@@ -48,15 +48,20 @@ pub fn build(cfg: MachineConfig) -> Result<Box<dyn Workstation>, String> {
     Ok(machine)
 }
 
+/// The next `MachineConfig::machine_id`; 0 is no machine.
+static NEXT_MACHINE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 fn build_machine(cfg: MachineConfig) -> Result<Box<dyn Workstation>, String> {
-    let cfg = cfg.resolved()?;
+    let mut cfg = cfg.resolved()?;
+    cfg.machine_id = NEXT_MACHINE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     cfg.validate_newport_raster_gate()?;
     crate::devlog::set_slots(&cfg);
     crate::machine::set_emulator_profile(cfg.machine.profile);
     if let Some(line) = host_id_line(&cfg) {
         eprintln!("iris: {line}");
     }
-    match cfg.machine.profile {
+    let shown = Arc::new(cfg.clone());
+    let machine: Result<Box<dyn Workstation>, String> = match cfg.machine.profile {
         crate::config::MachineProfile::FuelIp34 => {
             Ok(Box::new(crate::ip35::machine(&cfg, crate::ip34_machine::node_specs, crate::ip34_machine::build_io)?))
         }
@@ -77,7 +82,10 @@ fn build_machine(cfg: MachineConfig) -> Result<Box<dyn Workstation>, String> {
             Ok(Box::new(crate::ip27::machine(&cfg, crate::ip27_machine::node_specs, crate::ip27_machine::build_io)?))
         }
         _ => Ok(Box::new(Machine::try_new(cfg)?)),
-    }
+    };
+    let machine = machine?;
+    machine.monitor().set_config(shown);
+    Ok(machine)
 }
 
 #[cfg(test)]

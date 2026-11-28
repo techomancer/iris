@@ -118,11 +118,6 @@ fn placed(cfg: &MachineConfig) -> Vec<(u8, SerialDeviceConfig, bool)> {
     }).collect()
 }
 
-/// The type of the entry on serial port `n`, if one is there.
-pub fn section_at(cfg: &MachineConfig, n: u8) -> Option<&'static str> {
-    placed(cfg).into_iter().find(|(p, _, default)| *p == n && !default).map(|(_, d, _)| d.kind.name())
-}
-
 /// Each serial device names its port: left to choose, it would take the console. Which ports exist and that each
 /// takes one device, placement checks.
 pub fn validate(cfg: &MachineConfig) -> Result<(), String> {
@@ -194,7 +189,7 @@ pub fn connect(cfg: &MachineConfig, tag: &str, board: &str, n: u8, ci: Option<&A
         }
         None => null_serial_backend(),
     };
-    Ok(crate::dev::serial_map::mapped(tag, board, Some(n), is_console, cfg, backend))
+    Ok(crate::dev::serial_map::mapped(board, Some(n), is_console, cfg, backend))
 }
 
 /// Wire a board with an L1 console: the L1 (TCP on 8882 unless `l1` sets one, and its log) into `set[0]`, the I/O chip's
@@ -206,7 +201,7 @@ pub fn connect_l1_board(cfg: &MachineConfig, tag: &str, chip: [&str; 2], l1: (Op
     let mut ends = vec![End::Tcp(l1.0.unwrap_or(8882))];
     ends.extend(l1.1.filter(|_| console.is_none()).map(|log| End::Log(log.into())));
     let is_console = console.is_some();
-    set[0](crate::dev::serial_map::mapped(tag, "L1", None, is_console, cfg, open_line(cfg, &label, &ends, l1.0.is_none(), console)));
+    set[0](crate::dev::serial_map::mapped("L1", None, is_console, cfg, open_line(cfg, &label, &ends, l1.0.is_none(), console)));
     for ((n, _), (board, set)) in ports(cfg.machine.profile).iter().zip(chip.into_iter().zip(&set[1..])) {
         set(connect(cfg, tag, board, *n, ci.as_ref(), None)?);
     }
@@ -260,6 +255,11 @@ mod tests {
         c.resolve_slots()?;
         c.validate()?;
         Ok(c)
+    }
+
+    /// The type of the entry the config puts on serial port `n`, if one is there.
+    fn section_at(cfg: &MachineConfig, n: u8) -> Option<&'static str> {
+        placed(cfg).into_iter().find(|(p, _, default)| *p == n && !default).map(|(_, d, _)| d.kind.name())
     }
 
     /// A serial device names a port the machine has, one device each, with a path.
