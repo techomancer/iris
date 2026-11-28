@@ -39,7 +39,6 @@ and rsh-dir (cli option `--rsh-dir` or toml setting `network.rsh_dir`) to the fo
 
 ```
 [network]
-mode           = "nat"
 tftp_dir       = 'irix-extract'
 rsh_dir	       = 'irix-extract'
 

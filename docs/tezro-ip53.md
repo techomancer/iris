@@ -266,7 +266,7 @@ The L1 answers the system serial request with `LEMU`, iris's kind digit 2,
 ten characters into the host id `sysinfo -s` and `lmhostid` print
 (`d5200420`). At start-up iris prints that id and the serial. A nonzero
 emu_id also gives the station address `08:00:69:e2:` and the emu_id, unless
-`[network] mac` names one; the address is never the id. The board serial in
+The `mac` of the `net` device at `ethernet` names one; the address is never the id. The board serial in
 the node board's L1 record stays `EMUN00`, so the PROM keeps its NVRAM when
 the emu_id changes. The serial is a synthetic value, not a factory identity;
 a real unit's is a letter and seven digits, and whether real L1 or L2

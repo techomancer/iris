@@ -38,18 +38,19 @@ Debian/Ubuntu, or the macOS system libpcap).
    cargo build --release --features pcap
    ```
 
-2. **Configure** in `iris.toml` (or pass CLI flags):
+2. **Configure** in `iris.toml` (or pass `--device`):
    ```toml
-   [network]
-   mode = "pcap"
-   pcap_interface = "1"    # 1-based index (recommended), or exact name, or omit to auto-pick
+   [[devices]]
+   type = "net"
+   at = "ethernet"
+   backend = "pcap:1"    # 1-based index (recommended), or exact name; "pcap" alone auto-picks
    ```
 
    On Windows, if you prefer the full device name (`\Device\NPF_{GUID}`), use a
    TOML *single-quoted* literal string (backslashes are escape characters in
    `"double-quoted"` strings):
    ```toml
-   pcap_interface = '\Device\NPF_{8D30ACAE-AC0F-4E05-BF89-F35AD7950663}'
+   backend = 'pcap:\Device\NPF_{8D30ACAE-AC0F-4E05-BF89-F35AD7950663}'
    ```
 
 3. **List interfaces**:
@@ -63,8 +64,8 @@ Debian/Ubuntu, or the macOS system libpcap).
 
 Alternatively specify on the command line (the index form works here too):
 ```
-./target/release/iris --net-mode pcap --pcap-interface 1
-./target/release/iris --net-mode pcap --pcap-interface eth0
+./target/release/iris --device net@ethernet,backend=pcap:1
+./target/release/iris --device net@ethernet,backend=pcap:eth0
 ```
 
 Caveats:
@@ -79,26 +80,27 @@ Caveats:
   as a separate LAN host using `[network] nfs_pcap_ip` (see [HELP.md](HELP.md)).
 - Wired bridges work best. Many Wi-Fi access points reject the guest's extra
   MAC address, so bridging onto a wireless interface may not pass traffic.
-- Give each emulated machine on the LAN a distinct `[network] mac`. Indy
+- Give each emulated machine on the LAN a distinct `mac` on its `net` entry. Indy
   and Indigo2 keep it in their NVRAM/EEPROM; newer platforms use their own
   identity and address setup. See [Ethernet MAC address](HELP.md#ethernet-mac-address).
 
-Without `--features pcap`, selecting `mode = "pcap"` logs a warning and falls
+Without `--features pcap`, selecting `backend = "pcap"` logs a warning and falls
 back to the NAT gateway, and `--list-net-interfaces` reports that the feature
 is missing.
 
 
-## Stream segment (`mode = "stream"`)
+## Stream segment (`backend = "stream:..."`)
 
-`[network] mode = "stream"` plugs the Ethernet into a private segment served
-by another program, using the framing of QEMU's `-netdev stream`: each frame
-is a 32-bit big-endian length and then the Ethernet frame, without FCS. iris
-is the client and connects to `stream`:
+A `net` entry with `backend = "stream:..."` plugs the Ethernet into a private
+segment served by another program: each frame is a 32-bit big-endian length
+and then the Ethernet frame, without FCS. iris is the client and connects to
+the peer in the backend:
 
 ```toml
-[network]
-mode = "stream"
-stream = "tcp:127.0.0.1:7000"     # or "unix:/run/segment.sock"
+[[devices]]
+type = "net"
+at = "ethernet"
+backend = "stream:tcp:127.0.0.1:7000"     # or "stream:unix:/run/segment.sock"
 ```
 
 Anything that speaks that framing works as the peer, for example another

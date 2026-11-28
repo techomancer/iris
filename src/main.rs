@@ -27,11 +27,9 @@ fn main() {
     // the backend then auto-picks.
     #[cfg(feature = "pcap")]
     {
-        if cfg.network.mode == iris::config::NetMode::Pcap
-            && cfg.network.pcap_interface.as_deref().map(str::trim).unwrap_or("").is_empty()
-        {
+        if cfg.network().mode == iris::config::NetMode::Pcap && cfg.network().pcap_interface.as_deref().is_none_or(|i| i.trim().is_empty()) {
             if let Some(name) = iris::net::net_pcap::prompt_for_interface() {
-                cfg.network.pcap_interface = Some(name);
+                cfg.set_net(iris::config::NetMode::Pcap, Some(&name));
             }
         }
     }

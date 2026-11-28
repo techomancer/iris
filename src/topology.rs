@@ -26,6 +26,8 @@ pub enum DeviceFamily {
     Virtio,
     /// A device on a serial port: a host serial port, a MIDI synth or a host MIDI port.
     Serial,
+    /// The host end of an Ethernet port.
+    Net,
     Empty,
 }
 
@@ -40,6 +42,7 @@ impl DeviceFamily {
             DeviceFamily::Gfx => "a graphics board",
             DeviceFamily::Virtio => "virtio devices",
             DeviceFamily::Serial => "serial devices",
+            DeviceFamily::Net => "network backends",
             DeviceFamily::Empty => "nothing",
         }
     }
@@ -422,6 +425,10 @@ impl DevicePlacement {
             let line = crate::dev::serial_dev::SerialDeviceConfig { kind: crate::dev::serial_dev::SerialKind::Line, backend: vec![format!("tcp:{tcp}")], ..Default::default() };
             devices.push(ConfiguredDevice { default: true, ..ConfiguredDevice::new(&format!("serial{n}"), DeviceModel::Serial(line)) });
         }
+        // So does an Ethernet port its host end.
+        for s in slots.iter().filter(|s| matches!(s.kind, MachineSlotKind::Open([DeviceFamily::Net]))) {
+            devices.push(ConfiguredDevice { default: true, ..ConfiguredDevice::new(&s.path.to_string(), DeviceModel::Net(Default::default())) });
+        }
         let (slots, at) = layout(machine, slots, &devices);
         DevicePlacement { slots, machine, devices, at, pci: HashMap::new() }
     }
@@ -442,6 +449,12 @@ impl DevicePlacement {
         let step = at.to_string();
         let step = step.rsplit('/').next().unwrap_or_default();
         Some(alias(at).or_else(|| Some(format!("{}/{step}", alias(&at.parent()?)?))).unwrap_or_else(|| at.to_string()))
+    }
+
+    /// The device at port `at`, a machine alias or a path, and its index: an entry, else the port's default.
+    pub fn port(&self, at: &str) -> Option<(usize, &ConfiguredDevice)> {
+        let at = slot_alias(&self.slots, at).cloned().or_else(|| at.parse().ok())?;
+        (0..self.devices.len()).find(|&i| self.at(i) == Some(&at)).map(|i| (i, &self.devices[i]))
     }
 
     /// The devices that have a slot, with it, in config order.
@@ -621,6 +634,9 @@ fn layout(machine: &str, mut slots: Vec<MachineSlot>, devices: &[ConfiguredDevic
                                 })
                             }
                             _ => match taken.get(&loc) {
+                                // A board named at a `none` takes the slot, whichever came first.
+                                Some(&j) if matches!(d.device, DeviceModel::Board(_)) && matches!(devices[j].device, DeviceModel::Empty) => Ok(loc),
+                                Some(&j) if matches!(d.device, DeviceModel::Empty) && matches!(devices[j].device, DeviceModel::Board(_)) => Ok(loc),
                                 Some(&j) if matches!(d.device, DeviceModel::Board(_)) => {
                                     Err(format!("{loc} is the graphics board's port, taken by the {} there{}", devices[j].device.spec().name, why(&slots, d)))
                                 }
@@ -645,8 +661,8 @@ fn layout(machine: &str, mut slots: Vec<MachineSlot>, devices: &[ConfiguredDevic
                             if let Some(bring) = ty.slots {
                                 bring(&d.device, &loc, &mut slots);
                             }
-                            // `none` only keeps the slot's default board out; the slot stays free.
-                            if !matches!(d.device, DeviceModel::Empty) {
+                            // `none` at the graphics slot only keeps the default board out and leaves the slot free; elsewhere it holds the slot.
+                            if !(matches!(d.device, DeviceModel::Empty) && (taken.contains_key(&loc) || names_main_slot(&slots, &loc.to_string(), None))) {
                                 taken.insert(loc.clone(), i);
                             }
                             out[i] = Some(Ok(loc));
@@ -772,8 +788,9 @@ mod tests {
         for p in MachineProfile::EVERY {
             let map = fill(p);
             let mut seen = std::collections::HashSet::new();
-            for a in map.slots().iter().flat_map(|r| r.aliases.clone()) {
-                assert!(!MachineSlotPath::is_step(&a), "{p:?}: alias {a} looks like a hop");
+            // A port may take the name of its own last step (`hpc3/ethernet` is `ethernet`).
+            for (s, a) in map.slots().iter().flat_map(|s| s.aliases.iter().map(move |a| (s, a))) {
+                assert!(!MachineSlotPath::is_step(a) || s.path.to_string().ends_with(&format!("/{a}")), "{p:?}: alias {a} looks like a hop");
                 assert!(seen.insert(a.clone()), "{p:?}: alias {a} twice");
             }
         }
@@ -1053,6 +1070,18 @@ mod tests {
         assert!(!refused("fuel_ip34", wrong).contains("one graphics slot"));
         let wrong = board("kona", "ir2", "") + &board("vpro", "v12", "");
         assert!(!refused("onyx2_ip27", wrong).contains("007-3454-005"));
+    }
+
+    #[test]
+    fn a_none_at_gio0_leaves_the_slot_free() {
+        let at = place(&[card("none", Some("gio0")), card("ultra64", None)], &fill(MachineProfile::IndyIp24)).unwrap();
+        assert_eq!(at[1].as_ref().map(|p| p.to_string()).as_deref(), Some("gio0"));
+    }
+
+    #[test]
+    fn a_none_at_an_octane_xio_slot_holds_it() {
+        let at = place(&[card("none", Some("xio10")), card("pci_shoehorn", None)], &fill(MachineProfile::OctaneIp30)).unwrap();
+        assert_eq!(at[1].as_ref().map(|p| p.to_string()).as_deref(), Some("xio12"));
     }
 
     #[test]

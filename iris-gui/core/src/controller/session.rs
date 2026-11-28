@@ -15,6 +15,7 @@ use iris::config::{MachineConfig, NetMode};
 
 use super::icons::Icon;
 use super::{ids, Answer, ChoiceSpec, ConfirmSpec, Effect, Enabled, PickSpec, TextSpec};
+use crate::model::hardware::Ethernet;
 use crate::model::handle::{Cmd, DiskMoved, EmulatorHandle, Evt, NetState, Status};
 use crate::model::job::Notify;
 
@@ -208,6 +209,8 @@ pub struct SessionController {
     /// The config the running machine started with (RAM, CPU and network are
     /// fixed until it stops).
     started: Option<MachineConfig>,
+    /// The Ethernet of `started`, read once at the start.
+    started_net: Option<Ethernet>,
     prev_halted: bool,
     prev_stopped: bool,
     events: Vec<SessionEvent>,
@@ -278,6 +281,7 @@ impl SessionController {
             follower: None,
             starting: false,
             started: None,
+            started_net: None,
             prev_halted: true,
             prev_stopped: false,
             events: Vec::new(),
@@ -454,8 +458,8 @@ impl SessionController {
         }
     }
 
-    /// The status bar for the selected machine, whose current config is `cfg`.
-    pub fn status_bar(&self, cfg: &MachineConfig, unsaved: bool) -> StatusBar {
+    /// The status bar for the selected machine, whose current config is `cfg` and Ethernet `net`.
+    pub fn status_bar(&self, cfg: &MachineConfig, net: &Ethernet, unsaved: bool) -> StatusBar {
         let state = self.run_state();
         let s = &self.emu.status;
         let live = matches!(state, RunState::Running | RunState::Halted);
@@ -530,7 +534,8 @@ impl SessionController {
             }
         }
         // Network: the backend is the one the machine started with.
-        let mode = match shown.network.mode {
+        let eth = self.started_net.as_ref().filter(|_| started.is_some()).unwrap_or(net);
+        let mode = match eth.mode {
             NetMode::Pcap if !iris::build_features::PCAP => NetMode::Nat,
             m => m,
         };
@@ -539,12 +544,7 @@ impl SessionController {
             let (label, state, tip) = match (live, mode) {
                 (false, _) => (t!("status-net"), LightState::Off, t!("status-net-off-tip")),
                 (true, NetMode::Pcap) => {
-                    let iface = shown
-                        .network
-                        .pcap_interface
-                        .clone()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| t!("common-auto"));
+                    let iface = eth.iface.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| t!("common-auto"));
                     match net {
                         NetState::Active => (t!("status-net-pcap"), LightState::Active, t!("status-net-pcap-active-tip", iface = &iface)),
                         NetState::Idle => (t!("status-net-pcap"), LightState::Fault, t!("status-net-pcap-idle-tip", iface = &iface)),
@@ -717,6 +717,7 @@ impl SessionController {
         self.starting = true;
         self.prev_halted = true;
         self.prev_stopped = true;
+        self.started_net = Some(crate::model::hardware::ethernet(&cfg));
         self.started = Some(cfg.clone());
         self.emu.send(Cmd::Start(Box::new(cfg)));
     }
@@ -912,7 +913,7 @@ mod tests {
         let s = SessionController::spawn(Arc::new(crate::model::job::NoWake));
         let mut cfg = MachineConfig::default();
         cfg.disk_mut(1).unwrap().path = "disks/root.img".into();
-        let bar = s.status_bar(&cfg, false);
+        let bar = s.status_bar(&cfg, &Ethernet::default(), false);
         assert_eq!(bar.run_state, RunState::Stopped);
         assert!(bar.mips.is_none());
         let disk = bar.lights.iter().find(|l| l.target == LightTarget::Disk { key: 1 }).expect("disk light");

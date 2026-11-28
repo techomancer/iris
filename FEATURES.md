@@ -414,9 +414,10 @@ takes; `--device [NAME:]TYPE[@SLOT][,KEY=VALUE]...` adds or replaces one from th
 |---|---|---|
 | `hdd` | a SCSI target, or a Fibre Channel loop ID | `path` (raw or CHD), `overlay` (copy-on-write sidecar `PATH.overlay`, or a CHD's `.diff.chd`; one emulator at a time can use it, and a `--ci` run keeps its own in the temporary directory; see [STORAGE.md](STORAGE.md)), `write_cache` (default `true`: a write completes once the host has it and a sync follows within about 5 s; `false` stores every write first), `scratch` (a host-managed raw volume; no overlay) and `size_mb` (64 when unset, for a new scratch image) |
 | `cdrom` | a SCSI target | `path` (a file, or an `http://` or `https://` URL, [STORAGE.md](STORAGE.md#cd-rom-images-over-http); empty means an empty tray), `discs` (more changer images), `overlay` |
-| `daynaport` | a SCSI target | `mac` (`00:80:19:44:50:<target>` when unset), `subnet` (`192.168.10.0/24` when unset, separate from ec0's). Refused on the machines with built-in Ethernet only (the O2, the Origin 200, Origin 2000 and Onyx2, the Fuel and the Tezro) and with `network.mode = "stream"`. |
+| `daynaport` | a SCSI target | `mac` (`00:80:19:44:50:<target>` when unset), `subnet` (`192.168.10.0/24` when unset, separate from ec0's). Refused on the machines with built-in Ethernet only (the O2, the Origin 200, Origin 2000 and Onyx2, the Fuel and the Tezro) and when the onboard Ethernet's backend is a `stream:` segment. |
 | `nvme` | a PCI slot | `path` (raw or CHD, at most 2 TiB), `overlay`, `write_cache` (as for `hdd`). An NVM Express controller with one namespace; any number per machine; see [docs/nvme.md](docs/nvme.md). |
 | `qla2200` | a PCI slot | A QLogic ISP2200 Fibre Channel adapter; its disks are `hdd` entries at `CARD/loopN`, N the loop ID 0 to 125. The Origin 3200 and Onyx 3000 have one fitted at `xio15/pci0/1`. See [docs/fibre-channel.md](docs/fibre-channel.md). |
+| `net` | an Ethernet port (`ethernet`: the machine's own; a card that has one brings `CARD/ethernet`) | `backend`: `nat` (the default: the built-in gateway), `pcap` or `pcap:IFACE` (a host interface; needs `--features pcap`), `stream:tcp:IP:PORT` or `stream:unix:PATH` (a private segment; not shared with a DaynaPort); `mac` (`08:00:69:12:34:56` when unset; injected only into blank PROM battery-backed MAC slots). A port with no entry is NAT, and `none` there unplugs it (the MAC goes with the entry). See [NETWORKING.md](NETWORKING.md). |
 | `serial` | a serial port (`serial1`, `serial2`, ...; `--list-slots` lists them) | `backend`: one string or a list of `tcp:PORT` (telnet on 127.0.0.1, 0 = any free port), `unix:PATH` (raw bytes) and `log:PATH` (a transcript). The device replaces the port's default (TCP 8880 and up; under `--ci` any free port on every port but the console); with no `backend` the port is unplugged. `hostserial`, `midi_synth` and `midi_raw` put a device on the port instead. See [HELP.md](HELP.md#serial-ports). |
 | `ice1724` | a PCI slot | The IC Ensemble ICE1724 audio card; plays as `[audio]` sets. |
 | `pci_cage`, `pci_shoehorn` | an Octane XIO slot (`xio9` to `xio13`; the cage at `xio13`, alias `pci_module`) | The PCI module (slots 1 to 3) and the single-slot XIO-to-PCI adapter; see [docs/pci.md](docs/pci.md#option-boards-in-xio-slots). |
@@ -428,7 +429,7 @@ takes; `--device [NAME:]TYPE[@SLOT][,KEY=VALUE]...` adds or replaces one from th
 | `midi_synth` | a serial port, as `hostserial` | `path` (required): a General MIDI SoundFont (`.sf2`), loaded at start. `gain` (`1.0`, 0 to 16): times the synth's own level, which leaves room for many voices; the host mix clips above full scale. Plays into the host's audio as a stream of its own (muted by `no_audio`); with `[audio] file`, into a file beside it (`out.wav` → `out-midi.wav`); `IRIS_MIDI_CAPTURE=file.wav` also records it. |
 | `midi_raw` | a serial port, as `hostserial` | `path` (required): a host MIDI port. A raw MIDI device (Linux: `"/dev/snd/midiC1D0"` or `"/dev/midi1"`) passes the bytes as they are, both ways; a host serial port with a MIDI interface (`"/dev/ttyUSB0"`) is set up as `hostserial` does. |
 | `newport`, `express`, `impact`, `vpro`, `kona` | the graphics slot (alias `graphics`) | A graphics board; see [Graphics boards](#graphics-boards). |
-| `none` | any slot; `at` is required | Leaves the slot empty, so the default for it is not placed. |
+| `none` | any slot; `at` is required | Leaves the slot empty, so the default for it is not placed. A graphics board slot stays free for another board; any other slot stays held. At a serial or Ethernet port it also drops the host end, as a `serial` with no `backend`; an Ethernet port's MAC goes too, and the machine's own is used. The Indy and Indigo2 always have their Ethernet. |
 
 <a id="graphics-boards"></a>
 
@@ -478,11 +479,7 @@ is refused too, since the saved bus has no slot for it. A virtio-9p share cannot
 
 | Key | Default | Values and behavior |
 |---|---|---|
-| `network.mode` | `nat` | nat, pcap, stream or off (no Ethernet; every machine but the Indy and Indigo2). Stream needs `network.stream`. PCAP needs build support and host capture permissions. PCAP works on every Ethernet; stream on every onboard one, not on a DaynaPort. |
-| `network.stream` | `unset` | `tcp:IP:PORT` or `unix:PATH`: the server of the private segment for `mode = "stream"` (QEMU `-netdev stream` framing). See NETWORKING.md. |
-| `network.pcap_interface` | `auto-pick when unset` | Interface name or numeric list index; PCAP only. |
 | `network.nfs_pcap_ip` | `unset` | Virtual LAN IP for the built-in NFS responder in PCAP mode. |
-| `network.mac` | `08:00:69:12:34:56 when unset` | ec0 MAC; injected only into blank PROM battery-backed MAC slots. |
 | `network.tftp_dir` | `unset` | Read-only TFTP root at the NAT gateway for PROM network boot. |
 | `network.rsh_dir` | `unset` | Root for the built-in rsh server at the NAT gateway (TCP 514): `rsh <gateway> cat\|dd\|ls\|echo\|pwd`, read-only, nothing runs on the host. |
 | `network.rx_hold` | `true` | Indy and Indigo2: frames for the guest wait in iris, off the virtual wire, while the next one would fill the last descriptor of its receive ring before the driver has reaped the filled ones, and for at most 100 ms. A frame that reaches a stopped receive channel is lost either way, as on the wire. `false` never waits. |
@@ -600,8 +597,8 @@ Octane's 512-byte image, and its clock in `<nvram>.rtc.clock`), `banks`
 128 or 256 MB, largest first), `serial_log`,
 `headless` (serial console instead of the graphics console and keyboard),
 `[clock] fixed_mhz` (CP0 Count; the CPU runs at twice it, so 90 MHz is a
-180 MHz O2), `[network]` including `mac` and `mode = "off"` for an unplugged
-Ethernet, `[[port_forward]]`, `nat_subnet`, `[nfs]` and `[[devices]]`
+180 MHz O2), a `net` device for the Ethernet (`mac`, or a `none` device at `ethernet` for an unplugged
+cable), `[[port_forward]]`, `nat_subnet`, `[nfs]` and `[[devices]]`
 (`scsi0` and `scsi1` are its buses). See [the O2 guide](docs/o2-ip32.md). The old
 O2-only spellings (`o2.prom`, `o2.flash`, `o2.ram_mb`, `o2.dimms`,
 `o2.disks`, `o2.serial_log`, `o2.graphics`, `o2.cpu_mhz`,
@@ -689,8 +686,6 @@ iris-gui does not parse this standalone option set; use its named-machine UI.
 | `--audio-host <HOST>` | Host audio system: `default`, `pulse`, `wasapi`, `coreaudio` or `null` (overrides `[audio] host`) |
 | `--nfs-dir` | Enable NFS share: path to the directory to export (enables NFS) |
 | `--nat-subnet` | NAT subnet in CIDR notation (e.g. 192.168.5.0/24). Gateway gets .1, guest (IRIX) gets .2. Default: 192.168.0.0/24. |
-| `--net-mode` | Networking backend: "nat" (default, software gateway), "pcap" (bridge onto a real host interface; requires --features pcap), "stream" (a private segment; needs `network.stream`) or "off". |
-| `--pcap-interface` | Host interface to bridge onto in PCAP mode (e.g. eth0, en0). Implies --net-mode pcap. List candidates with --list-net-interfaces. |
 | `--validate` | Check the configuration (parse, settings, files, directories, ports) without starting the machine; exit 0 or 1. See [HELP.md](HELP.md#checking-a-configuration). |
 | `--list-net-interfaces` | Print the host network interfaces libpcap can bridge onto, then exit. Requires a build with --features pcap. |
 | `--no-scsi-deferred-int` | Disable deferred SCSI status interrupts (default: enabled for OpenBSD/NetBSD compatibility). |
@@ -936,7 +931,7 @@ cargo run --release --features gpujit                # enable the graphics JITs 
 cargo run --release --features jitv2,gpujit          # MIPS JIT v2 (experimental; see "JIT compilers")
 cargo run --release --features idle-pause            # park the CPU thread while the guest idles instead of spinning a host core
 cargo run --release --features ci_clock              # synthetic deterministic CP0 Count clock (CI/snapshot validator only; loses realtime desktop timing)
-cargo run --release --features pcap                  # bridge guest networking onto a real host interface via libpcap instead of the built-in NAT gateway. See [network] in iris.toml.
+cargo run --release --features pcap                  # bridge guest networking onto a real host interface via libpcap instead of the built-in NAT gateway. See [NETWORKING.md](NETWORKING.md).
 cargo run -p iris-gui --release                      # the egui front-end, see iris-gui-README.md
 ```
 

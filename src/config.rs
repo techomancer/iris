@@ -259,7 +259,7 @@ pub struct DaynaportParams {
     pub subnet: NatSubnet,
 }
 
-/// Default Ethernet station address for `ec0` when `[network] mac` is unset.
+/// Default Ethernet station address for `ec0` when the `net` entry has no `mac`.
 /// SGI's registered OUI (08:00:69) plus an arbitrary host part; matches the
 /// address used throughout `clanker/irix/networking.md` and CI test fixtures.
 pub const DEFAULT_MAC: [u8; 6] = [0x08, 0x00, 0x69, 0x12, 0x34, 0x56];
@@ -365,9 +365,8 @@ pub enum NetMode {
     /// No Ethernet: the adapter is not plugged into anything. Not on the
     /// Indy and Indigo2, which always have a network (`MachineConfig::validate`).
     Off,
-    /// A private segment carried over a stream socket in QEMU's `-netdev
-    /// stream` framing, to a peer that serves it (`[network] stream`). iris
-    /// provides no gateway services on it.
+    /// A private segment carried over a stream socket, each frame behind a 4-byte length, to a peer that serves it
+    /// (`backend = "stream:..."`). iris provides no gateway services on it.
     Stream,
 }
 
@@ -390,7 +389,7 @@ pub struct NetworkConfig {
     /// PCAP-only virtual IP for the in-process NFS server (so a bridged guest can
     /// mount it). None = NFS-in-PCAP not configured.
     pub nfs_pcap_ip: Option<std::net::Ipv4Addr>,
-    /// Ethernet station address, resolved from `[network] mac` and the
+    /// Ethernet station address, resolved from the `net` entry's `mac` and the
     /// platform's default identity. MC machines inject it into their
     /// NVRAM/EEPROM; newer platforms pass it to their onboard adapter.
     pub mac: [u8; 6],
@@ -424,36 +423,16 @@ impl Default for NetworkConfig {
     }
 }
 
-/// `[network]` section: backend selection and PCAP options.
+/// `[network]` section: the gateway's services. The backend and the MAC belong to the `net` entry at the Ethernet port.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkSection {
-    /// Backend: "nat" (default), "pcap", "stream" (with `stream`) or "off",
-    /// which unplugs the Ethernet (not on the Indy and Indigo2).
-    #[serde(default)]
-    pub mode: NetMode,
-    /// Host interface to bridge onto in PCAP mode (e.g. "eth0", "en0").
-    /// Run `iris --list-net-interfaces` to enumerate candidates.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pcap_interface: Option<String>,
     /// PCAP-only: the virtual LAN IP the in-process NFS server answers on, so a
     /// bridged guest (which is directly on your real LAN, with no NAT gateway to
     /// reach) can mount it. None = NFS-in-PCAP not configured. NAT mode ignores
     /// this and serves NFS at the gateway IP instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nfs_pcap_ip: Option<std::net::Ipv4Addr>,
-    /// Ethernet station address for the onboard adapter, e.g.
-    /// "08:00:69:12:34:56" (SGI's registered OUI). Defaults to
-    /// `08:00:69:12:34:56` when unset, or on a machine that takes
-    /// `[machine] emu_id` to the address that gives. Real hardware has no way to leave this
-    /// unset — every SGI ships with a MAC burned into NVRAM (Indy) or a serial
-    /// EEPROM (Indigo2) — so iris backdoor-injects it into the emulated
-    /// NVRAM/EEPROM before boot rather than requiring a guest-side `setenv`.
-    /// On Indy this only patches NVRAM if the `eaddr` slot is still blank
-    /// (00:00:00:00:00:00), so it never clobbers a value you've already set
-    /// from the PROM monitor and saved with `rtc save`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mac: Option<String>,
     /// Directory served read-only over TFTP (UDP 69) at the gateway address, so
     /// the PROM can `boot -f bootp()<file>`. Unset disables TFTP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -469,10 +448,74 @@ pub struct NetworkSection {
     /// driver's interrupt pass. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rx_hold: Option<bool>,
-    /// With `mode = "stream"`: the server of the private segment, as
-    /// `tcp:IP:PORT` or `unix:PATH` (QEMU `-netdev stream` framing).
+    /// The older `mode`, `pcap_interface`, `stream` and `mac`, until `legacy` turns them into a `net` entry.
+    #[serde(default, rename = "mode", skip_serializing)]
+    pub legacy_mode: Option<NetMode>,
+    #[serde(default, rename = "pcap_interface", skip_serializing)]
+    pub legacy_pcap_interface: Option<String>,
+    #[serde(default, rename = "stream", skip_serializing)]
+    pub legacy_stream: Option<String>,
+    #[serde(default, rename = "mac", skip_serializing)]
+    pub legacy_mac: Option<String>,
+}
+
+/// A `net` entry: the host end of an Ethernet port, and its station address.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NetDevice {
+    /// `nat` (the built-in gateway), `pcap` or `pcap:IFACE` (a host interface), `stream:tcp:IP:PORT` or
+    /// `stream:unix:PATH` (a private segment). `none` at the port unplugs it.
+    #[serde(default = "nat")]
+    pub backend: String,
+    /// The port's station address, e.g. "08:00:69:12:34:56" (SGI's OUI). Unset: the machine's own, which iris
+    /// writes into the NVRAM or EEPROM where the PROM reads it, unless that already holds one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stream: Option<String>,
+    pub mac: Option<String>,
+}
+
+fn nat() -> String { "nat".into() }
+
+impl Default for NetDevice {
+    fn default() -> Self { NetDevice { backend: nat(), mac: None } }
+}
+
+impl NetDevice {
+    /// The mode `backend` names, with the interface or peer after its colon. `none` is only what an emptied port reads
+    /// as; `check` refuses it in an entry.
+    pub fn end(&self) -> Result<(NetMode, Option<&str>), String> {
+        match self.backend.as_str() {
+            "nat" => Ok((NetMode::Nat, None)),
+            "none" => Ok((NetMode::Off, None)),
+            "pcap" => Ok((NetMode::Pcap, None)),
+            b if b.starts_with("stream:") => Ok((NetMode::Stream, Some(&b["stream:".len()..]))),
+            b => match crate::backend::split(b)? {
+                ("pcap", iface) => Ok((NetMode::Pcap, Some(iface))),
+                (kind, _) => Err(format!("backend \"{b}\": no host end {kind}; the ends are nat, pcap, pcap:IFACE, stream:tcp:IP:PORT and stream:unix:PATH")),
+            },
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        if self.backend == "none" {
+            return Err("backend none is not a host end: unplug the port with type = \"none\" at it".into());
+        }
+        if let (NetMode::Stream, Some(peer)) = self.end()? {
+            crate::net::stream::StreamEndpoint::parse(peer).map_err(|e| format!("backend {}: {e}", self.backend))?;
+        }
+        self.mac.as_deref().map_or(Ok(()), |m| parse_mac(m).map(drop).map_err(|e| format!("mac: {e}")))
+    }
+
+    /// The entry for `mode`, with the interface or peer it takes.
+    pub fn of(mode: NetMode, arg: Option<&str>, mac: Option<String>) -> NetDevice {
+        let backend = match (mode, arg) {
+            (NetMode::Nat, _) => nat(),
+            (NetMode::Off, _) => "none".into(),
+            (NetMode::Pcap, Some(i)) if !i.is_empty() => format!("pcap:{i}"),
+            (NetMode::Pcap, _) => "pcap".into(),
+            (NetMode::Stream, peer) => format!("stream:{}", peer.unwrap_or_default()),
+        };
+        NetDevice { backend, mac }
+    }
 }
 
 /// Where VINO's video-in capture should come from.
@@ -1489,7 +1532,7 @@ pub struct O2Section {
     /// Deprecated: `[clock] fixed_mhz`, which is half of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_mhz: Option<u32>,
-    /// Deprecated: `[network] mode = "off"` when false.
+    /// Deprecated: `none` at the Ethernet port when false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub net: Option<bool>,
     /// Deprecated: `[[port_forward]]`.
@@ -2479,7 +2522,7 @@ pub struct MachineConfig {
     #[serde(default)]
     pub vnc: VncConfig,
 
-    /// Networking backend selection (`[network]` section). Defaults to NAT.
+    /// The NAT gateway's services (`[network]` section).
     #[serde(default)]
     pub network: NetworkSection,
 
@@ -3031,7 +3074,7 @@ impl MachineConfig {
     ///
     /// A *missing* file is fine (defaults are used). A file that exists but
     /// fails to parse is **fatal**: previously we silently fell back to
-    /// defaults, which hid config mistakes — e.g. a Windows `pcap_interface`
+    /// defaults, which hid config mistakes — e.g. a Windows pcap interface
     /// with unescaped backslashes would discard the entire config, so the
     /// emulator would quietly auto-pick a different interface and run with NAT
     /// instead of the settings the user wrote.
@@ -3060,9 +3103,9 @@ impl MachineConfig {
                     msg.push_str(
                         "\n\nhint: backslashes are escape characters inside a \"double-quoted\" TOML string.\n\
                          For a Windows pcap interface, either use the numeric index from\n\
-                         `iris --list-net-interfaces` (e.g. pcap_interface = \"1\") or a TOML\n\
+                         `iris --list-net-interfaces` (e.g. backend = \"pcap:1\") or a TOML\n\
                          'single-quoted' literal string:\n\
-                         \n    pcap_interface = '\\Device\\NPF_{...}'\n"
+                         \n    backend = 'pcap:\\Device\\NPF_{...}'\n"
                     );
                 }
                 Err(msg)
@@ -3384,8 +3427,8 @@ impl MachineConfig {
                 };
                 return Err(format!("[[devices]] daynaport at \"{at}\": not available on {on} (its Ethernet is built in)"));
             }
-            if self.network.mode == NetMode::Stream {
-                return Err(format!("[[devices]] daynaport at \"{at}\": cannot join a stream segment: [network] stream names the onboard Ethernet's peer"));
+            if self.net_end().end()?.0 == NetMode::Stream {
+                return Err(format!("[[devices]] daynaport at \"{at}\": cannot join a stream segment: the onboard Ethernet's backend names its peer"));
             }
         }
         for d in &self.devices {
@@ -3393,6 +3436,7 @@ impl MachineConfig {
                 DeviceModel::TestDevice(t) => t.run().map(|_| ())?,
                 DeviceModel::VirtioSerial(v) => v.check()?,
                 DeviceModel::Virtio9p(v) => v.check()?,
+                DeviceModel::Net(n) => n.check().map_err(|e| format!("[[devices]] net: {e}"))?,
                 _ => {}
             }
         }
@@ -3518,24 +3562,13 @@ impl MachineConfig {
                 }
             }
         }
-        match (self.network.mode, self.machine.profile) {
-            (NetMode::Off, p) if !matches!(p, MachineProfile::O2Ip32 | MachineProfile::OctaneIp30 | MachineProfile::FuelIp34 | MachineProfile::TezroIp53) && !p.is_ip35_bricks() && !p.is_ip27() => {
-                return Err("network.mode = \"off\" is only available on the O2, the Octane, the Fuel, the Tezro, the Origin 3200, the Origin 200, the Origin 2000 and the Onyx2 for now; the Indy and Indigo2 always have their Ethernet".into());
-            }
-            (NetMode::Stream, _) => {
-                let ep = self.network.stream.as_deref()
-                    .ok_or_else(|| "network.mode = \"stream\" needs [network] stream = \"tcp:IP:PORT\" or \"unix:PATH\"".to_string())?;
-                crate::net::stream::StreamEndpoint::parse(ep).map_err(|e| format!("network.stream: {e}"))?;
-            }
-            _ => {}
+        if self.net_end().end()?.0 == NetMode::Off && matches!(self.machine.profile, MachineProfile::IndyIp24 | MachineProfile::Indigo2Ip22 | MachineProfile::Indigo2Ip28) {
+            return Err("the Indy and Indigo2 always have their Ethernet: an empty ethernet slot is not available on them".into());
         }
         if let Some(ref s) = self.nat_subnet {
             if let Err(e) = parse_nat_subnet(s) {
                 return Err(format!("nat_subnet \"{}\": {}", s, e));
             }
-        }
-        if let Some(ref mac) = self.network.mac {
-            parse_mac(mac).map_err(|e| format!("network.mac: {}", e))?;
         }
         let emu_id = self.machine.emu_id;
         if emu_id > crate::identity::EMU_ID_MAX {
@@ -3639,7 +3672,7 @@ impl MachineConfig {
         Ok(())
     }
 
-    /// The station address when `[network] mac` is unset: the address
+    /// The station address when the `net` entry has no `mac`: the address
     /// `[machine] emu_id` gives on a machine that takes it, else
     /// [`DEFAULT_MAC`], which is also what emu_id 0 keeps.
     fn default_station_mac(&self) -> [u8; 6] {
@@ -3666,22 +3699,63 @@ impl MachineConfig {
                 .expect("nat_subnet: validate() should have caught this");
             NatSubnet { gateway_ip, client_ip, netmask }
         });
-        let mac = self.network.mac.as_deref()
-            .map(|s| parse_mac(s).expect("network.mac: validate() should have caught this"))
+        let net = self.net_end();
+        let (mode, arg) = net.end().expect("net backend: validate() should have caught this");
+        let mac = net.mac.as_deref()
+            .map(|s| parse_mac(s).expect("net mac: validate() should have caught this"))
             .unwrap_or_else(|| self.default_station_mac());
         NetworkConfig {
             nfs:          self.nfs.clone(),
             port_forward: self.port_forward.clone(),
             nat_subnet,
-            mode:         self.network.mode,
-            pcap_interface: self.network.pcap_interface.clone(),
+            mode,
+            pcap_interface: arg.filter(|_| mode == NetMode::Pcap).map(String::from),
             nfs_pcap_ip:  self.network.nfs_pcap_ip,
             mac,
             tftp_dir:     self.network.tftp_dir.as_ref().map(std::path::PathBuf::from),
             rsh_dir:      self.network.rsh_dir.as_ref().map(std::path::PathBuf::from),
             rx_hold:      self.network.rx_hold.unwrap_or(true),
-            stream:       self.network.stream.clone(),
+            stream:       arg.filter(|_| mode == NetMode::Stream).map(String::from),
         }
+    }
+
+    /// The device a file or the command line placed at port `alias`, not the port's default.
+    fn port_device(&self, alias: &str) -> Option<DeviceModel> {
+        DevicePlacement::lenient(self, &self.devices).port(alias).filter(|(_, d)| !d.default).map(|(_, d)| d.device.clone())
+    }
+
+    /// Put `device` at port `alias` in place of the entry there; none removes it.
+    fn set_port_device(&mut self, alias: &str, device: Option<DeviceModel>) {
+        let at = DevicePlacement::lenient(self, &self.devices).port(alias).filter(|(_, d)| !d.default).map(|(i, _)| i);
+        match (at, device) {
+            (Some(i), Some(d)) => self.devices[i].device = d,
+            (Some(i), None) => { self.devices.remove(i); }
+            (None, Some(d)) => self.devices.push(ConfiguredDevice::new(alias, d)),
+            (None, None) => {}
+        }
+    }
+
+    /// The `net` entry at the Ethernet port: the one a file places there, else the default.
+    pub fn net_end(&self) -> NetDevice {
+        match self.port_device("ethernet") {
+            Some(DeviceModel::Net(n)) => n,
+            Some(DeviceModel::Empty) => NetDevice::of(NetMode::Off, None, None),
+            _ => NetDevice::default(),
+        }
+    }
+
+    /// Plug the Ethernet port into `mode`, with the interface or peer it takes; the port's MAC stays.
+    pub fn set_net(&mut self, mode: NetMode, arg: Option<&str>) {
+        self.set_net_end(NetDevice::of(mode, arg, self.net_end().mac));
+    }
+
+    /// Put `net` on the Ethernet port. An entry that says nothing is dropped, and `none` empties the port, MAC and all.
+    pub fn set_net_end(&mut self, net: NetDevice) {
+        let device = match net.end() {
+            Ok((NetMode::Off, _)) => Some(DeviceModel::Empty),
+            _ => (net != NetDevice::default()).then_some(DeviceModel::Net(net)),
+        };
+        self.set_port_device("ethernet", device);
     }
 }
 
@@ -3838,17 +3912,6 @@ pub struct Cli {
     #[arg(long = "nat-subnet", value_name = "CIDR")]
     pub nat_subnet: Option<String>,
 
-    /// Networking backend: "nat" (default, software gateway), "pcap"
-    /// (bridge onto a real host interface; requires --features pcap),
-    /// "stream" (a private segment; needs `[network] stream`) or "off".
-    #[arg(long = "net-mode", value_name = "MODE")]
-    pub net_mode: Option<NetMode>,
-
-    /// Host interface to bridge onto in PCAP mode (e.g. eth0, en0).
-    /// Implies --net-mode pcap. List candidates with --list-net-interfaces.
-    #[arg(long = "pcap-interface", value_name = "IFACE")]
-    pub pcap_interface: Option<String>,
-
     /// Check the configuration (`--config`, with any other options applied)
     /// without starting the machine: that it parses, that its settings agree,
     /// that its files and directories exist and its ports differ. Exits 0 if
@@ -3935,6 +3998,12 @@ pub struct Cli {
     pub serial_log_a: Option<String>,
     #[arg(long = "serial-log-b", value_name = "FILE", hide = true)]
     pub serial_log_b: Option<String>,
+
+    /// The older network options, which become the `net` entry at the Ethernet port (see `legacy`).
+    #[arg(long = "net-mode", value_name = "MODE", hide = true)]
+    pub net_mode: Option<NetMode>,
+    #[arg(long = "pcap-interface", value_name = "IFACE", hide = true)]
+    pub pcap_interface: Option<String>,
 
     /// Physical host keyboard: `ansi` (default), `iso` or `jis`. Use `jis`
     /// for a Japanese keyboard with the PROM's `keybd` set to JP.
@@ -4087,6 +4156,8 @@ impl Cli {
                 None => cfg.devices.push(e),
             }
         }
+        // A flag beats the file, whether the file wrote an older key or an entry at the port.
+        legacy::net_flags(&mut cfg, self.net_mode, self.pcap_interface.as_deref());
 
         if self.no_write_cache {
             for dev in cfg.devices.iter_mut().filter_map(|d| d.device.scsi_mut()).filter(|d| d.kind() == ScsiKind::Disk) {
@@ -4150,16 +4221,6 @@ impl Cli {
         if let Some(ref s) = self.test_device_run_config { cfg.test_device_run_config = Some(s.clone()); }
         if self.cheritest_dump_hook { cfg.cheritest_dump_hook = true; }
         if let Some(ref s) = self.nat_subnet { cfg.nat_subnet = Some(s.clone()); }
-
-        if let Some(m) = self.net_mode { cfg.network.mode = m; }
-        if let Some(ref iface) = self.pcap_interface {
-            cfg.network.pcap_interface = Some(iface.clone());
-            // Specifying an interface implies PCAP mode unless the user also
-            // explicitly asked for NAT.
-            if self.net_mode.is_none() {
-                cfg.network.mode = NetMode::Pcap;
-            }
-        }
 
         cfg
     }
@@ -4802,26 +4863,26 @@ mod export_tests {
         assert!(cfg.validate().unwrap_err().contains("daynaport"));
     }
 
-    /// `mode = "stream"` needs a parseable `stream` peer, on every machine.
+    /// A `stream:` backend needs a parseable peer, on every machine.
     #[test]
     fn stream_mode_needs_a_peer() {
         for profile in [MachineProfile::default(), MachineProfile::O2Ip32, MachineProfile::OctaneIp30] {
             let mut cfg = MachineConfig::default();
             cfg.machine.profile = profile;
             if profile != MachineProfile::default() { cfg.set_cpu(profile.cpus()[0]); }
-            cfg.network.mode = NetMode::Stream;
-            assert!(cfg.validate().unwrap_err().contains("needs [network] stream"), "{profile:?}");
-            cfg.network.stream = Some("tcp:nope".into());
-            assert!(cfg.validate().unwrap_err().contains("network.stream"), "{profile:?}");
-            cfg.network.stream = Some("udp:127.0.0.1:7000".into());
-            assert!(cfg.validate().unwrap_err().contains("network.stream"), "{profile:?}");
-            cfg.network.stream = Some("tcp:127.0.0.1:7000".into());
+            cfg.set_net(NetMode::Stream, None);
+            assert!(cfg.validate().unwrap_err().contains("backend stream:"), "{profile:?}");
+            for bad in ["tcp:nope", "udp:127.0.0.1:7000"] {
+                cfg.set_net(NetMode::Stream, Some(bad));
+                assert!(cfg.validate().unwrap_err().contains("backend stream:"), "{profile:?}");
+            }
+            cfg.set_net(NetMode::Stream, Some("tcp:127.0.0.1:7000"));
             cfg.validate().unwrap_or_else(|e| panic!("{profile:?}: {e}"));
         }
-        let mut cfg = MachineConfig::from_toml_str("[network]\nmode = \"stream\"\nstream = \"unix:/run/x\"\n[scsi.4]\nkind = \"daynaport\"").unwrap();
+        let mut cfg = MachineConfig::from_toml_str("[[devices]]\ntype = \"net\"\nat = \"ethernet\"\nbackend = \"stream:tcp:127.0.0.1:7000\"\n[scsi.4]\nkind = \"daynaport\"").unwrap();
         assert!(cfg.validate().unwrap_err().contains("cannot join a stream segment"));
-        cfg.devices.clear();
-        assert_eq!(cfg.network().stream.as_deref(), Some("unix:/run/x"));
+        cfg.devices.retain(|d| d.device.scsi().is_none());
+        assert_eq!(cfg.network().stream.as_deref(), Some("tcp:127.0.0.1:7000"));
     }
 
     /// `banks` reads one to eight entries and pads; it writes four or more
@@ -4853,13 +4914,13 @@ mod export_tests {
         o2.banks = banks_from4([64, 128, 0, 0]);
         assert!(o2.validate().unwrap_err().contains("largest kit goes in pair A"));
         o2.banks = default_banks();
-        o2.network.mode = NetMode::Pcap;
+        o2.set_net(NetMode::Pcap, None);
         o2.validate().expect("a bridged O2");
-        o2.network.mode = NetMode::Off;
+        o2.set_net(NetMode::Off, None);
         o2.validate().expect("an unplugged O2");
         let mut indy = MachineConfig::default();
-        indy.network.mode = NetMode::Off;
-        assert!(indy.validate().unwrap_err().contains("only available on the O2"));
+        indy.set_net(NetMode::Off, None);
+        assert!(indy.validate().unwrap_err().contains("always have their Ethernet"));
     }
 
     /// `try_load` returns a parse error, with the Windows backslash hint where
@@ -5138,10 +5199,10 @@ mod export_tests {
     #[test]
     fn network_off_names_the_machines_that_take_it_and_a_second_controller_the_machine() {
         let mut cfg = ip27_config("indy_ip24", "");
-        cfg.network.mode = NetMode::Off;
+        cfg.set_net(NetMode::Off, None);
         let e = cfg.validate().unwrap_err();
-        assert!(e.contains("the Origin 200, the Origin 2000 and the Onyx2"), "{e}");
-        ip27_config("onyx2_ip27", "[network]\nmode = \"off\"\n").validate().unwrap();
+        assert!(e.contains("always have their Ethernet"), "{e}");
+        ip27_config("onyx2_ip27", "[[devices]]\ntype = \"none\"\nat = \"ethernet\"\n").validate().unwrap();
         let e = ip27_config("indy_ip24", "[scsi.17]\npath = \"d.raw\"\n").validate().unwrap_err();
         assert!(e.contains("has no slot scsi1/t1"), "{e}");
     }
@@ -5230,6 +5291,37 @@ mod export_tests {
         assert!(!help.contains("SGI Indy"));
     }
 
+    /// The Ethernet's host end and MAC are a `net` entry at `ethernet` on every machine. It is read from a file, set by
+    /// `--device`, written back only when it says something.
+    #[test]
+    fn the_ethernet_is_a_net_entry_at_its_port() {
+        let slot = |p: MachineProfile| DevicePlacement::lenient(&MachineConfig { machine: MachineSection { profile: p, ..Default::default() }, ..Default::default() }, &[]).port("ethernet").map(|d| d.1.default);
+        for p in MachineProfile::EVERY {
+            assert_eq!(slot(p), Some(true), "{p:?} has a default entry at its ethernet");
+        }
+        let mut cfg = MachineConfig::from_toml_str("[[devices]]\ntype = \"net\"\nat = \"hpc3/ethernet\"\nbackend = \"pcap:eth0\"\nmac = \"08:00:69:aa:bb:cc\"\n").unwrap();
+        let net = cfg.network();
+        assert_eq!((net.mode, net.pcap_interface.as_deref(), net.mac), (NetMode::Pcap, Some("eth0"), [0x08, 0x00, 0x69, 0xaa, 0xbb, 0xcc]));
+        cfg.set_net(NetMode::Nat, None);
+        assert_eq!(cfg.net_end().mac.as_deref(), Some("08:00:69:aa:bb:cc"), "the MAC stays with the port");
+        cfg.set_net_end(NetDevice::default());
+        assert!(!toml::to_string_pretty(&cfg.for_writing()).unwrap().contains("\"net\""), "an entry that says nothing is not written");
+        let cli = Cli::parse_from(["iris", "--machine", "o2_ip32", "--device", "none@ethernet"]);
+        assert_eq!(cli.apply(MachineConfig::default()).network().mode, NetMode::Off);
+        let e = MachineConfig::from_toml_str("[[devices]]\ntype = \"net\"\nbackend = \"none\"\n").unwrap_err().to_string();
+        assert!(e.contains("type = \"none\""), "{e}");
+        let mut unplugged = MachineConfig::default();
+        unplugged.set_net_end(NetDevice { backend: "pcap".into(), mac: Some("08:00:69:aa:bb:cc".into()) });
+        unplugged.set_net(NetMode::Off, None);
+        assert_eq!(unplugged.net_end(), NetDevice::of(NetMode::Off, None, None), "an unplugged port has no entry's MAC");
+        assert_eq!(unplugged.network().mac, unplugged.default_station_mac());
+        let none = MachineConfig::from_toml_str("[machine]\nprofile = \"octane_ip30\"\n[[devices]]\ntype = \"none\"\nat = \"ethernet\"\n").unwrap();
+        assert_eq!(none.network().mode, NetMode::Off);
+        let e = MachineConfig::from_toml_str("[[devices]]\ntype = \"net\"\nat = \"scsi0/t4\"\n").unwrap().resolved().unwrap_err();
+        assert!(e.contains("does not take a net"), "{e}");
+        assert!(MachineConfig::from_toml_str("[[devices]]\ntype = \"net\"\nbackend = \"tap:x\"\n").is_err());
+    }
+
     /// Every old `[o2]` key lands on the shared key it stood for, and the
     /// section keeps only what is the O2's alone.
     #[test]
@@ -5256,7 +5348,7 @@ mod export_tests {
         assert_eq!(cfg.serial_log.as_deref(), Some("o2.log"));
         assert!(cfg.headless);
         assert_eq!(cfg.clock.fixed_mhz, Some(97.5));
-        assert_eq!(cfg.network.mode, NetMode::Off);
+        assert_eq!(cfg.network().mode, NetMode::Off);
         assert_eq!(cfg.port_forward.len(), 1);
         assert_eq!(cfg.port_forward[0].host_port, 2292);
         assert!(!cfg.o2.mouse);
@@ -5569,7 +5661,7 @@ mod fuel_input_tests {
 
     /// The Tezro's id is the fold of the system serial its L1 answers with,
     /// LEMU, the kind, the emu_id and 0; the station address follows the
-    /// emu_id unless `[network] mac` names one, and is never the id.
+    /// emu_id unless the `net` entry's `mac` names one, and is never the id.
     #[test]
     fn the_tezro_takes_its_id_from_the_l1_system_serial() {
         use crate::identity::hostid_from_text;
@@ -5584,7 +5676,7 @@ mod fuel_input_tests {
         assert_eq!(hostid_from_text(&cfg.tezro_system_serial()), 0xd520_0420);
         assert_eq!(cfg.network().mac, [0x08, 0x00, 0x69, 0xe2, 0x02, 0xa0]);
         let mut cfg = identity_cfg("tezro_ip53", "emu_id = 42\n");
-        cfg.network.mac = Some("08:00:69:aa:bb:cc".into());
+        cfg.devices.push(ConfiguredDevice::new("ethernet", DeviceModel::Net(NetDevice { mac: Some("08:00:69:aa:bb:cc".into()), ..Default::default() })));
         assert_eq!(hostid_from_text(&cfg.tezro_system_serial()), 0xd520_0420);
         assert_eq!(cfg.network().mac, [0x08, 0x00, 0x69, 0xaa, 0xbb, 0xcc]);
         identity_cfg("tezro_ip53", "emu_id = 4095\n").validate().unwrap();
@@ -5609,7 +5701,7 @@ mod fuel_input_tests {
         assert_eq!(cfg.network().mac, [0x08, 0x00, 0x69, 0xe2, 0x00, 0x70]);
         assert_eq!(hostid_from_mac(&cfg.network().mac), 0x69e2_0070);
         let mut cfg = cfg;
-        cfg.network.mac = Some("08:00:69:aa:bb:cc".into());
+        cfg.devices.push(ConfiguredDevice::new("ethernet", DeviceModel::Net(NetDevice { mac: Some("08:00:69:aa:bb:cc".into()), ..Default::default() })));
         assert_eq!(cfg.network().mac, [0x08, 0x00, 0x69, 0xaa, 0xbb, 0xcc]);
     }
 
@@ -5688,9 +5780,9 @@ mod fuel_input_tests {
         cfg.banks[1] = 256;
         cfg.devices.clear();
         assert_eq!(cfg.graphics_board(), None);
-        cfg.network.mode = NetMode::Off;
+        cfg.set_net(NetMode::Off, None);
         cfg.validate().unwrap();
-        cfg.network.mode = NetMode::Pcap;
+        cfg.set_net(NetMode::Pcap, None);
         cfg.validate().unwrap();
         cfg.set_graphics(Some(crate::devices::BoardConfig::new(GraphicsBoard::Newport)));
         assert!(cfg.validate().unwrap_err().contains("no free slot for a graphics board"));
@@ -5859,7 +5951,7 @@ mod tezro_config_tests {
             cfg.validate().unwrap();
         }
         let mut cfg = tezro();
-        cfg.network.mode = NetMode::Off;
+        cfg.set_net(NetMode::Off, None);
         cfg.validate().unwrap();
     }
 

@@ -13,6 +13,24 @@ pub fn mc_machine(profile: MachineProfile) -> bool {
     matches!(profile, MachineProfile::IndyIp24 | MachineProfile::Indigo2Ip22 | MachineProfile::Indigo2Ip28)
 }
 
+/// The Ethernet's mode and, in PCAP mode, its host interface.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ethernet {
+    pub mode: NetMode,
+    pub iface: Option<String>,
+}
+
+/// The Ethernet's mode and interface as the entry says, without `MachineConfig::network`, which expects a config that
+/// validates. It places every device of the machine, so a caller on a frame path keeps the answer until the config changes.
+pub fn ethernet(cfg: &MachineConfig) -> Ethernet {
+    let net = cfg.net_end();
+    match net.end() {
+        Ok((NetMode::Pcap, iface)) => Ethernet { mode: NetMode::Pcap, iface: iface.map(String::from) },
+        Ok((mode, _)) => Ethernet { mode, iface: None },
+        Err(_) => Ethernet::default(),
+    }
+}
+
 /// Whether `profile` has the Indigo2's motherboard EEPROM (`nveeprom`). The
 /// Indy keeps its PROM environment in the NVRAM, the O2 in its flash.
 pub fn has_nveeprom(profile: MachineProfile) -> bool {
@@ -123,8 +141,8 @@ pub fn switch_profile(cfg: &mut MachineConfig, from: MachineProfile) {
     if !matches!(p, MachineProfile::FuelIp34 | MachineProfile::TezroIp53) {
         cfg.machine.emu_id = 0;
     }
-    if mc_machine(p) && cfg.network.mode == NetMode::Off {
-        cfg.network.mode = NetMode::Nat;
+    if mc_machine(p) && ethernet(cfg).mode == NetMode::Off {
+        cfg.set_net(NetMode::Nat, None);
     }
     // A serial entry stays only where the new machine has its port.
     let ports: Vec<String> = iris::dev::serial_dev::ports(p).iter().map(|port| format!("serial{}", port.0)).collect();
@@ -231,6 +249,17 @@ mod tests {
     use iris::devices::ConfiguredDevice;
     use iris::topology::scsi_buses;
 
+    /// Choosing Stream writes an entry with no peer yet; the mode must read back as Stream so the peer can be typed.
+    #[test]
+    fn stream_with_no_peer_yet_reads_as_stream() {
+        let mut cfg = MachineConfig::default();
+        cfg.set_net(NetMode::Stream, None);
+        assert_eq!(ethernet(&cfg).mode, NetMode::Stream);
+        cfg.set_net(NetMode::Stream, Some("tcp:127.0.0.1:"));
+        assert_eq!(ethernet(&cfg).mode, NetMode::Stream);
+        assert!(cfg.validate().is_err(), "validate reports the peer");
+    }
+
     fn switch(cfg: &mut MachineConfig, to: MachineProfile) {
         let from = cfg.machine.profile;
         cfg.machine.profile = to;
@@ -286,7 +315,7 @@ mod tests {
                         cfg.machine.emu_id = 7;
                         cfg.machine.cpus = Some(1);
                         cfg.jitv2.compile = JitCompile::Sync;
-                        cfg.network.mode = NetMode::Off;
+                        cfg.set_net(NetMode::Off, None);
                     }
                     _ => {
                         cfg.devices.push(nvme());

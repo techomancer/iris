@@ -163,6 +163,18 @@ hashes are given where a change is easiest to understand by reading the commit.
   programs through their prescaler, including the half steps MIDI's 31250
   needs.
 
+### Ethernet
+
+- The Ethernet's host end and MAC are a `net` device at `ethernet`, on every
+  machine: `backend` is `nat`, `pcap:IFACE`, `stream:tcp:IP:PORT` or
+  `stream:unix:PATH`, and a port with no entry is NAT. `type = "none"` at
+  `ethernet` unplugs it, and the port then has the machine's own MAC.
+  `[network]`'s `mode`, `pcap_interface`, `stream` and `mac` are read with a
+  warning and saved as the entry, as are the `--net-mode` and
+  `--pcap-interface` flags, which replace the file's entry. An older key that
+  is not its default, beside an entry at the port, is an error. `tftp_dir`,
+  `rsh_dir`, `rx_hold` and `nfs_pcap_ip` stay.
+
 ### IndyCam
 
 - The host camera works with cameras that offer only MJPEG, NV12, RGB or gray

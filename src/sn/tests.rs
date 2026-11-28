@@ -23,7 +23,7 @@ pub(crate) fn headless(dir: &std::path::Path, profile: crate::config::MachinePro
     cfg.prom = prom_path.to_string_lossy().into_owned();
     cfg.nvram = dir.join("nvram.bin").to_string_lossy().into_owned();
     cfg.headless = true;
-    cfg.network.mode = crate::config::NetMode::Off;
+    cfg.set_net(crate::config::NetMode::Off, None);
     cfg.monitor_port = Some(0);
     crate::dev::serial_host::tests::free_ports(&mut cfg);
     cfg

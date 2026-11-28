@@ -172,7 +172,7 @@ The control column holds, top to bottom: the drop-down menus, the capture
 button and hint, the configuration editor, and a status footer (run state,
 machine name, MIPS, kernel tick **Hz**, graphics FIFO depth, and the **NET**
 light for the internal network, or "No network" on a machine with
-`[network] mode = "off"`).
+a `none` device at `ethernet`).
 
 ### Menus
 

@@ -178,9 +178,20 @@ pub fn show(ui: &mut Ui, cfg: &mut MachineConfig, running: bool) {
             if !mc_machine(cfg.machine.profile) {
                 modes.push(NetMode::Off);
             }
-            choice(ui, &t!("extra-network-mode"), "network_mode", &mut cfg.network.mode, &modes);
-            text(ui, &t!("extra-mac"), &mut cfg.network.mac);
-            text(ui, &t!("extra-stream"), &mut cfg.network.stream);
+            let net = cfg.net_end();
+            let (mode, arg) = net.end().map_or((NetMode::Nat, None), |(m, a)| (m, a.map(String::from)));
+            let (mut new_mode, mut mac) = (mode, net.mac.clone());
+            let peer = arg.clone().filter(|_| mode == NetMode::Stream);
+            let mut stream = peer.clone();
+            choice(ui, &t!("extra-network-mode"), "network_mode", &mut new_mode, &modes);
+            text(ui, &t!("extra-mac"), &mut mac);
+            text(ui, &t!("extra-stream"), &mut stream);
+            if new_mode != mode {
+                cfg.set_net(new_mode, None);
+            } else if mac != net.mac || stream != peer {
+                let arg = if mode == NetMode::Stream { stream } else { arg };
+                cfg.set_net_end(iris::config::NetDevice::of(mode, arg.as_deref(), mac));
+            }
             let mut hold = cfg.network.rx_hold.unwrap_or(true);
             if ui.checkbox(&mut hold, t!("extra-rx-hold")).changed() {
                 cfg.network.rx_hold = Some(hold);

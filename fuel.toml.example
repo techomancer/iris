@@ -35,12 +35,13 @@ l1_port = 18882
 # type  = "vpro"
 # model = "v12"
 
-[network]
-# Disconnected cable. For NAT, use mode = "nat".
+# Disconnected cable. For NAT, delete this entry.
 # Keep the installed disk's working ef0 address and default route.
 # NAT can adopt its static gateway before routing begins.
 # Initial defaults: guest 192.168.0.2/24, gateway 192.168.0.1.
-mode = "off"
+[[devices]]
+type = "none"
+at = "ethernet"
 
 # Where each serial port is served: TCP on 127.0.0.1, in place of 8880 and up.
 [[devices]]

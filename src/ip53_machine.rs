@@ -104,6 +104,7 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
         crate::topology::scsi_bus_slots(s, &format!("xio{IO9_WIDGET}/pci0/{SCSI_DEVICE}/c{c}"), "isp12160 channel", 15);
     }
     crate::topology::pci_bus_slots(s, &format!("xio{IO9_WIDGET}/pci1"), "Tezro IO9 PIC, bus 1", IO9_BUS1_SLOTS);
+    crate::topology::open_slot(s, &format!("xio{IO9_WIDGET}/pci0/{ETH_DEVICE}/ethernet"), &[crate::topology::DeviceFamily::Net], &["ethernet"]);
     let behind_ti = format!("xio{IO9_WIDGET}/pci0/{TI_BRIDGE_DEVICE}/pci0");
     crate::topology::pci_bus_slots(s, &behind_ti, "TI PCI2050 secondary bus", &[(AUDIO_DEVICE, MachineSlotKind::PCI_SLOT, None)]);
 }

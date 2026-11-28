@@ -237,7 +237,7 @@ can verify locally (build/logic); 🧪 = needs your hands-on test on that OS.
 - macOS: one-time admin install of **ChmodBPF** (app then runs unprivileged); quit &
   reopen IRIS after install. Wired-only — many Wi-Fi APs reject the bridged MAC.
 - Windows: Administrator + a WinPcap-compatible driver (Npcap) installed.
-- Default backend stays **NAT** everywhere; PCAP is opt-in via `[network] mode = "pcap"`.
+- Default backend stays **NAT** everywhere; PCAP is opt-in via a `net` device with `backend = "pcap"`.
 
 ## Resolved decisions (2026-06-20)
 

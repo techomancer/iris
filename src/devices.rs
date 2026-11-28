@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::Arc;
 
 use crate::dev::serial_dev::{SerialDeviceConfig, SerialKind};
-use crate::config::{GraphicsBoard, MachineConfig, NvmeConfig, ScsiDeviceConfig, ScsiKind, Virtio9pConfig, VirtioSerialConfig};
+use crate::config::{GraphicsBoard, MachineConfig, NetDevice, NvmeConfig, ScsiDeviceConfig, ScsiKind, Virtio9pConfig, VirtioSerialConfig};
 use crate::dev::ng1::vc2_timings::NewportResolution;
 use crate::dev::ice1724::{Ice1724, Variant};
 use crate::dev::isp2200::{card::Loop, Isp2200};
@@ -43,6 +43,8 @@ pub enum DeviceModel {
     Virtio9p(Virtio9pConfig),
     /// A device on a serial port: `hostserial`, `midi_synth` or `midi_raw`, by its kind.
     Serial(SerialDeviceConfig),
+    /// The host end of an Ethernet port.
+    Net(NetDevice),
 }
 
 /// What the test device's run-configuration register publishes and where its
@@ -162,6 +164,7 @@ pub const DEVICE_TYPES: &[DeviceTypeSpec] = &[
         parse: |_, o| options(o).map(|v: Virtio9pConfig| DeviceModel::Virtio9p(Virtio9pConfig { enabled: true, ..v })),
         slots: None,
     },
+    DeviceTypeSpec { name: "net", family: DeviceFamily::Net, keys: &["backend", "mac"], parse: |_, o| options(o).and_then(|n: NetDevice| n.check().map(|_| DeviceModel::Net(n))), slots: None },
     DeviceTypeSpec { name: "serial", family: DeviceFamily::Serial, keys: &["backend"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "hostserial", family: DeviceFamily::Serial, keys: &["path"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "midi_synth", family: DeviceFamily::Serial, keys: &["path", "gain"], parse: serial_device, slots: None },
@@ -231,6 +234,7 @@ impl DeviceModel {
             DeviceModel::VirtioSerial(_) => "virtio_serial",
             DeviceModel::Virtio9p(_) => "virtio_9p",
             DeviceModel::Serial(d) => d.kind.name(),
+            DeviceModel::Net(_) => "net",
         };
         DEVICE_TYPES.iter().find(|t| t.name == name).expect("every variant has a type")
     }
@@ -264,6 +268,7 @@ impl DeviceModel {
             }
             DeviceModel::Serial(s) if !s.backend.is_empty() => format!("serial {}", s.backend.join(" ")),
             DeviceModel::Board(b) if b.model != GraphicsBoard::Newport => format!("{} {}", self.spec().name, b.model),
+            DeviceModel::Net(n) => format!("net {}", n.backend),
             _ => self.spec().name.to_string(),
         }
     }
@@ -284,6 +289,7 @@ impl DeviceModel {
             DeviceModel::Virtio9p(d) => changed(d, keys),
             DeviceModel::Serial(d) => changed(d, keys),
             DeviceModel::Board(b) => changed(b, keys),
+            DeviceModel::Net(d) => changed(d, keys),
             DeviceModel::XioBoard(_) | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty => toml::Table::new(),
         }
     }
@@ -354,14 +360,12 @@ impl ConfiguredDevice {
             let (k, v) = kv.split_once('=').ok_or_else(|| format!("--device {arg}: `{kv}` is not KEY=VALUE"))?;
             let value = toml::from_str::<toml::Table>(&format!("v = {v}")).ok().and_then(|mut t| t.remove("v")).unwrap_or_else(|| v.into());
             // `backend=` repeats, one host end each, or takes a list.
-            if k == "backend" {
-                let list = t.entry(k).or_insert_with(|| toml::Value::Array(Vec::new())).as_array_mut().expect("a list");
-                match value {
-                    toml::Value::Array(ends) => list.extend(ends),
-                    end => list.push(end),
+            match (t.remove(k), k == "backend", value) {
+                (Some(old), true, new) => {
+                    let ends = |v| if let toml::Value::Array(a) = v { a } else { vec![v] };
+                    t.insert(k.into(), toml::Value::Array([ends(old), ends(new)].concat()));
                 }
-            } else {
-                t.insert(k.into(), value);
+                (_, _, value) => { t.insert(k.into(), value); }
             }
         }
         ConfiguredDevice::from_table(t).map_err(|e| format!("--device {arg}: {e}"))

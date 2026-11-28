@@ -170,7 +170,7 @@ fn processor_stores_advance_the_counter_of_the_bank_they_reach() {
 fn the_configured_station_address_reaches_the_l1() {
     let dir = TempPath::dir("fuel-mac");
     let mut cfg = fuel_config(&dir);
-    cfg.network.mac = Some("08:00:69:21:43:65".into());
+    cfg.devices.push(crate::devices::ConfiguredDevice::new("ethernet", crate::devices::DeviceModel::Net(crate::config::NetDevice { mac: Some("08:00:69:21:43:65".into()), ..Default::default() })));
     with_machine(cfg, |m| assert_eq!(m.l1s[0].station_mac(), [0x08, 0x00, 0x69, 0x21, 0x43, 0x65]));
 }
 /// The L1's reported revision and brick serial keep their defaults unless the config replaces them.

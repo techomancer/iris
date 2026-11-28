@@ -21,6 +21,8 @@ const TAGS: &[(&str, bool)] = &[
     ("loop", true), // Fibre Channel loop ID N
     ("usb", true), // USB port N
     ("serial", true), // serial port N, as numbered on the case
+    ("mace", false),
+    ("ethernet", false), // the Ethernet port of the part above it
 ];
 
 const BARE: u8 = 3;

@@ -271,16 +271,16 @@ fn fill(r: &mut impl Read, buf: &mut [u8], keep_going: &dyn Fn() -> bool) -> io:
 }
 
 impl super::GatewayConfig {
-    /// The `[network] stream` peer, for a machine whose mode is
+    /// The `stream:` peer of the Ethernet's `net` entry, for a machine whose mode is
     /// [`NetMode::Stream`](crate::config::NetMode::Stream). `validate` has
     /// already parsed it; a missing or bad value here is a bug in the caller.
     pub fn stream_endpoint(&self) -> Result<StreamEndpoint, String> {
-        let s = self.stream.as_deref().ok_or("network.mode = \"stream\" needs [network] stream")?;
+        let s = self.stream.as_deref().ok_or("a stream backend needs a peer: stream:tcp:IP:PORT or stream:unix:PATH")?;
         StreamEndpoint::parse(s)
     }
 }
 
-/// The backend for `[network] mode = "stream"`: connects to `endpoint` and
+/// The backend for a `stream:` net backend: connects to `endpoint` and
 /// moves frames between it and the NIC's rings. Frames the guest sends
 /// arrive on `tx_cons` (with `tx_wake` notified), and frames from the peer go
 /// on `rx_prod` with `rx_wake` notified.

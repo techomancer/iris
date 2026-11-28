@@ -224,7 +224,7 @@ status-net-stream = Stream
 status-net-stream-active-tip = Stream networking. The guest is sending traffic.
 status-net-stream-idle-tip = Stream networking. No traffic from the guest yet.
 status-net-unplugged = No network
-status-net-unplugged-tip = This machine has no Ethernet connection ([network] mode = "off").
+status-net-unplugged-tip = This machine has no Ethernet connection (a `none` entry at its ethernet port).
 status-net-check = Check
 status-net-check-tip = Diagnose guest networking.
 # $scale is a number such as 1 or 1.25.

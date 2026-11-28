@@ -41,15 +41,15 @@ accepts a raw payload or a supported version-six, single-segment stored or
 gzip container. The `iris-prom` tool shows what a PROM file holds
 (`cargo run -p iris-prom -- show FILE`) and writes its payload or one segment
 (`extract FILE`). The sample attaches a raw IRIX
-disk at SCSI ID 1 and writes guest changes to its overlay. `[network]
-mode` defaults to `nat`; `off` disconnects the link.
+disk at SCSI ID 1 and writes guest changes to its overlay. A `net`
+device at `ethernet` picks the backend, `nat` by default; `none` disconnects the link.
 
 The L1 reports firmware revision 1.48.1, the one a real Fuel's L1
 prints, and the made-up brick serial `EMUN00`; `[machine] l1_revision` and
 `brick_serial` replace them. Its system serial is the machine's Ethernet
 address as twelve uppercase hexadecimal digits, the text the PROM
 converts back into that address, and IRIX's `sysinfo -s` and `lmhostid`
-print the address's last four bytes. The address is `[network] mac`, or
+print the address's last four bytes. The address is the `mac` of the `net` device at `ethernet`, or
 for a nonzero `[machine] emu_id` (0 to 4095) `08:00:69:e2:` and the
 emu_id (emu_id 7: `08:00:69:e2:00:70`, host id `69e20070`), or
 `08:00:69:12:34:56`; iris prints the id and the address at start-up.

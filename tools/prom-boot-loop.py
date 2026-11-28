@@ -24,13 +24,11 @@ Example, the O2 PROM with no disks, serial console on 23011:
   headless = true
   no_audio = true
   monitor_port = 23010
-  devices = [ { type = "serial", at = "serial1", backend = "tcp:23011" }, { type = "serial", at = "serial2", backend = "tcp:23012" } ]
+  devices = [ { type = "serial", at = "serial1", backend = "tcp:23011" }, { type = "serial", at = "serial2", backend = "tcp:23012" }, { type = "none", at = "ethernet" } ]
   serial_log = "serial.log"
   serial_log_overwrite = true
   [machine]
   profile = "o2_ip32"
-  [network]
-  mode = "off"
   [scsi]
   EOF
   tools/prom-boot-loop.py --iris target/release/iris --config o2.toml --count 100
