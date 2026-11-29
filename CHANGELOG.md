@@ -23,6 +23,9 @@ hashes are given where a change is easiest to understand by reading the commit.
 - The Windows downloads carry `iris-win32` instead of the egui app: the
   installer and the portable zip, on x64 and arm64. Their names did not change
   and the installer upgrades an older IRIS in place, removing `iris-gui.exe`.
+- `iris-win32` no longer waits for the display's refresh each time it draws,
+  which made the guest's screen crawl in a virtual machine (seen in VMware on
+  Windows 11 ARM).
 - A native Linux front end, `iris-gtk`, built with GTK 4 and libadwaita over
   the same controllers the Mac app uses: the machine library as a sidebar,
   the machine page with its last screen and saved states, the status bar's

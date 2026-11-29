@@ -30,9 +30,19 @@ Status: howto (2026-11-28), `iris-gui/frontends/win32`.
     step is scheduled before the current one runs.
   - `shotarea:PATH` grabs the screen over the main window: a pop-up menu is
     a window of its own, so `shot:` misses it. `endmenu` closes it.
-  - `dump:display` (capture, cursor clip, picture rect, pan),
+  - `dump:display` (capture, cursor clip, picture rect, pan, and since the
+    last dump: frames taken from the guest per second, paints per second,
+    ms per paint, `gpu=Some(true)` when Direct2D draws on the GPU),
     `dump:window` (rect, DPI, awareness), `dump:chrome`.
+  - `benchpaint:N` paints the display N times back to back, uploading the
+    whole guest picture each time, and prints ms per frame. Run it once the
+    machine shows a picture (a few steps after `toolbar.power-on`).
   - `IRIS_WIN32_THEME=light|dark` for the other appearance.
+  - `IRIS_WIN32_RENDER=software` draws without the GPU, as a VM without 3D
+    does. `IRIS_WIN32_PRESENT=vsync` waits for the display's refresh on every
+    present, as builds before 2026-11-29 did.
+- Release builds have no console: run them with
+  `Start-Process -Wait -RedirectStandardOutput out.txt` to keep the dumps.
 - Wizard buttons are controls, not commands: `set:wizard.cancel=c:`, not
   `wizard.cancel`.
 - The wizard's buttons are `wizard.next`, `wizard.back`, `wizard.cancel`:
@@ -62,6 +72,13 @@ Gotchas:
   `cargo test`): build.rs now falls back to the newest Windows SDK's rc.exe. A stale build once produced one
   that also ran without DPI awareness; `app::run` sets per-monitor-v2 in
   code as well.
+- Presenting (2026-11-29): with `D2D1_PRESENT_OPTIONS_NONE` every
+  `EndDraw` blocks the one UI thread until the next refresh: 16.5 ms per
+  display paint on a 60 Hz GPU against 0.46 ms presenting at once, and the
+  bars wait as well. In a VMware Windows 11 ARM guest the picture crawled
+  (seen half drawn) though the guest ran at 532 MIPS. Every target now uses
+  `D2D1_PRESENT_OPTIONS_IMMEDIATELY`; DWM composes every HWND render target
+  (they are blt model), so it cannot tear.
 - Open (2026-11-29): a clean quit exits with 0x87A (2170), not 0, in debug,
   developer and CI release builds alike. Bash shows it as 122 (the low byte).
   The message loop ends with WM_QUIT 0, shutdown runs, `process::exit(0)` is
