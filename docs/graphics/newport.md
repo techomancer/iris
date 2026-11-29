@@ -221,7 +221,7 @@ The `rex` family:
 - `rex rec <file>`, `rex rec mark|off`
 
 `rex trace` and `rex rec` need a build with the `gputrace` feature, which `developer`
-turns on. A `developer` build also has `block debug` and `draw debug`.
+turns on. A `developer` build also has `draw debug`, and `log rex3` logs each draw (what `block debug` wrote to `block.log`).
 
 The device commands: `vc2 status|ramdump`, `xmap status|dump`,
 `cmap status|dump`, `bt445 status|identity`, `disp status|debug|compositor`.
