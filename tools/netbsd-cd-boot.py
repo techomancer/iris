@@ -53,15 +53,12 @@ def config(iso: Path, cpu: str, sock: str, port: int) -> str:
     return f"""# Written by tools/netbsd-cd-boot.py.
 headless = true
 monitor_port = {port}
-devices = [ {{ type = "serial", at = "serial2", backend = "tcp:{port + 1}" }}, {{ type = "serial", at = "serial1", backend = "tcp:{port + 2}" }} ]
+devices = [ {{ type = "serial", at = "serial2", backend = "tcp:{port + 1}" }}, {{ type = "serial", at = "serial1", backend = "tcp:{port + 2}" }}, {{ type = "audio", at = "audio", backend = "null" }} ]
 nvram = "nvram.bin"
 serial_log = "serial.log"
 serial_log_overwrite = true
 ci = true
 ci_socket = {json.dumps(sock)}
-
-[audio]
-host = "null"
 
 [machine]
 profile = "indy_ip24"

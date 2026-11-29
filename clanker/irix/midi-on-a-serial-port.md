@@ -13,6 +13,6 @@ Status: howto, 2026-11-26 (Tezro, IRIX 6.5).
   `mdOpenOutPort(name)`, `mdSetStampMode(p, MD_NOSTAMP)` to send at once, and
   `mdSend(p, &ev, 1)` with `ev.msg[0..2]` = status, data1, data2.
 - Check the host end with the monitor's `serial`: the `midi_synth` line counts
-  messages and notes. With `[audio] host = "null"`, `IRIS_MIDI_CAPTURE=x.wav`
+  messages and notes. With `backend = "null"` on the `midi_synth`, `IRIS_MIDI_CAPTURE=x.wav`
   still records the synth, so a test needs no speakers.
 - IRIX `grep` has no `\|`: use `egrep 'a|b'`.

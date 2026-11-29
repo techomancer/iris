@@ -53,7 +53,7 @@ to a file:
   then the pairs, little-endian (`src/dev/audio_dump.rs`). It needs no host
   sound device, but RAD1 and the ICE1724 record nothing under `no_audio`.
   `check.py` measures each case at its records' rate.
-- `[audio] file = "FILE"` writes a 48 kHz stereo 16-bit WAV of what the host
+- An `audio` entry with `backend = "file:FILE"` writes a 48 kHz stereo 16-bit WAV of what the host
   stream plays; `check.py` reads the rate from its header.
 
 ```sh

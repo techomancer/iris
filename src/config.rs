@@ -1,4 +1,4 @@
-use clap::{CommandFactory, FromArgMatches, Parser};
+use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 
@@ -2098,8 +2098,8 @@ pub enum AudioHost {
     Null,
 }
 
-/// Host audio output, for every sound device.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Host audio output of one sound device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioConfig {
     /// Host audio system to play through. Default: the platform's usual one.
     #[serde(default)]
@@ -2121,6 +2121,56 @@ pub struct AudioConfig {
     /// written as the host stream would play it, in real time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<std::path::PathBuf>,
+}
+
+/// An `audio` entry: the host output of a sound chip.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioDevice {
+    /// A host audio system (`default`, `pulse`, `wasapi`, `coreaudio` or `null`), or `file:PATH`: a 48 kHz 16-bit WAV file.
+    #[serde(default = "default_audio_backend")]
+    pub backend: String,
+    #[serde(default = "default_audio_prebuf_ms")]
+    pub prebuf_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
+    #[serde(default = "default_audio_channels")]
+    pub channels: usize,
+}
+
+fn default_audio_backend() -> String { "default".into() }
+
+impl Default for AudioDevice {
+    fn default() -> Self { AudioConfig::default().into() }
+}
+
+impl From<AudioConfig> for AudioDevice {
+    fn from(a: AudioConfig) -> Self {
+        let backend = a.file.map_or_else(|| a.host.to_possible_value().map_or_else(default_audio_backend, |v| v.get_name().into()), |f| format!("file:{}", f.display()));
+        AudioDevice { backend, prebuf_ms: a.prebuf_ms, latency_ms: a.latency_ms, channels: a.channels }
+    }
+}
+
+impl AudioDevice {
+    pub fn config(&self) -> Result<AudioConfig, String> {
+        let (host, file) = match self.backend.split_once(':') {
+            Some(("file", path)) if !path.is_empty() => (AudioHost::Default, Some(path.into())),
+            Some(_) => return Err(format!("backend \"{}\" is not a host audio system or file:PATH", self.backend)),
+            None => (AudioHost::from_str(&self.backend, true).map_err(|_| format!("backend \"{}\" is not default, pulse, wasapi, coreaudio, null or file:PATH", self.backend))?, None),
+        };
+        Ok(AudioConfig { host, file, prebuf_ms: self.prebuf_ms, latency_ms: self.latency_ms, channels: self.channels })
+    }
+}
+
+impl AudioConfig {
+    /// What the entry at a sound port asks for: no entry plays to the host, `none` keeps the chip and discards its sound.
+    pub fn at_port(entry: Option<&DeviceModel>) -> AudioConfig {
+        match entry {
+            Some(DeviceModel::Audio(a)) => a.config().expect("audio backend: validate() should have caught this"),
+            Some(DeviceModel::Empty) => AudioConfig { host: AudioHost::Null, ..Default::default() },
+            _ => AudioConfig::default(),
+        }
+    }
 }
 
 fn default_audio_prebuf_ms() -> u64 { 20 }
@@ -2507,6 +2557,9 @@ pub struct MachineConfig {
     /// The older `[vino]` table, until `legacy` turns it into a `camera` entry.
     #[serde(default, rename = "vino", skip_serializing)]
     pub legacy_vino: Option<VinoConfig>,
+    /// The older `[audio]` table, until `legacy` turns it into an `audio` entry.
+    #[serde(default, rename = "audio", skip_serializing)]
+    pub legacy_audio: Option<AudioConfig>,
     /// `--scsiN` and `--cdromN`, until `legacy` merges them into the devices.
     #[serde(skip)]
     pub legacy_shorthands: Vec<ConfiguredDevice>,
@@ -2552,10 +2605,6 @@ pub struct MachineConfig {
     /// Required for OpenBSD/NetBSD; disable if observing spurious SCSI timeouts.
     #[serde(default = "default_scsi_deferred_int")]
     pub scsi_deferred_int: bool,
-
-    /// Host audio output tuning (`[audio]` section).
-    #[serde(default)]
-    pub audio: AudioConfig,
 
     /// Machine platform profile (`[machine]` section).
     #[serde(default)]
@@ -2776,6 +2825,7 @@ impl Default for MachineConfig {
             devices: default_disks(),
             legacy_scsi: None,
             legacy_vino: None,
+            legacy_audio: None,
             legacy_shorthands: Vec::new(),
             machine_id: 0,
             old_keys: Vec::new(),
@@ -2815,7 +2865,6 @@ impl Default for MachineConfig {
             renderer: UiRenderer::default(),
             vsync: false,
             scsi_deferred_int: default_scsi_deferred_int(),
-            audio: AudioConfig::default(),
             machine: MachineSection::default(),
             graphics: GraphicsSection::default(),
             debug: DebugConfig::default(),
@@ -3459,6 +3508,7 @@ impl MachineConfig {
                 DeviceModel::VirtioSerial(v) => v.check()?,
                 DeviceModel::Virtio9p(v) => v.check()?,
                 DeviceModel::Net(n) => n.check().map_err(|e| format!("[[devices]] net: {e}"))?,
+                DeviceModel::Audio(a) => drop(a.config().map_err(|e| format!("[[devices]] audio: {e}"))?),
                 _ => {}
             }
         }
@@ -3779,6 +3829,36 @@ impl MachineConfig {
         self.set_port_device("video", Some(DeviceModel::Camera(CameraDevice { backend, standard: vino.standard, ..Default::default() })));
     }
 
+    /// The sound port the machine's host output is set at: its sound chip's `audio`, else its first ICE1724 card's.
+    fn audio_port(&self) -> Option<String> {
+        Self::audio_port_in(&DevicePlacement::lenient(self, &self.devices))
+    }
+
+    fn audio_port_in(p: &DevicePlacement) -> Option<String> {
+        let card = || p.placed().find(|(d, _)| matches!(d.device, DeviceModel::Ice1724)).map(|(_, at)| format!("{at}/audio"));
+        p.slots.iter().any(|s| s.aliases.iter().any(|a| a == "audio")).then(|| "audio".into()).or_else(card)
+    }
+
+    /// The host output the entry at the machine's sound port asks for; none where the machine has no sound port.
+    pub fn audio_output(&self) -> Option<AudioConfig> {
+        let p = DevicePlacement::lenient(self, &self.devices);
+        let at = Self::audio_port_in(&p)?;
+        Some(AudioConfig::at_port(p.port(&at).filter(|(_, d)| !d.default).map(|(_, d)| &d.device)))
+    }
+
+    /// [`Self::audio_output`], the default where there is no sound port.
+    pub fn audio(&self) -> AudioConfig {
+        self.audio_output().unwrap_or_default()
+    }
+
+    /// Put `audio` on the machine's sound port; the default is an entry that says nothing.
+    pub fn set_audio(&mut self, audio: AudioConfig) {
+        let audio = AudioDevice::from(audio);
+        if let Some(at) = self.audio_port() {
+            self.set_port_device(&at, (audio != AudioDevice::default()).then_some(DeviceModel::Audio(audio)));
+        }
+    }
+
     /// The `net` entry at the Ethernet port: the one a file places there, else the default.
     pub fn net_end(&self) -> NetDevice {
         match self.port_device("ethernet") {
@@ -3943,10 +4023,6 @@ pub struct Cli {
     #[arg(long = "noaudio", default_value_t = false)]
     pub no_audio: bool,
 
-    /// Host audio system: default, pulse, wasapi, coreaudio or null (overrides `[audio] host`)
-    #[arg(long = "audio-host", value_enum, value_name = "HOST")]
-    pub audio_host: Option<AudioHost>,
-
     /// Enable NFS share: path to the directory to export (enables NFS)
     #[arg(long = "nfs-dir", value_name = "DIR")]
     pub nfs_dir: Option<String>,
@@ -4043,11 +4119,13 @@ pub struct Cli {
     #[arg(long = "serial-log-b", value_name = "FILE", hide = true)]
     pub serial_log_b: Option<String>,
 
-    /// The older network options, which become the `net` entry at the Ethernet port (see `legacy`).
+    /// The older network and audio options, which become the `net` entry at the Ethernet port (see `legacy`).
     #[arg(long = "net-mode", value_name = "MODE", hide = true)]
     pub net_mode: Option<NetMode>,
     #[arg(long = "pcap-interface", value_name = "IFACE", hide = true)]
     pub pcap_interface: Option<String>,
+    #[arg(long = "audio-host", value_enum, value_name = "HOST", hide = true)]
+    pub audio_host: Option<AudioHost>,
 
     /// Physical host keyboard: `ansi` (default), `iso` or `jis`. Use `jis`
     /// for a Japanese keyboard with the PROM's `keybd` set to JP.
@@ -4202,6 +4280,7 @@ impl Cli {
         }
         // A flag beats the file, whether the file wrote an older key or an entry at the port.
         legacy::net_flags(&mut cfg, self.net_mode, self.pcap_interface.as_deref());
+        legacy::audio_flag(&mut cfg, self.audio_host);
 
         if self.no_write_cache {
             for dev in cfg.devices.iter_mut().filter_map(|d| d.device.scsi_mut()).filter(|d| d.kind() == ScsiKind::Disk) {
@@ -4219,7 +4298,6 @@ impl Cli {
         if self.scale2x { cfg.scale = 2; }
         if self.headless  { cfg.headless  = true; }
         if self.no_audio  { cfg.no_audio  = true; }
-        if let Some(h) = self.audio_host { cfg.audio.host = h; }
 
         if self.no_scsi_deferred_int { cfg.scsi_deferred_int = false; }
         if self.ci         { cfg.ci         = true; }
@@ -4548,29 +4626,6 @@ mod export_tests {
     fn a_none_away_from_the_graphics_slot_leaves_the_board() {
         let cfg = MachineConfig::from_toml_str("[machine]\nprofile = \"onyx3000_ip35\"\n[[devices]]\ntype = \"none\"\nat = \"xio15/pci0/2\"\n").unwrap();
         assert_eq!(cfg.graphics_board(), Some(GraphicsBoard::Ir3));
-    }
-
-    #[test]
-    fn audio_host_parses_and_defaults() {
-        let cfg: MachineConfig = toml::from_str("").expect("parse");
-        assert_eq!(cfg.audio.host, AudioHost::Default);
-        let cfg: MachineConfig = toml::from_str(r#"
-            [audio]
-            host = "pulseaudio"
-            latency_ms = 15
-            cpal_buffer_frames = 256
-        "#).expect("an older configuration still parses");
-        assert_eq!(cfg.audio.host, AudioHost::Pulse);
-        assert_eq!(cfg.audio.latency_ms, Some(15));
-        assert_eq!(cfg.audio.channels, 2);
-        let old: MachineConfig = toml::from_str("[audio]\nhost = \"alsa\"").expect("parse");
-        assert_eq!(old.audio.host, AudioHost::Default);
-        let back: MachineConfig = toml::from_str(&toml::to_string_pretty(&cfg).expect("serialize")).expect("deserialize");
-        assert_eq!(back.audio.host, AudioHost::Pulse);
-        assert!(toml::from_str::<MachineConfig>("[audio]\nhost = \"oss\"").is_err());
-        assert_eq!(cfg.audio.file, None);
-        let cfg: MachineConfig = toml::from_str("[audio]\nfile = \"out.wav\"").expect("parse");
-        assert_eq!(cfg.audio.file.as_deref(), Some(std::path::Path::new("out.wav")));
     }
 
     #[test]
@@ -5385,6 +5440,32 @@ mod export_tests {
         assert!(at("o2_ip32", cam).unwrap_err().contains("has no slot video"), "the O2 models no video input");
         assert!(at("indigo2_ip22", cam).unwrap_err().contains("has no slot video"), "nor does the Indigo2");
         assert!(MachineConfig::from_toml_str("[[devices]]\ntype = \"camera\"\nbackend = \"webcam:x\"\n").is_err());
+    }
+
+    /// A sound chip's host output is an `audio` entry at its `audio` port; an ICE1724 card brings a port of its own.
+    #[test]
+    fn a_sound_chips_host_output_is_an_audio_entry_at_its_port() {
+        let text = "[[devices]]\ntype = \"audio\"\nat = \"audio\"\nbackend = \"file:out.wav\"\nchannels = 4\nlatency_ms = 15\n";
+        for profile in ["indy_ip24", "indigo2_ip22", "o2_ip32", "octane_ip30", "onyx2_ip27"] {
+            let cfg = MachineConfig::from_toml_str(&format!("[machine]\nprofile = \"{profile}\"\n{text}")).unwrap();
+            let a = cfg.audio();
+            assert_eq!((a.file.as_deref(), a.channels, a.latency_ms), (Some(std::path::Path::new("out.wav")), 4, Some(15)), "{profile}");
+        }
+        assert!(MachineConfig::from_toml_str(&format!("[machine]\nprofile = \"fuel_ip34\"\n{text}")).unwrap().resolved().unwrap_err().contains("has no slot audio"));
+        let host = |b: &str| MachineConfig::from_toml_str(&format!("[[devices]]\ntype = \"audio\"\nbackend = \"{b}\"\n")).map(|c| c.audio().host);
+        assert_eq!(host("pulseaudio").unwrap(), AudioHost::Pulse);
+        assert!(host("oss").is_err() && host("tcp:1").is_err());
+        let mut cfg = MachineConfig::default();
+        assert_eq!(cfg.audio().host, AudioHost::Default);
+        cfg.set_audio(AudioConfig { host: AudioHost::Pulse, ..Default::default() });
+        assert_eq!(MachineConfig::from_toml_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap().audio().host, AudioHost::Pulse);
+        cfg.set_audio(AudioConfig::default());
+        assert!(!toml::to_string_pretty(&cfg).unwrap().contains("\"audio\""), "the default says nothing");
+        let none = MachineConfig::from_toml_str("[[devices]]\ntype = \"none\"\nat = \"audio\"\n").unwrap();
+        assert_eq!(none.audio().host, AudioHost::Null, "an empty port keeps the chip and drops its sound");
+        let card = "[machine]\nprofile = \"tezro_ip53\"\n[[devices]]\ntype = \"ice1724\"\nname = \"snd\"\nat = \"xio15/pci0/2/pci0/2\"\n";
+        let card = MachineConfig::from_toml_str(&format!("{card}[[devices]]\ntype = \"audio\"\nat = \"snd/audio\"\nbackend = \"null\"\n")).unwrap();
+        assert_eq!(card.audio().host, AudioHost::Null, "the card's own port takes an audio entry: {:?}", card.clone().resolved().err());
     }
 
     /// Every old `[o2]` key lands on the shared key it stood for, and the

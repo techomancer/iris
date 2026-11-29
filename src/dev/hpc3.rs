@@ -1288,6 +1288,7 @@ impl Hpc3 {
     pub fn slots(s: &mut Vec<crate::topology::MachineSlot>, guinness: bool) {
         crate::topology::fixed_slot(s, "hpc3", "hpc3", &[]);
         crate::topology::open_slot(s, "hpc3/ethernet", &[crate::topology::DeviceFamily::Net], &["ethernet"]);
+        crate::topology::open_slot(s, "hpc3/audio", &[crate::topology::DeviceFamily::Audio], &["audio"]);
         for c in 0..Self::scsi_channels(guinness) {
             crate::topology::scsi_bus_slots(s, &Self::scsi_at(c).to_string(), "wd33c93a", 7);
         }

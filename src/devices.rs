@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::Arc;
 
 use crate::dev::serial_dev::{SerialDeviceConfig, SerialKind};
-use crate::config::{CameraDevice, GraphicsBoard, MachineConfig, NetDevice, NvmeConfig, ScsiDeviceConfig, ScsiKind, Virtio9pConfig, VirtioSerialConfig};
+use crate::config::{AudioConfig, AudioDevice, CameraDevice, GraphicsBoard, MachineConfig, NetDevice, NvmeConfig, ScsiDeviceConfig, ScsiKind, Virtio9pConfig, VirtioSerialConfig};
 use crate::dev::ng1::vc2_timings::NewportResolution;
 use crate::dev::ice1724::{Ice1724, Variant};
 use crate::dev::isp2200::{card::Loop, Isp2200};
@@ -17,7 +17,7 @@ use crate::dev::xio_pci::{Kind, CAGE_SLOTS, SHOEHORN_SLOTS};
 use crate::slot_path::MachineSlotPath;
 use crate::dev::virtio::pci::VirtioPci;
 use crate::pci::{DevFn, PciToPciBridge, PCI_INTA};
-use crate::topology::{loop_slots, pci_bus_slots, DeviceFamily, DevicePlacement, MachineSlot, MachineSlotKind};
+use crate::topology::{loop_slots, open_slot, pci_bus_slots, DeviceFamily, DevicePlacement, MachineSlot, MachineSlotKind};
 
 /// What a device is, with its options. A family step adds a variant here and
 /// its rows to [`DEVICE_TYPES`].
@@ -47,6 +47,8 @@ pub enum DeviceModel {
     Net(NetDevice),
     /// The picture at a video input.
     Camera(CameraDevice),
+    /// The host output of a sound chip.
+    Audio(AudioDevice),
 }
 
 /// What the test device's run-configuration register publishes and where its
@@ -133,7 +135,7 @@ pub const DEVICE_TYPES: &[DeviceTypeSpec] = &[
     DeviceTypeSpec { name: "pci_shoehorn", family: DeviceFamily::Xio, keys: &[], parse: |_, _| Ok(DeviceModel::XioBoard(Kind::Shoehorn)), slots: Some(|_, at, s| pci_bus_slots(s, &at.pci(0).to_string(), "PCI shoehorn", SHOEHORN_SLOTS)) },
     // One slot behind it, device 0, where iris has always put a card.
     DeviceTypeSpec { name: "pci_bridge", family: DeviceFamily::Pci, keys: &[], parse: |_, _| Ok(DeviceModel::PciBridge), slots: Some(|_, at, s| pci_bus_slots(s, &at.pci(0).to_string(), "pci bridge", &[(0, MachineSlotKind::PCI_SLOT, None)])) },
-    DeviceTypeSpec { name: "ice1724", family: DeviceFamily::Pci, keys: &[], parse: |_, _| Ok(DeviceModel::Ice1724), slots: None },
+    DeviceTypeSpec { name: "ice1724", family: DeviceFamily::Pci, keys: &[], parse: |_, _| Ok(DeviceModel::Ice1724), slots: Some(|_, at, s| open_slot(s, &format!("{at}/audio"), &[DeviceFamily::Audio], &[])) },
     DeviceTypeSpec { name: "qla2200", family: DeviceFamily::Pci, keys: &[], parse: |_, _| Ok(DeviceModel::Qla2200), slots: Some(|_, at, s| loop_slots(s, at)) },
     DeviceTypeSpec { name: "nvme", family: DeviceFamily::Pci, keys: &["path", "overlay", "write_cache"], parse: nvme, slots: None },
     DeviceTypeSpec { name: "ultra64", family: DeviceFamily::Gio, keys: &[], parse: |_, _| Ok(DeviceModel::Ultra64), slots: None },
@@ -168,9 +170,10 @@ pub const DEVICE_TYPES: &[DeviceTypeSpec] = &[
     },
     DeviceTypeSpec { name: "net", family: DeviceFamily::Net, keys: &["backend", "mac"], parse: |_, o| options(o).and_then(|n: NetDevice| n.check().map(|_| DeviceModel::Net(n))), slots: None },
     DeviceTypeSpec { name: "camera", family: DeviceFamily::Video, keys: &["backend", "standard"], parse: |_, o| options(o).and_then(|c: CameraDevice| c.end().map(|_| DeviceModel::Camera(c))), slots: None },
+    DeviceTypeSpec { name: "audio", family: DeviceFamily::Audio, keys: &["backend", "prebuf_ms", "latency_ms", "channels"], parse: |_, o| options(o).and_then(|a: AudioDevice| a.config().map(|_| DeviceModel::Audio(a))), slots: None },
     DeviceTypeSpec { name: "serial", family: DeviceFamily::Serial, keys: &["backend"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "hostserial", family: DeviceFamily::Serial, keys: &["path"], parse: serial_device, slots: None },
-    DeviceTypeSpec { name: "midi_synth", family: DeviceFamily::Serial, keys: &["path", "gain"], parse: serial_device, slots: None },
+    DeviceTypeSpec { name: "midi_synth", family: DeviceFamily::Serial, keys: &["path", "gain", "backend"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "midi_raw", family: DeviceFamily::Serial, keys: &["path"], parse: serial_device, slots: None },
 ];
 
@@ -239,6 +242,7 @@ impl DeviceModel {
             DeviceModel::Serial(d) => d.kind.name(),
             DeviceModel::Net(_) => "net",
             DeviceModel::Camera(_) => "camera",
+            DeviceModel::Audio(_) => "audio",
         };
         DEVICE_TYPES.iter().find(|t| t.name == name).expect("every variant has a type")
     }
@@ -274,6 +278,7 @@ impl DeviceModel {
             DeviceModel::Board(b) if b.model != GraphicsBoard::Newport => format!("{} {}", self.spec().name, b.model),
             DeviceModel::Net(n) => format!("net {}", n.backend),
             DeviceModel::Camera(c) => format!("camera {}", c.backend),
+            DeviceModel::Audio(a) => format!("audio {}", a.backend),
             _ => self.spec().name.to_string(),
         }
     }
@@ -296,6 +301,7 @@ impl DeviceModel {
             DeviceModel::Board(b) => changed(b, keys),
             DeviceModel::Net(d) => changed(d, keys),
             DeviceModel::Camera(d) => changed(d, keys),
+            DeviceModel::Audio(d) => changed(d, keys),
             DeviceModel::XioBoard(_) | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty => toml::Table::new(),
         }
     }
@@ -530,7 +536,7 @@ pub fn build_cards(&mut self, cfg: &MachineConfig, timers: &Arc<TimerManager>) -
                 if cfg.no_audio {
                     eprintln!("iris: {AUDIO_WITH_NO_AUDIO}");
                 } else {
-                    card.enable_output(cfg.audio.clone());
+                    card.enable_output(AudioConfig::at_port(self.port(&format!("{at}/audio")).map(|p| &p.1.device)));
                 }
                 bus.attach(slot, card.clone());
                 card.register_locks();

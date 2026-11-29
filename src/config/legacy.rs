@@ -117,6 +117,7 @@ pub(super) const OLD_KEYS: &[OldKey] = &[
     group(&["graphics.board", "impact.gfx", "graphics.heads", "graphics.resolution", "graphics.flash"], When::Chosen, graphics),
     group(&["network.mode", "network.pcap_interface", "network.stream", "network.mac"], When::Chosen, network),
     fold("vino", When::Chosen, vino),
+    fold("audio", When::Chosen, audio),
     fold("o2.net", When::Chosen, o2_net),
     fold("octane.graphics", When::Load, |c| match c.octane.graphics.take() {
         Some(old) => Err(format!("octane.graphics has moved: write the board as a [[devices]] entry (was \"{}\")", old.trim())),
@@ -415,6 +416,34 @@ fn vino(cfg: &mut MachineConfig) -> Result<bool, String> {
     }
     cfg.set_vino(vino);
     Ok(true)
+}
+
+/// The older `[audio]` table as the `audio` entry at the sound port. What iris-gui saved as defaults says nothing; a table
+/// where the machine has no sound port is dropped, and one beside an entry there is refused.
+fn audio(cfg: &mut MachineConfig) -> Result<bool, String> {
+    let Some(audio) = cfg.legacy_audio.take() else { return Ok(false) };
+    if audio == AudioConfig::default() {
+        return Ok(false);
+    }
+    let Some(at) = cfg.audio_port() else {
+        eprintln!("iris: [audio] is ignored: this machine has no sound port");
+        return Ok(false);
+    };
+    if cfg.port_device(&at).is_some() {
+        return Err("[audio] and the entry at the sound port both set the host output; keep one".into());
+    }
+    cfg.set_audio(audio);
+    Ok(true)
+}
+
+/// `--audio-host` sets the sound port's host over whatever the file set there.
+pub(super) fn audio_flag(cfg: &mut MachineConfig, host: Option<AudioHost>) {
+    if let Some(host) = host.filter(|_| cfg.audio_port().is_some()) {
+        cfg.set_audio(AudioConfig { host, ..cfg.audio() });
+        if !cfg.old_keys.contains(&"--audio-host") {
+            cfg.old_keys.push("--audio-host");
+        }
+    }
 }
 
 /// A bare drive id (`16 * controller + id`), the only way older versions
@@ -922,6 +951,24 @@ mod tests {
         assert!(MachineConfig::from_toml_str("[vino]\nsource = \"off\"\n").unwrap().old_keys.is_empty(), "a default table says nothing");
         let e = MachineConfig::from_toml_str("[vino]\nsource = \"black\"\n[[devices]]\ntype = \"camera\"\nat = \"video\"\nbackend = \"test_pattern\"\n").unwrap_err().to_string();
         assert!(e.contains("keep one"), "{e}");
+    }
+
+    #[test]
+    fn the_older_audio_table_and_flag_make_the_audio_entry() {
+        let old = MachineConfig::from_toml_str("[audio]\nhost = \"pulse\"\nlatency_ms = 15\n").unwrap();
+        assert_eq!((old.audio().host, old.audio().latency_ms), (AudioHost::Pulse, Some(15)));
+        assert_eq!(old.old_keys, ["audio"]);
+        assert!(!toml::to_string_pretty(&old.for_writing()).unwrap().contains("[audio]"), "saved in the new form");
+        let default = MachineConfig::from_toml_str("[audio]\nhost = \"default\"\nprebuf_ms = 20\n").unwrap();
+        assert!(default.devices.iter().all(|d| d.device.spec().name != "audio"), "the default says nothing");
+        let cli = Cli::parse_from(["iris", "--audio-host", "null"]);
+        assert_eq!(cli.apply(MachineConfig::default()).audio().host, AudioHost::Null);
+        let entry = "[[devices]]\ntype = \"audio\"\nat = \"audio\"\nbackend = \"pulse\"\n";
+        let file = MachineConfig::from_toml_str(entry).unwrap();
+        assert_eq!(Cli::parse_from(["iris", "--audio-host", "null"]).apply(file).audio().host, AudioHost::Null);
+        let e = MachineConfig::from_toml_str(&format!("[audio]\nhost = \"null\"\n{entry}")).unwrap_err().to_string();
+        assert!(e.contains("keep one"), "{e}");
+        assert!(MachineConfig::from_toml_str(&format!("[audio]\nhost = \"default\"\n{entry}")).unwrap().old_keys.is_empty());
     }
 
     #[test]

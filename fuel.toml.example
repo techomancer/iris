@@ -62,6 +62,6 @@ path = "ignore/fuel/irix.raw"
 overlay = true
 
 # Optional: the ICE1724 audio card in a PCI slot (`iris --list-slots` shows them). It plays as
-# [audio] sets; unset no_audio for sound.
+# its `audio` entry at CARD/audio sets; unset no_audio for sound.
 # [[devices]]
 # type = "ice1724"

@@ -186,7 +186,7 @@ path = "/dev/ttyUSB0"
         let cfg = load("[machine]\nprofile = \"indy_ip24\"\n");
         let text = cfg.to_toml(Dump::Full).unwrap();
         let table: toml::Table = toml::from_str(&text).unwrap();
-        assert!(text.contains("[audio]") && text.contains("path = \"scsi1.raw\"") && !text.contains("banks") && table["jitv2"].get("threads").is_none(), "{text}");
+        assert!(text.contains("[network]") && text.contains("path = \"scsi1.raw\"") && !text.contains("banks") && table["jitv2"].get("threads").is_none(), "{text}");
         assert_eq!(load(&text).to_toml(Dump::Full).unwrap(), text);
     }
 }

@@ -13,7 +13,9 @@ profile = "indy_ip24"
 [perf]
 thread_affinity = false
 
-[audio]
+[[devices]]
+type      = "audio"
+at        = "audio"
 prebuf_ms = 40
 
 [scsi.1]

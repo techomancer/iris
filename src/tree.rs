@@ -149,6 +149,7 @@ mod tests {
             "SGI Indy (IP24)",
             "|-- hpc3 hpc3 built-in",
             "| |-- ethernet (ethernet) net nat default",
+            "| |-- audio (audio) - takes: audio backends",
             "| `-- c0 (scsi0) wd33c93a built-in",
             "| |-- t1 - takes: scsi devices",
             "| |-- t2 hdd irix.img config",

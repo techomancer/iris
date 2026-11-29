@@ -643,7 +643,7 @@ pub struct Inner {
     status: Timer,
     /// The next output pump tick, in machine nanoseconds.
     pump: Timer,
-    /// `[audio]` settings once host output is enabled; `None` (tests,
+    /// The `audio` settings once host output is enabled; `None` (tests,
     /// `no_audio`) keeps the output channel running silently.
     audio_cfg: Mutex<Option<AudioConfig>>,
     sink: Mutex<Option<Sink>>,

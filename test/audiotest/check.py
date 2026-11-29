@@ -4,7 +4,7 @@
 CAPTURE is the card's capture, in either of two forms (told apart by the first
 four bytes):
 
-  WAV     a stereo 16-bit WAV (an [audio] file, 48 kHz). The rate comes from
+  WAV     a stereo 16-bit WAV (an audio `file:` backend, 48 kHz). The rate comes from
           its header. MARKS holds byte offsets into its data chunk.
   dump    what the card played at its own rate (IRIS_AUDIO_DUMP; the layout
           is in src/dev/audio_dump.rs): records of out:u8, rate:u32,

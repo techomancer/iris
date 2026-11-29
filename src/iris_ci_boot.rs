@@ -208,15 +208,16 @@ fn config(disk: &Path, socket: &str, machine: &str) -> String {
     let mut t = toml::Table::new();
     t.insert("machine".into(), m.into());
     // Not no_audio: it removes HAL2 on an Indy, and the installed kernel then reconfigures.
-    let mut audio = toml::Table::new();
-    audio.insert("host".into(), "null".into());
-    t.insert("audio".into(), audio.into());
+    let mut devices = vec![toml::Value::from(hdd)];
+    if iris::config::MachineProfile::from_name(machine).is_ok_and(|p| p.slots().iter().any(|s| s.aliases.iter().any(|a| a == "audio"))) {
+        devices.push(toml::Table::from_iter([("type".into(), "audio".into()), ("at".into(), "audio".into()), ("backend".into(), "null".into())]).into());
+    }
     t.insert("nvram".into(), "nvram.bin".into());
     t.insert("serial_log".into(), "serial.log".into());
     t.insert("serial_log_overwrite".into(), true.into());
     t.insert("ci".into(), true.into());
     t.insert("ci_socket".into(), socket.into());
-    t.insert("devices".into(), vec![toml::Value::from(hdd)].into());
+    t.insert("devices".into(), devices.into());
     format!("# Written by iris-ci boot-test.\n{}", toml::to_string(&t).expect("a table of plain values"))
 }
 
@@ -745,9 +746,9 @@ mod tests {
     #[test]
     fn the_config_silences_the_host_and_keeps_hal2() {
         use iris::config::{AudioHost, MachineConfig};
-        let cfg: MachineConfig = toml::from_str(&config(Path::new("d.chd"), "s", "indy_ip24")).unwrap();
+        let cfg = MachineConfig::from_toml_str(&config(Path::new("d.chd"), "s", "indy_ip24")).unwrap();
         assert!(!cfg.no_audio);
-        assert_eq!(cfg.audio.host, AudioHost::Null);
+        assert_eq!(cfg.audio().host, AudioHost::Null);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! them; rate conversion, following the guest's clock, prebuffering,
 //! following the host's default device and surviving its absence all
 //! happen on the other side of the stream. This module only turns the
-//! `[audio]` section into a stream.
+//! `audio` entry into a stream.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -17,7 +17,7 @@ pub use iris_audio::Output;
 
 use crate::config::{AudioConfig, AudioHost};
 
-/// The rate of an `[audio] file`.
+/// The rate of a `file:` audio backend.
 pub const FILE_RATE: u32 = 48000;
 /// The highest rate a device may set on its stream.
 const MAX_RATE: u32 = 96000;
@@ -27,7 +27,7 @@ const MAX_LATENCY: Duration = Duration::from_millis(100);
 
 /// Open and start a host output stream for the device `who`, playing
 /// `channels`-wide frames at `rate` Hz (which [`Output::set_rate`] changes
-/// later) as `[audio]` asks. The stream opens even when the host has no
+/// later) as the `audio` entry asks. The stream opens even when the host has no
 /// sound device or server just now, and moves to one when it appears, so a
 /// device opens once and never retries. `None`, with a message, only when
 /// the configuration cannot work: an unwritable `file`, a host this
@@ -177,7 +177,7 @@ pub(crate) mod test_signal {
         }
     }
 
-    /// `[audio]` settings that play into a WAV file of the test's own, and
+    /// `audio` settings that play into a WAV file of the test's own, and
     /// the file.
     pub(crate) fn file_config(name: &str) -> (AudioConfig, TempWav) {
         let path = std::env::temp_dir().join(format!("iris-{name}-{}.wav", std::process::id()));
@@ -185,7 +185,7 @@ pub(crate) mod test_signal {
     }
 
     /// The variable naming the loopback a real-device test records from:
-    /// `<output host>:<capture source>`. The host is the `[audio] host` the
+    /// `<output host>:<capture source>`. The host is the `audio` backend the
     /// card plays through (`default` or `pulse`); the source is the
     /// PulseAudio source that hears the default output, such as a null
     /// sink's monitor: `default:iris_sink.monitor`. Linux only: recording
@@ -194,7 +194,7 @@ pub(crate) mod test_signal {
 
     /// Where a test hears what a card sent to the host.
     pub(crate) enum Backend {
-        /// An `[audio] file` of the test's own. Needs no sound card.
+        /// A `file:` audio backend of the test's own. Needs no sound card.
         File,
         /// The host's real default output, recorded back through the
         /// loopback [`LOOPBACK_VAR`] names: the host backend, the sound
@@ -209,7 +209,7 @@ pub(crate) mod test_signal {
         pub(crate) pcm: Vec<i16>,
     }
 
-    /// The `[audio]` settings a card under test plays with, and what records
+    /// The `audio` settings a card under test plays with, and what records
     /// it. A real-device listener holds a lock while it lives: two cards on
     /// one default output would mix.
     pub(crate) struct Listener {
@@ -634,7 +634,7 @@ mod tests {
     }
 
     /// Play stereo `pcm` at `rate` into a detached stream whose device runs
-    /// at the file's rate with no rate adjustment, as an `[audio] file` does;
+    /// at the file's rate with no rate adjustment, as a `file:` audio backend does;
     /// return what the device took, from its first sound. The test is the
     /// device, so a busy host cannot starve it into an underrun.
     fn played_through_a_stream(rate: u32, pcm: &[i16]) -> Vec<i16> {

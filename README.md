@@ -103,7 +103,7 @@ boots to a usable system: shell, networking, X11, the works.
   binary); `prom` names a file to run instead
 - Sound on every machine that has it (HAL2, the O2's MACE audio, RAD, ICE1724)
   through the `iris-audio` crate: PulseAudio or PipeWire on Linux, WASAPI on
-  Windows, CoreAudio on macOS, or into a WAV file (`[audio] file`)
+  Windows, CoreAudio on macOS, or into a WAV file (an `audio` entry's `file:PATH`)
 - Cranelift JIT compiler for MIPS to host code (`jitv2`, optional, experimental) with
   persistent compiled-page cache, GPR register caching in loops, and faster FPU/inline paths;
   plus a REX3 draw pipeline of 400+ precompiled specialised draw functions and an

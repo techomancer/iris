@@ -157,6 +157,7 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
     crate::topology::fixed_slot(s, "gbe", "CRIME/GBE", &["graphics"]);
     crate::topology::fixed_slot(s, "mace", "mace", &[]);
     crate::topology::open_slot(s, "mace/ethernet", &[crate::topology::DeviceFamily::Net], &["ethernet"]);
+    crate::topology::open_slot(s, "mace/audio", &[crate::topology::DeviceFamily::Audio], &["audio"]);
 }
 
 
@@ -204,7 +205,7 @@ impl O2Machine {
         let bus = Ip32Bus::with_options(mem, prom, opts, &timer_manager);
         // MACE audio plays through the host unless audio is off.
         if !cfg.no_audio {
-            bus.mace.audio.enable_output(cfg.audio.clone());
+            bus.mace.audio.enable_output(cfg.audio());
         }
         if let Some(d) = attached.daynaports.first() {
             return Err(format!("{}: kind = \"daynaport\" is not available on the O2", crate::config::scsi_label(d.controller, d.id)));

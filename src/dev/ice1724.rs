@@ -118,7 +118,7 @@
 //! * `dropped_frames` counts frames played into a host ring left with no
 //!   room.
 //! * The interleaved engine's slots, and the S/PDIF engine, play through one
-//!   host stream as wide as `[audio] channels` asks (8, 6, 4 or 2, the
+//!   host stream as wide as the `audio` entry's `channels` asks (8, 6, 4 or 2, the
 //!   default; any other value is taken as 2). Which speaker a slot drives is
 //!   not established; the
 //!   model takes the usual host orders: 2 slots front left and right; 4
@@ -734,7 +734,7 @@ pub struct Inner {
     clock: CardClock,
     /// Brings the engines up to date; counts machine time.
     timer: Timer,
-    /// `[audio]` settings once host output is enabled.
+    /// `audio` entry's settings once host output is enabled.
     audio_cfg: Mutex<Option<AudioConfig>>,
     sink: Mutex<Option<PcmOut>>,
     /// The frames the engines skipped; what they moved is `State::stats`.
@@ -912,7 +912,7 @@ impl Inner {
     // ---- host audio ----
 
     /// Open the host stream, once, when output is enabled. It is as wide as
-    /// `[audio] channels` asks; the card folds its slots down to that.
+    /// the `audio` entry's `channels` asks; the card folds its slots down to that.
     fn open_sink(&self) {
         let Some(cfg) = self.audio_cfg.lock().clone() else { return };
         // Read before the sink lock: engines take the state lock, then the

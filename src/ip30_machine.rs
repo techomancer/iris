@@ -82,6 +82,7 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
     const OCTANE_BOARDS: &[GraphicsBoard] = &[B::SolidImpact, B::HighImpact, B::MaxImpact, B::V6, B::V8, B::V10, B::V12];
     crate::topology::pci_bus_slots(s, &format!("xio{}/pci0", crate::ip30::WIDGET_BRIDGE), "Octane system board", SYSTEM_SLOTS);
     crate::topology::open_slot(s, &format!("xio{}/pci0/2/ethernet", crate::ip30::WIDGET_BRIDGE), &[DeviceFamily::Net], &["ethernet"]);
+    crate::topology::open_slot(s, &format!("xio{}/pci0/3/audio", crate::ip30::WIDGET_BRIDGE), &[DeviceFamily::Audio], &["audio"]);
     for (w, aliases) in XIO_SLOTS {
         crate::topology::open_slot(s, &format!("xio{w}"), &[DeviceFamily::Xio, DeviceFamily::Gfx], aliases);
     }
@@ -462,7 +463,7 @@ impl OctaneMachine {
         }));
         let rad = Arc::new(Rad1::new(&timer_manager));
         if !cfg.no_audio {
-            rad.enable_output(cfg.audio.clone());
+            rad.enable_output(cfg.audio());
         }
         pci.attach(slot(3), rad.clone());
         // The status bar's activity bits and the CPU's Compare matches,

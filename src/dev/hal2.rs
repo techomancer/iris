@@ -378,7 +378,7 @@ pub struct Hal2 {
     ar_state: Arc<Mutex<AesRxState>>,
     /// Each engine's pacing timer while armed.
     timers: Mutex<[Option<TimerId>; 4]>,
-    // [audio]: which host to play through, and its buffer size.
+    // the `audio` entry: which host to play through, and its buffer size.
     audio: AudioConfig,
     /// What codec A moved and skipped (`audio status`); codec B is not counted.
     meter: Arc<Meter>,
@@ -397,7 +397,7 @@ impl Hal2 {
         Self::with_audio(tm, dma_clients, AudioConfig::default())
     }
 
-    /// HAL2 playing through the host and buffer `[audio]` asks for.
+    /// HAL2 playing through the host and buffer the `audio` entry asks for.
     pub fn with_audio(tm: &Arc<TimerManager>, dma_clients: Vec<Arc<dyn DmaClient>>, audio: AudioConfig) -> Self {
         Self {
             state: Arc::new(Mutex::new(Hal2State {

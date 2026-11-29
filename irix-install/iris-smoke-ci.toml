@@ -13,9 +13,6 @@ profile = "indy_ip24"
 [perf]
 thread_affinity = false
 
-[audio]
-prebuf_ms = 20
-
 [scsi.1]
 path = "irix-install/scsi1.raw"
 cdrom = false

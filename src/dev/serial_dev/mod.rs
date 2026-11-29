@@ -60,6 +60,7 @@ pub struct SerialDeviceConfig {
     #[serde(default)]
     pub path: String,
     /// `serial`: the host ends, one string or a list: `tcp:PORT`, `unix:PATH` or `log:PATH`. None leaves the port unplugged.
+    /// `midi_synth`: the host audio it plays to, as an `audio` entry's `backend`; none is the host's default.
     #[serde(default, deserialize_with = "crate::backend::list", skip_serializing_if = "Vec::is_empty")]
     pub backend: Vec<String>,
     /// `midi_synth`: how loud it plays, times the synth's own level (1.0),
@@ -91,6 +92,15 @@ impl SerialDeviceConfig {
         self.backend.extend(port.map(|p| format!("tcp:{p}")));
     }
 
+    /// The host output a `midi_synth` plays to.
+    pub fn synth_output(&self) -> Result<crate::config::AudioConfig, String> {
+        match self.backend.as_slice() {
+            [] => Ok(Default::default()),
+            [b] => crate::config::AudioDevice { backend: b.clone(), ..Default::default() }.config(),
+            _ => Err("midi_synth takes one backend".into()),
+        }
+    }
+
     pub fn check(&self) -> Result<(), String> {
         let needs = match self.kind {
             SerialKind::Line => return ends(&self.backend).map(drop),
@@ -103,6 +113,9 @@ impl SerialDeviceConfig {
         }
         if self.gain.is_some_and(|g| !(0.0..=16.0).contains(&g)) {
             return Err("gain is from 0 to 16".into());
+        }
+        if self.kind == SerialKind::MidiSynth {
+            self.synth_output()?;
         }
         Ok(())
     }
@@ -221,7 +234,7 @@ fn open(n: u8, d: &SerialDeviceConfig, cfg: &MachineConfig) -> Result<Arc<dyn Se
             })
             .map_err(|e| format!("{name} at serial{n}: {path}: {e}"))
         }
-        SerialKind::MidiSynth => midi::MidiSynth::open(path, d.gain.unwrap_or(1.0), &cfg.audio, cfg.no_audio)
+        SerialKind::MidiSynth => d.synth_output().and_then(|out| midi::MidiSynth::open(path, d.gain.unwrap_or(1.0), &out, cfg.no_audio))
             .map(|m| {
                 log::info!("serial{n}: midi_synth plays on the SoundFont synth, {path}");
                 Arc::new(m) as Arc<dyn SerialBackend>
@@ -303,6 +316,18 @@ mod tests {
         assert!(cfg(indy, &synth.replace("2.0", "20.0")).unwrap_err().contains("gain"));
         let raw_gain = "[[devices]]\ntype = \"midi_raw\"\nat = \"serial2\"\npath = \"/dev/midi3\"\ngain = 2.0\n";
         assert!(cfg(indy, raw_gain).unwrap_err().contains("no key gain"));
+        let out = |b: &str| cfg(indy, &format!("{synth}backend = {b}\n")).map(|c| placed(&c)[0].1.synth_output());
+        assert_eq!(out("\"null\"").unwrap().unwrap().host, crate::config::AudioHost::Null);
+        assert_eq!(out("\"file:m.wav\"").unwrap().unwrap().file.as_deref(), Some(std::path::Path::new("m.wav")));
+        assert!(out("\"tape\"").unwrap_err().contains("backend"));
+        assert!(out("[\"null\", \"default\"]").unwrap_err().contains("one backend"));
+    }
+
+    /// `none` at a port unplugs it: the default listener goes, and the other port keeps its own.
+    #[test]
+    fn none_at_a_port_unplugs_it() {
+        let c = cfg(MachineProfile::IndyIp24, "[[devices]]\ntype = \"none\"\nat = \"serial2\"\n").unwrap();
+        assert_eq!(placed(&c).iter().map(|(n, ..)| *n).collect::<Vec<_>>(), [1]);
     }
 
     /// A port with no entry listens on its default TCP port, which an entry for the port replaces. The Indy's console,

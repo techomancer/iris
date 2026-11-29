@@ -120,11 +120,6 @@ pub fn visit_paths(cfg: &mut MachineConfig, mut visit: impl FnMut(&mut String)) 
         if let Some(path) = path { visit(path); }
     }
     visit(&mut cfg.virtio_9p.path);
-    if let Some(file) = &mut cfg.audio.file {
-        let mut path = file.to_string_lossy().into_owned();
-        visit(&mut path);
-        *file = path.into();
-    }
     for port in &mut cfg.virtio_serial.ports {
         if let Some(path) = &mut port.socket { visit(path); }
     }
@@ -165,6 +160,13 @@ pub fn visit_paths(cfg: &mut MachineConfig, mut visit: impl FnMut(&mut String)) 
             }
             DeviceModel::VirtioSerial(v) => v.ports.iter_mut().filter_map(|p| p.socket.as_mut()).for_each(&mut visit),
             DeviceModel::Board(b) => b.flash.iter_mut().for_each(&mut visit),
+            DeviceModel::Audio(a) => {
+                if let Some(path) = a.backend.strip_prefix("file:") {
+                    let mut path = path.to_string();
+                    visit(&mut path);
+                    a.backend = format!("file:{path}");
+                }
+            }
             DeviceModel::Net(_) | DeviceModel::Camera(_) | DeviceModel::XioBoard(_) | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty => {}
         }
     }
@@ -634,13 +636,30 @@ pub(crate) mod tests {
         let dir = directory(&root.0, "octane").unwrap();
         let mut cfg = MachineConfig::default();
         cfg.virtio_9p.path = dir.join("share").to_string_lossy().into_owned();
-        cfg.audio.file = Some(dir.join("out.wav"));
+        cfg.set_audio(iris::config::AudioConfig { file: Some(dir.join("out.wav")), ..Default::default() });
         cfg.vnc.password_file = Some(dir.join("vnc.pass").to_string_lossy().into_owned());
         save(&root.0, "octane", &mut cfg).unwrap();
         let back = read(&config_path(&root.0, "octane").unwrap()).unwrap();
         assert_eq!(back.virtio_9p.path, "share");
-        assert_eq!(back.audio.file.as_deref(), Some(Path::new("out.wav")));
+        assert_eq!(back.audio().file.as_deref(), Some(Path::new("out.wav")));
         assert_eq!(back.vnc.password_file.as_deref(), Some("vnc.pass"));
+    }
+
+    /// What an older iris-gui saved in every machine (`[vino]`, `[network] mode` and `[audio]` at their defaults) still loads, says
+    /// nothing, and is saved in the new form; set values become the entries at the ports.
+    #[test]
+    fn a_config_saved_by_the_older_gui_still_loads() {
+        let saved = "[vino]\nsource = \"off\"\nstandard = \"ntsc\"\ncamera_index = 0\n[network]\nmode = \"nat\"\n[audio]\nhost = \"default\"\nprebuf_ms = 20\n";
+        let cfg = parse(saved).unwrap();
+        assert!(cfg.devices.iter().all(|d| !matches!(d.device, DeviceModel::Net(_) | DeviceModel::Camera(_) | DeviceModel::Audio(_))));
+        let text = cfg.to_toml(iris::config::Dump::Full).unwrap();
+        assert!(!text.contains("[vino]") && !text.contains("[audio]") && !text.contains("mode ="), "{text}");
+
+        let set = parse(&format!("{saved}\n").replace("\"off\"", "\"camera\"").replace("\"nat\"\n", "\"pcap\"\npcap_interface = \"eth0\"\n").replace("\"default\"", "\"null\"")).unwrap();
+        let back = parse(&set.to_toml(iris::config::Dump::Full).unwrap()).unwrap();
+        assert_eq!(back.net_end().backend, "pcap:eth0");
+        assert_eq!(back.vino().source, iris::config::VinoSource::Camera);
+        assert_eq!(back.audio().host, iris::config::AudioHost::Null);
     }
 
     /// `banks` a config left unset stays unset across a save, so a Tezro

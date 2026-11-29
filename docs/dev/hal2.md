@@ -314,9 +314,9 @@ avoid advancing into descriptors the guest has not prepared.
 - Codec A keeps a host output stream open across enable/disable cycles and
   writes guest-rate stereo frames to it. The stream (the `iris-audio` crate)
   converts them to the host device's rate, follows the guest's clock
-  (except into an `[audio] file`, which is converted at the fixed ratio),
-  prebuffers `[audio] prebuf_ms` and follows the host's default output
-  device. `[audio] host` picks the host audio system.
+  (except into a `file:` backend, which is converted at the fixed ratio),
+  prebuffers `prebuf_ms` and follows the host's default output
+  device. The `audio` entry's `backend` picks the host audio system.
 - Mono is duplicated to L/R. Stereo consumes interleaved pairs. Single-stream
   quad consumes all four samples but discards the rear pair.
 - Codec B is an input DMA silence writer, not a second host output stream.

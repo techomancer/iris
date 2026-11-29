@@ -30,6 +30,8 @@ pub enum DeviceFamily {
     Net,
     /// The picture at a video input.
     Video,
+    /// The host output of a sound chip.
+    Audio,
     Empty,
 }
 
@@ -46,6 +48,7 @@ impl DeviceFamily {
             DeviceFamily::Serial => "serial devices",
             DeviceFamily::Net => "network backends",
             DeviceFamily::Video => "cameras",
+            DeviceFamily::Audio => "audio backends",
             DeviceFamily::Empty => "nothing",
         }
     }
