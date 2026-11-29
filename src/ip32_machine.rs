@@ -1002,7 +1002,7 @@ impl Device for O2Control {
 
     fn register_commands(&self) -> Vec<(String, String)> {
         vec![("o2".to_string(), "O2 diagnostics: o2 status | pixel X Y | pc | regs | peek ADDR LEN PATH | \
-            scsi PATH | unmapped | ps2log PATH | crimelog PATH".to_string())]
+            scsi PATH | unmapped | ps2log PATH".to_string())]
     }
 
     fn execute_command(&self, cmd: &str, args: &[&str], mut w: Box<dyn std::io::Write + Send>) -> Result<(), String> {
@@ -1024,12 +1024,6 @@ fn control_command(bus: &Ip32Bus, cmd: &str, arg: &str, rgba: &mut [u8]) -> Stri
             LAST_PC.load(Ordering::Relaxed),
             BATCHES.load(Ordering::Relaxed)
         ),
-        // `crimelog PATH`: the guest's recent CRIME interrupt-register
-        // accesses, oldest first.
-        "crimelog" => match std::fs::write(arg.trim(), bus.crime.regs.irqlog_text()) {
-            Ok(()) => "ok".into(),
-            Err(e) => format!("err {e}"),
-        },
         "regs" => {
             let r: Vec<u64> = LAST_REGS.iter().map(|v| v.load(Ordering::Relaxed)).collect();
             let mut s = format!("ok pc 0x{:08x}", LAST_PC.load(Ordering::Relaxed));

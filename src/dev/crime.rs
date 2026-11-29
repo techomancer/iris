@@ -101,14 +101,6 @@ pub struct Crime {
     /// under this lock, so two threads cannot deliver it out of order.
     /// `regs` keeps no copy of INTSTAT, INTMASK or SOFTINT.
     int: Mutex<IntState>,
-    /// The guest's last accesses to the interrupt registers (status, mask,
-    /// HARDINT, SOFTINT): `(write, offset, value)`, newest last, for the
-    /// `o2 crimelog` (chasing interrupt storms).
-    /// Off until the monitor's `crime irqlog on`, and not kept in a
-    /// `lightning` build: IRIX reads INTSTAT and writes INTMASK on every
-    /// interrupt and every spl change.
-    irqlog: Mutex<std::collections::VecDeque<(bool, u32, u64)>>,
-    irqlog_on: AtomicBool,
     revision: std::sync::atomic::AtomicU64,
     /// The clock CRIME's free-running counter is derived from, so the PROM's
     /// delays take the time they ask for rather than a number of reads.
@@ -141,8 +133,6 @@ impl Crime {
             trace: Mutex::new(Vec::new()),
             touched_bits: std::array::from_fn(|_| AtomicU64::new(0)),
             int: Mutex::new(IntState::default()),
-            irqlog: Mutex::new(std::collections::VecDeque::new()),
-            irqlog_on: AtomicBool::new(false),
             revision: std::sync::atomic::AtomicU64::new(CRIME_REV),
             ust,
             time_base: AtomicU64::new(0),
@@ -244,40 +234,6 @@ impl Crime {
         self.trace.lock().unwrap().clone()
     }
 
-    #[inline]
-    fn log_irq(&self, write: bool, off: u32, val: u64) {
-        #[cfg(not(feature = "lightning"))]
-        if self.irqlog_on.load(Ordering::Relaxed)
-            && matches!(off, crime_reg::INTSTAT | crime_reg::INTMASK | crime_reg::HARDINT | crime_reg::SOFTINT)
-        {
-            let mut l = self.irqlog.lock().unwrap();
-            if l.len() >= 8192 {
-                l.pop_front();
-            }
-            l.push_back((write, off, val));
-        }
-        #[cfg(feature = "lightning")]
-        let _ = (write, off, val);
-    }
-
-    /// Start or stop recording interrupt-register accesses. Starting clears
-    /// what an earlier recording left. A `lightning` build records nothing.
-    pub fn set_irqlog(&self, on: bool) -> Result<(), String> {
-        if cfg!(feature = "lightning") {
-            return Err("crime: a lightning build does not record the interrupt log".into());
-        }
-        if on {
-            self.irqlog.lock().unwrap().clear();
-        }
-        self.irqlog_on.store(on, Ordering::Relaxed);
-        Ok(())
-    }
-
-    /// The interrupt-register log, one access per line, oldest first.
-    pub fn irqlog_text(&self) -> String {
-        self.irqlog.lock().unwrap().iter().map(|&(w, off, v)| format!("{} {:#04x} {:#018x}\n", if w { 'W' } else { 'R' }, off, v)).collect()
-    }
-
     fn trace_category(off: u32) -> u32 {
         use crate::dev::o2gfx_trace::{TRACE_CRIME, TRACE_IRQ};
         match off {
@@ -288,7 +244,6 @@ impl Crime {
 
     pub(crate) fn load(&self, off: u32) -> u64 {
         let v = self.load_inner(off);
-        self.log_irq(false, off, v);
         if self.tr.on(Self::trace_category(off)) {
             self.tr.access(crate::dev::o2gfx_trace::Block::Crime, false, 64, off, v, off == crime_reg::TIME, false);
         }
@@ -320,7 +275,6 @@ impl Crime {
     }
 
     fn store(&self, off: u32, val: u64) {
-        self.log_irq(true, off, val);
         if self.tr.on(Self::trace_category(off)) {
             self.tr.access(crate::dev::o2gfx_trace::Block::Crime, true, 64, off, val, false, false);
         }
@@ -383,7 +337,7 @@ impl Device for Crime {
     fn is_running(&self) -> bool { true }
 
     fn register_commands(&self) -> Vec<(String, String)> {
-        vec![("crime".to_string(), "CRIME: crime status | crime regs | crime irqlog [on|off|n] | crime touched | crime trace <file> [re,cpu,gbe,crime,irq|all] | crime trace off|flush".to_string())]
+        vec![("crime".to_string(), "CRIME: crime status | crime regs | crime touched | crime trace <file> [re,cpu,gbe,crime,irq|all] | crime trace off|flush".to_string())]
     }
 
     fn execute_command(&self, cmd: &str, args: &[&str], mut w: Box<dyn std::io::Write + Send>) -> Result<(), String> {
@@ -410,29 +364,13 @@ impl Device for Crime {
                     }
                 }
             }
-            "irqlog" if matches!(args.get(1).copied(), Some("on" | "off")) => {
-                let on = args[1] == "on";
-                self.set_irqlog(on)?;
-                writeln!(w, "  interrupt-register log {}", if on { "recording" } else { "stopped" }).ok();
-            }
-            "irqlog" => {
-                if !self.irqlog_on.load(Ordering::Relaxed) {
-                    writeln!(w, "  (not recording; `crime irqlog on` starts)").ok();
-                }
-                let n: usize = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(32);
-                let log = self.irqlog_text();
-                let lines: Vec<&str> = log.lines().collect();
-                for l in &lines[lines.len().saturating_sub(n)..] {
-                    writeln!(w, "  {l}").ok();
-                }
-            }
             "touched" => {
                 for (off, write) in self.touched() {
                     writeln!(w, "  {off:#06x} {}", if write { "W" } else { "R" }).ok();
                 }
             }
             "trace" => return self.tr.command(&args[1..], &mut w),
-            _ => return Err("Usage: crime status | regs | irqlog [on|off|n] | touched | trace <file> [re,cpu,gbe,crime,irq|all] | trace off|flush".to_string()),
+            _ => return Err("Usage: crime status | regs | touched | trace <file> [re,cpu,gbe,crime,irq|all] | trace off|flush".to_string()),
         }
         Ok(())
     }
@@ -445,7 +383,6 @@ impl Resettable for Crime {
         self.regs.lock().unwrap().fill(0);
         self.change(|s| *s = IntState::default());
         self.time_base.store(0, Ordering::Relaxed);
-        self.irqlog.lock().unwrap().clear();
     }
 }
 
