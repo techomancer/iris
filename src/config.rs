@@ -3274,8 +3274,9 @@ impl MachineConfig {
     }
 
     pub fn set_dual_head(&mut self, on: bool) {
-        self.devices.retain(|d| !Self::is_head(d));
-        if on {
+        if !on {
+            self.devices.retain(|d| !Self::is_head(d));
+        } else if !self.dual_head() {
             self.devices.push(ConfiguredDevice::new("gio0", DeviceModel::Board(BoardConfig::default())));
         }
     }

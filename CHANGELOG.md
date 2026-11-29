@@ -156,6 +156,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   slot.
 - An Octane takes a second IMPACT board, or more, in any other XIO slot: an `impact` entry at `slot_b`, `slot_c`
   or `slot_d` beside the first in `slot_a`.
+- An Indigo2 takes a second IMPACT board in its second GIO graphics slot, an `impact` entry at `gio0`, beside an
+  IMPACT, Express or Newport board.
 
 ### Disks and cards by slot
 

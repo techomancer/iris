@@ -261,6 +261,8 @@ pub fn drive_id(profile: MachineProfile, spec: &str) -> Result<usize, String> {
 
 /// The IP22 adds the GR2 Elan and Extreme.
 const GIO_BOARDS: &[GraphicsBoard] = &[GraphicsBoard::Newport, GraphicsBoard::Xz, GraphicsBoard::SolidImpact, GraphicsBoard::HighImpact, GraphicsBoard::MaxImpact];
+/// What the Indigo2's second graphics slot takes: an IMPACT as well as a Newport.
+const GIO0_BOARDS: &[GraphicsBoard] = &[GraphicsBoard::Newport, GraphicsBoard::SolidImpact, GraphicsBoard::HighImpact, GraphicsBoard::MaxImpact];
 const IP22_BOARDS: &[GraphicsBoard] = &[
     GraphicsBoard::Newport, GraphicsBoard::Xz, GraphicsBoard::Elan, GraphicsBoard::Extreme,
     GraphicsBoard::SolidImpact, GraphicsBoard::HighImpact, GraphicsBoard::MaxImpact,
@@ -279,7 +281,10 @@ impl MachineProfile {
                 // gio1 first, so a card with no `at` leaves gio0, where a second head answers; only virtio goes in gio1.
                 open_slot(&mut s, "gio1", &[DeviceFamily::Virtio], &[]);
                 open_slot(&mut s, "gio0", &[DeviceFamily::Gio, DeviceFamily::Virtio, DeviceFamily::Gfx], &[]);
-                boards(&mut s, "gio0", &[GraphicsBoard::Newport], None);
+                boards(&mut s, "gio0", if self == P::IndyIp24 { &[GraphicsBoard::Newport] } else { GIO0_BOARDS }, None);
+                if self == P::IndyIp24 {
+                    sole_board(&mut s, "gfx", "iris models an Indy's expansion slots with one interrupt pin each and no per-slot pending bits, reset or retrace latch, so a board with three GIO interrupt lines has no second slot");
+                }
             }
             P::O2Ip32 => crate::ip32_machine::slots(&mut s),
             P::OctaneIp30 => crate::ip30_machine::slots(&mut s),

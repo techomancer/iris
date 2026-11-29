@@ -802,10 +802,18 @@ impl BusDevice for MemoryController {
                         }
                     }
                 }
+                // GRR (bit 10, active low) holds the graphics boards in reset; no board is reset by it.
+                if val & (1 << 10) == 0 && state.regs[(REG_CPUCTRL0 / 4) as usize] & (1 << 10) != 0 {
+                    dlog_dev!(LogModule::Mc, "MC: CPUCTRL0 graphics reset asserted; not modelled, no board is reset");
+                }
                 state.regs[(REG_CPUCTRL0 / 4) as usize] = val;
                 BUS_OK
             }
             REG_CPUCTRL1 => {
+                // EXP0_FX and EXP0_LITTLE (bits 14, 15): slot 0 DMA byte order is not modelled.
+                if val & 0xC000 != 0 {
+                    dlog_dev!(LogModule::Mc, "MC: CPUCTRL1 EXP0 endian bits {:#x} set; slot 0 DMA byte order is not modelled", val & 0xC000);
+                }
                 state.regs[(REG_CPUCTRL1 / 4) as usize] = val;
                 BUS_OK
             }

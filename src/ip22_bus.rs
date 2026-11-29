@@ -268,6 +268,8 @@ pub struct Ip22Bus {
     pub gr2: Option<Arc<Gr2>>,
     /// IMPACT/MGRAS graphics (`graphics.board = solidimpact | highimpact | maximpact`).
     pub mgras: Option<Arc<Mgras>>,
+    /// A second IMPACT board, in GIO expansion slot 0.
+    pub mgras_head1: Option<Arc<Mgras>>,
     pub ultra64: Option<Arc<Ultra64>>,
     /// Bare-metal test device, in GIO expansion slot 0.
     pub testdev: Option<Arc<crate::dev::testdev::TestDevice>>,
@@ -291,6 +293,7 @@ pub struct Ip22Devices {
     pub rex3_head1: Option<Arc<Rex3>>,
     pub gr2: Option<Arc<Gr2>>,
     pub mgras: Option<Arc<Mgras>>,
+    pub mgras_head1: Option<Arc<Mgras>>,
     pub ultra64: Option<Arc<Ultra64>>,
     pub testdev: Option<Arc<crate::dev::testdev::TestDevice>>,
     /// A virtio device and the physical base of the GIO expansion slot it sits in.
@@ -375,6 +378,9 @@ impl Ip22Bus {
         if let Some(h1) = &d.rex3_head1 {
             set(GIO_SLOT0_BASE, GIO_SLOT1_BASE, h1.clone(), "newport head 1");
         }
+        if let Some(m1) = &d.mgras_head1 {
+            set(GIO_SLOT0_BASE, GIO_SLOT1_BASE, m1.clone(), "impact (mgras) head 1");
+        }
 
         // GIO expansion slot 0 (0x1F400000–0x1F5FFFFF): N64 dev board if enabled
         if let Some(u64) = &d.ultra64 {
@@ -434,6 +440,7 @@ impl Ip22Bus {
             rex3_head1: d.rex3_head1,
             gr2: d.gr2,
             mgras: d.mgras,
+            mgras_head1: d.mgras_head1,
             ultra64: d.ultra64,
             testdev: d.testdev,
             virtio: d.virtio.map(|(v, _)| v),
