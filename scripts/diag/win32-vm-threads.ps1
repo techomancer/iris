@@ -86,7 +86,7 @@ $out = Join-Path $PSScriptRoot "iris-vm-diag.txt"
 $lines = New-Object System.Collections.Generic.List[string]
 function Say($s) { $lines.Add($s); Write-Host $s }
 
-Say "win32-vm-threads 3"
+Say "win32-vm-threads 4"
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $os = Get-CimInstance Win32_OperatingSystem
 Say ("machine: {0}; {1} logical processors; {2}" -f $cpu.Name.Trim(), [Environment]::ProcessorCount, $os.Caption)
@@ -95,24 +95,30 @@ Say ("clock: {0:N0} Hz, {1:N0} ns a read" -f [Diagnostics.Stopwatch]::Frequency,
 # whatever it asks for, so the sleep here is that tick, not what IRIS gets.
 Say ("yield: {0:N0} ns; 1 ms sleep, windowless: {1:N0} us; wake another thread: {2:N0} us" -f [IrisDiag]::YieldNs(), [IrisDiag]::Sleep1Us(), [IrisDiag]::WakeUs())
 
-$p = Get-Process iris-win32 -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1
+# The oldest IRIS this PowerShell can open (a second launch hands over to
+# the first and exits), and how many it cannot: an IRIS running as
+# administrator cannot be read from a PowerShell that is not. Opening the
+# handle now also keeps the exit code readable once IRIS has gone.
+function Find-Iris {
+    $all = @(Get-Process iris-win32 -ErrorAction SilentlyContinue)
+    $open = @($all | Where-Object { try { $null = $_.Handle; $true } catch { $false } })
+    [pscustomobject]@{ Proc = ($open | Sort-Object StartTime | Select-Object -First 1); Hidden = $all.Count - $open.Count }
+}
+function Say-Hidden($n) {
+    Say ("{0} IRIS process(es) running as administrator cannot be read from here: open PowerShell with Run as administrator and run this again." -f $n)
+}
+
+$f = Find-Iris
+if ($f.Hidden -gt 0) { Say-Hidden $f.Hidden; $lines | Set-Content $out; exit 1 }
+$p = $f.Proc
 if (-not $p) {
-    # Not running: start it from where the installer puts it, so this
-    # PowerShell owns the process and can read it.
+    # Not running: start it from where the installer puts it.
     $exe = @("$env:ProgramFiles\IRIS\iris-win32.exe", "$env:LOCALAPPDATA\Programs\IRIS\iris-win32.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $exe) { Say "IRIS (iris-win32) is not running and is not installed in Program Files: open it and run this again."; $lines | Set-Content $out; exit 1 }
     $p = Start-Process -FilePath $exe -PassThru
+    $null = $p.Handle
     Start-Sleep -Seconds 3
     Say "started IRIS"
-}
-# Opened now, the handle keeps the exit code readable once IRIS has gone.
-# It fails when IRIS runs as administrator (started by the installer's last
-# page) and this PowerShell does not: then nothing about it can be read.
-try { $null = $p.Handle } catch {
-    Say ("This PowerShell cannot read IRIS ({0}); it may be running as administrator." -f $_.Exception.Message)
-    Say "Quit IRIS and run this again: it starts IRIS itself."
-    $lines | Set-Content $out
-    exit 1
 }
 Say ("iris-win32 {0} at {1}" -f $p.Id, $p.Path)
 Write-Host "Press Power On in IRIS now."
@@ -127,12 +133,13 @@ for ($s = 1; $s -le 30; $s++) {
         Say ("t={0,2}s  IRIS exited, code 0x{1:X8}" -f $s, $p.ExitCode)
         $p = $null
         while (-not $p -and $s -le 30) {
-            $p = Get-Process iris-win32 -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1
+            $f = Find-Iris
+            if ($f.Hidden -gt 0) { Say-Hidden $f.Hidden; break }
+            $p = $f.Proc
             if (-not $p) { Start-Sleep -Milliseconds 1000; $s++ }
         }
         if (-not $p) { break }
-        $null = $p.Handle
-        Say ("t={0,2}s  iris-win32 {1} started again" -f $s, $p.Id)
+        Say ("t={0,2}s  iris-win32 {1} running" -f $s, $p.Id)
         $names = @{}
         $a = Snap; $ta = Get-Date
         continue
