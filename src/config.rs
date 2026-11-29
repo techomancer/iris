@@ -991,6 +991,15 @@ impl MachineProfile {
         matches!(self, Self::IndyIp24)
     }
 
+    /// Whether a second Newport goes in GIO slot 1 beside `board`: any board on an Indigo2, a Newport on an Indy.
+    pub fn second_newport_beside(self, board: Option<GraphicsBoard>) -> bool {
+        match self {
+            Self::Indigo2Ip22 | Self::Indigo2Ip28 => true,
+            Self::IndyIp24 => board == Some(GraphicsBoard::Newport),
+            _ => false,
+        }
+    }
+
     /// The processors this machine shipped with, the default first. Single
     /// source of truth for `validate` and the front-ends' Processor pickers.
     pub fn cpus(self) -> &'static [&'static Part] {
@@ -3646,8 +3655,8 @@ impl MachineConfig {
             // Onyx2 and Onyx 3000 pipes are real; iris builds one board.
             return Err(format!("iris builds one graphics board on the {}; `none` at graphics drops its default", placement.machine()));
         }
-        if placement.heads().count() > 0 && board != Some(GraphicsBoard::Newport) {
-            return Err("a second Newport head needs a Newport board in the graphics slot".into());
+        if placement.heads().count() > 0 && !self.machine.profile.second_newport_beside(board) {
+            return Err("an Indy's second Newport head needs a Newport board in the graphics slot".into());
         }
         if self.has_device("nvme") {
             self.machine.profile.refuse_nvme()?;
@@ -5043,6 +5052,15 @@ mod export_tests {
         assert!(load("[machine]\nprofile = \"tezro_ip53\"\nnodes = 2\n").unwrap_err().contains("one node board"));
         load("[machine]\nprofile = \"tezro_ip53\"\nnodes = 1\n").unwrap();
         assert!(load("[machine]\nprofile = \"fuel_ip34\"\nconsole = \"ioc4_a\"\n").unwrap_err().contains("is not a console"));
+    }
+
+    #[test]
+    fn a_second_newport_goes_beside_any_board_on_an_indigo2_only() {
+        use MachineProfile::*;
+        let xz = Some(GraphicsBoard::Xz);
+        assert!(Indigo2Ip22.second_newport_beside(xz) && Indigo2Ip28.second_newport_beside(Some(GraphicsBoard::SolidImpact)));
+        assert!(IndyIp24.second_newport_beside(Some(GraphicsBoard::Newport)) && !IndyIp24.second_newport_beside(xz));
+        assert!(!OctaneIp30.second_newport_beside(Some(GraphicsBoard::Newport)));
     }
 
     #[test]

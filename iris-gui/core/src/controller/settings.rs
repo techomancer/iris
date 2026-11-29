@@ -533,15 +533,15 @@ impl SettingsController {
                 },
                 enabled: at_power_on(),
             });
-            if matches!(p, MachineProfile::Indigo2Ip22) {
-                f.push(Field {
-                    id: field::HEADS,
-                    label: t!("settings-heads"),
-                    help: None,
-                    kind: FieldKind::Choice { options: vec!["1".into(), "2".into()], selected: usize::from(cfg.dual_head()) },
-                    enabled: at_power_on(),
-                });
-            }
+        }
+        if matches!(p, MachineProfile::Indigo2Ip22 | MachineProfile::Indigo2Ip28) && !cfg.headless && board.is_some() {
+            f.push(Field {
+                id: field::HEADS,
+                label: t!("settings-heads"),
+                help: None,
+                kind: FieldKind::Choice { options: vec!["1".into(), "2".into()], selected: usize::from(cfg.dual_head()) },
+                enabled: at_power_on(),
+            });
         }
         out.push(Section {
             id: super::ids::settings::DISPLAY,
@@ -1183,7 +1183,7 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
         (field::BOARD, Value::Index(i)) => {
             match hardware::board_choices(p).into_iter().nth(i) {
                 Some(b) if hardware::board_label(&b) != hardware::board_label(&cfg.graphics_entry()) => {
-                    if b.as_ref().map(|b| b.model) != Some(GraphicsBoard::Newport) {
+                    if !p.second_newport_beside(b.as_ref().map(|b| b.model)) {
                         cfg.set_dual_head(false);
                     }
                     cfg.set_graphics(b);

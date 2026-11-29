@@ -150,6 +150,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   takes `head=N`, and the GUI shows both heads side by side for any machine with a second head.
 - A two- or four-processor Tezro takes a second VPro in its optional XIO slot, a `vpro` entry at `xio13`; the Tezro's
   other untested XIO ports (8, 9 and 14) are gone, as the board has two slots.
+- An Indigo2 takes its second Newport beside any graphics board, not only a Newport: an Extreme and an XL, as SGI's
+  dual-head guide has them.
 - A second graphics board on a Fuel or an Onyx2 deskside is refused with the manual's reason: each has one graphics
   slot.
 - An Octane takes a second IMPACT board, or more, in any other XIO slot: an `impact` entry at `slot_b`, `slot_c`

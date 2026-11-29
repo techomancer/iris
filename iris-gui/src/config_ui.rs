@@ -331,7 +331,7 @@ fn show_general(ui: &mut Ui, cfg: &mut MachineConfig, mem_ctx: MemoryUiContext) 
     } else {
         show_board_picker(ui, cfg, mem_ctx.running);
     }
-    if !o2 && !octane && cfg.graphics_board() == Some(GraphicsBoard::Newport) {
+    if cfg.machine.profile.second_newport_beside(cfg.graphics_board()) {
         let mut dual = cfg.dual_head();
         if ui.checkbox(&mut dual, t!("config-newport-heads")).changed() {
             cfg.set_dual_head(dual);
@@ -581,10 +581,10 @@ fn show_board_picker(ui: &mut Ui, cfg: &mut MachineConfig, running: bool) {
                 });
         });
     });
-    // A second head needs a Newport board; clear it so the config still passes `validate()`.
+    // A second head needs a board that takes one; clear it so the config still passes `validate()`.
     let choice = picked.clone().unwrap_or_else(|| before.clone());
     if let Some(c) = picked {
-        if c.as_ref().map(|b| b.model) != Some(GraphicsBoard::Newport) {
+        if !cfg.machine.profile.second_newport_beside(c.as_ref().map(|b| b.model)) {
             cfg.set_dual_head(false);
         }
         cfg.set_graphics(c);
