@@ -329,7 +329,8 @@ pub(crate) mod tests {
         clock.step(due - 1);
         assert!(!probe.level(), "not before the deadline");
         clock.step(1);
-        assert!(probe.level(), "the timer raised the cause");
+        // The host-IO thread may take the expiry first and raise the line just after step returns.
+        assert!(crate::test_board::until(|| probe.level()), "the timer raised the cause");
 
         let held = MaceUart::new(&clock.tm);
         let (probe, line) = LevelProbe::line();
