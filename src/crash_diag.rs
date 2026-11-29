@@ -108,24 +108,34 @@ fn install_panic_hook() {
         crate::console_edit::restore_terminal();
 
         let thread = std::thread::current();
-        let bt = std::backtrace::Backtrace::force_capture();
-        let report = format!(
+        // Write the *message and location first*, before anything that can
+        // fault or allocate deeply. `Backtrace::force_capture()` walks the
+        // whole stack and has already overflowed a nearly-exhausted thread
+        // here (e.g. a wgpu GL thread that panics while deep in shader
+        // compilation): the panic hook then aborts before `append_to_log`,
+        // leaving only a bare SIGABRT with no `iris panic` line. If we get
+        // the head on disk first, a later overflow in the backtrace still
+        // leaves the actual cause.
+        let head = format!(
             "\n================ iris panic ================\n\
              when   : {}\n\
              thread : {}\n\
              location: {}\n\
-             message: {}\n\
-             backtrace:\n{bt}\n\
-             ===========================================\n",
+             message: {}\n",
             timestamp(),
             thread.name().unwrap_or("<unnamed>"),
             info.location().map(|l| l.to_string()).unwrap_or_else(|| "<unknown>".into()),
             payload_str(info),
         );
-
-        append_to_log(report.as_bytes());
-        eprint!("{report}");
+        append_to_log(head.as_bytes());
+        eprint!("{head}");
         use std::io::Write;
+        let _ = std::io::stderr().flush();
+
+        let bt = std::backtrace::Backtrace::force_capture();
+        let tail = format!("backtrace:\n{bt}\n==========================================\n");
+        append_to_log(tail.as_bytes());
+        eprint!("{tail}");
         let _ = std::io::stderr().flush();
 
         IN_HOOK.store(false, Ordering::SeqCst);
