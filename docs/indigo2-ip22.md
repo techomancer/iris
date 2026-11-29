@@ -91,7 +91,8 @@ Shared GIO interrupt lines (FIFO full, graphics, retrace) are latched in the IOC
 Add a `[[devices]]` entry of type `express` (`model` `xz`, `elan` or `extreme`) or
 `impact` (`model` `solid`, `high` or `max`). The GUI exposes the same choices in General. GR2 and IMPACT have
 command interpreters, software rasterizers, and a display path; they are no
-longer preview stubs. Neither takes a Newport resolution preset or a second head. There is no separate `[impact]` section. See
+longer preview stubs. Neither takes a Newport resolution preset. An Indigo2's second Newport goes beside either, as SGI's
+dual-head guides have an XL beside an Extreme (007-9206-003). There is no separate `[impact]` section. See
 [GR2 graphics](graphics/gr2-xz-extreme.md) and [MGRAS design](../clanker/mgras/DESIGN.md).
 
 For the R10000 Indigo2 profile and larger RAM banks, see
