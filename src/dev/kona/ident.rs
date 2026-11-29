@@ -232,7 +232,8 @@ pub const PRODUCTS: [ProductSpec; 3] = [
         texture_code: 4,
         board_word: GE16_BOARD_WORD,
         raster_word: IR3_RASTER_WORD,
-        hosts: &[Host::Onyx2Rack, Host::Onyx300, Host::Onyx3000],
+        // The deskside is inferred: the Onyx2 upgrade errata name no chassis, and the IR4 addendum fits GE16-4 boards there.
+        hosts: &[Host::Onyx2Deskside, Host::Onyx2Rack, Host::Onyx300, Host::Onyx3000],
     },
 ];
 

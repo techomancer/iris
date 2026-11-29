@@ -137,8 +137,9 @@ fn a_chassis_the_product_did_not_ship_in_is_refused_with_the_reason() {
     assert!(spec(Product::Ir2e).check_host(Host::Onyx2Rack).is_ok());
     assert!(spec(Product::Ir3).check_host(Host::Onyx2Rack).is_ok());
     assert!(spec(Product::Ir3).check_host(Host::Onyx3000).is_ok());
-    let e = spec(Product::Ir3).check_host(Host::Onyx2Deskside).unwrap_err();
-    assert!(e.contains("InfiniteReality3") && e.contains("Onyx2 deskside") && e.contains("Onyx2 rack"), "{e}");
+    assert!(spec(Product::Ir3).check_host(Host::Onyx2Deskside).is_ok());
+    let e = spec(Product::Ir2).check_host(Host::Onyx3000).unwrap_err();
+    assert!(e.contains("InfiniteReality2") && e.contains("Onyx 3000") && e.contains("Onyx2 deskside"), "{e}");
     for row in &PRODUCTS {
         assert!(!row.hosts.is_empty(), "{}", row.name);
     }

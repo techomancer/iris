@@ -20,8 +20,8 @@
 //! - The midplane one-wire part is not attached; the Hub's line reaches only the node's own net.
 //! - Origin 2000: node 2 has no I/O (its Crossbow carries six XIO slots, none attached); the Bridge
 //!   reaches only node 1's Hub.
-//! - Onyx2: the graphics slot holds an InfiniteReality2 or 2E pipe (a `kona` entry, `model` `ir2`
-//!   or `ir2e`, `raster_managers` 1 or 2) or, with `none`, a widget that answers only its identification.
+//! - Onyx2: the graphics slot holds an InfiniteReality2, 2E or 3 pipe (a `kona` entry, `model`
+//!   `ir2`, `ir2e` or `ir3`, `raster_managers` 1 or 2) or, with `none`, a widget that answers only its identification.
 //!   Its DMA and interrupts reach the Hub at the widget the guest programs, as the Bridge's do; either
 //!   Hub's processor reaches the BaseIO-G, and the stock PROM's global master receives them.
 //! - Cached accesses to node numbers 1 and up route through the Hub, and a number no Hub holds

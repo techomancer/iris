@@ -370,7 +370,7 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>, profile: MachineP
             // The Onyx2's graphics slot, the only one of its board classes modelled.
             _ if *at == "xio8" && profile == MachineProfile::Onyx2Ip27 => {
                 crate::topology::open_slot(s, at, &[DeviceFamily::Gfx], &[&alias, "graphics"]);
-                crate::topology::boards(s, at, &[crate::config::GraphicsBoard::Ir2, crate::config::GraphicsBoard::Ir2e], None);
+                crate::topology::boards(s, at, &[crate::config::GraphicsBoard::Ir2, crate::config::GraphicsBoard::Ir2e, crate::config::GraphicsBoard::Ir3], None);
             }
             _ => crate::topology::open_slot(s, at, &[], &[&alias]),
         }

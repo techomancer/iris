@@ -335,18 +335,18 @@ fn pipe_commands(hub: &Arc<Hub>, words: &[u32]) {
 fn a_two_node_onyx2_builds_with_a_pipe_that_answers_its_widget_identity() {
     use crate::config::GraphicsBoard;
     big_stack(|| {
-        for raster_managers in [1, 2] {
-            let board = crate::devices::BoardConfig { model: GraphicsBoard::Ir2, raster_managers, ..Default::default() };
+        for (model, raster_managers) in [(GraphicsBoard::Ir2, 1), (GraphicsBoard::Ir2, 2), (GraphicsBoard::Ir3, 1)] {
+            let board = crate::devices::BoardConfig { model, raster_managers, ..Default::default() };
             let dir = TempPath::dir("ip27-pipe");
             let m = test_support::machine(&onyx2_with(&dir, 2, board)).unwrap();
             assert!(crate::workstation::Workstation::get_display(&m).is_some());
             for (node, board_node) in m.nodes.iter().enumerate() {
                 let io = board_node.chip.cpu_view(crate::sn::UncachedSpace::Io);
                 let id = io.read32((u64::from(WIDGET_PIPE) << 24) + 4);
-                assert_eq!(id.status, BUS_OK, "{raster_managers} RMs from node {node}");
+                assert_eq!(id.status, BUS_OK, "{model:?} with {raster_managers} RMs from node {node}");
                 // Revision in the top nibble; part, manufacturer and the
                 // presence bit under it.
-                assert_eq!(id.data & 0x0fff_ffff, 0x0c10_2555, "{raster_managers} RMs from node {node}");
+                assert_eq!(id.data & 0x0fff_ffff, 0x0c10_2555, "{model:?} with {raster_managers} RMs from node {node}");
                 assert_ne!(id.data, TEST_WIDGET_ID);
             }
         }
@@ -361,14 +361,14 @@ fn without_a_board_the_graphics_slot_holds_the_test_widget() {
 }
 /// The deskside's pipe is a `kona` entry: the model, with one or two raster managers, and only the Onyx2 has a slot for it.
 #[test]
-fn the_deskside_takes_an_ir2_or_ir2e_pipe_with_one_or_two_raster_managers() {
+fn the_deskside_takes_an_ir2_ir2e_or_ir3_pipe_with_one_or_two_raster_managers() {
     use crate::config::{GraphicsBoard, MachineConfig};
     use crate::devices::{ConfiguredDevice, DeviceModel};
-    for (arg, model, rms) in [("kona,model=ir2", GraphicsBoard::Ir2, 1), ("kona,model=ir2,raster_managers=2", GraphicsBoard::Ir2, 2), ("kona,model=ir2e,raster_managers=2", GraphicsBoard::Ir2e, 2)] {
+    for (arg, model, rms) in [("kona,model=ir2", GraphicsBoard::Ir2, 1), ("kona,model=ir2,raster_managers=2", GraphicsBoard::Ir2, 2), ("kona,model=ir2e,raster_managers=2", GraphicsBoard::Ir2e, 2), ("kona,model=ir3", GraphicsBoard::Ir3, 1)] {
         let DeviceModel::Board(b) = ConfiguredDevice::from_arg(arg).unwrap().device else { panic!("{arg}") };
         assert_eq!((b.model, b.raster_managers), (model, rms), "{arg}");
     }
-    assert_eq!(MachineProfile::Onyx2Ip27.graphics_boards(), [GraphicsBoard::Ir2, GraphicsBoard::Ir2e]);
+    assert_eq!(MachineProfile::Onyx2Ip27.graphics_boards(), [GraphicsBoard::Ir2, GraphicsBoard::Ir2e, GraphicsBoard::Ir3]);
     for other in [MachineProfile::OctaneIp30, MachineProfile::Origin2000Ip27, MachineProfile::Origin200Ip29, MachineProfile::IndyIp24, MachineProfile::Indigo2Ip22] {
         assert!(other.graphics_boards().iter().all(|b| b.kona().is_none()), "{other:?}");
     }
