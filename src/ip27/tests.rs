@@ -446,6 +446,7 @@ fn slice_b_interrupts_and_comparator_reach_only_the_second_processor() {
     big_stack(|| {
         let dir = TempPath::dir("ip27-slice-b-lines");
         let m = test_support::machine(&two_slices(&dir, MachineProfile::Origin2000Ip27, 2)).unwrap();
+        let clock = crate::workstation::Workstation::get_timer_manager(&m).clock().clone();
         // Cause IP2..IP5: bank 0, bank 1, the slice's comparator, profiling.
         let lines = |n: usize, s: usize| (unsafe { &*m.node_cpus[n][s].interrupts_ptr() }.load(Ordering::SeqCst) >> 10) & 0xf;
         for n in 0..2 {
@@ -456,15 +457,13 @@ fn slice_b_interrupts_and_comparator_reach_only_the_second_processor() {
             assert_eq!(hub.write64(hub_regs::PI_INT_PEND_MOD::OFFSET, crate::sn::MODIFY_SET | 5), BUS_OK);
             assert_eq!((lines(n, 0), lines(n, 1)), (0, 0b0001), "node {n}: bank 0 through B's mask");
             assert_eq!(hub.write64(hub_regs::PI_RT_EN_B::OFFSET, 1), BUS_OK);
-            // A comparator written equal to the counter matches at once; the counter runs on
-            // the host clock, so a store can land a tick late.
-            for _ in 0..1000 {
-                let now = hub.read64(hub_regs::PI_RT_COUNT::OFFSET).data;
-                assert_eq!(hub.write64(hub_regs::PI_RT_COMPARE_B::OFFSET, now), BUS_OK);
-                if hub.read64(hub_regs::PI_RT_PEND_B::OFFSET).data == 1 {
-                    break;
-                }
-            }
+            // A comparator written equal to the counter matches at once; hold the clock so the
+            // store cannot land a tick late (a slow host takes more than a tick between them).
+            clock.stop();
+            let now = hub.read64(hub_regs::PI_RT_COUNT::OFFSET).data;
+            assert_eq!(hub.write64(hub_regs::PI_RT_COMPARE_B::OFFSET, now), BUS_OK);
+            clock.start();
+            assert_eq!(hub.read64(hub_regs::PI_RT_PEND_B::OFFSET).data, 1, "node {n}");
             assert_eq!(hub.read64(hub_regs::PI_RT_PEND_A::OFFSET).data, 0, "node {n}");
             assert_eq!((lines(n, 0), lines(n, 1)), (0, 0b0101), "node {n}: B's comparator");
         }
