@@ -737,8 +737,8 @@ WireGuard) instead of relying on it.
 
 It works with every graphics board through the common display interface, with
 the normal window open or under `--ci` with no window. A graphics board must be
-fitted and producing frames: a serial-only machine, or an Indy or Indigo2
-whose Newport `--headless` removed, has no screen to serve. The window, the
+fitted and producing frames: a machine with a `none` entry at `graphics` has no
+screen to serve. The window, the
 monitor and any number of viewers can type and click at the same time.
 
 **iris-gui** serves the screen too: set **Serve on** in the Performance tab
@@ -799,7 +799,7 @@ nveeprom = "nveeprom.bin"   # 93CS56 NVRAM EEPROM file (Indigo2 only)
 banks = [128, 128, 0, 0]
 
 scale = 1                   # window scale, kept across guest mode changes; --2x overrides
-headless = false            # no window, no keyboard; drops Newport (audio unaffected)
+headless = false            # no window, no keyboard; hardware otherwise unchanged (audio unaffected)
 no_audio = false            # no sound device output (graphics unaffected)
 lock_aspect_ratio = true    # false = free resize with letterboxing
 vsync = false               # true = wait for the host monitor's vertical sync
@@ -1114,7 +1114,7 @@ Display and audio
   --renderer <RENDERER>       gl (default) or wgpu (builds with the wgpu feature)
   --raster <UNIT>             VPro, IMPACT: cpu (default) or wgpu
   --keyboard <LAYOUT>         Host keyboard: ansi (default), iso or jis
-  --headless                  No window, no keyboard; drops Newport (other boards stay fitted)
+  --headless                  No window, no keyboard; hardware otherwise unchanged
   --noaudio                   Disable sound device output (graphics unaffected)
 
 Networking
@@ -1177,7 +1177,8 @@ iris --config /opt/iris/my_machine.toml
 # Headless — no window, suitable for Docker/CI (audio still active)
 iris --headless
 
-# Headless with audio also disabled (lightest possible server mode)
+# Headless with audio also disabled (the graphics board is still fitted;
+# for a machine with none, add `--device none@graphics`)
 iris --headless --noaudio
 
 # Network-boot from the PROM: then `boot -f bootp()/unix` at the PROM monitor

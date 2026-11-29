@@ -148,8 +148,8 @@ fn loads(fixture: &str, profile: &str, prom_bytes: usize, banks: &str, older: Op
              devices = [ {{ type = \"serial\", at = \"serial1\", backend = \"tcp:0\" }}, {{ type = \"serial\", at = \"serial2\", backend = \"tcp:0\" }}{} ]\n\
              scsi = {{}}\n\
              [machine]\nprofile = \"{profile}\"\ncache = \"{cache}\"\n",
-            // Only the Octane has a graphics board to leave out.
-            if profile == "octane_ip30" { ", { type = \"none\", at = \"graphics\" }" } else { "" }
+            // The O2's display is part of the machine; the others leave theirs out.
+            if profile != "o2_ip32" { ", { type = \"none\", at = \"graphics\" }" } else { "" }
         ),
     )
     .unwrap();

@@ -743,6 +743,9 @@ mod tests {
         assert_eq!(cfg.validate().unwrap_err(), e);
         let mut cfg = MachineConfig::from_toml_str("test_device = true\n[graphics]\nheads = 2\n").unwrap();
         assert!(cfg.resolve_slots().unwrap_err().contains("gio0 is taken by the newport"));
+        // `headless` leaves the second head where it is.
+        let mut cfg = MachineConfig::from_toml_str("test_device = true\nheadless = true\n[graphics]\nheads = 2\n").unwrap();
+        assert!(cfg.resolve_slots().unwrap_err().contains("gio0 is taken by the newport"));
     }
 
     fn boards(cfg: &MachineConfig) -> Vec<(String, GraphicsBoard, u8, bool)> {

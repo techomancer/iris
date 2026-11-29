@@ -1608,7 +1608,7 @@ mod tests {
         let mut cfg = MachineConfig::default();
         cfg.banks = iris::config::banks_from4([8, 8, 0, 0]);
         crate::model::hardware::clear_disks(&mut cfg);
-        cfg.headless = true;
+        cfg.set_graphics(None);
         cfg.monitor_port = Some(0);
         prefs.save_machine("indy", &mut cfg).unwrap();
         prefs.active_machine = Some("indy".into());

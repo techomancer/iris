@@ -267,7 +267,7 @@ pub trait Workstation: Send {
 
     /// The display of graphics head `n`, or None when the machine has no such head.
     fn display(&self, n: usize) -> Option<Arc<dyn GfxDisplay>>;
-    /// The display of the first graphics head, or None when headless.
+    /// The display of the first graphics head, or None when no board is fitted.
     fn get_display(&self) -> Option<Arc<dyn GfxDisplay>> {
         self.display(0)
     }

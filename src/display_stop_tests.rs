@@ -12,7 +12,7 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use crate::config::{GraphicsBoard, MachineConfig, MachineProfile};
-use crate::devices::BoardConfig;
+use crate::devices::{BoardConfig, DeviceModel};
 use crate::dev::ng1::rex3::Renderer;
 use crate::test_temp::TempPath;
 use crate::workstation::Workstation;
@@ -76,7 +76,6 @@ pub(crate) fn config(dir: &Path, profile: MachineProfile, board: Option<Graphics
     };
     let cpu = profile.cpus()[0];
     let mut cfg = crate::bench_runner::bench_config([mb, 0, 0, 0], cpu);
-    cfg.headless = false;
     cfg.machine.profile = profile;
     cfg.monitor_port = Some(0);
     cfg.nvram = dir.join("nvram").to_string_lossy().into_owned();
@@ -88,8 +87,10 @@ pub(crate) fn config(dir: &Path, profile: MachineProfile, board: Option<Graphics
         std::fs::write(&prom, vec![0u8; len]).unwrap();
         cfg.prom = prom.to_string_lossy().into_owned();
     }
-    // The O2's GBE is its own display; its graphics slot takes no board.
-    if profile != MachineProfile::O2Ip32 {
+    // The O2's GBE is its own display; its graphics slot takes no board, and no `none` either.
+    if profile == MachineProfile::O2Ip32 {
+        cfg.devices.retain(|d| !matches!(d.device, DeviceModel::Empty));
+    } else {
         // A Newport shows nothing until a video mode is programmed. Set it
         // here rather than wait for a guest to get that far.
         let resolution = crate::dev::ng1::vc2_timings::NewportResolution::Res1280x1024;

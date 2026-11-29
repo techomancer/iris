@@ -24,8 +24,8 @@ head -c $prom /dev/zero > prom.bin
 # The old build prints the port it was asked for, not the one it bound, so
 # this picks one.
 port=$((20000 + RANDOM % 20000))
-# Only the Octane has a graphics board to leave out.
-gfx=; [ "$machine" = octane ] && gfx=', { type = "none", at = "graphics" }'
+# The O2's display is part of the machine; the others leave theirs out.
+gfx=; [ "$machine" != o2 ] && gfx=', { type = "none", at = "graphics" }'
 cat > iris.toml <<EOT
 headless = true
 no_audio = true

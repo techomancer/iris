@@ -61,7 +61,7 @@ fn write_config(dir: &Path, monitor: u16, serial_a: u16, serial_b: u16, ci_socke
         "headless = true\n\
          no_audio = true\n\
          monitor_port = {monitor}\n\
-         devices = [ {{ type = \"serial\", at = \"serial1\", backend = \"tcp:{serial_a}\" }}, {{ type = \"serial\", at = \"serial2\", backend = \"tcp:{serial_b}\" }} ]\n\
+         devices = [ {{ type = \"serial\", at = \"serial1\", backend = \"tcp:{serial_a}\" }}, {{ type = \"serial\", at = \"serial2\", backend = \"tcp:{serial_b}\" }}, {{ type = \"none\", at = \"graphics\" }} ]\n\
          ci_socket = \"{}\"\n\
          \n\
          # No disk: the embedded PROM is enough for this test, and the default\n\

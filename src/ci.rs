@@ -66,7 +66,7 @@ pub struct CiServer {
     /// machine is dropped, so a CI command can never reach a freed machine.
     machine: MachineSlot,
     ci_serial: Arc<CiSerialBackend>,
-    /// Optional in case --headless is also passed (no REX3). Screenshot
+    /// Optional in case the machine has no graphics board. Screenshot
     /// commands return an error in that case.
     displays: Vec<Arc<dyn GfxDisplay>>,
     /// In-flight command connections; bounded so long waits cannot exhaust
@@ -649,7 +649,7 @@ fn cmd_serial_read(server: &CiServer) -> Response {
 fn cmd_screenshot(server: &CiServer, args: &Value) -> Response {
     let head = args.get("head").and_then(|v| v.as_u64()).unwrap_or(0);
     let Some(display) = server.displays.get(head as usize) else {
-        return Response::err(format!("screenshot: display head {head} not present (headless, or the machine has fewer heads)"));
+        return Response::err(format!("screenshot: display head {head} not present (no graphics board, or the machine has fewer heads)"));
     };
     let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
         return Response::err("screenshot: missing 'path' arg");

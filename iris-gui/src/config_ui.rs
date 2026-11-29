@@ -634,7 +634,7 @@ fn show_octane_graphics_picker(ui: &mut Ui, cfg: &mut MachineConfig, running: bo
 
 fn show_resolution_picker(ui: &mut Ui, cfg: &mut MachineConfig, running: bool) {
     let board = cfg.graphics_entry().filter(|b| b.model == GraphicsBoard::Newport);
-    let newport = crate::extra_ui::mc_machine(cfg.machine.profile) && board.is_some() && !cfg.headless;
+    let newport = crate::extra_ui::mc_machine(cfg.machine.profile) && board.is_some();
     ui.horizontal(|ui| {
         let label = ui.label(t!("config-resolution"));
         if !newport {

@@ -70,9 +70,10 @@ pub fn run_dir(name: &str) -> PathBuf {
 pub fn machine_config(suite_config: &str, dir: &Path) -> PathBuf {
     let base = std::fs::read_to_string(repo(suite_config))
         .unwrap_or_else(|e| panic!("{}: {}", suite_config, e));
-    // Top-level keys, so they go before the file's first table.
+    // An inline `devices = [..]` would collide with the suite file's own
+    // `[[devices]]` tables, so the serial entries are appended as tables too.
     let text = format!(
-        "monitor_port = 0\ndevices = [ {{ type = \"serial\", at = \"serial1\", backend = \"tcp:0\" }}, {{ type = \"serial\", at = \"serial2\", backend = \"tcp:0\" }} ]\n\n{}",
+        "monitor_port = 0\n\n{}\n[[devices]]\ntype = \"serial\"\nat = \"serial1\"\nbackend = \"tcp:0\"\n\n[[devices]]\ntype = \"serial\"\nat = \"serial2\"\nbackend = \"tcp:0\"\n",
         base
     );
     let path = dir.join("run").join("bare.toml");
