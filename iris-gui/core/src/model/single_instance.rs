@@ -56,7 +56,7 @@ pub fn running_other() -> Option<i32> {
 /// here: a name missing from it lets two front ends run at once, fighting
 /// over the monitor and serial ports and over the same library.
 fn is_front_end_name(name: &str) -> bool {
-    ["iris-gui", "iris-appkit", "iris-gtk"].iter().any(|n| name.contains(n))
+    ["iris-gui", "iris-appkit", "iris-gtk", "iris-win32"].iter().any(|n| name.contains(n))
 }
 
 /// Whether `pid` is alive and is one of our front ends (a dead PID may have

@@ -11,9 +11,11 @@ still builds only the standalone `iris` CLI — the GUI's dependencies
 build when you ask for `-p iris-gui`.
 
 Pre-built installers (Windows, macOS, Linux AppImage/deb/rpm) come out of the
-Release workflow. Only Windows still downloads the egui app: macOS ships the
-native Mac app (see [The macOS app](#the-macos-app)) and Linux the native GTK
-app (see [The Linux app](#the-linux-app)). The Mac App Store build is the Mac
+Release workflow. None of them carries the egui app any more: macOS ships the
+native Mac app (see [The macOS app](#the-macos-app)), Linux the native GTK
+app (see [The Linux app](#the-linux-app)) and Windows the native Windows app
+(see [The Windows app](#the-windows-app)). The egui app still builds from a
+checkout. The Mac App Store build is the Mac
 app, sandboxed.
 
 On Linux the file choosers (every 📁 and "Browse…" button) come from the
@@ -302,6 +304,25 @@ Networking has a "check / fix guest networking" flow that compares `ec0`
 against the NAT subnet and can issue the IRIX commands to fix it, and a mount
 helper that shows the exact `mount` command for the NFS share (including the
 PCAP-mode NFS IP).
+
+---
+
+### The Windows app
+
+`iris-win32` is the native Windows front end, written against Win32 with
+Direct2D instead of egui. Build and run it from a checkout with
+`cargo run -p iris-gui-win32 --release`. It is what the Windows installer
+and portable zip carry, on x64 and arm64; installing over an older IRIS
+replaces `iris-gui.exe` with `iris-win32.exe`.
+
+It has a menu bar (File, View, Machine, Devices, Tools, Help), a command bar
+whose buttons follow what the machine is doing, the library on the left, the
+machine's page or its screen on the right, and a status bar with a light for
+each device. It follows the system's light or dark setting and accent colour.
+A click on the guest's screen captures the mouse and keyboard and Ctrl+Alt
+releases them; Settings can switch the pointer to Follow mode instead. F11 is
+full screen. [docs/gui-shell-win32.md](docs/gui-shell-win32.md) describes how
+it is built and what it does not do yet.
 
 ---
 
@@ -696,7 +717,7 @@ reclaims them at exit). The same bound is applied on **Quit**.
 
 ```
 iris/
-├── Cargo.toml         [workspace] iris, iris-gui, iris-hostcall, iris-checks, iris-prom, iris-gui/frontends/{appkit,gtk4}; iris-hostgl and iris-audio excluded
+├── Cargo.toml         [workspace] iris, iris-gui, iris-hostcall, iris-checks, iris-prom, iris-gui/frontends/{appkit,gtk4,win32}; iris-hostgl and iris-audio excluded
 ├── src/               iris library + CLI
 └── iris-gui/
     ├── Cargo.toml     the egui app; depends on iris with gpujit and on iris-gui-core
@@ -730,6 +751,8 @@ iris/
     │   └── scripts/bundle.sh   builds the AppKit "IRIS.app" and its DMG
     ├── frontends/gtk4/     iris-gui-gtk: the native Linux shell, GTK 4 and
     │                       libadwaita (binary iris-gtk)
+    ├── frontends/win32/    iris-gui-win32: the native Windows shell, Win32 and
+    │                       Direct2D (binary iris-win32)
     └── src/           the egui shell
         ├── main.rs            App: control column, menus, modals, update loop
         ├── input.rs           capture, egui → PS/2 keyboard+mouse pump
@@ -755,7 +778,8 @@ preferences are lists of fields the controller builds; a shell draws each
 field kind once and reports a control by its id.
 `iris-gui/scripts/check-boundaries.sh` fails when the core names a UI toolkit
 or a controller spawns a thread, and counts what the shells still reach past
-the controllers for.
+the controllers for. [docs/gui-architecture.md](docs/gui-architecture.md)
+explains the design and links to a page for each shell.
 
 ### Thread model
 

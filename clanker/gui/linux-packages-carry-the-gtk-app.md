@@ -3,8 +3,8 @@
 Status: current (2026-11-28).
 
 `scripts/dist/package-linux.sh` and `scripts/dist/appimage.sh` build and ship
-`iris-gtk`, not the egui `iris-gui`. Windows still ships egui; macOS ships
-`iris-appkit`. The artifact names (`IRIS-gui-linux-<arch>-<version>.*`) and the
+`iris-gtk`, not the egui `iris-gui`. Windows ships `iris-win32` (since the
+same day) and macOS `iris-appkit`, so no package carries egui. The artifact names (`IRIS-gui-linux-<arch>-<version>.*`) and the
 deb/rpm package name (`iris-gui`) were deliberately kept, so installing a new
 package upgrades an older IRIS in place. Only the installed program changed,
 from `/usr/bin/iris-gui` to `/usr/bin/iris-gtk`.

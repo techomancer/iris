@@ -2,7 +2,7 @@
 # Build and package IRIS for Linux: iris-gtk, the GTK 4 app, as deb/rpm/Arch
 # pkg (and an optional plain tarball), plus the CLI tarball holding iris and
 # iris-ci. The egui binary (iris-gui) is no longer packaged for Linux, as
-# IRIS.app replaced it on macOS; it is still what Windows ships.
+# IRIS.app replaced it on macOS and iris-win32 on Windows.
 #
 # The packages keep the names the egui ones had (iris-gui, and the
 # IRIS-gui-linux-* files), so installing one upgrades an older IRIS in place.
