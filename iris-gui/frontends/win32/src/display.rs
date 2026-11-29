@@ -63,6 +63,16 @@ struct State {
     last_abs: Option<(i32, i32)>,
     /// The last guest pixel the pointer was over (Follow mode).
     last_at: (i32, i32),
+    /// How far the picture is scrolled, at Actual Size when it is larger than
+    /// the window.
+    pan: (i32, i32),
+    /// The scroll bars the last paint asked for: content and view sizes. Set
+    /// after the paint, when nothing is borrowed, because showing or hiding a
+    /// bar resizes the window.
+    scroll: Option<(i32, i32, i32, i32)>,
+    /// The picture's and the view's sizes as last drawn, which stay after
+    /// the scroll bars are set.
+    content: (i32, i32, i32, i32),
 }
 
 thread_local! {
@@ -89,7 +99,7 @@ pub fn register() {
 
 /// Make the display, hidden, as a child of `parent`.
 pub fn create(parent: HWND) -> HWND {
-    let hwnd = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, w!(""), WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 10, 10, Some(parent), None, None, None) }.unwrap_or_default();
+    let hwnd = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, w!(""), WS_CHILD | WS_CLIPSIBLINGS | WS_HSCROLL | WS_VSCROLL, 0, 0, 10, 10, Some(parent), None, None, None) }.unwrap_or_default();
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             hwnd,
@@ -105,8 +115,16 @@ pub fn create(parent: HWND) -> HWND {
             buttons: 0,
             last_abs: None,
             last_at: (0, 0),
+            pan: (0, 0),
+            scroll: None,
+            content: (0, 0, 0, 0),
         })
     });
+    unsafe {
+        // The picture sits on black in both appearances, so its scroll bars
+        // are always the dark ones.
+        let _ = windows::Win32::UI::Controls::SetWindowTheme(hwnd, w!("DarkMode_Explorer"), PCWSTR::null());
+    }
     hwnd
 }
 
@@ -235,6 +253,58 @@ pub fn set_captured(on: bool) {
     });
 }
 
+/// A key pressed and released on the display, as the keyboard would deliver
+/// it (the test script).
+/// `down`: `Some(true)` only presses it, `Some(false)` only lets it go.
+pub fn script_key(scan: u32, ext: bool, down: Option<bool>) {
+    let Some(hwnd) = with(|s| s.hwnd) else { return };
+    let base = (1isize) | ((scan as isize & 0xff) << 16) | if ext { 1 << 24 } else { 0 };
+    unsafe {
+        let _ = SetFocus(Some(hwnd));
+        if down != Some(false) {
+            let _ = PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(0), LPARAM(base));
+        }
+        if down != Some(true) {
+            let _ = PostMessageW(Some(hwnd), WM_KEYUP, WPARAM(0), LPARAM(base | (0b11 << 30)));
+        }
+    }
+}
+
+/// The wheel turned over the display (the test script).
+pub fn script_wheel(notches: i32) {
+    let Some(hwnd) = with(|s| s.hwnd) else { return };
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_MOUSEWHEEL, WPARAM((((notches * 120) as u16 as usize) << 16) as usize), LPARAM(0));
+    }
+}
+
+/// The display's state, for the test script.
+pub fn describe() -> String {
+    with(|s| {
+        let mut clip = RECT::default();
+        unsafe {
+            let _ = GetClipCursor(&mut clip);
+        }
+        let mut client = RECT::default();
+        unsafe {
+            let _ = GetClientRect(s.hwnd, &mut client);
+        }
+        let (w, h) = s.heads[0].size;
+        let r = s.heads[0].rect;
+        format!(
+            "captured={} follow={} guest={w}x{h} view={}x{} drawn={},{} {}x{} pan={:?} scrollable={} cursor-clip={},{}-{},{} focus={}",
+            s.captured, s.follow, client.right, client.bottom, r.x, r.y, r.w, r.h, s.pan, scrollable(s), clip.left, clip.top, clip.right, clip.bottom,
+            unsafe { GetFocus() } == s.hwnd
+        )
+    })
+    .unwrap_or_default()
+}
+
+/// The guest has the pointer now.
+pub fn captured() -> bool {
+    with(|s| s.captured).unwrap_or(false)
+}
+
 /// Give the display the keyboard.
 pub fn focus() {
     if let Some(hwnd) = with(|s| s.hwnd) {
@@ -269,16 +339,41 @@ impl State {
         }
         let fallback = self.heads[0].size;
         let mut rects = [Rect::default(); 2];
-        for (i, r) in rects.iter_mut().enumerate().take(heads) {
-            let size = if self.heads[i].size.0 > 0 { self.heads[i].size } else { fallback };
-            if size.0 == 0 {
-                continue;
+        if self.sizing == Sizing::Actual && fallback.0 > 0 {
+            // One guest pixel to one screen pixel: the heads side by side at
+            // their own size, centred when they fit and scrolled when not.
+            let sizes: Vec<(f32, f32)> = (0..heads)
+                .map(|i| if self.heads[i].size.0 > 0 { self.heads[i].size } else { fallback })
+                .map(|(w, h)| (w as f32, h as f32))
+                .collect();
+            let cw: f32 = sizes.iter().map(|s| s.0).sum::<f32>() + if heads > 1 { HEAD_GAP } else { 0.0 };
+            let ch = sizes.iter().map(|s| s.1).fold(0.0, f32::max);
+            self.pan.0 = self.pan.0.clamp(0, (cw - vw).max(0.0) as i32);
+            self.pan.1 = self.pan.1.clamp(0, (ch - vh).max(0.0) as i32);
+            let x0 = if cw <= vw { ((vw - cw) / 2.0).round() } else { -self.pan.0 as f32 };
+            let y0 = if ch <= vh { ((vh - ch) / 2.0).round() } else { -self.pan.1 as f32 };
+            let mut x = x0;
+            for (i, r) in rects.iter_mut().enumerate().take(heads) {
+                let (w, h) = sizes[i];
+                *r = Rect::new(x, y0 + ((ch - h) / 2.0).round(), w, h);
+                x += w + HEAD_GAP;
             }
-            let px = (size.0 as f32, size.1 as f32);
-            let ((w, h), _) = picture_size(self.sizing, (col_w, vh), px, 1.0);
-            let x0 = i as f32 * (col_w + HEAD_GAP);
-            // Centred; a picture larger than its column starts at its corner.
-            *r = Rect::new((x0 + ((col_w - w) / 2.0).max(0.0)).round(), ((vh - h) / 2.0).max(0.0).round(), w.round(), h.round());
+            self.scroll = Some((cw as i32, ch as i32, vw as i32, vh as i32));
+            self.content = (cw as i32, ch as i32, vw as i32, vh as i32);
+        } else {
+            self.pan = (0, 0);
+            self.scroll = Some((0, 0, vw as i32, vh as i32));
+            self.content = (0, 0, vw as i32, vh as i32);
+            for (i, r) in rects.iter_mut().enumerate().take(heads) {
+                let size = if self.heads[i].size.0 > 0 { self.heads[i].size } else { fallback };
+                if size.0 == 0 {
+                    continue;
+                }
+                let px = (size.0 as f32, size.1 as f32);
+                let ((w, h), _) = picture_size(self.sizing, (col_w, vh), px, 1.0);
+                let x0 = i as f32 * (col_w + HEAD_GAP);
+                *r = Rect::new((x0 + ((col_w - w) / 2.0).max(0.0)).round(), ((vh - h) / 2.0).max(0.0).round(), w.round(), h.round());
+            }
         }
         let (sizing, filter, overlay, live1, dual) = (self.sizing, self.filter, self.overlay.clone(), self.head1_live, self.dual);
         let bmps: Vec<Option<ID2D1Bitmap>> = self.heads.iter().map(|h| h.bmp.clone()).collect();
@@ -326,6 +421,48 @@ impl State {
         }
         Some(((u * pw as f32) as i32, (v * ph as f32) as i32))
     }
+}
+
+/// Show the scroll bars a paint asked for. A page as large as the range
+/// hides a bar, so they come and go with the picture's size.
+fn apply_scroll(hwnd: HWND, want: (i32, i32, i32, i32), pan: (i32, i32)) {
+    let (cw, ch, vw, vh) = want;
+    unsafe {
+        for (bar, total, page, pos) in [(SB_HORZ, cw, vw, pan.0), (SB_VERT, ch, vh, pan.1)] {
+            let info = SCROLLINFO {
+                cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+                fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+                nMin: 0,
+                nMax: (total - 1).max(0),
+                nPage: page.max(0) as u32,
+                nPos: pos,
+                nTrackPos: 0,
+            };
+            windows::Win32::UI::Controls::SetScrollInfo(hwnd, bar, &info, true);
+        }
+    }
+}
+
+/// Whether the picture is larger than the window, so the wheel scrolls it.
+fn scrollable(s: &State) -> bool {
+    let (cw, ch, vw, vh) = s.content;
+    cw > vw || ch > vh
+}
+
+/// Where a scroll bar message moves `pos` to, for content `total` in `page`.
+fn scrolled(code: u32, pos: i32, track: i32, total: i32, page: i32) -> i32 {
+    let line = 40;
+    let to = match SCROLLBAR_COMMAND(code as i32) {
+        SB_LINEUP => pos - line,
+        SB_LINEDOWN => pos + line,
+        SB_PAGEUP => pos - page,
+        SB_PAGEDOWN => pos + page,
+        SB_THUMBTRACK | SB_THUMBPOSITION => track,
+        SB_TOP => 0,
+        SB_BOTTOM => total,
+        _ => pos,
+    };
+    to.clamp(0, (total - page).max(0))
 }
 
 /// The buttons a mouse message's flags say are held (bit 0 left, 1 right,
@@ -413,6 +550,35 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             handled = true;
         }
+        WM_HSCROLL | WM_VSCROLL => {
+            let bar = if msg == WM_HSCROLL { SB_HORZ } else { SB_VERT };
+            let mut info = SCROLLINFO { cbSize: std::mem::size_of::<SCROLLINFO>() as u32, fMask: SIF_ALL, ..Default::default() };
+            if GetScrollInfo(hwnd, bar, &mut info).is_ok() {
+                let to = scrolled((wp.0 & 0xffff) as u32, info.nPos, info.nTrackPos, info.nMax + 1, info.nPage as i32);
+                if msg == WM_HSCROLL {
+                    s.pan.0 = to;
+                } else {
+                    s.pan.1 = to;
+                }
+                redraw(hwnd);
+            }
+            handled = true;
+        }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL if !s.captured && scrollable(s) => {
+            // A picture larger than the window scrolls; the wheel reaches the
+            // guest only when there is nothing to scroll, as on the Mac.
+            let notches = ((wp.0 >> 16) & 0xffff) as i16 as i32;
+            let shift = (wp.0 & 0x0004) != 0;
+            if msg == WM_MOUSEHWHEEL {
+                s.pan.0 += notches * 40 / 120;
+            } else if shift {
+                s.pan.0 -= notches * 40 / 120;
+            } else {
+                s.pan.1 -= notches * 40 / 120;
+            }
+            redraw(hwnd);
+            handled = true;
+        }
         WM_MOUSEWHEEL => {
             let lines = ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
             if s.follow {
@@ -465,6 +631,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_SYSCHAR | WM_CHAR if s.captured || s.follow => handled = true,
         _ => {}
     });
+    // Scroll bars change the window's size, which comes back here as a
+    // message: set them with nothing borrowed.
+    if msg == WM_PAINT {
+        if let Some((want, pan)) = with(|s| s.scroll.take().map(|w| (w, s.pan))).flatten() {
+            apply_scroll(hwnd, want, pan);
+        }
+    }
     for a in actions {
         crate::app::display(a);
     }

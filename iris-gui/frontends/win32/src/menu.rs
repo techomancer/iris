@@ -127,7 +127,13 @@ pub fn allow_dark_menus() {
         // SetPreferredAppMode(AllowDark)
         if let Some(f) = GetProcAddress(ux, PCSTR(135 as *const u8)) {
             let f: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
-            f(1);
+            // AllowDark follows the system; ForceDark and ForceLight follow
+            // IRIS_WIN32_THEME when it is set.
+            f(match crate::gfx::forced_dark() {
+                Some(true) => 2,
+                Some(false) => 3,
+                None => 1,
+            });
         }
         // FlushMenuThemes()
         if let Some(f) = GetProcAddress(ux, PCSTR(136 as *const u8)) {

@@ -731,6 +731,12 @@ pub fn refresh() {
         refresh_create_disk(s);
         refresh_browser(s);
         refresh_panels(s);
+        // Work that must not be put to sleep or slowed down.
+        let busy = s.app.session().is_running()
+            || s.app.session().syncing().is_some()
+            || s.app.conversion().is_some()
+            || s.app.browser().is_some_and(|b| b.writing());
+        crate::power::hold(busy);
         // The camera preview has no wake of its own: poll it while it runs.
         let bench = s.bench.as_ref().is_some_and(|b| b.ctl.borrow().is_running()).then(|| Duration::from_secs(1));
         let camera = s.app.camera().is_open().then(|| Duration::from_millis(66));
@@ -819,6 +825,7 @@ fn quit() {
 
 /// Save what there is to save; the process is about to end.
 pub fn shutdown() {
+    crate::power::hold(false);
     with(|s| s.app.shutdown());
     AppController::release_instance();
 }
@@ -925,6 +932,10 @@ pub fn pretranslate(msg: &MSG) -> bool {
 /// Run the application until it quits.
 pub fn run() -> i32 {
     unsafe {
+        // The manifest asks for this already; asking again in code keeps the
+        // windows sharp if the manifest is ever missing or ignored. It fails,
+        // harmlessly, when the manifest has set it.
+        let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES | ICC_LISTVIEW_CLASSES };
         let _ = InitCommonControlsEx(&icc);
@@ -954,7 +965,7 @@ pub fn run() -> i32 {
     MAIN.with(|m| m.set(win.hwnd));
     wake.attach(win.hwnd);
     unsafe {
-        let _ = ShowWindow(win.hwnd, SW_SHOWDEFAULT);
+        let _ = ShowWindow(win.hwnd, if win.start_maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
         let _ = windows::Win32::Graphics::Gdi::UpdateWindow(win.hwnd);
     }
     SHELL.with(|s| {
@@ -1041,8 +1052,81 @@ fn schedule_script_step() {
 fn script_step() {
     let Some(step) = SCRIPT.with(|q| q.borrow_mut().pop_front()) else { return };
     eprintln!("iris-win32 script: {step}");
+    // The next step is due whether or not this one returns soon: a pop-up
+    // menu or a dialog runs a loop of its own, and the steps after it are
+    // what look at it and close it.
+    schedule_script_step();
     if let Some(path) = step.strip_prefix("shot:") {
         report_shot(crate::shot::window(main_window(), path), path);
+    } else if let Some(path) = step.strip_prefix("shotarea:") {
+        // What is on the screen over the main window: catches pop-up menus,
+        // which are windows of their own.
+        report_shot(crate::shot::screen_over(main_window(), path), path);
+    } else if step == "endmenu" {
+        unsafe {
+            let _ = EndMenu();
+        }
+    } else if let Some(at) = step.strip_prefix("hover:") {
+        // Where the full-screen chrome thinks the pointer is, in DIPs of the
+        // main window, or `off`; the real pointer is not moved.
+        let at = at.split_once(',').and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)));
+        crate::window::fake_pointer(at);
+    } else if let Some((w, h)) = step.strip_prefix("size:").and_then(|s| s.split_once(',')) {
+        if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
+            let hwnd = main_window();
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetWindowPos(hwnd, None, 0, 0, crate::win::px(hwnd, w), crate::win::px(hwnd, h), SWP_NOMOVE | SWP_NOZORDER);
+            }
+        }
+    } else if let Some((x, y)) = step.strip_prefix("move:").and_then(|s| s.split_once(',')) {
+        if let (Ok(x), Ok(y)) = (x.parse::<i32>(), y.parse::<i32>()) {
+            unsafe {
+                let _ = ShowWindow(main_window(), SW_RESTORE);
+                let _ = SetWindowPos(main_window(), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            }
+        }
+    } else if let Some(keys) = step.strip_prefix("key:") {
+        // Scan codes (set 1; `e0` before one for an extended key), pressed and
+        // released in turn on the display, as the keyboard would send them.
+        // `+1d` only presses a key and `-1d` only lets it go, for chords.
+        let mut ext = false;
+        for k in keys.split(',') {
+            if k == "e0" {
+                ext = true;
+                continue;
+            }
+            let (how, code) = match k.as_bytes().first() {
+                Some(b'+') => (Some(true), &k[1..]),
+                Some(b'-') => (Some(false), &k[1..]),
+                _ => (None, k),
+            };
+            if let Ok(scan) = u32::from_str_radix(code.trim_start_matches("0x"), 16) {
+                crate::display::script_key(scan, ext, how);
+            }
+            ext = false;
+        }
+    } else if let Some(n) = step.strip_prefix("wheel:").and_then(|n| n.parse::<i32>().ok()) {
+        // Notches of the wheel over the display (negative: towards you).
+        crate::display::script_wheel(n);
+    } else if let Some(id) = step.strip_prefix("view:") {
+        // A click on a main-window widget by its id (a status light is
+        // `win.light:<light id>`).
+        view_event(id, Val::Click);
+    } else if step == "dump:display" {
+        println!("iris-win32 display: {}", crate::display::describe());
+    } else if step == "dump:window" {
+        let mut rc = windows::Win32::Foundation::RECT::default();
+        unsafe {
+            let _ = GetWindowRect(main_window(), &mut rc);
+        }
+        let (dpi, aware) = unsafe {
+            use windows::Win32::UI::HiDpi::{GetAwarenessFromDpiAwarenessContext, GetDpiForWindow, GetThreadDpiAwarenessContext};
+            (GetDpiForWindow(main_window()), GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()).0)
+        };
+        println!("iris-win32 window: {},{} {}x{} zoomed={} dpi={dpi} awareness={aware}", rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, unsafe { IsZoomed(main_window()).as_bool() });
+    } else if step == "dump:chrome" {
+        println!("iris-win32 chrome: {}", crate::window::describe_chrome());
     } else if let Some(path) = step.strip_prefix("shotw:") {
         // The window in front: a panel or a dialog, not the main one.
         report_shot(crate::shot::window(unsafe { GetForegroundWindow() }, path), path);
@@ -1087,6 +1171,23 @@ fn script_step() {
             }
             None => println!("iris-win32 browser: none open"),
         });
+    } else if let Some(text) = step.strip_prefix("type:") {
+        let text = text.replace("\\n", "\n");
+        if !crate::effects::script_type(&text) {
+            match with(|s| s.browser.clone()).flatten().filter(|b| b.editor_text().is_some()) {
+                Some(b) => b.set_editor_text(&text),
+                None => eprintln!("iris-win32 script: nothing is asking for text"),
+            }
+        }
+    } else if let Some(r) = step.strip_prefix("answer:") {
+        if !crate::effects::script_answer(r) {
+            eprintln!("iris-win32 script: no question is open");
+        }
+    } else if let Some(paths) = step.strip_prefix("drop:") {
+        let paths = paths.split(',').map(std::path::PathBuf::from).collect();
+        browser(BrowserAction::Drop { paths, into: None });
+    } else if let Some(rows) = step.strip_prefix("pick:") {
+        browser(BrowserAction::Select(rows.split(',').filter_map(|r| r.parse().ok()).collect()));
     } else if let Some(row) = step.strip_prefix("open:").and_then(|r| r.parse().ok()) {
         browser(BrowserAction::Activate(row));
     } else if step == "quit" {
@@ -1094,7 +1195,6 @@ fn script_step() {
     } else {
         command(&step);
     }
-    schedule_script_step();
 }
 
 fn report_shot(r: Result<(), String>, path: &str) {

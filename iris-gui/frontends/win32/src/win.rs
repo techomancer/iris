@@ -33,6 +33,10 @@ struct State {
     /// Messages the owner wants first (a native child's notifications,
     /// dropped files); `Some` when it dealt with one.
     hook: Option<Box<dyn Fn(u32, WPARAM, LPARAM) -> Option<LRESULT>>>,
+    /// The name its place is remembered under, when it is.
+    place: Option<&'static str>,
+    /// It was maximized when it last closed.
+    maximized: bool,
 }
 
 thread_local! {
@@ -131,7 +135,7 @@ pub fn panel(owner: Option<HWND>, title: &str, w: i32, h: i32, resizable: bool, 
             }
         }
         let hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, CLASS, PCWSTR(wide(title).as_ptr()), style | WS_CLIPCHILDREN, x, y, ww, wh, owner, None, None, None).unwrap_or_default();
-        let st = Box::new(State { layout: Box::new(layout), on_close: Box::new(on_close), min: (w.min(360), h.min(200)), hook: None });
+        let st = Box::new(State { layout: Box::new(layout), on_close: Box::new(on_close), min: (w.min(360), h.min(200)), hook: None, place: None, maximized: false });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(st) as isize);
         style_frame(hwnd);
         relayout(hwnd);
@@ -153,6 +157,66 @@ pub fn set_hook(hwnd: HWND, hook: impl Fn(u32, WPARAM, LPARAM) -> Option<LRESULT
     }
 }
 
+/// Where the windows' places are kept: the registry, per user. gui.json is
+/// the core's and shared with the other shells, whose window places mean
+/// nothing here.
+const PLACES: PCWSTR = windows::core::w!("Software\\IRIS\\win32\\Windows");
+
+/// Remember where `hwnd` is, under `name`. A full-screen window is saved as
+/// it was before it went full screen (`before`).
+pub fn save_place(hwnd: HWND, name: &str, before: Option<WINDOWPLACEMENT>) {
+    use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_BINARY};
+    let place = before.unwrap_or_else(|| {
+        let mut p = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        unsafe {
+            let _ = GetWindowPlacement(hwnd, &mut p);
+        }
+        p
+    });
+    unsafe {
+        let _ = RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            PLACES,
+            PCWSTR(wide(name).as_ptr()),
+            REG_BINARY.0,
+            Some(&place as *const _ as *const _),
+            std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        );
+    }
+}
+
+/// Put `hwnd` where it was when it last closed, hidden. `Some(maximized)`
+/// when there was a place to go back to. Windows moves a window that would
+/// land off every screen (a monitor since unplugged) back onto one.
+pub fn restore_place(hwnd: HWND, name: &str) -> Option<bool> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY};
+    let mut place = WINDOWPLACEMENT::default();
+    let mut size = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+    unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, PLACES, PCWSTR(wide(name).as_ptr()), RRF_RT_REG_BINARY, None, Some(&mut place as *mut _ as *mut _), Some(&mut size))
+            .ok()
+            .ok()?;
+        if size != std::mem::size_of::<WINDOWPLACEMENT>() as u32 {
+            return None;
+        }
+        let maximized = place.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+        place.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        place.showCmd = SW_HIDE.0 as u32;
+        place.flags = WINDOWPLACEMENT_FLAGS(0);
+        SetWindowPlacement(hwnd, &place).ok()?;
+        Some(maximized)
+    }
+}
+
+/// Keep this panel's place between runs, under `name`, and put it there now.
+pub fn remember(hwnd: HWND, name: &'static str) {
+    let maximized = restore_place(hwnd, name);
+    if let Some(s) = state(hwnd) {
+        s.place = Some(name);
+        s.maximized = maximized.unwrap_or(false);
+    }
+}
+
 fn state(hwnd: HWND) -> Option<&'static mut State> {
     unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State).as_mut() }
 }
@@ -169,8 +233,9 @@ pub fn relayout(hwnd: HWND) {
 }
 
 pub fn show(hwnd: HWND) {
+    let maximized = state(hwnd).is_some_and(|s| s.maximized);
     unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
         let _ = SetForegroundWindow(hwnd);
     }
 }
@@ -250,6 +315,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let rc = &*(lp.0 as *const RECT);
             let _ = SetWindowPos(hwnd, None, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
             LRESULT(0)
+        }
+        WM_DESTROY => {
+            if let Some(name) = state(hwnd).and_then(|s| s.place) {
+                save_place(hwnd, name, None);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_NCDESTROY => {
             forget_frame(hwnd);

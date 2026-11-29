@@ -36,6 +36,8 @@ mod menu;
 #[cfg(windows)]
 mod panels;
 #[cfg(windows)]
+mod power;
+#[cfg(windows)]
 mod shot;
 #[cfg(windows)]
 mod ui;

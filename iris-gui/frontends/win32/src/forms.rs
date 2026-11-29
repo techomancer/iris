@@ -295,6 +295,7 @@ impl SettingsWindow {
             )
         };
         crate::win::set_min(hwnd, 640, 400);
+        crate::win::remember(hwnd, "settings");
         let nav = Surface::new(hwnd, Fill::Window, handler(crate::app::setting));
         let page = Surface::new(hwnd, Fill::Layer, handler(crate::app::setting));
         parts.set(Some((nav, page)));
@@ -492,11 +493,15 @@ impl NewMachineWindow {
         self.step.set(step);
         let last = step + 1 >= steps.len();
         let (title, fields) = steps.get(step).cloned().unwrap_or_default();
-        let kids = vec![
+        let mut kids = vec![
             ui::text(Font::Subtitle, Tone::Text, t!("dialog-new-machine-title")),
             ui::dim(format!("{} / {} - {title}", step + 1, steps.len())),
-            form(&fields),
         ];
+        if step == 0 {
+            let icon = iris_gui_core::controller::profile::traits(spec.profile).icon;
+            kids.push(ui::col(vec![ui::art(Art::Machine(icon), 96.0, Tone::Dim)]).align(Align::Center).pad4(0.0, 8.0, 0.0, 8.0));
+        }
+        kids.push(form(&fields));
         self.body.set(ui::col(kids).gap(14.0).pad4(28.0, 22.0, 28.0, 22.0));
         let can = if last { spec.can_create() } else { spec.can_continue(step) };
         let mut buttons = vec![ui::button(WIZ_CANCEL, t!("common-cancel")).w(96.0), ui::spring()];

@@ -16,7 +16,25 @@ Status: howto (2026-11-28), `iris-gui/frontends/win32`.
   `select:NAME`, `page:SECTION`, `tab:details|states`, `set:ID=VALUE`
   (`i:N`, `b:0/1`, `t:TEXT`, `n:NUM`, `c:` for a click), `shot:PATH`,
   `shotw:PATH` (the foreground window: a panel), `dump:library`,
-  `dump:browser`, `open:ROW`, `quit`.
+  `dump:browser`, `open:ROW`, `quit`. Added for driving the rest without
+  touching the real mouse or keyboard:
+  - `key:1c` posts key messages to the display (set-1 scan codes, `e0`
+    before an extended one, `+1d`/`-1d` to hold and let go, for chords).
+    Keys reach the guest only while it has captured input, so send
+    `menu.capture` first; `key:+1d,+38;key:-38,-1d` is the release chord.
+  - `wheel:N`, `hover:X,Y` (DIPs; a fake pointer for the full-screen
+    chrome, `hover:off` to stop), `size:W,H` (DIPs), `move:X,Y` (pixels),
+    `view:ID` (a main-window widget, e.g. `win.light:<light id>`).
+  - `type:TEXT` and `answer:ok|cancel|N` drive the task dialog or text
+    prompt on screen. Steps keep running while one is up, because the next
+    step is scheduled before the current one runs.
+  - `shotarea:PATH` grabs the screen over the main window: a pop-up menu is
+    a window of its own, so `shot:` misses it. `endmenu` closes it.
+  - `dump:display` (capture, cursor clip, picture rect, pan),
+    `dump:window` (rect, DPI, awareness), `dump:chrome`.
+  - `IRIS_WIN32_THEME=light|dark` for the other appearance.
+- Wizard buttons are controls, not commands: `set:wizard.cancel=c:`, not
+  `wizard.cancel`.
 - The wizard's buttons are `wizard.next`, `wizard.back`, `wizard.cancel`:
   `set:wizard.next=c:x` four times makes a default Indy.
 - `IRIS_WIN32_ANSWERS="yes;text:foo;choose:1;pick:C:\path"` answers prompts
@@ -32,5 +50,13 @@ Gotchas:
   use `--profile developer` or `--release` to see the display.
 - A script step that finds the shell busy is queued, not dropped, but a
   step issued while a modal dialog is up runs inside that dialog's loop.
-- The single-instance pidfile is Unix only, so two `iris-win32` processes
-  can run at once on Windows and will fight over the monitor port.
+- A second launch against the same `IRIS_GUI_DATA_DIR` raises the first
+  and exits 0 (`single_instance::is_iris_front_end` asks `tasklist` on
+  Windows). Use a separate data dir to run two at once.
+- Window places live in the registry (`HKCU\Software\IRIS\win32\Windows`),
+  not in the data dir, so a scratch run moves the user's windows too.
+- Exit code 0xC0000139 (entry point not found) at start means the binary
+  has no manifest, so the v5 common controls were loaded. build.rs now fails
+  the build instead (`manifest_required`). A stale build once produced one
+  that also ran without DPI awareness; `app::run` sets per-monitor-v2 in
+  code as well.

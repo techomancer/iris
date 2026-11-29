@@ -201,16 +201,44 @@ While the guest has the keyboard no shortcut is taken from it, and Alt does
 not open the menu bar. F11 toggles full screen; Ctrl+Alt+F11 sends F11 to
 the guest. Those rules live in the display controller, not here.
 
+**Actual Size** shows one guest pixel to one screen pixel. A guest screen
+larger than the window gets scroll bars, and the wheel scrolls it; the wheel
+reaches the guest only when there is nothing to scroll, as on the Mac.
+
 **Full screen** removes the window's frame and menu and covers the monitor
-with the guest's screen alone. **Detach** moves the display into a window of
-its own; closing that window puts it back.
+with the guest's screen. As on the Mac, what the window had stays within
+reach: the status bar shows for a moment on entering and comes back when the
+pointer nears the bottom edge, and the library slides in over the picture
+when the pointer reaches the left edge, going again shortly after the
+pointer leaves it. Neither comes up while the guest has the pointer.
+**Detach** moves the display into a window of its own; closing that window
+puts it back.
+
+## Staying awake, staying single
+
+While a machine runs, disks synchronize, a disk converts or the disk browser
+writes, the app asks Windows not to put the system to sleep and not to slow
+the process down as an idle program (efficiency mode). Both are given back
+when the work stops. The display may still turn off.
+
+Only one IRIS front end runs at a time. A second `iris-win32`, or this one
+started while another IRIS app is open, brings the running one's window
+forward and exits, so two never fight over the same library and ports.
+
+The main window, the settings, the disk browser, the serial console, the
+benchmark and the detached display open where they were last closed,
+maximized if they were. Their places are kept in the registry, under
+`HKEY_CURRENT_USER\Software\IRIS\win32\Windows`; delete that key to
+start afresh.
 
 ## The disk browser
 
 The file list is the system's list view, so column sizing, the keyboard, and
-Ctrl and Shift selection behave as in File Explorer. Files dragged from
-Explorer onto the window are imported into the open folder. A text file
-opens in an editor that takes the list's place until it is closed.
+Ctrl and Shift selection behave as in File Explorer. Each row has a file or
+folder icon from the shared set. Files dragged from Explorer onto a folder's
+row are imported into that folder, and anywhere else into the open one. A
+text file opens in an editor that takes the list's place until it is
+closed.
 
 ## Packaging
 
@@ -228,8 +256,15 @@ For testing, and for looking at the app from a script:
   `IRIS_WIN32_SCRIPT_DELAY` seconds (default 2). A step is a command id
   (`toolbar.power-on`, `menu.new-machine`), or one of `select:NAME`,
   `page:SECTION`, `tab:details`, `set:CONTROL=VALUE`, `shot:PATH` (the main
-  window as a PNG), `shotw:PATH` (the window in front), `dump:library`,
-  `dump:browser`, `open:ROW`, `quit`.
+  window as a PNG), `shotw:PATH` (the window in front), `shotarea:PATH` (the
+  screen over the main window, which catches an open pop-up menu),
+  `endmenu`, `type:TEXT` and `answer:ok|cancel|N` (the question on screen),
+  `key:SCANCODES` (keys on the display), `wheel:N`, `hover:X,Y` (where the
+  full-screen chrome thinks the pointer is), `size:W,H`, `move:X,Y`,
+  `view:ID`, `drop:PATHS`, `pick:ROWS`, `open:ROW`, `dump:library`,
+  `dump:browser`, `dump:display`, `dump:window`, `dump:chrome`, `quit`.
+- `IRIS_WIN32_THEME=light` or `dark` shows that appearance whatever Windows
+  is set to.
 - `IRIS_WIN32_ANSWERS="yes;text:name;choose:1;pick:C:\path"` answers the
   next prompts in order without showing them.
 - `IRIS_GUI_DATA_DIR=C:\some\folder` uses that folder for the library and
@@ -239,7 +274,4 @@ For testing, and for looking at the app from a script:
 
 - Accessibility: the drawn widgets are not yet exposed to screen readers
   (the menu bar, dialogs and text fields are, being the system's own).
-- At Actual Size a guest screen larger than the window is cut off rather
-  than scrolled.
-- Window positions are not remembered between runs.
 - Machines cannot be dragged between library folders.

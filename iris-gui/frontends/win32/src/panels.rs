@@ -71,6 +71,7 @@ impl SerialWindow {
             })
         };
         let (hwnd, surface) = single(&t!("tb-serial-console"), 780, 540, true, handler, || crate::app::dispatch_serial(SerialAction::Close));
+        crate::win::remember(hwnd, "serial");
         me.set(Some(surface));
         Rc::new(Self { hwnd, surface })
     }
@@ -239,6 +240,7 @@ impl BenchWindow {
             _ => {}
         });
         let (hwnd, surface) = single(&t!("bench-heading"), 760, 720, true, handler, crate::app::close_bench);
+        crate::win::remember(hwnd, "bench");
         Rc::new(Self { hwnd, surface, ctl: RefCell::new(BenchController::new(notify)) })
     }
 

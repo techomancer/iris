@@ -61,7 +61,12 @@ fn git_output(args: &[&str]) -> Option<String> {
 fn resources() {
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=app.manifest");
-    embed_resource::compile("app.rc", embed_resource::NONE).manifest_optional().ok();
+    // Required, not optional: without the manifest Windows loads the old
+    // common controls, which lack TaskDialogIndirect and the subclassing
+    // calls, and the program stops at start with "entry point not found".
+    if let Err(e) = embed_resource::compile("app.rc", embed_resource::NONE).manifest_required() {
+        panic!("the icon and the manifest could not be compiled into iris-win32: {e}");
+    }
 }
 
 #[cfg(not(windows))]

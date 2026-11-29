@@ -9,6 +9,49 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
+/// What is on the screen where `hwnd` is: the window and anything over it,
+/// such as an open pop-up menu.
+pub fn screen_over(hwnd: HWND, path: &str) -> Result<(), String> {
+    use windows::Win32::Graphics::Gdi::{BitBlt, SRCCOPY};
+    unsafe {
+        let mut rc = RECT::default();
+        GetWindowRect(hwnd, &mut rc).map_err(|e| e.to_string())?;
+        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(dc, bmp.into());
+        let ok = BitBlt(dc, 0, 0, w, h, Some(screen), rc.left, rc.top, SRCCOPY).is_ok();
+        let r = save(dc, bmp, w, h, path, ok);
+        SelectObject(dc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        r
+    }
+}
+
+unsafe fn save(dc: windows::Win32::Graphics::Gdi::HDC, bmp: windows::Win32::Graphics::Gdi::HBITMAP, w: i32, h: i32, path: &str, ok: bool) -> Result<(), String> {
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+        ..Default::default()
+    };
+    let mut bgra = vec![0u8; (w * h * 4) as usize];
+    let lines = GetDIBits(dc, bmp, 0, h as u32, Some(bgra.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS);
+    if !ok || lines == 0 {
+        return Err("nothing to capture".into());
+    }
+    for p in bgra.chunks_exact_mut(4) {
+        p.swap(0, 2);
+        p[3] = 255;
+    }
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().and_then(|mut wr| wr.write_image_data(&bgra)).map_err(|e| e.to_string())
+}
+
 pub fn window(hwnd: HWND, path: &str) -> Result<(), String> {
     unsafe {
         let mut rc = RECT::default();

@@ -99,7 +99,10 @@ pub struct Theme {
 
 impl Theme {
     pub fn current() -> Theme {
-        let dark = reg_dword(w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme")) == Some(0);
+        let dark = match forced_dark() {
+            Some(d) => d,
+            None => reg_dword(w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme")) == Some(0),
+        };
         // The accent as the system stores it: 0xAABBGGRR.
         let accent = reg_dword(w!("Software\\Microsoft\\Windows\\DWM"), w!("AccentColor"))
             .map(|c| Rgba((c & 0xff) as f32 / 255.0, ((c >> 8) & 0xff) as f32 / 255.0, ((c >> 16) & 0xff) as f32 / 255.0, 1.0))
@@ -158,6 +161,16 @@ impl Theme {
                 field: Rgba::hex(0xffffff),
             }
         }
+    }
+}
+
+/// `IRIS_WIN32_THEME=light` or `dark` sets the appearance whatever Windows
+/// says, so the other one can be looked at without changing the system's.
+pub fn forced_dark() -> Option<bool> {
+    match std::env::var("IRIS_WIN32_THEME").ok()?.as_str() {
+        "light" => Some(false),
+        "dark" => Some(true),
+        _ => None,
     }
 }
 
@@ -308,7 +321,7 @@ impl Gfx {
     }
 
     /// The art's coverage at `px` pixels square: one byte a pixel.
-    fn mask(&self, art: Art, px: u32) -> std::rc::Rc<Vec<u8>> {
+    pub fn mask(&self, art: Art, px: u32) -> std::rc::Rc<Vec<u8>> {
         if let Some(m) = self.masks.borrow().get(&(art, px)) {
             return m.clone();
         }

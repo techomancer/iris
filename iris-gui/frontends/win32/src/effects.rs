@@ -45,6 +45,59 @@ pub struct Outcome {
 }
 
 thread_local! {
+    /// The question on screen, for the script's `answer:` step: presses the
+    /// named response (`ok`, `yes`, `cancel`, `no`, or a choice's index).
+    static ANSWER: RefCell<Option<Box<dyn Fn(&str)>>> = const { RefCell::new(None) };
+    /// The text prompt on screen, for the script's `type:` step.
+    static TYPE: RefCell<Option<Box<dyn Fn(&str)>>> = const { RefCell::new(None) };
+}
+
+/// Press a response on the question on screen. `false` when none is open.
+pub fn script_answer(response: &str) -> bool {
+    ANSWER.with(|a| match a.borrow().as_ref() {
+        Some(f) => {
+            f(response);
+            true
+        }
+        None => false,
+    })
+}
+
+/// Type into the text prompt on screen. `false` when none is open.
+pub fn script_type(text: &str) -> bool {
+    TYPE.with(|t| match t.borrow().as_ref() {
+        Some(f) => {
+            f(text);
+            true
+        }
+        None => false,
+    })
+}
+
+/// The button a scripted response stands for: OK and Yes are the first
+/// button (100), Cancel and No dismiss (2), a number is that choice.
+fn response_button(r: &str) -> i32 {
+    match r {
+        "ok" | "yes" => 100,
+        "cancel" | "no" => 2,
+        n => n.parse::<i32>().map(|i| 100 + i).unwrap_or(2),
+    }
+}
+
+/// A task dialog came up: let the script press its buttons.
+unsafe extern "system" fn task_callback(hwnd: HWND, msg: windows::Win32::UI::Controls::TASKDIALOG_NOTIFICATIONS, _: windows::Win32::Foundation::WPARAM, _: windows::Win32::Foundation::LPARAM, _: isize) -> windows::core::HRESULT {
+    if msg == windows::Win32::UI::Controls::TDN_CREATED {
+        ANSWER.with(|a| {
+            *a.borrow_mut() = Some(Box::new(move |r: &str| {
+                // TDM_CLICK_BUTTON
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(hwnd), 0x0400 + 102, windows::Win32::Foundation::WPARAM(response_button(r) as usize), windows::Win32::Foundation::LPARAM(0));
+            }))
+        });
+    }
+    windows::core::HRESULT(0)
+}
+
+thread_local! {
     /// Answers for the next prompts, from `IRIS_WIN32_ANSWERS` (a test hook
     /// beside `IRIS_WIN32_SCRIPT`): `yes`, `no`, `cancel`, `text:VALUE`,
     /// `choose:N`, `pick:PATH`, separated by `;`. Prompts past the list show
@@ -96,7 +149,7 @@ pub fn run(owner: HWND, fx: Vec<Effect>) -> Outcome {
             Effect::Choose(spec) => out.answers.push(choose(owner, &spec)),
             Effect::AskText(spec) => out.answers.push(ask_text(owner, &spec)),
             Effect::Alert { severity, title, message } => {
-                task_dialog(owner, &title, &message, Some(severity), &[(1, t!("common-ok"))], 1);
+                task_dialog(owner, &title, &message, Some(severity), &[(100, t!("common-ok"))], 100);
             }
             Effect::Toast(text) => out.toasts.push(text),
             Effect::OpenUrl(url) => shell_open(&url, None),
@@ -167,14 +220,15 @@ fn task_dialog(owner: HWND, title: &str, message: &str, severity: Option<Severit
         cButtons: specs.len() as u32,
         pButtons: specs.as_ptr(),
         nDefaultButton: default,
+        pfCallback: Some(task_callback),
         ..Default::default()
     };
     let mut pressed = 0i32;
-    unsafe {
-        if let Err(e) = TaskDialogIndirect(&config, Some(&mut pressed), None, None) {
-            eprintln!("iris-win32: the dialog failed: {e}");
-            return 2;
-        }
+    let shown = unsafe { TaskDialogIndirect(&config, Some(&mut pressed), None, None) };
+    ANSWER.with(|a| *a.borrow_mut() = None);
+    if let Err(e) = shown {
+        eprintln!("iris-win32: the dialog failed: {e}");
+        return 2;
     }
     pressed
 }
@@ -269,9 +323,22 @@ fn ask_text(owner: HWND, spec: &TextSpec) -> Answer {
     crate::win::show(hwnd);
     s.focus_edit("ask.text");
     {
+        let (ask, spec) = (ask.clone(), spec.clone());
+        ANSWER.with(|a| {
+            *a.borrow_mut() = Some(Box::new(move |r: &str| match response_button(r) {
+                100 if spec.validate(ask.text.borrow().trim()).is_ok() => ask.result.set(Some(true)),
+                100 => eprintln!("iris-win32 script: the prompt will not take that text"),
+                _ => ask.result.set(Some(false)),
+            }))
+        });
+        TYPE.with(|t| *t.borrow_mut() = Some(Box::new(move |text: &str| s.set_edit_text("ask.text", text))));
+    }
+    {
         let ask = ask.clone();
         crate::win::modal(Some(owner), move || ask.result.get().is_some());
     }
+    ANSWER.with(|a| *a.borrow_mut() = None);
+    TYPE.with(|t| *t.borrow_mut() = None);
     let ok = ask.result.get() == Some(true);
     crate::win::destroy(hwnd);
     let text = ok.then(|| ask.text.borrow().trim().to_string());

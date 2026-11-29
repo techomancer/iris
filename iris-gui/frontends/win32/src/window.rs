@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use iris_gui_core::controller::app::AppController;
 use iris_gui_core::controller::display::{follows_pointer, sizing, DisplayAction};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, ScreenToClient, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -47,8 +47,34 @@ struct Parts {
     fullscreen: bool,
 }
 
+/// What floats over the display in full screen, as on the Mac: the status bar
+/// when the pointer nears the bottom edge (and for a moment on entering), the
+/// library when it reaches the left edge.
+#[derive(Clone, Copy, Default)]
+struct Chrome {
+    status: bool,
+    library: bool,
+    /// The status bar stays up until then (entering full screen).
+    show_until: Option<Instant>,
+    /// When the pointer left the floating library; it goes after a pause.
+    left_at: Option<Instant>,
+}
+
+/// How long the status bar shows on entering full screen.
+const STATUS_FIRST: Duration = Duration::from_millis(1500);
+/// How near the bottom the pointer brings the status bar back, in DIPs:
+/// before it reaches the edge, where the taskbar comes up.
+const STATUS_REACH: f32 = 18.0;
+/// How near the left edge brings the library in.
+const LIBRARY_EDGE: f32 = 6.0;
+/// How long the library waits after the pointer leaves it.
+const LIBRARY_LINGER: Duration = Duration::from_millis(400);
+/// The timer that watches the pointer while in full screen.
+pub const TIMER_CHROME: usize = 3;
+
 thread_local! {
     static PARTS: Cell<Option<Parts>> = const { Cell::new(None) };
+    static CHROME: Cell<Chrome> = Cell::new(Chrome::default());
     /// A window's style and place from before it went full screen.
     static RESTORE: RefCell<HashMap<isize, (isize, WINDOWPLACEMENT)>> = RefCell::default();
 }
@@ -69,6 +95,8 @@ pub struct MainWindow {
     detached: Option<HWND>,
     /// The machine the display was last sized for, so a new one refits.
     was_running: bool,
+    /// It was maximized when it last closed.
+    pub start_maximized: bool,
 }
 
 pub fn register() {
@@ -108,9 +136,13 @@ impl MainWindow {
         }
         .unwrap_or_default();
         crate::win::style_frame(hwnd);
-        // 1180 by 760, as the other shells open.
-        unsafe {
-            let _ = SetWindowPos(hwnd, None, 0, 0, px(hwnd, 1180.0), px(hwnd, 760.0), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        // Where it was when it last closed; the first time, 1180 by 760 as
+        // the other shells open.
+        let maximized = crate::win::restore_place(hwnd, "main");
+        if maximized.is_none() {
+            unsafe {
+                let _ = SetWindowPos(hwnd, None, 0, 0, px(hwnd, 1180.0), px(hwnd, 760.0), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
         }
         let handler: crate::ui::Handler = Rc::new(|id: &str, v: Val| crate::app::view_event(id, v));
         let toolbar = Surface::new(hwnd, Fill::Window, handler.clone()).fixed();
@@ -132,6 +164,7 @@ impl MainWindow {
             fullscreen: false,
             detached: None,
             was_running: false,
+            start_maximized: maximized == Some(true),
         };
         me.publish(false);
         me
@@ -147,7 +180,8 @@ impl MainWindow {
                 display: self.display,
                 library_shown: self.library_shown,
                 display_shown,
-                fullscreen: self.fullscreen,
+                // Full screen in a window of its own leaves this one as it is.
+                fullscreen: self.fullscreen && self.detached.is_none(),
             }))
         });
         layout(self.hwnd);
@@ -244,6 +278,7 @@ impl MainWindow {
                     },
                     || crate::app::later(|| crate::app::display(DisplayAction::ToggleDetached)),
                 );
+                crate::win::remember(hwnd, "display");
                 unsafe {
                     let _ = SetParent(self.display, Some(hwnd));
                 }
@@ -264,7 +299,18 @@ impl MainWindow {
             self.fullscreen = want;
             match self.detached {
                 Some(panel) => set_fullscreen(panel, want, None),
-                None => set_fullscreen(self.hwnd, want, Some(self.menu)),
+                None => {
+                    set_fullscreen(self.hwnd, want, Some(self.menu));
+                    let chrome = Chrome { status: want, show_until: want.then(|| Instant::now() + STATUS_FIRST), ..Chrome::default() };
+                    CHROME.with(|c| c.set(chrome));
+                    unsafe {
+                        if want {
+                            SetTimer(Some(self.hwnd), TIMER_CHROME, 100, None);
+                        } else {
+                            let _ = KillTimer(Some(self.hwnd), TIMER_CHROME);
+                        }
+                    }
+                }
             }
             if want {
                 display::focus();
@@ -343,14 +389,85 @@ fn set_fullscreen(hwnd: HWND, on: bool, menu: Option<HMENU>) {
     }
 }
 
+thread_local! {
+    /// A pointer position the test script gives, in DIPs, in place of the
+    /// real one.
+    static FAKE_POINTER: Cell<Option<(f32, f32)>> = const { Cell::new(None) };
+}
+
+pub fn fake_pointer(at: Option<(f32, f32)>) {
+    FAKE_POINTER.with(|f| f.set(at));
+}
+
+/// What floats over the full-screen display now, for the test script.
+pub fn describe_chrome() -> String {
+    let c = CHROME.with(|c| c.get());
+    let full = PARTS.with(|p| p.get()).is_some_and(|p| p.fullscreen);
+    format!("fullscreen={full} status={} library={}", c.status, c.library)
+}
+
+/// The pointer moved, or time passed, in full screen: show or hide what
+/// floats over the display.
+fn chrome_tick(hwnd: HWND) {
+    let Some(p) = PARTS.with(|p| p.get()) else { return };
+    if !p.fullscreen {
+        return;
+    }
+    let mut c = CHROME.with(|c| c.get());
+    let before = (c.status, c.library);
+    let (w, h) = crate::win::client(hwnd);
+    let mut at = POINT::default();
+    match FAKE_POINTER.with(|f| f.get()) {
+        Some((x, y)) => at = POINT { x: px(hwnd, x), y: px(hwnd, y) },
+        None => unsafe {
+            let _ = GetCursorPos(&mut at);
+            let _ = ScreenToClient(hwnd, &mut at);
+        },
+    }
+    let inside = at.x >= 0 && at.y >= 0 && at.x < w && at.y < h;
+    let now = Instant::now();
+    if display::captured() {
+        // The guest has the pointer: nothing comes up over its screen.
+        c = Chrome::default();
+    } else {
+        let bar = px(hwnd, STATUS_H);
+        let near_bottom = inside && at.y >= h - px(hwnd, STATUS_REACH);
+        let on_bar = c.status && inside && at.y >= h - bar;
+        c.status = c.show_until.is_some_and(|t| now < t) || near_bottom || on_bar;
+        if c.show_until.is_some_and(|t| now >= t) {
+            c.show_until = None;
+        }
+        let lib_w = px(hwnd, LIBRARY_W).min(w / 2);
+        if inside && at.x <= px(hwnd, LIBRARY_EDGE) && !near_bottom {
+            c.library = true;
+            c.left_at = None;
+        } else if c.library {
+            if inside && at.x <= lib_w + px(hwnd, 8.0) {
+                c.left_at = None;
+            } else {
+                let since = *c.left_at.get_or_insert(now);
+                if now.duration_since(since) >= LIBRARY_LINGER {
+                    c.library = false;
+                    c.left_at = None;
+                }
+            }
+        }
+    }
+    CHROME.with(|cell| cell.set(c));
+    if before != (c.status, c.library) {
+        layout(hwnd);
+    }
+}
+
 /// Place the parts for the window's size now.
 fn layout(hwnd: HWND) {
     let Some(p) = PARTS.with(|p| p.get()) else { return };
     let (w, h) = crate::win::client(hwnd);
     let in_main = |child: HWND| unsafe { GetParent(child).ok() == Some(hwnd) };
     if p.fullscreen {
-        // Nothing but the guest's screen.
-        for s in [p.toolbar, p.library, p.page, p.status] {
+        // The guest's screen, and what the pointer has brought up over it.
+        let c = CHROME.with(|c| c.get());
+        for s in [p.toolbar, p.page] {
             s.show(false);
         }
         if in_main(p.display) {
@@ -358,6 +475,19 @@ fn layout(hwnd: HWND) {
                 let _ = SetWindowPos(p.display, None, 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             }
         }
+        let bar = px(hwnd, STATUS_H);
+        let float = |s: Surface, x: i32, y: i32, cw: i32, ch: i32, on: bool| {
+            if on {
+                unsafe {
+                    let _ = SetWindowPos(s.hwnd, Some(HWND_TOP), x, y, cw, ch, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                }
+            } else {
+                s.show(false);
+            }
+        };
+        float(p.status, 0, h - bar, w, bar, c.status);
+        let lib_h = if c.status { h - bar } else { h };
+        float(p.library, 0, 0, px(hwnd, LIBRARY_W).min(w / 2), lib_h, c.library);
         return;
     }
     let (top, bottom) = (px(hwnd, TOOLBAR_H), px(hwnd, STATUS_H));
@@ -397,6 +527,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_APP_LATER => {
             crate::app::run_later();
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TIMER_CHROME => {
+            chrome_tick(hwnd);
             LRESULT(0)
         }
         WM_TIMER => {
@@ -456,6 +590,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_DESTROY => {
+            // A full-screen window is remembered as it was before.
+            let before = RESTORE.with(|r| r.borrow().get(&(hwnd.0 as isize)).map(|(_, p)| *p));
+            crate::win::save_place(hwnd, "main", before);
             PostQuitMessage(0);
             LRESULT(0)
         }

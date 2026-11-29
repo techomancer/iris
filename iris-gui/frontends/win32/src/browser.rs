@@ -5,10 +5,16 @@
 //! Explorer; files dragged from Explorer onto the window are imported.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use iris_gui_core::controller::disk_browser::{columns, ids, tools, BrowserAction, DiskBrowserController, Row};
+use iris_gui_core::controller::icons::Icon;
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Graphics::Gdi::{CreateDIBSection, DeleteObject, MapWindowPoints, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS};
+use windows::Win32::UI::Controls::{ImageList_Add, ImageList_Create, ImageList_Destroy, HIMAGELIST, ILC_COLOR32, LVHITTESTINFO, LVIF_IMAGE, LVM_HITTEST, LVM_SETIMAGELIST, LVSIL_SMALL};
+use windows::Win32::UI::Shell::DragQueryPoint;
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Controls::{
@@ -32,7 +38,10 @@ pub struct BrowserWindow {
     editor: Surface,
     list: HWND,
     /// The rows the list shows now.
-    shown: RefCell<Vec<Row>>,
+    shown: Rc<RefCell<Vec<Row>>>,
+    /// The list's icons, made from the shared art in the text colour, and
+    /// which meaning is at which index.
+    icons: RefCell<(HIMAGELIST, HashMap<Icon, i32>)>,
     /// While the window writes the list's selection itself.
     syncing: Rc<Cell<bool>>,
     /// The editor is up, in the list's place.
@@ -80,6 +89,7 @@ impl BrowserWindow {
             )
         };
         crate::win::set_min(hwnd, 720, 400);
+        crate::win::remember(hwnd, "browser");
         let handler: Handler = Rc::new(|id: &str, v: Val| match v {
             Val::Click => crate::app::browser_control(id, false),
             Val::Bool(b) => crate::app::browser_control(id, b),
@@ -128,8 +138,10 @@ impl BrowserWindow {
             DragAcceptFiles(hwnd, true);
         }
         let syncing = Rc::new(Cell::new(false));
+        let shown: Rc<RefCell<Vec<Row>>> = Rc::default();
         {
             let syncing = syncing.clone();
+            let shown = shown.clone();
             crate::win::set_hook(hwnd, move |msg, wp, lp| unsafe {
                 match msg {
                     WM_NOTIFY => {
@@ -161,9 +173,18 @@ impl BrowserWindow {
                             let len = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
                             paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
                         }
+                        // Dropped on a folder's row: into that folder. Anywhere
+                        // else: into the folder that is open.
+                        let mut at = POINT::default();
+                        let _ = DragQueryPoint(drop, &mut at);
                         DragFinish(drop);
+                        let mut pts = [at];
+                        MapWindowPoints(Some(hwnd), Some(list), &mut pts);
+                        let mut hit = LVHITTESTINFO { pt: pts[0], ..Default::default() };
+                        let row = SendMessageW(list, LVM_HITTEST, Some(WPARAM(0)), Some(LPARAM(&mut hit as *mut _ as isize))).0;
+                        let into = (row >= 0).then_some(row as usize).filter(|r| shown.borrow().get(*r).is_some_and(|r| r.is_dir));
                         if !paths.is_empty() {
-                            crate::app::later(move || crate::app::browser(BrowserAction::Drop { paths, into: None }));
+                            crate::app::later(move || crate::app::browser(BrowserAction::Drop { paths, into }));
                         }
                         Some(LRESULT(0))
                     }
@@ -173,7 +194,12 @@ impl BrowserWindow {
         }
         *parts.borrow_mut() = Some(Parts { nav, head, foot, editor, list });
         crate::win::relayout(hwnd);
-        Rc::new(Self { hwnd, nav, head, foot, editor, list, shown: RefCell::default(), syncing, editing, dark: Cell::new(None) })
+        Rc::new(Self { hwnd, nav, head, foot, editor, list, shown, icons: RefCell::new((HIMAGELIST::default(), HashMap::new())), syncing, editing, dark: Cell::new(None) })
+    }
+
+    /// Replace the editor's text, as typing would (the test script).
+    pub fn set_editor_text(&self, text: &str) {
+        self.editor.set_edit_text(ids::EDITOR_TEXT, text);
     }
 
     /// The text in the editor now, when it is open.
@@ -188,11 +214,47 @@ impl BrowserWindow {
         }
         unsafe {
             let _ = SetWindowTheme(self.list, if th.dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, PCWSTR::null());
+            // The column header has a theme of its own; ItemsView is the one
+            // File Explorer's own header uses in the dark.
+            let header = HWND(SendMessageW(self.list, windows::Win32::UI::Controls::LVM_GETHEADER, Some(WPARAM(0)), Some(LPARAM(0))).0 as *mut _);
+            if !header.is_invalid() {
+                let _ = SetWindowTheme(header, if th.dark { w!("DarkMode_ItemsView") } else { w!("ItemsView") }, PCWSTR::null());
+            }
             let back = COLORREF(th.layer.colorref());
             SendMessageW(self.list, LVM_SETBKCOLOR, Some(WPARAM(0)), Some(LPARAM(back.0 as isize)));
             SendMessageW(self.list, LVM_SETTEXTBKCOLOR, Some(WPARAM(0)), Some(LPARAM(back.0 as isize)));
             SendMessageW(self.list, LVM_SETTEXTCOLOR, Some(WPARAM(0)), Some(LPARAM(th.text.over(th.layer).colorref() as isize)));
         }
+        // The icons are drawn in the text colour: make them again, and the
+        // rows with them.
+        let old = std::mem::replace(&mut *self.icons.borrow_mut(), (HIMAGELIST::default(), HashMap::new()));
+        if !old.0.is_invalid() {
+            unsafe {
+                let _ = ImageList_Destroy(Some(old.0));
+            }
+        }
+        self.shown.borrow_mut().clear();
+    }
+
+    /// The list's index for `icon`, drawing it the first time.
+    fn icon_index(&self, icon: Icon) -> i32 {
+        let mut icons = self.icons.borrow_mut();
+        let size = crate::win::px(self.list, 16.0);
+        if icons.0.is_invalid() {
+            icons.0 = unsafe { ImageList_Create(size, size, ILC_COLOR32, 8, 8) };
+            unsafe {
+                SendMessageW(self.list, LVM_SETIMAGELIST, Some(WPARAM(LVSIL_SMALL as usize)), Some(LPARAM(icons.0 .0 as isize)));
+            }
+        }
+        if let Some(i) = icons.1.get(&icon) {
+            return *i;
+        }
+        let th = ui::theme();
+        let ink = th.text.over(th.layer);
+        let mask = crate::gfx::with(|g| g.mask(Art::Ui(icon), size as u32));
+        let index = unsafe { add_icon(icons.0, size, &mask, ink) };
+        icons.1.insert(icon, index);
+        index
     }
 
     pub fn refresh(&self, b: &DiskBrowserController) {
@@ -259,9 +321,9 @@ impl BrowserWindow {
                 SendMessageW(self.list, WM_SETREDRAW, Some(WPARAM(0)), Some(LPARAM(0)));
                 SendMessageW(self.list, LVM_DELETEALLITEMS, Some(WPARAM(0)), Some(LPARAM(0)));
                 for (i, r) in rows.iter().enumerate() {
-                    let name = if r.is_dir { format!("📁 {}", r.name) } else { format!("📄 {}", r.name) };
-                    let mut text = wide(&name);
-                    let item = LVITEMW { mask: LVIF_TEXT, iItem: i as i32, pszText: PWSTR(text.as_mut_ptr()), ..Default::default() };
+                    let mut text = wide(&r.name);
+                    let image = self.icon_index(r.icon);
+                    let item = LVITEMW { mask: LVIF_TEXT | LVIF_IMAGE, iItem: i as i32, iImage: image, pszText: PWSTR(text.as_mut_ptr()), ..Default::default() };
                     SendMessageW(self.list, LVM_INSERTITEMW, Some(WPARAM(0)), Some(LPARAM(&item as *const _ as isize)));
                     for (c, value) in [&r.size, &r.mode, &r.owner, &r.group, &r.date].into_iter().enumerate() {
                         let mut text = wide(value);
@@ -299,7 +361,7 @@ impl BrowserWindow {
                 ui::button(ids::CANCEL, t!("common-cancel")).h(26.0).off((!job.can_cancel).then_some("")),
             ]),
             None if self.shown.borrow().is_empty() => ui::row(vec![ui::dim(t!("browser-empty"))]),
-            None => ui::row(vec![ui::dim(format!("{}", self.shown.borrow().len()))]),
+            None => ui::row(vec![ui::dim(t!("browser-items", count = self.shown.borrow().len()))]),
         };
         self.foot.set(foot.gap(10.0).pad4(12.0, 0.0, 12.0, 0.0).h(40.0));
 
@@ -336,6 +398,38 @@ impl BrowserWindow {
         // The header's height follows its content (the notice comes and goes).
         crate::win::relayout(self.hwnd);
     }
+}
+
+/// Add one icon to the list's images: the art's coverage in `ink`, as the
+/// premultiplied 32-bit bitmap an image list takes. The index it went in at.
+unsafe fn add_icon(list: HIMAGELIST, size: i32, mask: &[u8], ink: crate::gfx::Rgba) -> i32 {
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size,
+            biHeight: -size,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+    let Ok(bmp) = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) else { return -1 };
+    if !bits.is_null() {
+        let px = std::slice::from_raw_parts_mut(bits as *mut u8, (size * size * 4) as usize);
+        let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u32;
+        for (p, a) in px.chunks_exact_mut(4).zip(mask) {
+            let a = *a as u32;
+            p[0] = (c(ink.2) * a / 255) as u8;
+            p[1] = (c(ink.1) * a / 255) as u8;
+            p[2] = (c(ink.0) * a / 255) as u8;
+            p[3] = a as u8;
+        }
+    }
+    let index = ImageList_Add(list, bmp, None);
+    let _ = DeleteObject(bmp.into());
+    index
 }
 
 /// The rows the list has selected, in order.
