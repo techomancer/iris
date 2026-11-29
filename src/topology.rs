@@ -100,6 +100,8 @@ pub struct MachineSlot {
     /// Boards that go here only when an entry names the slot.
     pub named: &'static [GraphicsBoard],
     pub default: Option<GraphicsBoard>,
+    /// Why no second board has a slot, on a machine whose one graphics slot this is; a refused board is told.
+    pub sole: Option<&'static str>,
 }
 
 impl MachineSlot {
@@ -131,7 +133,7 @@ fn insert_slot(slots: &mut Vec<MachineSlot>, path: MachineSlotPath, kind: Machin
     assert!(!slots.iter().any(|s| s.path == path), "{path} declared twice");
     let parent = path.parent().unwrap_or_default();
     let i = slots.iter().rposition(|s| s.path.starts_with(&parent)).map_or(slots.len(), |i| i + 1);
-    slots.insert(i, MachineSlot { path, kind, aliases, boards: &[], named: &[], default: None });
+    slots.insert(i, MachineSlot { path, kind, aliases, boards: &[], named: &[], default: None, sole: None });
 }
 
 fn names(aliases: &[&str]) -> Vec<String> {
@@ -146,6 +148,10 @@ pub fn open_slot(slots: &mut Vec<MachineSlot>, at: &str, families: &'static [Dev
 pub fn boards(slots: &mut [MachineSlot], at: &str, boards: &'static [GraphicsBoard], default: Option<GraphicsBoard>) {
     let slot = slots.iter_mut().find(|s| s.path == slot_path(at)).expect("a declared slot");
     (slot.boards, slot.default) = (boards, default);
+}
+
+pub fn sole_board(slots: &mut [MachineSlot], at: &str, why: &'static str) {
+    slots.iter_mut().find(|s| s.path == slot_path(at)).expect("a declared slot").sole = Some(why);
 }
 
 pub fn named_boards(slots: &mut [MachineSlot], at: &str, named: &'static [GraphicsBoard]) {
@@ -568,6 +574,11 @@ fn layout(machine: &str, mut slots: Vec<MachineSlot>, devices: &[ConfiguredDevic
         out[i] = bad.map(Err);
     }
     let mut taken: HashMap<MachineSlotPath, usize> = HashMap::new();
+    // The reason is only true of a board the sole slot would take: a board of another family is refused for that.
+    let why = |slots: &[MachineSlot], d: &ConfiguredDevice| {
+        let sole = slots.iter().find(|s| s.sole.is_some() && s.takes(&d.device, true));
+        sole.and_then(|s| s.sole).map_or(String::new(), |w| format!(": {w}"))
+    };
     for defaults in [false, true] {
         'claim: loop {
             for class in [SlotRequest::Full, SlotRequest::Bus, SlotRequest::Any] {
@@ -600,13 +611,13 @@ fn layout(machine: &str, mut slots: Vec<MachineSlot>, devices: &[ConfiguredDevic
                         (SlotRequest::Full, Some(Ok(loc))) => match slot {
                             Some(s) if !s.takes(&d.device, true) => {
                                 Err(match &d.device {
-                                    DeviceModel::Board(_) => format!("{loc} does not take the {}", d.device.summary()),
+                                    DeviceModel::Board(_) => format!("{loc} does not take the {}{}", d.device.summary(), why(&slots, d)),
                                     _ => format!("{loc} does not take a {}", ty.name),
                                 })
                             }
                             _ => match taken.get(&loc) {
                                 Some(&j) if matches!(d.device, DeviceModel::Board(_)) => {
-                                    Err(format!("{loc} is the graphics board's port, taken by the {} there", devices[j].device.spec().name))
+                                    Err(format!("{loc} is the graphics board's port, taken by the {} there{}", devices[j].device.spec().name, why(&slots, d)))
                                 }
                                 Some(&j) => Err(format!("{loc} is taken by the {} there", devices[j].device.spec().name)),
                                 None => Ok(loc),
@@ -654,14 +665,14 @@ fn layout(machine: &str, mut slots: Vec<MachineSlot>, devices: &[ConfiguredDevic
         let e = match d.at.as_ref().map(|at| expand(machine, &slots, at, &mut |f| name_at(f))) {
             _ if waits => "its slot names itself through local names".to_string(),
             Some(Err(e)) => e,
-            Some(Ok(base)) if !slots.iter().any(|s| s.path == base) => format!("the {machine} has no slot {at}"),
+            Some(Ok(base)) if !slots.iter().any(|s| s.path == base) => format!("the {machine} has no slot {at}{}", why(&slots, d)),
             None if d.device.spec().family == DeviceFamily::Serial => {
                 let ports: Vec<String> = slots.iter().filter(|s| s.path.serial_port().is_some()).map(|s| format!("\"{}\"", s.path)).collect();
                 format!("needs an at: the {machine}'s serial ports are {}", ports.join(", "))
             }
             base => {
                 let on = base.map_or(format!("the {machine}"), |b| b.expect("checked above").to_string());
-                format!("no free slot for {} on {on}", d.device.spec().family.label())
+                format!("no free slot for {} on {on}{}", d.device.spec().family.label(), why(&slots, d))
             }
         };
         out[i] = Some(Err(device_error(d, &e)));
@@ -1018,6 +1029,25 @@ mod tests {
         t.insert("type".into(), ty.into());
         at.map(|a| t.insert("at".into(), a.into()));
         ConfiguredDevice::from_table(t).unwrap()
+    }
+
+    /// A second board on a machine with one graphics slot is refused with the manual's reason, if the slot would take it.
+    #[test]
+    fn a_second_board_on_a_one_slot_machine_is_told_why() {
+        let board = |ty: &str, model: &str, at: &str| format!("[[devices]]\ntype = \"{ty}\"\nmodel = \"{model}\"\n{at}");
+        let refused = |profile: &str, boards: String| {
+            let mut cfg = MachineConfig::from_toml_str(&format!("[machine]\nprofile = \"{profile}\"\n{boards}")).unwrap();
+            cfg.resolve_slots().and_then(|_| cfg.validate()).unwrap_err()
+        };
+        let two = board("vpro", "v12", "") + &board("vpro", "v12", "at = \"xio14\"\n");
+        assert!(refused("fuel_ip34", two).contains("007-4480-001 p. 26"));
+        let two = board("kona", "ir2", "") + &board("kona", "ir2", "at = \"xio11\"\n");
+        assert!(refused("onyx2_ip27", two).contains("007-3454-005 p. 8"));
+        // A board the slot would not take anyway is refused for that, not for having one slot.
+        let wrong = board("vpro", "v12", "") + &board("impact", "solid", "at = \"xio14\"\n");
+        assert!(!refused("fuel_ip34", wrong).contains("one graphics slot"));
+        let wrong = board("kona", "ir2", "") + &board("vpro", "v12", "");
+        assert!(!refused("onyx2_ip27", wrong).contains("007-3454-005"));
     }
 
     #[test]

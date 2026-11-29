@@ -112,6 +112,7 @@ pub(crate) const HEAD_F_SLOTS: &[(u8, MachineSlotKind, Option<&str>)] = &[
 pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
     crate::topology::open_slot(s, &format!("xio{WIDGET_VPRO}"), &[crate::topology::DeviceFamily::Gfx], &["graphics"]);
     crate::topology::boards(s, &format!("xio{WIDGET_VPRO}"), &[GraphicsBoard::V10, GraphicsBoard::V12], None);
+    crate::topology::sole_board(s, &format!("xio{WIDGET_VPRO}"), "a Fuel has one graphics slot and no external XIO port (007-4480-001 p. 26)");
     crate::topology::pci_bus_slots(s, &format!("xio{HEAD_E}/pci0"), "Fuel XBridge head E", HEAD_E_SLOTS);
     crate::topology::pci_bus_slots(s, &format!("xio{HEAD_F}/pci0"), "Fuel XBridge head F", HEAD_F_SLOTS);
     // The ISP12160's two channels.
