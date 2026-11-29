@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 // the first two double as the control: if none shows a formatting call, the
 // disassembly cannot show them and a clean result means nothing.
 const CONTROL: &str = r"MipsExecutor.*::(report_[a-z_]*error|handle_exception)";
-const COLD: &str = r"::(report_[a-z_]*error|fault_note|post_refused_store|idle_profile_report|backtrace_from|jitv2_monitor_pfn|handle_exception|debug_|monitor_)";
+const COLD: &str = r"::(report_[a-z_]*error|fault_note|post_refused_store|idle_profile_report|backtrace_from|jitv2_monitor_pfn|handle_exception|breakpoint_hit_reason|debug_|monitor_)";
 const FMT_CALL: &str = r"<(std::io::stdio::_e?print|.*::write_fmt|core::fmt::|alloc::fmt::format|<[ui](8|16|32|64|size)>::_fmt)";
 // A hit-path fetch must inline, so it has no symbol of its own.
 const OUT_OF_LINE_FETCH: &str = r"(CpuCache|ShadowCache|DecodeCache).*>::fetch$";
@@ -70,6 +70,15 @@ fn load() -> Binary {
     funcs.sort_by_key(|f| f.0);
     funcs.dedup_by_key(|f| f.0);
 
+    // A call through a slot the loader fills (`call *slot(%rip)`) names its target in the slot's relocation.
+    let slots: std::collections::HashMap<u64, u64> = elf
+        .dynamic_relocations()
+        .into_iter()
+        .flatten()
+        .filter(|(_, r)| matches!(r.flags(), object::RelocationFlags::Elf { r_type: object::elf::R_X86_64_RELATIVE }))
+        .map(|(at, r)| (at, r.addend() as u64))
+        .collect();
+
     let mut calls = Vec::new();
     for (addr, size, name, sec) in &funcs {
         if !name.contains("MipsExecutor") {
@@ -79,12 +88,17 @@ fn load() -> Binary {
         let off = (addr - sec.address()) as usize;
         let code = &sec.data().unwrap()[off..off + *size as usize];
         for ins in Decoder::with_ip(64, code, *addr, DecoderOptions::NONE) {
-            if !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp)
-                || ins.op0_kind() != OpKind::NearBranch64
-            {
+            if !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp) {
                 continue;
             }
-            let t = ins.near_branch_target();
+            let t = match ins.op0_kind() {
+                OpKind::NearBranch64 => ins.near_branch_target(),
+                OpKind::Memory if ins.is_ip_rel_memory_operand() => match slots.get(&ins.ip_rel_memory_address()) {
+                    Some(&t) => t,
+                    None => continue,
+                },
+                _ => continue,
+            };
             let i = funcs.partition_point(|f| f.0 <= t);
             let Some(callee) = i.checked_sub(1).map(|i| &funcs[i]) else { continue };
             let plus = if callee.0 == t { String::new() } else { format!("+{:#x}", t - callee.0) };
