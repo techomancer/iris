@@ -10,7 +10,8 @@
 //! On startup we therefore terminate any still-alive previous instance to
 //! reclaim those ports, then record our own PID. The pidfile is removed on
 //! clean exit; a stale one left by a crash is harmless (its PID is dead, so we
-//! skip it and overwrite). Unix only — a no-op elsewhere.
+//! skip it and overwrite). Reclaiming is Unix only; on Windows a shell asks
+//! `running_other` first and hands over to the running one instead.
 
 use std::path::PathBuf;
 
@@ -56,7 +57,7 @@ pub fn running_other() -> Option<i32> {
 /// here: a name missing from it lets two front ends run at once, fighting
 /// over the monitor and serial ports and over the same library.
 fn is_front_end_name(name: &str) -> bool {
-    ["iris-gui", "iris-appkit", "iris-gtk"].iter().any(|n| name.contains(n))
+    ["iris-gui", "iris-appkit", "iris-gtk", "iris-win32"].iter().any(|n| name.contains(n))
 }
 
 /// Whether `pid` is alive and is one of our front ends (a dead PID may have
@@ -67,7 +68,25 @@ fn is_iris_front_end(pid: i32) -> bool {
         let comm = std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output();
         matches!(&comm, Ok(o) if o.status.success() && is_front_end_name(&String::from_utf8_lossy(&o.stdout)))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // `tasklist` is to Windows what `ps` is above. CREATE_NO_WINDOW: a GUI
+        // process that runs a console program would otherwise flash a window.
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .creation_flags(0x0800_0000)
+            .output();
+        // One CSV line, `"image.exe","pid",...`, or an INFO line when no
+        // process has that PID.
+        matches!(&out, Ok(o) if o.status.success() && {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let image = text.trim().split(',').next().unwrap_or("").trim_matches('"').to_ascii_lowercase();
+            let listed = text.contains(&format!("\"{pid}\""));
+            listed && is_front_end_name(&image)
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         false

@@ -48,3 +48,7 @@ mb-view-fit = Scale to Fit
 mb-view-stretch = Stretch
 mb-view-fit-window = Size Window to Display
 mb-view-fit-window-full-screen = Full screen sizes the display to the screen.
+# The Windows shell: File Explorer is the file manager, and File > Exit and
+# File > Settings are where Windows programs keep them.
+mb-show-in-explorer = Show in File Explorer
+mb-exit = Exit

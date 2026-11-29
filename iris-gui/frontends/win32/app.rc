@@ -1,0 +1,4 @@
+// The application icon (resource 1, which Explorer and the window class use)
+// and the manifest: common controls 6 and per-monitor DPI awareness.
+1 ICON "../../assets/icons/icon.ico"
+1 24 "app.manifest"

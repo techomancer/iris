@@ -96,6 +96,6 @@ Not sure which to pick? On Windows take the installer, on macOS the dmg, on Linu
 
 The command-line archives hold \`iris\`, the emulator itself, and \`iris-ci\`, the client for its automation socket.
 
-<sub>Features: \`${GUI_FEATURES}\` (iris-gui), \`${CLI_FEATURES}\` (iris, iris-ci)</sub>
+<sub>Features: \`${GUI_FEATURES}\` (the desktop app), \`${CLI_FEATURES}\` (iris, iris-ci)</sub>
 EOF
 } > "${OUT:-/dev/stdout}"

@@ -10,7 +10,7 @@
   #define MyAppVersion "0.0.0-dev"
 #endif
 
-; Directory containing iris-gui.exe.
+; Directory containing iris-win32.exe.
 #ifndef SourceDir
   #define SourceDir "..\target\release"
 #endif
@@ -26,7 +26,7 @@
   #define LicenseFile "..\COMBINED-LICENSE.txt"
 #endif
 
-; Target architecture of the bundled iris-gui.exe. CI passes /DTargetArch=x64 or
+; Target architecture of the bundled iris-win32.exe. CI passes /DTargetArch=x64 or
 ; /DTargetArch=arm64; the installer then refuses to run on the wrong arch (the
 ; payload is arch-specific). Maps to the Inno Setup architecture identifiers.
 #ifndef TargetArch
@@ -49,7 +49,10 @@
 #define MyAppId "{{A7F2C91E-3D8B-4F5A-8E2C-1B9D6A3E8F42}"
 #define MyAppPublisher "Dani Sarfati"
 #define MyAppURL "https://github.com/techomancer/iris"
-#define MyAppExeName "iris-gui.exe"
+; The native Windows app. Up to November 2026 the installer carried the egui
+; app, iris-gui.exe; [InstallDelete] below removes it on an upgrade.
+#define MyAppExeName "iris-win32.exe"
+#define OldAppExeName "iris-gui.exe"
 
 [Setup]
 ; Stable AppIds — do not change across releases (an AppId change orphans the
@@ -89,6 +92,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+
+[InstallDelete]
+; An upgrade over an install that had the egui app: the shortcuts are rewritten
+; to the new program, so the old one would only be left lying in the folder.
+Type: files; Name: "{app}\{#OldAppExeName}"
 
 [Files]
 Source: "{#SourceDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion

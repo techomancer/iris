@@ -7,12 +7,12 @@ a local run with the same options produces the same files. Output goes to
 
 | Script | Makes |
 |---|---|
-| `package-windows.sh` | Inno Setup installer, portable zip, CLI zip (run from Git Bash) |
+| `package-windows.sh` | the Windows app (`iris-win32`) as an Inno Setup installer and a portable zip; plus the CLI zip (run from Git Bash) |
 | `package-macos.sh` | universal `IRIS.app` (the AppKit app) as dmg and zip, universal CLI tarball; signs and notarizes when credentials are set |
 | `macos-bundle.sh` | just the egui `IRIS.app`, which macOS packages no longer ship: builds iris-gui, adds Info.plist and icon, signs |
 | `iris-gui/frontends/appkit/scripts/bundle.sh` | just the AppKit `IRIS.app`: builds iris-appkit (or wraps `--binary`), adds Info.plist and icon, signs |
-| `package-linux.sh` | deb, rpm, Arch pkg, optional GUI tarball, CLI tarball |
-| `appimage.sh` | AppImage (in the Arch container CI uses) |
+| `package-linux.sh` | the GTK app (`iris-gtk`) as deb, rpm, Arch pkg, optional GUI tarball; plus the CLI tarball |
+| `appimage.sh` | the GTK app as an AppImage (in the Arch container CI uses) |
 | `version.sh` | the version string: `nightly.YYYY.MM.DD`, `X.Y.Z`, or `dev.<commit>` |
 | `release-notes.sh` | the release body with the downloads table, and the list of expected files |
 | `publish-github.sh` | replaces a GitHub release with the files in a directory |

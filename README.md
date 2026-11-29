@@ -128,10 +128,13 @@ boots to a usable system: shell, networking, X11, the works.
 - Virtio-serial (multi-port, TCP/Unix sockets) and virtio-9p (a host directory
   the guest mounts) on the Indy, Indigo2, Octane and Tezro, for guests with drivers
 - Headless mode and a CI control socket (`iris-ci`) for automation
-- Optional egui front-end (`iris-gui`) with machine management, a Performance
-  tab for tuning the host cost on small machines, a built-in VNC server, and a
+- Optional desktop front-end with machine management, a Performance tab for
+  tuning the host cost on small machines, a built-in VNC server, and a
   benchmark tab; machines use the CLI TOML schema in isolated folders with
-  relative paths
+  relative paths. Each platform's download carries its own native shell over one
+  shared core: `iris-gtk` (GTK 4) on Linux, `iris-appkit` on macOS and
+  `iris-win32` on Windows. The older egui `iris-gui` still builds from a
+  checkout and runs anywhere
 - DaynaPort SCSI/Link Ethernet (Indy, Indigo2, Octane) and the N64 development
   board (Ultra64, in a GIO slot), both enabled per machine in the config
 - Other guests: Linux (Debian 7, Gentoo), NetBSD and OpenBSD have had SCSI,

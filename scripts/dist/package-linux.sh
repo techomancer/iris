@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# Build and package IRIS for Linux: iris-gui as deb/rpm/Arch pkg (and an
-# optional plain tarball), plus the CLI tarball holding iris and iris-ci.
+# Build and package IRIS for Linux: iris-gtk, the GTK 4 app, as deb/rpm/Arch
+# pkg (and an optional plain tarball), plus the CLI tarball holding iris and
+# iris-ci. The egui binary (iris-gui) is no longer packaged for Linux, as
+# IRIS.app replaced it on macOS and iris-win32 on Windows.
+#
+# The packages keep the names the egui ones had (iris-gui, and the
+# IRIS-gui-linux-* files), so installing one upgrades an older IRIS in place.
+# Only the binary inside changes: /usr/bin/iris-gui becomes /usr/bin/iris-gtk.
 #
 #   scripts/dist/package-linux.sh [options] [--formats deb,rpm,pkg,tar]
 #
@@ -43,11 +49,11 @@ else
 fi
 
 GUI_FEATURES=$(with_bundled "$GUI_FEATURES")
-build_gui "$TARGET" "$GUI_FEATURES"
+build_gtk "$TARGET" "$GUI_FEATURES"
 build_cli "$TARGET" "$CLI_FEATURES"
 
 REL=$(release_dir "$TARGET")
-GUI_BIN="$REL/iris-gui"
+GUI_BIN="$REL/iris-gtk"
 [ -x "$GUI_BIN" ] || die "$GUI_BIN was not built"
 
 # The release profile keeps debug info. Strip here, with a strip that can read
@@ -59,10 +65,24 @@ BASE="IRIS-gui-linux-${ARCH}-${VERSION}"
 
 has_format() { case ",$FORMATS," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 
+GUI_SHA=$(sha256sum "$GUI_BIN" | cut -d' ' -f1)
+
+# cargo-deb and cargo-generate-rpm pick the binary out of the manifest's asset
+# list themselves, and only rewrite a source path that starts with exactly
+# `target/release/` to this build's target directory. Spell it any other way
+# and they quietly package whatever sits in the host's target/release instead,
+# which is a different (and on a cross build, a foreign) binary. Compare what
+# came out with what we built, so that mistake fails here.
+same_binary() {  # <extracted binary> <what produced it>
+    local got
+    got=$(sha256sum "$1" | cut -d' ' -f1)
+    [ "$got" = "$GUI_SHA" ] || die "$2 holds a different iris-gtk than the one built for $TARGET ($got, expected $GUI_SHA); check the asset path in iris-gui/frontends/gtk4/Cargo.toml"
+}
+
 if has_format deb; then
     group_start "deb"
     need cargo-deb dpkg-deb
-    cargo deb -p iris-gui --target "$TARGET" --no-build --no-strip \
+    cargo deb -p iris-gui-gtk --target "$TARGET" --no-build --no-strip \
         --deb-version "$PKGVER" -o "$OUT_DIR/$BASE.deb"
     dpkg-deb -f "$OUT_DIR/$BASE.deb" Package Version Architecture Depends
     [ "$(dpkg-deb -f "$OUT_DIR/$BASE.deb" Architecture)" = "$DEB_ARCH" ] \
@@ -72,6 +92,12 @@ if has_format deb; then
     DEPENDS=$(dpkg-deb -f "$OUT_DIR/$BASE.deb" Depends)
     case "$DEPENDS" in *libc6*) ;; *) die "deb Depends did not resolve (no libc6): $DEPENDS" ;; esac
     case "$DEPENDS" in *-cross*) die "deb Depends names a cross-toolchain package: $DEPENDS" ;; esac
+    case "$DEPENDS" in *libgtk-4*) ;; *) die "deb Depends does not name GTK 4; is this the GTK app? $DEPENDS" ;; esac
+    D=$(stage_dir)
+    dpkg-deb -x "$OUT_DIR/$BASE.deb" "$D"
+    [ -x "$D/usr/bin/iris-gtk" ] || die "$BASE.deb does not install /usr/bin/iris-gtk"
+    same_binary "$D/usr/bin/iris-gtk" "$BASE.deb"
+    rm -rf "$D"
     group_end
 fi
 
@@ -91,12 +117,17 @@ requires = { $REQS }"
         RPM_ARGS+=(--auto-req disabled)
     fi
     rm -rf "target/$TARGET/generate-rpm"
-    cargo generate-rpm -p iris-gui --target "$TARGET" --arch "$PKG_ARCH" \
+    # cargo-generate-rpm's -p is the crate's DIRECTORY, not its package name
+    # (cargo-deb's -p above really is the name). They only looked alike while
+    # the egui crate, named iris-gui, sat in iris-gui/.
+    cargo generate-rpm -p iris-gui/frontends/gtk4 --target "$TARGET" --arch "$PKG_ARCH" \
         ${RPM_ARGS[@]+"${RPM_ARGS[@]}"} --set-metadata "$META"
     mv "target/$TARGET/generate-rpm/"*.rpm "$OUT_DIR/$BASE.rpm"
     rpm -qp --qf '%{NAME} %{VERSION} %{ARCH}\n' "$OUT_DIR/$BASE.rpm"
     [ "$(rpm -qp --qf '%{ARCH}' "$OUT_DIR/$BASE.rpm")" = "$PKG_ARCH" ] \
         || die "$BASE.rpm is not arch $PKG_ARCH"
+    rpm -qpl "$OUT_DIR/$BASE.rpm" | grep -qx /usr/bin/iris-gtk \
+        || die "$BASE.rpm does not install /usr/bin/iris-gtk"
     group_end
 fi
 
@@ -104,12 +135,13 @@ if has_format pkg; then
     group_start "Arch pkg"
     need zstd
     S=$(stage_dir)
-    install -Dm755 "$GUI_BIN" "$S/usr/bin/iris-gui"
+    install -Dm755 "$GUI_BIN" "$S/usr/bin/iris-gtk"
     for size in 16 32 48 64 128 256; do
         install -Dm644 "iris-gui/assets/icons/icon-${size}.png" \
-            "$S/usr/share/icons/hicolor/${size}x${size}/apps/iris-gui.png"
+            "$S/usr/share/icons/hicolor/${size}x${size}/apps/iris-gtk.png"
     done
-    install -Dm644 iris-gui/iris-gui.desktop "$S/usr/share/applications/iris-gui.desktop"
+    install -Dm644 iris-gui/frontends/gtk4/iris-gtk.desktop \
+        "$S/usr/share/applications/iris-gtk.desktop"
     install -Dm644 LICENSE "$S/usr/share/licenses/iris-gui/LICENSE"
     install -Dm644 LICENSE-libchdman-rs.txt "$S/usr/share/licenses/iris-gui/LICENSE-libchdman-rs.txt"
     # pacman's pkgver may not contain '-' or ':'; ours never do.
@@ -124,9 +156,9 @@ packager = IRIS release builds
 size = $(du -sb "$S/usr" | cut -f1)
 arch = ${PKG_ARCH}
 license = BSD-3-Clause
-depend = gtk3
+depend = gtk4
+depend = libadwaita
 depend = alsa-lib
-depend = libxkbcommon
 EOF
     (cd "$S" && tar --zstd -cf "$OUT_DIR/$BASE.pkg.tar.zst" .PKGINFO usr)
     rm -rf "$S"
@@ -136,10 +168,12 @@ fi
 if has_format tar; then
     group_start "GUI tarball"
     S=$(stage_dir)
-    cp "$GUI_BIN" "$S/iris-gui"
-    cp iris-gui/iris-gui.desktop iris-gui/assets/icons/icon-256.png LICENSE LICENSE-libchdman-rs.txt "$S/"
-    tar -C "$S" -czf "$OUT_DIR/$BASE.tar.gz" iris-gui iris-gui.desktop icon-256.png LICENSE LICENSE-libchdman-rs.txt
+    cp "$GUI_BIN" "$S/iris-gtk"
+    cp iris-gui/frontends/gtk4/iris-gtk.desktop iris-gui/assets/icons/icon-256.png \
+        LICENSE LICENSE-libchdman-rs.txt "$S/"
+    tar -C "$S" -czf "$OUT_DIR/$BASE.tar.gz" iris-gtk iris-gtk.desktop icon-256.png LICENSE LICENSE-libchdman-rs.txt
     rm -rf "$S"
+    verify_members "$OUT_DIR/$BASE.tar.gz" iris-gtk iris-gtk.desktop icon-256.png LICENSE LICENSE-libchdman-rs.txt
     group_end
 fi
 

@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
-# Build and package IRIS for Windows: the iris-gui installer (Inno Setup) and
-# portable zip, plus the CLI zip holding iris.exe and iris-ci.exe.
+# Build and package IRIS for Windows: iris-win32, the native Windows app, as an
+# installer (Inno Setup) and a portable zip, plus the CLI zip holding iris.exe
+# and iris-ci.exe. The egui binary (iris-gui) is no longer packaged for
+# Windows, as IRIS.app replaced it on macOS and iris-gtk on Linux.
+#
+# The files keep the names the egui ones had (IRIS-Setup-windows-* and
+# IRIS-gui-windows-*), and the installer its AppId, so installing one upgrades
+# an older IRIS in place. Only the program inside changes: iris-gui.exe becomes
+# iris-win32.exe, and the installer removes the old one.
 #
 #   scripts/dist/package-windows.sh [options]
 #
@@ -12,7 +19,7 @@ source "$(dirname "$0")/lib.sh"
 parse_common_args "$@"
 set -- ${REST[@]+"${REST[@]}"}
 case "${1:-}" in
-    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; common_usage; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; common_usage; exit 0 ;;
     "") ;;
     *) die "unknown option: $1" ;;
 esac
@@ -29,9 +36,11 @@ ISCC="${ISCC:-/c/Program Files (x86)/Inno Setup 6/ISCC.exe}"
     || die "Inno Setup compiler not found at '$ISCC' (choco install innosetup, or set ISCC)"
 
 GUI_FEATURES=$(with_bundled "$GUI_FEATURES")
-build_gui "$TARGET" "$GUI_FEATURES"
+build_win32 "$TARGET" "$GUI_FEATURES"
 build_cli "$TARGET" "$CLI_FEATURES"
 REL=$(release_dir "$TARGET")
+GUI_BIN="$REL/iris-win32.exe"
+[ -f "$GUI_BIN" ] || die "$GUI_BIN was not built"
 
 winpath() { cygpath -w "$1"; }
 
@@ -54,9 +63,15 @@ group_end
 
 group_start "portable zip"
 S=$(stage_dir)
-cp "$REL/iris-gui.exe" iris-gui/assets/icons/icon.ico LICENSE LICENSE-libchdman-rs.txt "$S/"
-(cd "$S" && 7z a -bso0 "$(winpath "$OUT_DIR")\\IRIS-gui-windows-${ARCH}-${VERSION}.zip" *)
+GUI_ZIP="$OUT_DIR/IRIS-gui-windows-${ARCH}-${VERSION}.zip"
+cp "$GUI_BIN" iris-gui/assets/icons/icon.ico LICENSE LICENSE-libchdman-rs.txt "$S/"
+(cd "$S" && 7z a -bso0 "$(winpath "$GUI_ZIP")" *)
 rm -rf "$S"
+verify_members "$GUI_ZIP" iris-win32.exe icon.ico LICENSE LICENSE-libchdman-rs.txt
+# The egui app is not shipped any more; make sure it cannot ride along.
+if 7z l -ba "$(winpath "$GUI_ZIP")" | grep -qi 'iris-gui\.exe'; then
+    die "$(basename "$GUI_ZIP") holds iris-gui.exe; only iris-win32.exe is shipped"
+fi
 group_end
 
 group_start "CLI zip"

@@ -120,6 +120,11 @@ packages (`libgtk-4-dev libadwaita-1-dev` on Debian and Ubuntu,
 `gtk4-devel libadwaita-devel` on Fedora). On macOS and Windows the crate
 builds a binary that only says where to look instead.
 
+This is what the Linux downloads carry: `scripts/dist/package-linux.sh` builds
+it for the deb, rpm, Arch package and tarball, and `scripts/dist/appimage.sh`
+for the AppImage. The release feature set is the same one the other shells
+get (`scripts/dist/lib.sh`'s `DEFAULT_GUI_FEATURES`, plus `bundled`).
+
 | Feature | Effect | Implies |
 |---|---|---|
 | `bundled` | Distribution UI, as for `iris-gui`. | `iris-gui-core/bundled` |
@@ -786,6 +791,7 @@ mistaken for GUI settings.
 | `IRIS_GR2_JIT` | Starting mode of the GR2 span JIT (`gr2-jit` builds): `off` or `0`, `sync` (compile on first use and wait), `async`, `on` or `1` (the default). `gr2 jit` changes it later. | [src/dev/gr2/re3_jit/mod.rs](src/dev/gr2/re3_jit/mod.rs) |
 | `IRIS_GR4_JIT` | Starting mode of the IMPACT raster JIT (`gr4-jit` builds): `off` or `0`, `sync`, `async`, `on` or `1` (the default). `mgras jit` changes it later. | [src/dev/mgras/rss_jit/mod.rs](src/dev/mgras/rss_jit/mod.rs) |
 | `IRIS_GUI_GL` | 1 selects the GUI GL capture path. | [iris-gui/core/src/model/framebuffer.rs](iris-gui/core/src/model/framebuffer.rs) |
+| `IRIS_GUI_DATA_DIR` | A folder to use for the GUI's library and preferences instead of the user's own (testing a front end on a scratch library). | [iris-gui/core/src/model/settings.rs](iris-gui/core/src/model/settings.rs) |
 | `IRIS_HAL2_CAPTURE` | HAL2 host audio capture: a WAV of what the host device is given, at the device's rate. | [src/dev/hal2.rs](src/dev/hal2.rs) |
 | `IRIS_HOSTGL_CALLS` | Substring filter for HostGL call logging (bounded log). | [iris-hostgl/src/service.rs](iris-hostgl/src/service.rs) |
 | `IRIS_HOSTGL_INLINE` | 1 runs the HostGL service on the CPU thread instead of its own (for comparison; the CPU stalls while a buffer replays). | [iris-hostgl/src/lib.rs](iris-hostgl/src/lib.rs) |

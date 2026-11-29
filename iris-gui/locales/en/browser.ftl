@@ -162,3 +162,8 @@ create-disk-running = Creating { $file }
 create-disk-done = Created { $file }
 create-disk-needs-file = Choose where to put the image.
 create-disk-needs-size = Sizes run from 1 MB to 1 TB.
+# How many entries the open folder has, under the file list.
+browser-items = { $count ->
+    [one] One item
+   *[other] { $count } items
+}

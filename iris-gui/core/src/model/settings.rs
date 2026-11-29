@@ -372,7 +372,16 @@ impl GuiSettings {
             Some(PathBuf::from(home).join("Library/Application Support/iris"))
         }
         #[cfg(not(all(target_os = "macos", feature = "appstore")))]
-        dirs::config_dir().map(|d| d.join("iris"))
+        {
+            // `IRIS_GUI_DATA_DIR` names another root: a scratch library for
+            // driving a shell under test. Windows has no `HOME` to point
+            // elsewhere, so the other platforms' way of doing this is not
+            // open to it.
+            if let Some(dir) = std::env::var_os("IRIS_GUI_DATA_DIR").filter(|d| !d.is_empty()) {
+                return Some(PathBuf::from(dir));
+            }
+            dirs::config_dir().map(|d| d.join("iris"))
+        }
     }
 
     pub fn root(&self) -> Result<&Path, String> {

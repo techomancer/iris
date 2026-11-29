@@ -16,10 +16,18 @@ publish = false
 name = "iris-gtk"
 path = "src/main.rs"
 
-# Packaging, for when the Linux packages carry this app instead of the egui
-# one (scripts/dist/package-linux.sh). Asset paths resolve against this
-# directory, as cargo-deb and cargo-generate-rpm read them.
+# Packaging: the Linux packages carry this app (scripts/dist/package-linux.sh).
+# Asset paths resolve against this directory, as cargo-deb and
+# cargo-generate-rpm read them — except the binary, which must be written as
+# exactly `target/release/iris-gtk`. Both tools special-case that one prefix and
+# rewrite it to target/<triple>/release when --target is passed; a relative
+# `../../../target/...` is left alone, so the package would silently take the
+# host build (cargo-deb even says so, as a warning the scripts do not fail on).
 [package.metadata.deb]
+# The package keeps the name the egui one had, so installing it upgrades an
+# older IRIS in place instead of leaving two apps side by side. Only the
+# binary inside changed: /usr/bin/iris-gui became /usr/bin/iris-gtk.
+name = "iris-gui"
 maintainer = "Dani Sarfati <dani@funkervogt.com>"
 copyright = "2025 Dani Sarfati"
 license-file = "../../../LICENSE"
@@ -31,7 +39,7 @@ maintainer-scripts = "../../../installer/linux"
 section = "games"
 priority = "optional"
 assets = [
-  ["../../../target/release/iris-gtk", "usr/bin/iris-gtk", "755"],
+  ["target/release/iris-gtk", "usr/bin/iris-gtk", "755"],
   ["../../assets/icons/icon-256.png", "usr/share/icons/hicolor/256x256/apps/iris-gtk.png", "644"],
   ["../../assets/icons/icon-128.png", "usr/share/icons/hicolor/128x128/apps/iris-gtk.png", "644"],
   ["../../assets/icons/icon-64.png", "usr/share/icons/hicolor/64x64/apps/iris-gtk.png", "644"],
@@ -39,6 +47,7 @@ assets = [
 ]
 
 [package.metadata.generate-rpm]
+name = "iris-gui"
 # cargo-generate-rpm detects no shared-library dependencies, so the toolkit
 # and libpcap are named here.
 requires = { libpcap = "*", gtk4 = "*", libadwaita = "*" }
@@ -48,7 +57,7 @@ if command -v setcap >/dev/null 2>&1; then
 fi
 '''
 assets = [
-  { source = "../../../target/release/iris-gtk", dest = "/usr/bin/iris-gtk", mode = "755" },
+  { source = "target/release/iris-gtk", dest = "/usr/bin/iris-gtk", mode = "755" },
   { source = "../../assets/icons/icon-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/iris-gtk.png", mode = "644" },
   { source = "iris-gtk.desktop", dest = "/usr/share/applications/iris-gtk.desktop", mode = "644" },
 ]

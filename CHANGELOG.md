@@ -15,14 +15,26 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Front ends
 
+- A native Windows front end, `iris-win32`, over the same controllers as the
+  Mac and Linux apps: menu bar, library, machine page, guest display with
+  mouse capture, settings, the New Machine wizard, the disk browser and the
+  smaller windows, in the system's light or dark colours. Build it with
+  `cargo run -p iris-gui-win32 --release`.
+- The Windows downloads carry `iris-win32` instead of the egui app: the
+  installer and the portable zip, on x64 and arm64. Their names did not change
+  and the installer upgrades an older IRIS in place, removing `iris-gui.exe`.
 - A native Linux front end, `iris-gtk`, built with GTK 4 and libadwaita over
   the same controllers the Mac app uses: the machine library as a sidebar,
   the machine page with its last screen and saved states, the status bar's
   device lights, the guest display, the machine settings, the New Machine
   wizard, Preferences, the serial console, Check Networking, the camera test
   and the help pages. It needs GTK 4.12 and libadwaita 1.5. Build it with
-  `cargo run -p iris-gui-gtk --release`; the Linux packages still ship the
-  egui app.
+  `cargo run -p iris-gui-gtk --release`.
+- The Linux downloads carry `iris-gtk` instead of the egui app: the AppImage,
+  deb, rpm, Arch package and tarball on x64, arm64 and riscv64. Their names
+  did not change, and neither did the deb's and rpm's package name, so
+  installing one upgrades an older IRIS in place; the program it installs is
+  now `/usr/bin/iris-gtk`.
 - The mouse follows the host pointer over the Linux app's display instead of
   being captured: GTK 4 offers no pointer lock, and Wayland only through
   protocols it does not expose.

@@ -1,0 +1,80 @@
+[package]
+name = "iris-gui-win32"
+version = "0.1.0"
+edition = "2021"
+description = "IRIS, the native Windows front end: Win32, Direct2D and DirectWrite over iris-gui-core's controllers"
+license = "BSD-3-Clause"
+publish = false
+
+# The Windows shell of clanker/plans/iris-newgui-plan.md, after the AppKit and
+# GTK 4 ones. A pure view over iris_gui_core::controller: it renders, maps
+# input to actions and carries out effects. The toolkit is gated on Windows
+# (D19), so `cargo build --workspace` elsewhere builds a binary that only
+# says so.
+
+[[bin]]
+name = "iris-win32"
+path = "src/main.rs"
+
+[features]
+# Forwarded to the core, as iris-gui does.
+pcap = ["iris-gui-core/iris-pcap"]
+# Distributed build (the packaging scripts set it).
+bundled = ["iris-gui-core/bundled"]
+# The emulator's speed features, as the egui release build uses them
+# (scripts/dist/lib.sh DEFAULT_GUI_FEATURES).
+lightning = ["iris/lightning"]
+jitv2 = ["iris/jitv2"]
+idle-pause = ["iris/idle-pause"]
+# Host OpenGL for IRIX programs. There is no Windows backend yet, so this
+# builds and registers nothing; it is here so the shells share one release
+# feature list (scripts/dist/lib.sh DEFAULT_GUI_FEATURES).
+hostgl = ["iris/hostgl", "iris/hostcall"]
+
+[dependencies]
+iris-gui-core = { path = "../../core" }
+# Only so the features above reach the emulator. The shell's code never
+# names it (iris-gui/scripts/check-boundaries.sh).
+iris = { path = "../../..", features = ["gpujit"] }
+
+[target.'cfg(windows)'.dependencies]
+# Draws the shared icon set and the machine pictures
+# (iris-gui/assets/icons/*.svg); line art only, so no text, fonts or images.
+resvg = { version = "0.50", default-features = false }
+# Saved-state previews and the last screen are PNG files.
+png = "0.18"
+windows-numerics = "0.3"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Storage_Xps",
+    "Win32_System_Time",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+# The application manifest (common controls 6, per-monitor DPI) and the icon.
+embed-resource = "3"
