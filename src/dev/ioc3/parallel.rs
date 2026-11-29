@@ -119,7 +119,7 @@ impl Parallel {
                 continue;
             }
             if st.dma_control & PAR_DMA_FROM_PERIPHERAL != 0 {
-                log::debug!("ioc3: parallel context {i}: no peripheral to read from");
+                crate::dlog!(crate::devlog::LogModule::Ioc, "ioc3: parallel context {i}: no peripheral to read from");
                 return;
             }
             let addr = ((st.addr_hi[i] as u64) << 32) | st.addr_lo[i] as u64;

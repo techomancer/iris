@@ -662,7 +662,7 @@ and register, then at each power of two with a count.
 `log mips.insn on` prints every instruction `run` and
 `step` execute (`log mips file <path>` writes them to a file instead) **[DEV]**.
 A device's trace is its module: `log ps2 on`, `log scsi on`, `log rtc on`.
-`log net` traces packets, `log ioc` the 8254 timer, and `log phys` accesses
+`log net` traces packets, `log ioc` the 8254 timer and the IOC3's unimplemented registers, and `log phys` accesses
 that reach the black hole or a bus-error region and, in a developer build,
 every physical bus access. The `hit` category of `l1i` and `l1d` also needs a
 developer build.
@@ -682,7 +682,8 @@ configuration cycle on a PCI bus (MACE's, the Octane Bridge's) and
 whether a function answered it. `bridge` logs the Octane Bridge's
 register and translation-table accesses by name, and any transfer a PCI
 function started that reached no memory, and each interrupt pin's edges
-and the HEART vector it sets or clears. `heart` logs HEART's register
+and the HEART vector it sets or clears, and the interrupt packets and DMA it drops or
+refuses. `heart` logs HEART's register
 accesses, one counter read in 256 with the host's clock, and every
 interrupt vector raised or lowered, and on the Octane every access nothing
 answers. `o2audio` logs the O2's audio register accesses and codec writes.
