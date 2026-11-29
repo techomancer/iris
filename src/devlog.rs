@@ -4,6 +4,8 @@ use std::io::{BufWriter, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use parking_lot::Mutex;
+use crate::config::MachineConfig;
+use crate::topology::{DevicePlacement, SlotPoints};
 use crate::traits::Device;
 
 /// The bit of event `name` in a module's `EVENTS` table; a name the table lacks fails the build.
@@ -172,9 +174,49 @@ pub fn select(pattern: &str, names: &[(&str, u32)], all: u32) -> Result<u32, Str
     Ok(mask)
 }
 
+/// The slots of the machine the monitor and `--log` select against. Tests pass their own map instead.
+static SLOTS: Mutex<Option<SlotPoints>> = Mutex::new(None);
+
+/// The trace points of each slot of `cfg`'s machine.
+pub fn slots_of(cfg: &MachineConfig) -> SlotPoints {
+    DevicePlacement::lenient(cfg, &cfg.devices).trace_points(cfg.graphics_board())
+}
+
+/// Let patterns name the slots of `cfg`'s machine.
+pub fn set_slots(cfg: &MachineConfig) {
+    *SLOTS.lock() = Some(slots_of(cfg));
+}
+
+/// `pattern` with each slot term (a path or alias, or `NAME.*` where NAME is also a module) replaced by the points of
+/// the devices at or under that slot, its `-` carried to each.
+fn with_slots(pattern: &str, slots: &SlotPoints) -> Result<String, String> {
+    let mut out = Vec::new();
+    for term in pattern.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        let (neg, body) = term.strip_prefix('-').map_or((false, term), |t| (true, t));
+        let (name, forced) = body.strip_suffix(".*").map_or((body, false), |n| (n, true));
+        let module = !forced && (body == "all" || LogModule::ALL.iter().any(|m| glob(body.split('.').next().unwrap_or(""), m.name())));
+        let Some(at) = slots.find(name).filter(|_| !module) else { out.push(term.to_string()); continue };
+        let points = slots.under(&at);
+        if points.is_empty() {
+            return Err(format!("{at} holds nothing a trace point covers"));
+        }
+        out.extend(points.iter().map(|p| if neg { format!("-{p}") } else { p.to_string() }));
+    }
+    Ok(out.join(","))
+}
+
+/// The points the process-wide slots select for a pattern.
+fn parse(pattern: &str) -> Result<Vec<(LogModule, u32)>, String> {
+    parse_in(pattern, SLOTS.lock().as_ref())
+}
+
 /// The points a pattern selects, as a mask per module: globs over `module.event`.
 /// A module with no events is one point.
-fn parse(pattern: &str) -> Result<Vec<(LogModule, u32)>, String> {
+fn parse_in(pattern: &str, slots: Option<&SlotPoints>) -> Result<Vec<(LogModule, u32)>, String> {
+    let pattern = &match slots {
+        Some(slots) => with_slots(pattern, slots)?,
+        None => pattern.to_string(),
+    };
     let mut sel = vec![0u32; LogModule::ALL.len()];
     for term in pattern.split(',').map(str::trim).filter(|t| !t.is_empty()) {
         let (neg, body) = term.strip_prefix('-').map_or((false, term), |t| (true, t));
@@ -234,8 +276,10 @@ impl DevLog {
         Ok(sel.into_iter().map(|(m, _)| m).collect())
     }
 
-    /// Turn on what `pattern` names, with output to stderr as well as the monitor.
-    pub fn start(&self, pattern: &str) -> Result<(), String> {
+    /// Turn on what `cfg.debug.log` names, with output to stderr as well as the monitor.
+    pub fn start(&self, cfg: &MachineConfig) -> Result<(), String> {
+        set_slots(cfg);
+        let pattern = &cfg.debug.log;
         if pattern.is_empty() { return Ok(()); }
         self.select(pattern, true)?;
         static STDERR: std::sync::Once = std::sync::Once::new();
@@ -366,6 +410,7 @@ impl Device for LogDevice {
             format!("[DEV] log <points> <on|off>  |  log <points> file <path|off>  |  log status\n\
              \x20             points: comma-separated globs over module.event, a bare module for all its events,\n\
              \x20             all for everything, a leading - to remove: heart,l1d.*,-l1d.hit\n\
+             \x20             a slot (scsi0/t1, xio15/pci0/2) selects its devices' modules; shared ones whole\n\
              \x20             modules: {}{}\n\
              \x20             [DEV] = some of a module's messages appear only in a --features developer build", modules.join(" "), events),
         )]
@@ -413,7 +458,11 @@ mod tests {
     use super::*;
 
     fn picked(pattern: &str) -> Vec<(&'static str, u32)> {
-        parse(pattern).unwrap().into_iter().map(|(m, b)| (m.name(), b)).collect()
+        picked_in(pattern, None)
+    }
+
+    fn picked_in(pattern: &str, slots: Option<&SlotPoints>) -> Vec<(&'static str, u32)> {
+        parse_in(pattern, slots).unwrap().into_iter().map(|(m, b)| (m.name(), b)).collect()
     }
 
     /// Every module's name selects that module alone, and no two share one.
@@ -455,8 +504,8 @@ mod tests {
         assert_eq!(picked("pdma.enet*"), [("pdma", 0b1100_0000_0000)]);
         assert_eq!(picked("all").len(), LogModule::ALL.len());
         assert_eq!(picked("net, -net"), []);
-        assert!(parse("heart.irq").is_err(), "heart has no events");
-        assert!(parse("nope").is_err());
+        assert!(parse_in("heart.irq", None).is_err(), "heart has no events");
+        assert!(parse_in("nope", None).is_err());
     }
 
     /// `select` turns points on and off, one at a time.
@@ -486,12 +535,38 @@ mod tests {
                 }
                 for p in found.into_iter().filter(|p| !p.starts_with('<')) {
                     let p = p.trim_matches(|c| c == '`' || c == ',');
-                    assert!(parse(p).is_ok(), "{p:?}: {:?}", parse(p));
+                    assert!(parse_in(p, None).is_ok(), "{p:?}: {:?}", parse_in(p, None));
                     seen += 1;
                 }
             }
         }
         assert!(seen >= 4, "found only {seen} patterns");
+    }
+
+    /// A slot names the points of the devices at or under it: per controller where the model is per instance,
+    /// the whole module where it is shared, and `-` removes.
+    #[test]
+    fn a_slot_selects_the_points_of_its_devices() {
+        use crate::config::{GraphicsBoard, MachineProfile};
+        let on = |profile, board| {
+            let mut cfg = MachineConfig::default();
+            cfg.machine.profile = profile;
+            cfg.graphics.board = Some(board);
+            slots_of(&cfg)
+        };
+        let indy = on(MachineProfile::Indigo2Ip22, GraphicsBoard::Newport);
+        assert_eq!(with_slots("hpc3/c0", &indy).unwrap(), "scsi,pdma.scsi0");
+        assert_eq!(with_slots("scsi1,-scsi0/t4", &indy).unwrap(), "scsi1,-scsi,-pdma.scsi0");
+        assert_eq!(picked_in("hpc3/c1", Some(&indy)), [("pdma", 1 << 9), ("scsi1", 1)]);
+        assert_eq!(with_slots("hpc3", &indy).unwrap(), "hpc3", "a module name is the module");
+        assert!(with_slots("hpc3.*", &indy).unwrap().starts_with("hpc3,pdma,seeq,hal2,nveeprom,"));
+        assert_eq!(with_slots("gfx", &indy).unwrap(), "rex3,vc2,cmap,xmap,bt445,dcb");
+        let octane = on(MachineProfile::OctaneIp30, GraphicsBoard::V12);
+        assert_eq!(with_slots("slot_b", &octane).unwrap(), "odyssey");
+        assert_eq!(with_slots("xio15/pci0/2,-xio15/pci0/3", &octane).unwrap(), "ioc,-rad1");
+        assert_eq!(with_slots("scsi1/t3", &octane).unwrap(), "scsi", "both ISP1040s share one module");
+        assert!(with_slots("slot_a", &octane).unwrap_err().contains("holds nothing"));
+        assert_eq!(with_slots("nonesuch", &octane).unwrap(), "nonesuch");
     }
 
     /// One file cannot take two modules: their writers would overwrite each other.

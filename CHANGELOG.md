@@ -122,6 +122,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   categories, the `rex`, `gr2`, `mgras`, `vpro` and O2 `trace` class lists and
   the `exception` command take the same patterns; a name matching nothing is an
   error, where the `rex`, `gr2`, `mgras` and O2 lists used to select everything.
+- A pattern can name a device slot (`hpc3/c1`, `xio15/pci0/2`, `slot_b`) in
+  place of its modules, for `log`, `--log`, `[debug] log` and `startup`.
 
 ### Serial ports
 

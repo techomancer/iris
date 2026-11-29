@@ -443,7 +443,7 @@ impl AppController {
             notes.push(t!("toast-prom-builtin"));
         }
         cfg.debug.apply_env();
-        if let Err(e) = iris::devlog::DEVLOG.start(&cfg.debug.log) {
+        if let Err(e) = iris::devlog::DEVLOG.start(&cfg) {
             fx.push(Effect::Toast(e));
         }
         cfg.jitv2.apply_env();
