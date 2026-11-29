@@ -120,6 +120,11 @@ packages (`libgtk-4-dev libadwaita-1-dev` on Debian and Ubuntu,
 `gtk4-devel libadwaita-devel` on Fedora). On macOS and Windows the crate
 builds a binary that only says where to look instead.
 
+This is what the Linux downloads carry: `scripts/dist/package-linux.sh` builds
+it for the deb, rpm, Arch package and tarball, and `scripts/dist/appimage.sh`
+for the AppImage. The release feature set is the same one the other shells
+get (`scripts/dist/lib.sh`'s `DEFAULT_GUI_FEATURES`, plus `bundled`).
+
 | Feature | Effect | Implies |
 |---|---|---|
 | `bundled` | Distribution UI, as for `iris-gui`. | `iris-gui-core/bundled` |

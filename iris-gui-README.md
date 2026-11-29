@@ -11,8 +11,10 @@ still builds only the standalone `iris` CLI — the GUI's dependencies
 build when you ask for `-p iris-gui`.
 
 Pre-built installers (Windows, macOS, Linux AppImage/deb/rpm) come out of the
-Release workflow. The Mac App Store build is the native Mac app (see
-[The macOS app](#the-macos-app)), sandboxed; the egui app is not built for it.
+Release workflow. Only Windows still downloads the egui app: macOS ships the
+native Mac app (see [The macOS app](#the-macos-app)) and Linux the native GTK
+app (see [The Linux app](#the-linux-app)). The Mac App Store build is the Mac
+app, sandboxed.
 
 On Linux the file choosers (every 📁 and "Browse…" button) come from the
 desktop: IRIS asks the XDG desktop portal (`xdg-desktop-portal` plus a backend
@@ -20,8 +22,10 @@ such as `xdg-desktop-portal-gtk`, `-kde` or `-gnome`) and, when there is no
 portal, runs `zenity`. GNOME, KDE and most other full desktops have a portal
 already. On a system with neither, IRIS says so in a window instead of opening
 a chooser: install one of them, or type the path into the field next to the
-📁 button. The AppImage carries the `libdbus` it needs to reach the portal, so
-it works on hosts whose own `libdbus` is missing or 32-bit.
+📁 button. The GTK app uses GTK's own file chooser, which reaches the portal
+through GIO. The AppImage carries `libdbus` as well, so the portal is reachable
+on hosts whose own `libdbus` is missing or 32-bit, and it carries the Adwaita
+icon theme, so GTK's own controls draw on a host that has no Adwaita.
 
 The platform list includes every core profile: Indy, Indigo2 (IP22 and IP28),
 O2, Octane, Origin 200, Origin 2000, Onyx2, Fuel, Tezro, Origin 3200 and
@@ -305,8 +309,13 @@ PCAP-mode NFS IP).
 
 `iris-gtk` is the native Linux front end, written with GTK 4 and libadwaita
 instead of egui. It needs GTK 4.12 and libadwaita 1.5 or newer. Build and run
-it from a checkout with `cargo run -p iris-gui-gtk --release`; the Linux
-packages still ship the egui app for now.
+it from a checkout with `cargo run -p iris-gui-gtk --release`.
+
+It is what the Linux downloads carry: the AppImage, the deb, the rpm, the Arch
+package and the tarball, on x64, arm64 and riscv64. Their names did not change
+(`IRIS-gui-linux-<arch>-<version>`), and neither did the deb's and rpm's
+package name, so installing one upgrades an older IRIS in place; what changed
+is the program inside, `/usr/bin/iris-gui` becoming `/usr/bin/iris-gtk`.
 
 It has the library as a sidebar, with the machines grouped by family and by
 the folders you make, each row showing the machine's picture, its model and

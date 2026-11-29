@@ -8,10 +8,17 @@
 #
 # Applied to every variant's binary (the metadata is shared); harmless on
 # standard/lightning builds, which simply never exercise the capability.
+#
+# Both names are tried because this directory is shared: the Linux packages
+# carry iris-gtk (the GTK 4 app), while a deb built from the egui crate by hand
+# still carries iris-gui. Only the installed one is there to be found.
 set -e
 if [ "$1" = "configure" ]; then
     if command -v setcap >/dev/null 2>&1; then
-        setcap cap_net_raw,cap_net_admin+eip /usr/bin/iris-gui 2>/dev/null || true
+        for bin in /usr/bin/iris-gtk /usr/bin/iris-gui; do
+            [ -x "$bin" ] || continue
+            setcap cap_net_raw,cap_net_admin+eip "$bin" 2>/dev/null || true
+        done
     fi
 fi
 exit 0
