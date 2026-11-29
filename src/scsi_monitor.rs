@@ -8,7 +8,7 @@
 //! `scsi dayna`, the changer subcommands (`eject`, `add`, `list`, `del`,
 //! `next`), the whole of `cow`, and the [`crate::workstation::DiscChanger`]
 //! operations the window, the CI socket and iris-gui use. What is one chip's
-//! alone (`scsi regs`, the WD's `wdt`, `defer` and `debug`) stays with the
+//! alone (`scsi regs`, the WD's `defer` and `debug`) stays with the
 //! chip, which tries [`scsi_subcommand`] first and handles the rest itself.
 
 use std::io::Write;

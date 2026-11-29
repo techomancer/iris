@@ -35,5 +35,5 @@ adds a stderr sink and turns on the named trace points. Devlog output requires a
 CLI's `env_logger` backend.
 
 Use the monitor instead (`Monitor listening on 127.0.0.1:8888`): `log scsi on`,
-`scsi regs`, `scsi wdt`. `scsi regs` in particular is how the WD33C93A constants
+`scsi regs`. `scsi regs` in particular is how the WD33C93A constants
 in `cpu-tests/harness/scsilog.c` were derived from the PROM's own driver.

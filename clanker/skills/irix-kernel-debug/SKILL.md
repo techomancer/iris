@@ -56,7 +56,7 @@ Read `debug.md` for the commands; this skill is the workflow. Use the
 - Everything the kernel printed is kept in its console ring: `putbuf` reads
   it at any time, including after a hang.
 - The IRIS side has its own traces: `log scsi on` (`log scsi1` for the
-  second controller), `scsi wdt`, `pdma dump on`, `log net on` (most need `developer`). Run them at
+  second controller), `pdma dump on`, `log net on` (most need `developer`). Run them at
   the same time as the guest-side breakpoints so the two timelines can be
   matched.
 
@@ -114,7 +114,7 @@ on each stage in order, continue, and check the state named:
 | Stage | Break on | Check |
 |---|---|---|
 | controller setup | `wd93_earlyinit`, `wd93edtinit` | reached at all; the controller's registers in `scsi regs` match what the driver just wrote |
-| INQUIRY | `wd93_inq` | the command reaches the emulated target (`scsi wdt`), and the driver records success; after `finish`, the result |
+| INQUIRY | `wd93_inq` | the command reaches the emulated target (`log scsi on`), and the driver records success; after `finish`, the result |
 | command completion | `wd93intr` | interrupts arrive and the driver reads the status the target sent |
 | device registration | `scsi_device_update`, `scsi_dev_add` | called for the target; this is what creates its hardware graph entries |
 | open | `dkscopen` | the disk open finds the inquiry data recorded earlier |
