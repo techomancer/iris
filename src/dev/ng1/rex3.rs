@@ -1449,8 +1449,6 @@ pub struct Rex3 {
     #[cfg(all(test, feature = "gputrace"))]
     fence_observer: Mutex<Option<Box<dyn Fn(&Rex3, u32) + Send>>>,
     #[cfg(feature = "developer")]
-    pub block_debug: Arc<AtomicBool>,
-    #[cfg(feature = "developer")]
     pub draw_debug: Arc<AtomicBool>,
     #[cfg(feature = "developer")]
     pub draw_ring: Arc<Mutex<DrawRingBuf>>,
@@ -1507,9 +1505,6 @@ pub struct Rex3 {
     /// The machine's status-bar inputs (heartbeat, cycle counter, ...), shared
     /// with every other board on it.
     pub status: Arc<crate::status::MachineStatus>,
-    /// Optional log file for block/span draws (set when block_debug is enabled).
-    #[cfg(feature = "developer")]
-    block_log: Mutex<Option<std::fs::File>>,
     /// What the bus and processor paths must report: `rec::TAP_REC` while a
     /// recording runs, `trace::TRACE_*` categories while a trace does. One
     /// relaxed load of zero is all either costs when off.
@@ -1640,8 +1635,6 @@ impl Rex3 {
             #[cfg(all(test, feature = "gputrace"))]
             fence_observer: Mutex::new(None),
             #[cfg(feature = "developer")]
-            block_debug: Arc::new(AtomicBool::new(false)),
-            #[cfg(feature = "developer")]
             draw_debug: Arc::new(AtomicBool::new(false)),
             #[cfg(feature = "developer")]
             draw_ring: Arc::new(Mutex::new(DrawRingBuf::default())),
@@ -1686,8 +1679,6 @@ impl Rex3 {
             #[cfg(feature = "rex-jit")]
             jit_last: std::cell::Cell::new((0, 0, 0, None)),
             status,
-            #[cfg(feature = "developer")]
-            block_log: Mutex::new(None),
             #[cfg(feature = "gputrace")]
             tap: AtomicU32::new(0),
             #[cfg(feature = "gputrace")]
@@ -2385,7 +2376,7 @@ impl Rex3 {
 
     #[cfg(feature = "developer")]
     pub(crate) fn log_block(&self, ctx: &Rex3Context, opcode: u32) {
-        let need_block_log = self.block_log.lock().is_some();
+        let need_block_log = devlog_is_active(LogModule::Rex3);
         let need_draw_ring = self.draw_debug_active();
         if ctx.mid_primitive || (!need_block_log && !need_draw_ring) { return; }
 
@@ -2422,73 +2413,71 @@ impl Rex3 {
         } else { (0, 0, 0, 0) };
 
         if need_block_log {
-            if let Some(f) = self.block_log.lock().as_mut() {
-                let planes_str = match ctx.drawmode1.planes() {
-                    DRAWMODE1_PLANES_RGB  => "RGB",  DRAWMODE1_PLANES_RGBA => "RGBA",
-                    DRAWMODE1_PLANES_OLAY => "OLAY", DRAWMODE1_PLANES_PUP  => "PUP",
-                    DRAWMODE1_PLANES_CID  => "CID",  _ => "?"
-                };
-                let bpp = match ctx.drawmode1.drawdepth() {
-                    DRAWMODE1_DRAWDEPTH_4 => 4,
-                    DRAWMODE1_DRAWDEPTH_8 => 8,
-                    DRAWMODE1_DRAWDEPTH_12 => 12,
-                    DRAWMODE1_DRAWDEPTH_24 => 24,
-                    _ => 0,
-                };
-                let opcode_str = match opcode {
-                    DRAWMODE0_OPCODE_READ    => "READ",
-                    DRAWMODE0_OPCODE_DRAW    => "DRAW",
-                    DRAWMODE0_OPCODE_SCR2SCR => "SCR2SCR",
-                    _                        => "NOOP",
-                };
-                let adrmode_str = match ctx.drawmode0.adrmode() {
-                    0=>"SPAN", 1=>"BLOCK", 2=>"I_LINE", 3=>"F_LINE", 4=>"A_LINE", _=>"?"
-                };
-                let logicop_str = match ctx.drawmode1.logicop() {
-                    0=>"ZERO", 1=>"AND",  2=>"ANDR", 3=>"SRC",
-                    4=>"ANDI", 5=>"DST",  6=>"XOR",  7=>"OR",
-                    8=>"NOR",  9=>"XNOR",10=>"NDST",11=>"ORR",
-                    12=>"NSRC",13=>"ORI",14=>"NAND",15=>"ONE", _=>"?"
-                };
-                let w = ((ctx.xend - ctx.xstart) >> 11).unsigned_abs() + 1;
-                let h = if is_span { 1 } else { ((ctx.yend - ctx.ystart) >> 11).unsigned_abs() + 1 };
-                let colorhost = ctx.drawmode0.colorhost();
-                let alphahost = ctx.drawmode0.alphahost();
-                let cidmatch = (ctx.clipmode >> CLIPMODE_CIDMATCH_SHIFT) & 0xF;
-                let fastclear_active = ctx.drawmode1.fastclear() && cidmatch == 0xF;
-                let op_label = if fastclear_active { "FASTCLEAR" } else { opcode_str };
-                let src_info = if is_scr2scr {
-                    format!(" src=({},{})-({},{})", src_x0, src_y0, src_x1, src_y1)
-                } else { String::new() };
-                let (log_x1, log_y1) = if is_span { (dst_x1, dst_y0) } else { (dst_x1, dst_y1) };
-                let _ = writeln!(f, "{}: planes={} {} {}bpp logicop={} wrmask={:06x} colorhost={} alphahost={} dst=({},{})-({},{}) size={}x{}{}",
-                    op_label, planes_str, adrmode_str, bpp, logicop_str,
-                    ctx.wrmask, colorhost as u8, alphahost as u8,
-                    dst_x0, dst_y0, log_x1, log_y1, w, h, src_info);
-                let _ = writeln!(f, "  DM0={:08x} DM1={:08x}", ctx.drawmode0.0, ctx.drawmode1.0);
-                if fastclear_active {
-                    let _ = writeln!(f, "  colorvram={:08x} colorback={:08x}", ctx.colorvram, ctx.colorback);
-                } else {
-                    let _ = writeln!(f, "  color=(r:{:06x},g:{:05x},b:{:05x}) colori={:08x} colorback={:08x}",
-                        ctx.colorred, ctx.colorgrn, ctx.colorblue,
-                        ctx.get_colori(), ctx.colorback);
-                }
-                let _ = writeln!(f, "  enzpat={} zpat={:08x} zpopaque={} enlspat={} lspat={:08x} lsopaque={} dblsrc={}",
-                    ctx.drawmode0.enzpattern() as u8, ctx.zpattern, ctx.drawmode0.zpopaque() as u8,
-                    ctx.drawmode0.enlspattern() as u8, ctx.lspattern, ctx.drawmode0.lsopaque() as u8,
-                    ctx.drawmode1.dblsrc() as u8);
-                if colorhost || alphahost {
-                    let hdepth = ctx.drawmode1.hostdepth();
-                    let double = ctx.drawmode1.rwdouble();
-                    let packed = ctx.drawmode1.rwpacked();
-                    let hbpp = match hdepth { 0=>4, 1=>8, 2=>12, 3=>32, _=>0 };
-                    let ppw = if packed { match hdepth { 0=>8, 1=>4, 2=>2, 3=>1, _=>1 } } else { 1 };
-                    let row_align = if double { ppw * 2 } else { ppw };
-                    let words_per_row = w.div_ceil(row_align) * (if double { 2 } else { 1 });
-                    let total_32b = words_per_row * h;
-                    let _ = writeln!(f, "  HOSTW: hbpp={} packed={} double={} ppw={} words_per_row={} expected_32b={} expected_64b={}",
-                        hbpp, packed as u8, double as u8, ppw, words_per_row, total_32b, total_32b.div_ceil(2));
-                }
+            let planes_str = match ctx.drawmode1.planes() {
+                DRAWMODE1_PLANES_RGB  => "RGB",  DRAWMODE1_PLANES_RGBA => "RGBA",
+                DRAWMODE1_PLANES_OLAY => "OLAY", DRAWMODE1_PLANES_PUP  => "PUP",
+                DRAWMODE1_PLANES_CID  => "CID",  _ => "?"
+            };
+            let bpp = match ctx.drawmode1.drawdepth() {
+                DRAWMODE1_DRAWDEPTH_4 => 4,
+                DRAWMODE1_DRAWDEPTH_8 => 8,
+                DRAWMODE1_DRAWDEPTH_12 => 12,
+                DRAWMODE1_DRAWDEPTH_24 => 24,
+                _ => 0,
+            };
+            let opcode_str = match opcode {
+                DRAWMODE0_OPCODE_READ    => "READ",
+                DRAWMODE0_OPCODE_DRAW    => "DRAW",
+                DRAWMODE0_OPCODE_SCR2SCR => "SCR2SCR",
+                _                        => "NOOP",
+            };
+            let adrmode_str = match ctx.drawmode0.adrmode() {
+                0=>"SPAN", 1=>"BLOCK", 2=>"I_LINE", 3=>"F_LINE", 4=>"A_LINE", _=>"?"
+            };
+            let logicop_str = match ctx.drawmode1.logicop() {
+                0=>"ZERO", 1=>"AND",  2=>"ANDR", 3=>"SRC",
+                4=>"ANDI", 5=>"DST",  6=>"XOR",  7=>"OR",
+                8=>"NOR",  9=>"XNOR",10=>"NDST",11=>"ORR",
+                12=>"NSRC",13=>"ORI",14=>"NAND",15=>"ONE", _=>"?"
+            };
+            let w = ((ctx.xend - ctx.xstart) >> 11).unsigned_abs() + 1;
+            let h = if is_span { 1 } else { ((ctx.yend - ctx.ystart) >> 11).unsigned_abs() + 1 };
+            let colorhost = ctx.drawmode0.colorhost();
+            let alphahost = ctx.drawmode0.alphahost();
+            let cidmatch = (ctx.clipmode >> CLIPMODE_CIDMATCH_SHIFT) & 0xF;
+            let fastclear_active = ctx.drawmode1.fastclear() && cidmatch == 0xF;
+            let op_label = if fastclear_active { "FASTCLEAR" } else { opcode_str };
+            let src_info = if is_scr2scr {
+                format!(" src=({},{})-({},{})", src_x0, src_y0, src_x1, src_y1)
+            } else { String::new() };
+            let (log_x1, log_y1) = if is_span { (dst_x1, dst_y0) } else { (dst_x1, dst_y1) };
+            dlog!(LogModule::Rex3, "{}: planes={} {} {}bpp logicop={} wrmask={:06x} colorhost={} alphahost={} dst=({},{})-({},{}) size={}x{}{}",
+                op_label, planes_str, adrmode_str, bpp, logicop_str,
+                ctx.wrmask, colorhost as u8, alphahost as u8,
+                dst_x0, dst_y0, log_x1, log_y1, w, h, src_info);
+            dlog!(LogModule::Rex3, "  DM0={:08x} DM1={:08x}", ctx.drawmode0.0, ctx.drawmode1.0);
+            if fastclear_active {
+                dlog!(LogModule::Rex3, "  colorvram={:08x} colorback={:08x}", ctx.colorvram, ctx.colorback);
+            } else {
+                dlog!(LogModule::Rex3, "  color=(r:{:06x},g:{:05x},b:{:05x}) colori={:08x} colorback={:08x}",
+                    ctx.colorred, ctx.colorgrn, ctx.colorblue,
+                    ctx.get_colori(), ctx.colorback);
+            }
+            dlog!(LogModule::Rex3, "  enzpat={} zpat={:08x} zpopaque={} enlspat={} lspat={:08x} lsopaque={} dblsrc={}",
+                ctx.drawmode0.enzpattern() as u8, ctx.zpattern, ctx.drawmode0.zpopaque() as u8,
+                ctx.drawmode0.enlspattern() as u8, ctx.lspattern, ctx.drawmode0.lsopaque() as u8,
+                ctx.drawmode1.dblsrc() as u8);
+            if colorhost || alphahost {
+                let hdepth = ctx.drawmode1.hostdepth();
+                let double = ctx.drawmode1.rwdouble();
+                let packed = ctx.drawmode1.rwpacked();
+                let hbpp = match hdepth { 0=>4, 1=>8, 2=>12, 3=>32, _=>0 };
+                let ppw = if packed { match hdepth { 0=>8, 1=>4, 2=>2, 3=>1, _=>1 } } else { 1 };
+                let row_align = if double { ppw * 2 } else { ppw };
+                let words_per_row = w.div_ceil(row_align) * (if double { 2 } else { 1 });
+                let total_32b = words_per_row * h;
+                dlog!(LogModule::Rex3, "  HOSTW: hbpp={} packed={} double={} ppw={} words_per_row={} expected_32b={} expected_64b={}",
+                    hbpp, packed as u8, double as u8, ppw, words_per_row, total_32b, total_32b.div_ceil(2));
             }
         }
 
@@ -3957,10 +3946,7 @@ impl Rex3 {
                 // entirely (`pending == None`). That is why the overlay showed
                 // `0/4802` for a transfer that carried every word. The words
                 // are counted in `execute_go` instead, once the record exists.
-                #[cfg(feature = "developer")]
-                if let Some(f) = self.block_log.lock().as_mut() {
-                    let _ = writeln!(f, "  HOSTRW batch write: {} qwords (asked {})", got, count);
-                }
+                dlog_dev!(LogModule::Rex3, "  HOSTRW batch write: {} qwords (asked {})", got, count);
             }
             // Batched HOSTRW read: arm the cursor so the shader scatters its
             // output across host_buf instead of latching one word.
@@ -3970,10 +3956,7 @@ impl Rex3 {
                 ctx.host_cursor = 0;
                 ctx.host_len = (val64 as u32).min(HOSTRW_BUF_QWORDS as u32);
                 ctx.hostcnt = 0;
-                #[cfg(feature = "developer")]
-                if let Some(f) = self.block_log.lock().as_mut() {
-                    let _ = writeln!(f, "  HOSTRW batch read: {} qwords", ctx.host_len);
-                }
+                dlog_dev!(LogModule::Rex3, "  HOSTRW batch read: {} qwords", ctx.host_len);
             }
             // HOSTRW: store data port value; reset shift so the draw picks up pixels from MSB.
             // The actual draw/read is triggered by execute_go() when entry.go is set.
@@ -3983,10 +3966,7 @@ impl Rex3 {
                 ctx.hostrw_set(val64);
                 ctx.hostcnt = 0;
                 self.note_hostrw_write();
-                #[cfg(feature = "developer")]
-                if let Some(f) = self.block_log.lock().as_mut() {
-                    let _ = writeln!(f, "  HOSTRW64 {:016x}", val64);
-                }
+                dlog_dev!(LogModule::Rex3, "  HOSTRW64 {:016x}", val64);
             }
             REX3_HOSTRW0 => {
                 // 32-bit write to HOSTRW0: update high 32 bits [63:32].
@@ -3995,10 +3975,7 @@ impl Rex3 {
                 ctx.hostrw_set(new_val);
                 ctx.hostcnt = 0;
                 self.note_hostrw_write();
-                #[cfg(feature = "developer")]
-                if let Some(f) = self.block_log.lock().as_mut() {
-                    let _ = writeln!(f, "  HOSTRW0 {:08x} -> {:016x}", val64 as u32, new_val);
-                }
+                dlog_dev!(LogModule::Rex3, "  HOSTRW0 {:08x} -> {:016x}", val64 as u32, new_val);
             }
             REX3_HOSTRW1 => {
                 // 32-bit write to HOSTRW1: update low 32 bits [31:0].
@@ -4007,10 +3984,7 @@ impl Rex3 {
                 ctx.hostrw_set(new_val);
                 ctx.hostcnt = 0;
                 self.note_hostrw_write();
-                #[cfg(feature = "developer")]
-                if let Some(f) = self.block_log.lock().as_mut() {
-                    let _ = writeln!(f, "  HOSTRW1 {:08x} -> {:016x}", val64 as u32, new_val);
-                }
+                dlog_dev!(LogModule::Rex3, "  HOSTRW1 {:08x} -> {:016x}", val64 as u32, new_val);
             }
             REX3_DRAWMODE1 => ctx.drawmode1 = DrawMode1(val),
             REX3_DRAWMODE0 => ctx.drawmode0 = DrawMode0(val),
@@ -4452,7 +4426,6 @@ impl Device for Rex3 {
         ];
         #[cfg(feature = "developer")]
         cmds.extend([
-            ("block".to_string(), "Block draw logging: block debug <on|off> [DEV]".to_string()),
             ("draw".to_string(), "Draw debug overlay: draw debug <on|off> [DEV]".to_string()),
         ]);
         cmds
@@ -4859,21 +4832,6 @@ impl Device for Rex3 {
 
             match cmd {
                 #[cfg(feature = "developer")]
-                "block" => {
-                    self.block_debug.store(val, Ordering::Relaxed);
-                    let mut log = self.block_log.lock();
-                    if val {
-                        match std::fs::File::create("block.log") {
-                            Ok(f) => { *log = Some(f); writeln!(writer, "Block debug enabled, logging to block.log").unwrap(); }
-                            Err(e) => { writeln!(writer, "Block debug enabled but failed to open log: {}", e).unwrap(); }
-                        }
-                    } else {
-                        *log = None;
-                        writeln!(writer, "Block debug disabled").unwrap();
-                    }
-                    return Ok(());
-                }
-                #[cfg(feature = "developer")]
                 "draw" => {
                     self.ensure_cpu_overlay_available(val, "draw debug overlay")?;
                     self.draw_debug.store(val, Ordering::Relaxed);
@@ -5096,11 +5054,9 @@ impl Rex3 {
         if reg_offset == REX3_HOSTRW0 || reg_offset == REX3_HOSTRW1 {
             self.note_hostrw_read();
             #[cfg(feature = "developer")]
-            if let Some(f) = self.block_log.lock().as_mut() {
-                if result.is_ok() {
-                    let _ = writeln!(f, "  {} read -> {:08x}{}",
-                        rex3_reg_name(reg_offset), result.data, if is_go { " (GO)" } else { "" });
-                }
+            if result.is_ok() {
+                dlog_dev!(LogModule::Rex3, "  {} read -> {:08x}{}",
+                    rex3_reg_name(reg_offset), result.data, if is_go { " (GO)" } else { "" });
             }
         } else if is_go {
             // Any other register read with the GO bit also pushes a PURE_GO (see below),
@@ -5109,10 +5065,7 @@ impl Rex3 {
             // count that comes up short of expected_64b/expected_words can be traced to
             // a non-HOSTRW GO-read stealing one of the PURE_GO slots, instead of looking
             // like a dropped/missing pixel word.
-            #[cfg(feature = "developer")]
-            if let Some(f) = self.block_log.lock().as_mut() {
-                let _ = writeln!(f, "  {} read (GO, non-HOSTRW)", rex3_reg_name(reg_offset));
-            }
+            dlog_dev!(LogModule::Rex3, "  {} read (GO, non-HOSTRW)", rex3_reg_name(reg_offset));
         }
 
         // Blocking push, deliberately: `result` is already computed above and a
@@ -5265,10 +5218,7 @@ impl Rex3 {
             }
             let val = unsafe { (*self.context.get()).hostrw_get() };
             self.note_hostrw_read();
-            #[cfg(feature = "developer")]
-            if let Some(f) = self.block_log.lock().as_mut() {
-                let _ = writeln!(f, "  HOSTRW0_64 read -> {:016x}{}", val, if is_go64r { " (GO)" } else { "" });
-            }
+            dlog_dev!(LogModule::Rex3, "  HOSTRW0_64 read -> {:016x}{}", val, if is_go64r { " (GO)" } else { "" });
             if is_go64r {
                 // Enqueue a pure-go entry: no register update, just trigger next pixel batch.
                 self.gfifo_push(GFIFO_PURE_GO, 0);
@@ -5317,10 +5267,7 @@ impl Rex3 {
 
         let val = unsafe { (*self.context.get()).hostrw_get() };
         self.note_hostrw_read();
-        #[cfg(feature = "developer")]
-        if let Some(f) = self.block_log.lock().as_mut() {
-            let _ = writeln!(f, "  HOSTRW0_64 dma_read: before={:016x} after={:016x} (primed)", before, val);
-        }
+        dlog_dev!(LogModule::Rex3, "  HOSTRW0_64 dma_read: before={:016x} after={:016x} (primed)", before, val);
         BusRead64::ok(val)
     }
 

@@ -1527,7 +1527,7 @@ pub fn draw_block_g<M: Mode>(fb: &Framebuffers, ctx: &mut Rex3Context, m: &M) {
                 // which already clears mid_primitive here. Leaving this true (as
                 // before) permanently wedged log_block()'s "primitive start" guard
                 // after the first non-stopony block ever ran, hiding every
-                // subsequent block/READ/DRAW header from block.log.
+                // subsequent block/READ/DRAW header from the block trace.
                 ctx.mid_primitive = false;
                 break;
             }
