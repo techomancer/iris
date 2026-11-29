@@ -753,7 +753,25 @@ impl<R: Pod, S: Pod> Batch<R, S> {
         let mut choice = self.choose_set();
         if !matches!(choice, SetChoice::Free(_)) {
             match self.set_policy {
-                SetPolicy::Grow => self.gpu.poll(),
+                SetPolicy::Grow => {
+                    // The poll here is only opportunistic: it tries to
+                    // recycle a set that finished so we need not grow.
+                    // On wgpu's GL backend `device.poll(PollType::Poll)`
+                    // goes through `wgpu_hal::gles::AdapterContext::lock`,
+                    // a 1-second `try_lock_for` that `.expect`s ("Could not
+                    // lock adapter context...") when another thread holds
+                    // the shared EGL/glow context. It is reached from the
+                    // MGRAS RSS thread while the display thread is drawing
+                    // through the same Gpu. With `panic = "abort"` that
+                    // takes the whole process down. Skip it on GL:
+                    // `choose_set` below grows a new set instead (bounded
+                    // by the caller's own policy), which was the fallback
+                    // before this poll was added. Vulkan/Metal/DX12 have
+                    // no such shared-context lock and keep the poll.
+                    if self.gpu.caps.backend != wgpu::Backend::Gl {
+                        self.gpu.poll();
+                    }
+                }
                 SetPolicy::Bounded(_) => {
                     // Report HAL failures through the device-lost callback.
                     self.gpu.instance.poll_all(false);
