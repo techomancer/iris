@@ -1416,6 +1416,8 @@ pub struct Rex3 {
     /// producer (`gfifo_push`) checks this and unparks the consumer so a fresh
     /// command is picked up immediately instead of after the park timeout.
     processor_parked: AtomicBool,
+    /// How many times in a row the guest found the engine busy (`guest_waits`).
+    guest_waits: AtomicU32,
     /// Handle to the REX3-Processor thread, set once when it starts, used by
     /// `gfifo_push` to unpark it. OnceLock gives lock-free reads on the hot path.
     processor_unparker: std::sync::OnceLock<thread::Thread>,
@@ -1626,6 +1628,7 @@ impl Rex3 {
             processor_thread: Mutex::new(None),
             refresh_thread: Mutex::new(None),
             processor_parked: AtomicBool::new(false),
+            guest_waits: AtomicU32::new(0),
             processor_unparker: std::sync::OnceLock::new(),
             #[cfg(feature = "wgpu")]
             resident_unparker: Mutex::new(None),
@@ -3168,7 +3171,40 @@ impl Rex3 {
         }
     }
 
+    /// The guest found the engine busy: it is waiting for the processor
+    /// thread. With fewer free host cores than busy threads (a VM with two
+    /// cores, or one), that thread may be waiting for this very core, and a
+    /// guest spinning on STATUS holds the core until the scheduler takes it
+    /// away, 15 ms or more on Windows. Pinned to one core, the PROM took
+    /// over 30 s to draw its menu instead of one. So every 64th time in a
+    /// row, give the core to a thread that is ready for it; with none
+    /// ready this is one system call.
+    #[inline]
+    fn guest_waits(&self) {
+        let n = self.guest_waits.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if n % 64 == 0 {
+            thread::yield_now();
+        }
+    }
+
+    /// The guest found the engine idle: the next wait starts its count anew.
+    #[inline]
+    fn guest_waited(&self) {
+        if self.guest_waits.load(Ordering::Relaxed) != 0 {
+            self.guest_waits.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// A bus access that reports busy, for the CPU to retry.
+    #[inline]
+    fn bus_busy(&self) {
+        self.guest_waits();
+        #[cfg(feature = "wgpu")]
+        self.note_resident_bus_busy();
+    }
+
     fn wait_gfifo_idle(&self) {
+        let mut spins = 0u32;
         loop {
             // Publish before testing: unlike the bus read paths this one has no
             // retry escape — it spins here until the queue reports empty — so a
@@ -3179,7 +3215,13 @@ impl Rex3 {
             let busy = self.gfxbusy.load(Ordering::Acquire);
             if !busy && self.gfifo.is_empty() { break; }
             if !self.running.load(Ordering::Relaxed) { break; }
-            std::hint::spin_loop();
+            // See `guest_waits`: the thread being waited for may need this core.
+            spins = spins.wrapping_add(1);
+            if spins % 64 == 0 {
+                thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
         }
     }
 
@@ -4882,13 +4924,11 @@ impl Rex3 {
                 // Contention here means a producer is mid-push, which is itself
                 // "not empty" — report busy and let the CPU retry.
                 if !self.gfifo.publish_tail() {
-                    #[cfg(feature = "wgpu")]
-                    self.note_resident_bus_busy();
+                    self.bus_busy();
                     return BusRead32::busy();
                 }
                 if self.gfxbusy.load(Ordering::Acquire) || !self.gfifo.is_empty() {
-                    #[cfg(feature = "wgpu")]
-                    self.note_resident_bus_busy();
+                    self.bus_busy();
                     return BusRead32::busy();
                 }
                 BusRead32::ok($val)
@@ -4909,8 +4949,10 @@ impl Rex3 {
                 let pending = self.gfifo.len();
                 if self.gfxbusy.load(Ordering::Acquire) || pending > 0 {
                     val |= STATUS_GFXBUSY;
+                    self.guest_waits();
                 } else {
                     val &= !STATUS_GFXBUSY;
+                    self.guest_waited();
                 }
                 let level: u32 = if pending == 0 {
                     0
@@ -5192,8 +5234,7 @@ impl Rex3 {
                 // as the queue stays full.
                 if !self.gfifo_try_push(offset, val as u64) {
                     crate::pf_level!(self.pf_fifo_full, crate::perfetto::events::REX3_FIFO_FULL, true);
-                    #[cfg(feature = "wgpu")]
-                    self.note_resident_bus_busy();
+                    self.bus_busy();
                     return BUS_BUSY;
                 }
                 crate::pf_level!(self.pf_fifo_full, crate::perfetto::events::REX3_FIFO_FULL, false);
@@ -5220,13 +5261,11 @@ impl Rex3 {
         if reg_offset64r == REX3_HOSTRW0 {
             // Same rule as busy_or_val! on the 32-bit path: publish, then test.
             if !self.gfifo.publish_tail() {
-                #[cfg(feature = "wgpu")]
-                self.note_resident_bus_busy();
+                self.bus_busy();
                 return BusRead64::busy();
             }
             if self.gfxbusy.load(Ordering::Acquire) || !self.gfifo.is_empty() {
-                #[cfg(feature = "wgpu")]
-                self.note_resident_bus_busy();
+                self.bus_busy();
                 return BusRead64::busy();
             }
             #[cfg(feature = "wgpu")]
@@ -5325,8 +5364,7 @@ impl Rex3 {
         // the transfer ordered correctly against concurrent CPU register writes
         // — the words arrive in the stream at the point the producer put them.
         if !self.gfifo_try_push_batch(REX3_DMA_BATCH_W, vals) {
-            #[cfg(feature = "wgpu")]
-            self.note_resident_bus_busy();
+            self.bus_busy();
             return BUS_BUSY;
         }
         BUS_OK
@@ -5394,8 +5432,7 @@ impl Rex3 {
             // Sole effect of this write, so a full queue reports BUS_BUSY and
             // the CPU retries the store (see write32's default arm).
             if !self.gfifo_try_push(REX3_HOSTRW64 | (offset & 0x0800), val) {
-                #[cfg(feature = "wgpu")]
-                self.note_resident_bus_busy();
+                self.bus_busy();
                 return BUS_BUSY;
             }
             return BUS_OK;
@@ -5426,8 +5463,7 @@ impl Rex3 {
         // `is_go` puts the GO bit on the low word, matching the two-write order.
         let go_lo = if is_go { off_lo | 0x0800 } else { off_lo };
         if !self.gfifo_try_push2(off_hi, high as u64, go_lo, low as u64) {
-            #[cfg(feature = "wgpu")]
-            self.note_resident_bus_busy();
+            self.bus_busy();
             return BUS_BUSY;
         }
         BUS_OK

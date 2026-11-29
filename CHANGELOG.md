@@ -23,6 +23,22 @@ hashes are given where a change is easiest to understand by reading the commit.
 - The Windows downloads carry `iris-win32` instead of the egui app: the
   installer and the portable zip, on x64 and arm64. Their names did not change
   and the installer upgrades an older IRIS in place, removing `iris-gui.exe`.
+- Mac: in full screen the library button and menu item show and hide the
+  real sidebar rather than the floating panel (the left edge still slides
+  the panel in), the toolbar has no divider and gap after the library
+  button while the sidebar is hidden, and the status bar's "to release"
+  hint is in the quieter colour of the bar's other notes.
+- The Windows arm64 downloads are built without the CPU JIT (`jitv2`) for
+  now: in a Windows 11 ARM virtual machine the guest stalled (an empty PROM
+  textport for a second or more, 0-1 MIPS, "Halted, safe to stop" while
+  running) and ran normally with the JIT off. The x64 downloads and the
+  arm64 Mac and Linux ones keep it.
+- `iris-win32` no longer waits for the display's refresh each time it draws.
+- Newport's screen no longer crawls on a host with few free cores, such as a
+  virtual machine (seen in VMware on Windows 11 ARM), while the MIPS readout
+  reads high. A guest waiting for the graphics board kept the core the board's
+  thread needed; it now gives it up. Pinned to one core, the PROM's menu drew
+  in over 30 seconds instead of one.
 - A native Linux front end, `iris-gtk`, built with GTK 4 and libadwaita over
   the same controllers the Mac app uses: the machine library as a sidebar,
   the machine page with its last screen and saved states, the status bar's

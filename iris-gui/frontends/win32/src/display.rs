@@ -74,6 +74,24 @@ struct State {
     /// The picture's and the view's sizes as last drawn, which stay after
     /// the scroll bars are set.
     content: (i32, i32, i32, i32),
+    /// The scroll bars as last set, so a paint that changes nothing about
+    /// them does not set them again: each setting redraws the window's frame.
+    applied: Option<((i32, i32, i32, i32), (i32, i32))>,
+    stats: Stats,
+}
+
+/// How fast the picture reaches the screen, for the test script.
+struct Stats {
+    since: std::time::Instant,
+    frames: u32,
+    paints: u32,
+    painting: std::time::Duration,
+}
+
+impl Default for Stats {
+    fn default() -> Self {
+        Stats { since: std::time::Instant::now(), frames: 0, paints: 0, painting: Default::default() }
+    }
 }
 
 thread_local! {
@@ -119,6 +137,8 @@ pub fn create(parent: HWND) -> HWND {
             pan: (0, 0),
             scroll: None,
             content: (0, 0, 0, 0),
+            applied: None,
+            stats: Stats::default(),
         })
     });
     unsafe {
@@ -178,6 +198,7 @@ pub fn take(head: usize, sink: &FrameSink) -> bool {
                 hd.bmp = None;
             }
         }
+        s.stats.frames += 1;
         redraw(s.hwnd);
         true
     })
@@ -292,10 +313,50 @@ pub fn describe() -> String {
         }
         let (w, h) = s.heads[0].size;
         let r = s.heads[0].rect;
+        // Since the last dump: frames taken from the guest, paints, and the
+        // time a paint took.
+        let st = std::mem::take(&mut s.stats);
+        let secs = st.since.elapsed().as_secs_f32().max(0.001);
+        let ms = if st.paints > 0 { st.painting.as_secs_f32() * 1000.0 / st.paints as f32 } else { 0.0 };
         format!(
-            "captured={} follow={} guest={w}x{h} view={}x{} drawn={},{} {}x{} pan={:?} scrollable={} cursor-clip={},{}-{},{} focus={}",
+            "captured={} follow={} guest={w}x{h} view={}x{} drawn={},{} {}x{} pan={:?} scrollable={} cursor-clip={},{}-{},{} focus={} \
+             frames/s={:.1} paints/s={:.1} paint-ms={ms:.2} gpu={:?}",
             s.captured, s.follow, client.right, client.bottom, r.x, r.y, r.w, r.h, s.pan, scrollable(s), clip.left, clip.top, clip.right, clip.bottom,
-            unsafe { GetFocus() } == s.hwnd
+            unsafe { GetFocus() } == s.hwnd,
+            st.frames as f32 / secs,
+            st.paints as f32 / secs,
+            s.target.hardware(),
+        )
+    })
+    .unwrap_or_default()
+}
+
+/// Paint the display `n` times as a new whole frame would, one after the
+/// other, and say how long each took (the test script). The guest's picture
+/// is uploaded whole each time, the worst a frame can cost.
+pub fn bench_paint(n: u32) -> String {
+    with(|s| {
+        let start = std::time::Instant::now();
+        let mut uploads = std::time::Duration::ZERO;
+        for _ in 0..n {
+            let t = std::time::Instant::now();
+            let hd = &mut s.heads[0];
+            if let Some(bmp) = &hd.bmp {
+                let (w, h) = hd.size;
+                let all = D2D_RECT_U { left: 0, top: 0, right: w as u32, bottom: h as u32 };
+                let _ = unsafe { bmp.CopyFromMemory(Some(&all), hd.bgra.as_ptr() as *const _, (w * 4) as u32) };
+            }
+            uploads += t.elapsed();
+            s.paint();
+        }
+        let per = start.elapsed().as_secs_f32() * 1000.0 / n.max(1) as f32;
+        format!(
+            "paints={n} ms-per-frame={per:.2} upload-ms={:.2} fps={:.0} gpu={:?} guest={}x{}",
+            uploads.as_secs_f32() * 1000.0 / n.max(1) as f32,
+            1000.0 / per.max(0.001),
+            s.target.hardware(),
+            s.heads[0].size.0,
+            s.heads[0].size.1
         )
     })
     .unwrap_or_default()
@@ -317,6 +378,13 @@ pub fn focus() {
 
 impl State {
     fn paint(&mut self) {
+        let started = std::time::Instant::now();
+        self.draw();
+        self.stats.paints += 1;
+        self.stats.painting += started.elapsed();
+    }
+
+    fn draw(&mut self) {
         let mut rc = RECT::default();
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut rc);
@@ -736,7 +804,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     // Scroll bars change the window's size, which comes back here as a
     // message: set them with nothing borrowed.
     if msg == WM_PAINT {
-        if let Some((want, pan)) = with(|s| s.scroll.take().map(|w| (w, s.pan))).flatten() {
+        let changed = with(|s| {
+            let want = s.scroll.take().map(|w| (w, s.pan))?;
+            (s.applied != Some(want)).then(|| {
+                s.applied = Some(want);
+                want
+            })
+        })
+        .flatten();
+        if let Some((want, pan)) = changed {
             apply_scroll(hwnd, want, pan);
         }
     }

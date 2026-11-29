@@ -549,11 +549,16 @@ fn timer_thread_loop(inner: Arc<Mutex<TimerManagerInner>>, new_timer_added: Arc<
                     waiter.wait(request);
                 } else {
                     // Audio-scale waits (~23 µs at 44.1 kHz): spin to avoid 50 µs sleep floor.
+                    // Each turn offers the core to a thread that is ready for
+                    // it, which returns at once when none is. With few host
+                    // cores (a VM with two) the spin otherwise kept one from
+                    // the guest's CPU and graphics threads: 37-62% of a core
+                    // while the PROM drew, pinned to two cores.
                     let deadline = Instant::now() + delay;
                     while Instant::now() < deadline
                         && !new_timer_added.load(Ordering::Acquire)
                     {
-                        std::hint::spin_loop();
+                        std::thread::yield_now();
                     }
                 }
             }

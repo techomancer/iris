@@ -20,8 +20,9 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_ALIASED,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
     D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, D2D1_PRESENT_OPTIONS_NONE,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, D2D1_PRESENT_OPTIONS, D2D1_PRESENT_OPTIONS_IMMEDIATELY,
+    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_RENDER_TARGET_TYPE_HARDWARE, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED,
@@ -171,6 +172,28 @@ pub fn forced_dark() -> Option<bool> {
         "light" => Some(false),
         "dark" => Some(true),
         _ => None,
+    }
+}
+
+/// `IRIS_WIN32_RENDER=software` draws without the GPU, as a virtual machine
+/// without 3D acceleration does: for measuring that case on a machine that
+/// has one. Anything else lets Direct2D choose.
+fn render_type() -> D2D1_RENDER_TARGET_TYPE {
+    match std::env::var("IRIS_WIN32_RENDER").as_deref() {
+        Ok("software") => D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        _ => D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    }
+}
+
+/// How a frame is presented. Every window here is composed by the desktop
+/// window manager, so presenting at once cannot tear; waiting for the
+/// display's refresh instead holds the one UI thread for up to a refresh per
+/// window drawn, and a virtual machine's refresh can be much slower than a
+/// real one's. `IRIS_WIN32_PRESENT=vsync` waits, for comparison.
+fn present_options() -> D2D1_PRESENT_OPTIONS {
+    match std::env::var("IRIS_WIN32_PRESENT").as_deref() {
+        Ok("vsync") => D2D1_PRESENT_OPTIONS_NONE,
+        _ => D2D1_PRESENT_OPTIONS_IMMEDIATELY,
     }
 }
 
@@ -414,6 +437,23 @@ impl Target {
         self.generation += 1;
     }
 
+    fn props(&self) -> D2D1_RENDER_TARGET_PROPERTIES {
+        D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: render_type(),
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+            dpiX: self.dpi,
+            dpiY: self.dpi,
+            ..Default::default()
+        }
+    }
+
+    /// Whether the GPU draws for this target (`None` before it has a device).
+    pub fn hardware(&self) -> Option<bool> {
+        let rt = self.rt.as_ref()?;
+        let props = D2D1_RENDER_TARGET_PROPERTIES { r#type: D2D1_RENDER_TARGET_TYPE_HARDWARE, ..self.props() };
+        Some(unsafe { rt.IsSupported(&props) }.as_bool())
+    }
+
     /// The device, made if there is none: for bitmaps kept between frames.
     pub fn device(&mut self) -> Option<ID2D1HwndRenderTarget> {
         self.ensure()
@@ -447,16 +487,11 @@ impl Target {
             unsafe {
                 let _ = GetClientRect(self.hwnd, &mut rc);
             }
-            let props = D2D1_RENDER_TARGET_PROPERTIES {
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
-                dpiX: self.dpi,
-                dpiY: self.dpi,
-                ..Default::default()
-            };
+            let props = self.props();
             let hprops = D2D1_HWND_RENDER_TARGET_PROPERTIES {
                 hwnd: self.hwnd,
                 pixelSize: D2D_SIZE_U { width: rc.right.max(1) as u32, height: rc.bottom.max(1) as u32 },
-                presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+                presentOptions: present_options(),
             };
             let rt = with(|g| unsafe { g.d2d.CreateHwndRenderTarget(&props, &hprops) }).ok()?;
             self.brush = unsafe { rt.CreateSolidColorBrush(&Rgba::hex(0).d2d(), None) }.ok();

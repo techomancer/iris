@@ -1115,6 +1115,8 @@ fn script_step() {
         view_event(id, Val::Click);
     } else if step == "dump:display" {
         println!("iris-win32 display: {}", crate::display::describe());
+    } else if let Some(n) = step.strip_prefix("benchpaint:").and_then(|n| n.parse().ok()) {
+        println!("iris-win32 benchpaint: {}", crate::display::bench_paint(n));
     } else if step == "dump:window" {
         let mut rc = windows::Win32::Foundation::RECT::default();
         unsafe {

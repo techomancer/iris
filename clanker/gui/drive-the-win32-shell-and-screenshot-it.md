@@ -30,9 +30,19 @@ Status: howto (2026-11-28), `iris-gui/frontends/win32`.
     step is scheduled before the current one runs.
   - `shotarea:PATH` grabs the screen over the main window: a pop-up menu is
     a window of its own, so `shot:` misses it. `endmenu` closes it.
-  - `dump:display` (capture, cursor clip, picture rect, pan),
+  - `dump:display` (capture, cursor clip, picture rect, pan, and since the
+    last dump: frames taken from the guest per second, paints per second,
+    ms per paint, `gpu=Some(true)` when Direct2D draws on the GPU),
     `dump:window` (rect, DPI, awareness), `dump:chrome`.
+  - `benchpaint:N` paints the display N times back to back, uploading the
+    whole guest picture each time, and prints ms per frame. Run it once the
+    machine shows a picture (a few steps after `toolbar.power-on`).
   - `IRIS_WIN32_THEME=light|dark` for the other appearance.
+  - `IRIS_WIN32_RENDER=software` draws without the GPU, as a VM without 3D
+    does. `IRIS_WIN32_PRESENT=vsync` waits for the display's refresh on every
+    present, as builds before 2026-11-29 did.
+- Release builds have no console: run them with
+  `Start-Process -Wait -RedirectStandardOutput out.txt` to keep the dumps.
 - Wizard buttons are controls, not commands: `set:wizard.cancel=c:`, not
   `wizard.cancel`.
 - The wizard's buttons are `wizard.next`, `wizard.back`, `wizard.cancel`:
@@ -62,6 +72,39 @@ Gotchas:
   `cargo test`): build.rs now falls back to the newest Windows SDK's rc.exe. A stale build once produced one
   that also ran without DPI awareness; `app::run` sets per-monitor-v2 in
   code as well.
+- Presenting (2026-11-29): with `D2D1_PRESENT_OPTIONS_NONE` every
+  `EndDraw` blocks the one UI thread until the next refresh: 16.5 ms per
+  display paint on a 60 Hz GPU against 0.46 ms presenting at once, and the
+  bars wait as well. Every target now uses
+  `D2D1_PRESENT_OPTIONS_IMMEDIATELY`; DWM composes every HWND render target
+  (they are blt model), so it cannot tear. This was not why the picture
+  crawled in a VMware Windows 11 ARM guest (next item).
+- Few host cores (2026-11-29): the VM crawl was the emulator holding cores
+  it waited with. Pin the process (`$p.ProcessorAffinity = [IntPtr]3` for
+  two cores, `1` for one) and time the PROM's menu by `dump:display` once a
+  second (frames/s goes to 0 when drawing ends): about 2 s on all cores, 8 s
+  on two, over 30 s on one. Per thread (`GetThreadDescription` names them),
+  on two cores hptimer's deadline spin took 37-62% of a core and the guest
+  spun on REX3 STATUS without yielding; both now `yield_now`
+  (`Rex3::guest_waits`, `hptimer` spin), after which two cores drew as fast
+  as all. On one core the rest is jitv2 compiling (about 40%). The tester's
+  VM was faster after that but still held an empty textport box for over a
+  second at 0-1 MIPS (the shell shows "Halted, safe to stop" for a
+  0-MIPS window), which a pinned x64 host does not reproduce.
+  `scripts/diag/win32-vm-threads.ps1` measures the VM's clock read, yield,
+  thread wake, and samples IRIS's threads once a second while it boots.
+  In the VM (2 vCPUs on Apple silicon; clock read 23 ns, yield 1.5 µs, wake
+  21 µs) only MIPS-CPU was busy through the stall, about 100%, with REX3,
+  jitv2-compile and hptimer idle; with `IRIS_JIT_DISPATCH=off` the guest ran
+  normally. So the Windows arm64 package is built without jitv2
+  (`scripts/dist/package-windows.sh`) until the cause is found. Not the
+  GFIFO wake handshake: Rust's aarch64-pc-windows-msvc has no `rcpc`, so
+  acquire loads are LDAR and cannot pass the release store before them.
+  Suspects to look at first: what differs in jitv2 on Windows arm64 from
+  arm64 macOS and Linux (x18 is the platform register on Windows, the
+  calling convention, icache flushing), and whether a compiled block can
+  loop without returning to the dispatcher and so without counting
+  instructions or taking interrupts.
 - Open (2026-11-29): a clean quit exits with 0x87A (2170), not 0, in debug,
   developer and CI release builds alike. Bash shows it as 122 (the low byte).
   The message loop ends with WM_QUIT 0, shutdown runs, `process::exit(0)` is
