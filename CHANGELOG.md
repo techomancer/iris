@@ -268,6 +268,9 @@ hashes are given where a change is easiest to understand by reading the commit.
   its other untested XIO ports (8, 9 and 14) are gone, as the board has two slots. A Fuel or Onyx2 deskside has one graphics slot and refuses a second board with the manual's reason. An Indigo2 takes a second Newport beside any graphics board, and a second IMPACT at `gio0`.
 - An Octane's IMPACT board now reports at XIO widget 12 (slot A) as on real Octanes, where it was at widget 11;
   snapshots of an Octane with an IMPACT board taken before cannot be loaded.
+- With two boards of one kind the monitor takes a slot first for the trace and recording commands too:
+  `vpro slot_cd trace FILE`, `mgras gio0 rec FILE`, `rex gio0 trace FILE`. The numbered commands of a second
+  Newport head (`rex1`, `vc21` and so on) are gone; a bare command still means the first board.
 
 ### Disks and cards by slot
 

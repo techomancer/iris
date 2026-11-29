@@ -47,6 +47,6 @@ pixels from the HPOS edge to the first unblanked one (40). So head 1's window
 is 1296 wide with 8 black pixels each side; that is the guest's doing. The
 30-pixel gap makes the cursor adjustment -1, which the decoder used to refuse.
 
-With two heads the monitor has numbered commands (`rex1`, `vc21`, `bt4451`;
-`rex0` and so on for the first), head 1's thread is `REX3-Processor.1` and
+With two heads a monitor command takes the slot first (`rex gio0 status`, `vc2 gio0
+status`; a bare command is the first head), head 1's thread is `REX3-Processor.1` and
 its locks `rex3.1::*`.
