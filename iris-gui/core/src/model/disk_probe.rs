@@ -86,17 +86,10 @@ impl DiskProbe {
         answer
     }
 
-    /// The CHD header of `path` from its last check (`readable` starts one):
-    /// `None` until checked, and for anything that is not a CHD.
-    pub fn chd_header(&self, path: &str) -> Option<ChdHeader> {
-        let h = self.headers.lock().unwrap_or_else(|e| e.into_inner());
-        h.get(&PathBuf::from(path)).cloned().flatten()
-    }
-
-    /// Whether `path` has been checked at least once (its header, if any,
-    /// is known).
-    pub fn checked(&self, path: &str) -> bool {
-        self.headers.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&PathBuf::from(path))
+    /// What the last check of `path` found, under one lock: `None` until a
+    /// check ends, `Some(None)` for anything that is not a CHD.
+    pub fn chd_state(&self, path: &str) -> Option<Option<ChdHeader>> {
+        self.headers.lock().unwrap_or_else(|e| e.into_inner()).get(&PathBuf::from(path)).cloned()
     }
 
     /// Drop what is known about `path` (it was just rewritten).
@@ -139,6 +132,24 @@ mod tests {
         assert!(!p.readable(&absent.to_string_lossy()), "the check found it missing");
         assert!(p.readable(&present.to_string_lossy()));
         assert!(!p.readable(""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_checked_file_that_is_not_a_chd_differs_from_one_not_yet_checked() {
+        let dir = std::env::temp_dir().join(format!("iris-probe-chd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let junk = dir.join("junk.chd");
+        std::fs::write(&junk, [1u8; 200]).unwrap();
+        let path = junk.to_string_lossy().into_owned();
+        let p = DiskProbe::new(Arc::new(NoWake));
+        assert_eq!(p.chd_state(&path), None);
+        p.readable(&path);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while p.chd_state(&path).is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(p.chd_state(&path), Some(None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

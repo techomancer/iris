@@ -87,9 +87,9 @@ impl AppController {
         let dir = self.machine_dir()?;
         let path = machines::resolve(&dir, &d.path).to_string_lossy().into_owned();
         self.probe.readable(&path);
-        let header = match self.probe.chd_header(&path) {
-            Some(h) => h,
-            None if now && !self.probe.checked(&path) => chd_convert::header(std::path::Path::new(&path))?,
+        let header = match self.probe.chd_state(&path) {
+            Some(h) => h?,
+            None if now => chd_convert::header(std::path::Path::new(&path))?,
             None => return None,
         };
         let label = t!("convert-disk-label", id = crate::model::hardware::scsi_name(key));
@@ -159,14 +159,16 @@ impl AppController {
             if selected.as_deref() != Some(&c.machine) || paths.get(&c.key) != Some(&c.path) {
                 return false;
             }
-            match self.probe.chd_header(&c.path) {
-                Some(h) => {
+            // One lookup: a check that ends between two reads is not "not a CHD".
+            match self.probe.chd_state(&c.path) {
+                Some(Some(h)) => {
                     if ask.is_none() && h.slow() && !self.prefs().convert_declined.contains(&c.path) {
                         ask = Some(c.key);
                     }
                     false
                 }
-                None => !self.probe.checked(&c.path) && c.since.elapsed() < ATTACH_WAIT,
+                Some(None) => false,
+                None => c.since.elapsed() < ATTACH_WAIT,
             }
         });
         self.attach_checks = checks;

@@ -1249,6 +1249,25 @@ mod tests {
     // one thread, one after another.
     static CWD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// Tick until the slow-CHD question comes up or `wait` has passed, with
+    /// one last tick after the deadline so a stalled thread is not a miss.
+    fn convert_question(app: &mut AppController, wait: Duration) -> Option<ChoiceSpec> {
+        let until = Instant::now() + wait;
+        loop {
+            for e in app.tick() {
+                if let Effect::Choose(c) = e {
+                    if c.purpose == super::super::convert::CONVERT_FORMAT {
+                        return Some(c);
+                    }
+                }
+            }
+            if Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn library_groups_by_family_and_folders_come_first() {
         let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
@@ -1414,32 +1433,17 @@ mod tests {
             app.apply(AppAction::ConfigEdited);
             app.watch_attached(&Default::default());
         };
-        // Wait for the disk probe, then for the question.
-        let question = |app: &mut AppController| {
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while std::time::Instant::now() < until {
-                for e in app.tick() {
-                    if let Effect::Choose(c) = e {
-                        if c.purpose == CONVERT_FORMAT {
-                            return Some(c);
-                        }
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            None
-        };
         attach(&mut app);
-        let c = question(&mut app).expect("a slow CHD is asked about when attached");
+        let c = convert_question(&mut app, Duration::from_secs(60)).expect("a slow CHD is asked about when attached");
         assert_eq!(c.choices, [t!("convert-to-zlib"), t!("convert-to-uncompressed"), t!("convert-keep")]);
         assert!(app.suggest_convert(1), "the machine page points it out until answered");
         app.apply(AppAction::Answer(Answer::Chose { purpose: CONVERT_FORMAT, index: 2 }));
         assert!(!app.suggest_convert(1), "Keep As Is stops the suggestion");
         let saved = GuiSettings::load_in(root.0.clone(), &root.0);
         assert!(saved.convert_declined.contains(&path), "and is remembered");
-        // Attached again: no question, but the Devices menu still converts it.
+        // Attached again: the header is known, so one tick shows there is no question.
         attach(&mut app);
-        assert!(question(&mut app).is_none());
+        assert!(convert_question(&mut app, Duration::ZERO).is_none());
         assert!(app.disk_menu()[0].entries.iter().any(|e| e.id == "disk.convert:1"));
         app.shutdown();
     }
@@ -1466,13 +1470,7 @@ mod tests {
         app.config_mut().set_disk(1, iris::config::ScsiDeviceConfig { path: chd.to_string_lossy().into_owned(), ..Default::default() });
         app.apply(AppAction::ConfigEdited);
         app.watch_attached(&Default::default());
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut asked = false;
-        while !asked && std::time::Instant::now() < until {
-            asked = app.tick().iter().any(|e| matches!(e, Effect::Choose(c) if c.purpose == CONVERT_FORMAT));
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(asked, "the slow CHD is asked about");
+        assert!(convert_question(&mut app, Duration::from_secs(60)).is_some(), "the slow CHD is asked about");
         assert_eq!(app.command_enabled(super::super::ids::toolbar::BROWSE_FILES), Enabled::Yes);
         // Convert it: browsing it, or committing or discarding its changes,
         // waits until the conversion has finished.

@@ -73,6 +73,15 @@ hashes are given where a change is easiest to understand by reading the commit.
   every physical bus access. That and the `hit` category of `log l1i` and
   `log l1d` need a `developer` build; before, every build but `lightning` paid
   a check per access for them.
+- The `IRIS_IP28_*` bring-up variables (cache ops, watch window, exception
+  address, TLB writes, GPR watch) and the `cp0` category of `log mips` are
+  gone, as is the stderr line printed on every R10000 secondary-cache
+  Index_Load_Tag. Only the TLB-write trace has a replacement:
+  `log mips mask tlb` in a `developer` build. Cache ops, the watch window
+  and the exception address have none.
+  `bp add ADDR if REG==VAL` breaks at a PC on a register value, but nothing
+  reports every write to a register, so it replaces `IRIS_IP28_WATCHGPR`
+  only in part.
 
 ### Serial ports
 
@@ -722,6 +731,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Networking
 
+- Live NAT port forwards on every machine keep working when edited rules reuse
+  their existing host ports, including changes between loopback and LAN access.
 - IRIX 6.5.30 guests mount the NFS share with `mount -o proto=udp`; a plain
   `mount` still fails there (see HELP.md).
 - A guest re-addressed onto another subnet after boot gets its new gateway
