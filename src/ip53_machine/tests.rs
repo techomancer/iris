@@ -678,6 +678,40 @@ fn the_vpro_answers_at_widget_12_on_both_boards() {
     with_machine(tezro_config(&dir, 1), |m| assert_eq!(pio_read(m, widget(12, ODSY_IDENTITY), 4).status, BUS_ERR));
 }
 
+/// A second V12 in the optional XIO slot is widget 13 beside widget 12, each with its own head.
+#[test]
+fn a_second_vpro_sits_at_widget_13_with_a_head_of_its_own() {
+    let dir = TempPath::dir("tezro-two-v12");
+    let mut cfg = config_with_vpro(&dir, 2);
+    cfg.devices.push(crate::devices::ConfiguredDevice::new("xio13", crate::devices::DeviceModel::Board(crate::devices::BoardConfig::new(GraphicsBoard::V12))));
+    with_machine(cfg, |m| {
+        for w in [12, 13] {
+            assert_eq!(pio_read(m, widget(w, ODSY_IDENTITY + 4), 4).data, 0xac01_3047, "widget {w}");
+            assert_eq!(alive_and_present(m, w), (true, true), "link {w}");
+        }
+        let heads: Vec<_> = (0..3).map(|n| crate::workstation::Workstation::display(m, n)).collect();
+        assert!(heads[0].is_some() && heads[1].is_some() && heads[2].is_none());
+        assert!(!Arc::ptr_eq(heads[0].as_ref().unwrap(), heads[1].as_ref().unwrap()));
+    });
+}
+
+/// A one-processor interface board has one XIO slot, and the Tezro has no XIO port at 8, 9 or 14.
+#[test]
+fn only_the_larger_board_takes_a_second_board_and_no_other_port_exists() {
+    let dir = TempPath::dir("tezro-no-second");
+    let board = |at: &str| crate::devices::ConfiguredDevice::new(at, crate::devices::DeviceModel::Board(crate::devices::BoardConfig::new(GraphicsBoard::V12)));
+    let mut cfg = config_with_vpro(&dir, 1);
+    cfg.devices.push(board("xio13"));
+    let e = machine(&cfg).err().expect("a second slot on the one-processor board");
+    assert!(e.contains("one XIO slot") && e.contains("007-4564-001"), "{e}");
+    for at in ["xio8", "xio9", "xio14"] {
+        let mut cfg = config_with_vpro(&dir, 4);
+        cfg.devices.push(board(at));
+        let e = crate::topology::DevicePlacement::new(&cfg).err().expect("a port the board has no slot at");
+        assert!(e.contains(&format!("no slot {at}")), "{e}");
+    }
+}
+
 /// IRIX names the V12 from the board area the node's L1 gives for component
 /// 2, and logs two alerts at attach when the L1 refuses it.
 #[test]

@@ -92,8 +92,8 @@ pub(crate) const IO9_BUS1_SLOTS: &[(u8, MachineSlotKind, Option<&str>)] = &[(1, 
 
 /// The Tezro's slots.
 pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
-    // The V12's port first, the only one known to work; the others are for experiment.
-    for w in [VPRO_WIDGET, 8, 9, 13, 14] {
+    // The interface board's two XIO slots: the VPro's and the optional one (007-4564-001 p. 38).
+    for w in [VPRO_WIDGET, OPTION_WIDGET] {
         let at = format!("xio{w}");
         crate::topology::open_slot(s, &at, &[crate::topology::DeviceFamily::Gfx], if w == VPRO_WIDGET { &["graphics"] } else { &[] });
         crate::topology::boards(s, &at, &[GraphicsBoard::V12], None);
@@ -366,15 +366,19 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
     // The V12's interrupt packets and DMA reach Bedrock IO as the PIC's do. Nothing counts the
     // processors' stores into its graphics page or returns credits for them.
     let mut resolved = crate::topology::DevicePlacement::new(cfg)?;
-    let vpro = (cfg.graphics_board() == Some(GraphicsBoard::V12))
-        .then(|| {
-            let widget = resolved.graphics().and_then(|at| at.xio_port()).map_or(VPRO_WIDGET, |p| p.1);
-            attach_vpro(cfg, bedrock, widget, bedrock.interrupt_sender(widget, Some(INBOUND_DEVICE)), &status, |vpro| {
+    let mut at_ports: Vec<_> = resolved.boards(false).map(|(_, at)| at.clone()).collect();
+    at_ports.sort_by_key(|at| at.last_number());
+    let vpro = at_ports
+        .into_iter()
+        .map(|at| {
+            let widget = at.xio_port().map_or(VPRO_WIDGET, |p| p.1);
+            let board = attach_vpro(cfg, bedrock, widget, bedrock.interrupt_sender(widget, Some(INBOUND_DEVICE)), &status, |vpro| {
                 pxbow.attach_widget(widget, vpro).map_err(|e| format!("Tezro V12: {e:?}"))?;
                 Ok(pxbow.route(widget))
-            })
+            })?;
+            Ok((at, board))
         })
-        .transpose()?;
+        .collect::<Result<Vec<_>, String>>()?;
     let pics = if cpus == 1 {
         vec![io9.clone()]
     } else {
@@ -425,11 +429,9 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
     for pic in &pics {
         monitor.push(crate::pci::pci_host_commands(&format!("PIC at widget {}", pic.widget_number()), &[pic.bus(0), pic.bus(1)], None));
     }
-    if let Some(vpro) = &vpro {
-        monitor.push(vpro.clone());
-    }
+    monitor.extend(crate::monitor::commands_by_slot(&resolved.slots, vpro.iter().map(|(at, v)| (at.clone(), v.clone() as Arc<dyn Device>)).collect()));
     let mut devices: Vec<Arc<dyn Device>> = Vec::new();
-    devices.extend(vpro.iter().map(|v| v.clone() as Arc<dyn Device>));
+    devices.extend(vpro.iter().map(|(_, v)| v.clone() as Arc<dyn Device>));
     devices.extend([ioc4.clone() as Arc<dyn Device>, eth.clone(), scsi.clone()]);
     let (reset_presence, reset_ioc4, reset_scsi, reset_eth, reset_pics, reset_vpro) =
         (presence.clone(), ioc4.clone(), scsi.clone(), eth.clone(), pics.clone(), vpro.clone());
@@ -452,7 +454,7 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
             for pic in &reset_pics {
                 pic.power_on();
             }
-            if let Some(vpro) = &reset_vpro {
+            for (_, vpro) in &reset_vpro {
                 vpro.power_on();
             }
         }),
@@ -465,7 +467,7 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
         disks: Box::new(move |f| f(&(0..2).filter_map(|channel| disks.bus_for_channel(channel)).collect::<Vec<_>>())),
         disc_changer: Some(scsi),
         scratch,
-        displays: vpro.iter().map(|vpro| vpro.display()).collect(),
+        displays: vpro.iter().map(|(_, v)| v.display()).collect(),
         status: Some(status),
         fasttick: Some(fasttick),
         // The Ethernet holds a reply until the processor that sent the
@@ -481,6 +483,9 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
 /// Where the V12 sits: widget 12 behind the PIC that owns widget 0 (QEMU's graphics slot). On the
 /// one-processor board the guide names no widget or route for it; this is inferred.
 const VPRO_WIDGET: u8 = 12;
+/// The optional XIO slot of the two- and four-processor board, where a digital-video board reports in two
+/// inventories; a VPro there is inferred.
+pub(crate) const OPTION_WIDGET: u8 = 13;
 
 #[cfg(test)]
 mod tests;

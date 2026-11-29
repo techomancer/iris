@@ -3535,7 +3535,10 @@ impl MachineConfig {
             return Err(format!("machine identity: emu_id = {emu_id} is not taken by this machine; only the Fuel and Tezro take it"));
         }
         let placement = DevicePlacement::new(self)?;
-        if self.machine.profile != MachineProfile::OctaneIp30 && placement.boards(false).count() > 1 {
+        if self.machine.profile == MachineProfile::TezroIp53 && self.machine.cpus() == 1 && placement.boards(false).any(|(_, at)| at.last_number() == Some(crate::ip53_machine::OPTION_WIDGET)) {
+            return Err(format!("graphics board at xio{}: a one-processor Tezro has one XIO slot, the VPro's; the optional slot is on the two- and four-processor board (007-4564-001 p. 38)", crate::ip53_machine::OPTION_WIDGET));
+        }
+        if !matches!(self.machine.profile, MachineProfile::OctaneIp30 | MachineProfile::TezroIp53) && placement.boards(false).count() > 1 {
             // Onyx2 and Onyx 3000 pipes are real; iris builds one board.
             return Err(format!("iris builds one graphics board on the {}; `none` at graphics drops its default", placement.machine()));
         }
@@ -4962,7 +4965,11 @@ mod export_tests {
         assert_eq!(DevicePlacement::new(&tezro(board("vpro", "v12", "xio13")).unwrap()).unwrap().graphics().unwrap().to_string(), "xio13");
         assert_eq!(DevicePlacement::new(&tezro("[[devices]]\ntype = \"vpro\"\nmodel = \"v12\"\n".into()).unwrap()).unwrap().graphics().unwrap().to_string(), "xio12");
         let two = board("vpro", "v12", "xio13") + "[[devices]]\ntype = \"vpro\"\nmodel = \"v12\"\n";
-        assert!(tezro(two).unwrap_err().contains("builds one graphics board"));
+        tezro(two).unwrap();
+        let one = |rest: String| load("tezro_ip53", "cpus = 1", &rest);
+        one(board("vpro", "v12", "xio12")).unwrap();
+        assert!(one(board("vpro", "v12", "xio13")).unwrap_err().contains("one-processor Tezro has one XIO slot"), "refused by validate, not at Start");
+        assert!(tezro(board("vpro", "v12", "xio8")).unwrap_err().contains("has no slot xio8"), "the interface board has two XIO slots");
         tezro(none.into()).unwrap();
         let o2 = |rest: &str| load("o2_ip32", "", rest).unwrap_err();
         assert!(o2("[[devices]]\ntype = \"vpro\"\nmodel = \"v12\"\n").contains("no free slot for a graphics board"));
