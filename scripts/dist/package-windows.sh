@@ -68,6 +68,10 @@ cp "$GUI_BIN" iris-gui/assets/icons/icon.ico LICENSE LICENSE-libchdman-rs.txt "$
 (cd "$S" && 7z a -bso0 "$(winpath "$GUI_ZIP")" *)
 rm -rf "$S"
 verify_members "$GUI_ZIP" iris-win32.exe icon.ico LICENSE LICENSE-libchdman-rs.txt
+# The egui app is not shipped any more; make sure it cannot ride along.
+if 7z l -ba "$(winpath "$GUI_ZIP")" | grep -qi 'iris-gui\.exe'; then
+    die "$(basename "$GUI_ZIP") holds iris-gui.exe; only iris-win32.exe is shipped"
+fi
 group_end
 
 group_start "CLI zip"

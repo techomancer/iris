@@ -49,7 +49,7 @@ on:
   workflow_dispatch:
     inputs:
       gui_features:
-        description: iris-gui features (empty for the shipping set in scripts/dist/lib.sh)
+        description: Desktop app features (empty for the shipping set in scripts/dist/lib.sh)
         default: ""
       cli_features:
         description: iris and iris-ci features (empty for the shipping set in scripts/dist/lib.sh)
@@ -91,6 +91,9 @@ jobs:
           echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "Building \`$VERSION\` from \`$(git rev-parse --short HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
 
+  # The Windows app is the native Win32 one (iris-win32,
+  # iris-gui/frontends/win32), on x64 and arm64; the egui iris-gui.exe is no
+  # longer built for Windows. package-windows.sh fails if it finds its way in.
   windows:
     name: Windows (${{ matrix.arch }})
     needs: version
