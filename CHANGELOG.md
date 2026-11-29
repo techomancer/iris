@@ -264,7 +264,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   start, and iris-gui writes the new form when it saves.
 - An Octane takes a second graphics board, a `vpro` or `impact` entry, in any other XIO slot (`slot_cd`,
   `slot_b`, `slot_c` or `slot_d`), as SGI's Dual Head module has it for the Octane2. The CI socket's `screenshot`
-  takes `head=N`, and the GUI shows both heads side by side for any machine with a second head.
+  takes `head=N`, and the GUI shows both heads side by side for any machine with a second head. A two- or four-processor Tezro takes a second VPro at `xio13`;
+  its other untested XIO ports (8, 9 and 14) are gone, as the board has two slots.
 - An Octane's IMPACT board now reports at XIO widget 12 (slot A) as on real Octanes, where it was at widget 11;
   snapshots of an Octane with an IMPACT board taken before cannot be loaded.
 
