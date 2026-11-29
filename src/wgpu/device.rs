@@ -385,6 +385,11 @@ impl Gpu {
         device.on_uncaptured_error(Arc::new(move |e| {
             let msg = format!("wgpu error: {e}");
             log::error!("{msg}");
+            // `log::error!` produces nothing if no logger backend reaches the
+            // user; always also go to stderr so a wgpu error is visible even
+            // right before an abort (e.g. wgpu's GL backend + Mesa shader
+            // compiler). `sink` + `flag` still let `check()` report it.
+            eprintln!("{msg}");
             sink.lock().get_or_insert(msg);
             flag.store(true, std::sync::atomic::Ordering::Release);
         }));
@@ -392,6 +397,7 @@ impl Gpu {
         device.set_device_lost_callback(move |reason, msg| {
             let msg = format!("wgpu device lost ({reason:?}): {msg}");
             log::error!("{msg}");
+            eprintln!("{msg}");
             sink.lock().get_or_insert(msg);
             flag.store(true, std::sync::atomic::Ordering::Release);
         });

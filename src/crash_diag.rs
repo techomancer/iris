@@ -41,15 +41,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// thread, no allocation, no syscalls after `install` returns.
 pub fn install() {
     install_panic_hook();
-    #[cfg(windows)]
-    {
-        // Escape hatch: `IRIS_CRASH_DIAG=off` skips the Windows exception
-        // handlers (the panic hook always stays). Only needed if some
-        // dependency ever turns out to use first-chance access violations as
-        // control flow and spams the log.
-        if std::env::var("IRIS_CRASH_DIAG").as_deref() != Ok("off") {
-            windows::install_exception_handlers();
-        }
+    // `IRIS_CRASH_DIAG=off` skips the OS-level handlers (the panic hook always
+    // stays). Only needed if some dependency uses first-chance exceptions as
+    // control flow and spams the log.
+    if std::env::var("IRIS_CRASH_DIAG").as_deref() != Ok("off") {
+        #[cfg(windows)]
+        windows::install_exception_handlers();
+        #[cfg(unix)]
+        unix::install_signal_handlers();
     }
 }
 
@@ -153,6 +152,66 @@ fn timestamp() -> String {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(d) => format!("unix+{}.{:03}s", d.as_secs(), d.subsec_millis()),
         Err(_) => "unix+?".into(),
+    }
+}
+
+/// `SIGABRT`/`SIGSEGV`/`SIGILL`/`SIGFPE` on Unix — turn an OS-level fault
+/// that is NOT a Rust `panic!` (e.g. a C shader compiler / GL driver calling
+/// `abort()`, which neither the panic hook nor `panic = "abort"` can see)
+/// into a report appended to `iris-crash.log`, then restore the default
+/// disposition and re-raise so the process still dies exactly as before.
+/// `panic = "abort"` runs the panic hook first, then `abort()`, so a Rust
+/// panic is still reported by [`install_panic_hook`]; this adds only the
+/// non-Rust-abort case (previously silent on Unix — see issue re wgpu's GL
+/// backend aborting with no error log).
+#[cfg(unix)]
+mod unix {
+    use super::append_to_log;
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    /// Only the first interesting fault gets a dump; a second is very likely
+    /// our own re-entry while writing it.
+    static DUMPED: AtomicBool = AtomicBool::new(false);
+
+    fn sig_name(sig: libc::c_int) -> &'static str {
+        match sig {
+            libc::SIGABRT => "SIGABRT",
+            libc::SIGSEGV => "SIGSEGV",
+            libc::SIGILL => "SIGILL",
+            libc::SIGFPE => "SIGFPE",
+            _ => "SIG?",
+        }
+    }
+
+    extern "C" fn handler(sig: libc::c_int) {
+        if !DUMPED.swap(true, Ordering::SeqCst) {
+            // No heap guarantee on a fault path; `append_to_log` opens+writes
+            // +closes `std::fs`. Keep it minimal, file first, then stderr.
+            let msg = format!(
+                "\n============ iris OS signal ============\n\
+                 signal   : {} ({})\n\
+                 note     : non-Rust abort (e.g. C driver / shader-compiler abort); \
+                            no Rust panic hook ran. See iris-crash.log.\n\
+                 ==========================================\n",
+                sig, sig_name(sig)
+            );
+            append_to_log(msg.as_bytes());
+            use std::io::Write;
+            let _ = std::io::stderr().write_all(msg.as_bytes());
+            let _ = std::io::stderr().flush();
+        }
+        // Restore default and re-raise so exit status + core dumps are unchanged.
+        unsafe {
+            libc::signal(sig, libc::SIG_DFL);
+            libc::raise(sig);
+        }
+    }
+
+    pub fn install_signal_handlers() {
+        for sig in [libc::SIGABRT, libc::SIGSEGV, libc::SIGILL, libc::SIGFPE] {
+            // `libc::sighandler_t` is `usize` on Linux.
+            unsafe { libc::signal(sig, handler as *const () as libc::sighandler_t); }
+        }
     }
 }
 
