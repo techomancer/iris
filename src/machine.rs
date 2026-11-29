@@ -2446,6 +2446,38 @@ mod virtio_tests {
             .unwrap();
     }
 
+    /// An Indigo2's board in logical slot 0 takes a second Newport in slot 1 whatever it is (007-9206-003, table 3-1,
+    /// for an Extreme and an XL); an Indy's does not.
+    #[test]
+    fn an_indigo2_takes_a_second_newport_beside_any_board() {
+        let nv = crate::test_temp::TempPath::dir("indigo2-heads");
+        let nv_dir = nv.to_path_buf();
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                for (profile, board) in [(MachineProfile::Indigo2Ip22, GraphicsBoard::Extreme), (MachineProfile::Indigo2Ip28, GraphicsBoard::SolidImpact)] {
+                    let mut cfg = MachineConfig::default();
+                    crate::test_temp::nvram_in(&mut cfg, &nv_dir);
+                    cfg.devices.clear();
+                    cfg.machine.profile = profile;
+                    cfg.set_graphics(Some(crate::devices::BoardConfig::new(board)));
+                    cfg.set_dual_head(true);
+                    cfg.validate().unwrap();
+                    let m = Machine::new(cfg);
+                    let heads: Vec<_> = (0..3).map(|n| m.display(n)).collect();
+                    assert!(heads[0].is_some() && heads[1].is_some() && heads[2].is_none(), "{board}");
+                }
+                let mut cfg = MachineConfig::default();
+                cfg.machine.profile = MachineProfile::IndyIp24;
+                cfg.set_graphics(Some(crate::devices::BoardConfig::new(GraphicsBoard::Xz)));
+                cfg.set_dual_head(true);
+                assert!(cfg.validate().unwrap_err().contains("Indy's second Newport head"));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     #[test]
     fn indy_slot_exp1() {
         probe(MachineProfile::IndyIp24, "gio1", 0x1F60_0000);

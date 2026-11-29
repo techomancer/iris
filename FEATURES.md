@@ -643,8 +643,8 @@ the 180 MHz R10000, whose PROM disables them); the Fuel takes exactly
 Fuel uses two banks, Tezro and IP35 brick machines use up to eight, and
 the other profiles use four. Entries beyond the profile's bank count must be 0.
 IP22/IP24 four-bank IRIX 6.5 behavior remains separate from IP28's verified
-two-bank 1 GB layout. Extreme requires IP22. A second Newport head needs a Newport
-main board. IP28 IRIX needs IMPACT; its PROM has an embedded fallback.
+two-bank 1 GB layout. Extreme requires IP22. An Indy's second Newport head needs a Newport
+main board; an Indigo2 takes it beside any board. IP28 IRIX needs IMPACT; its PROM has an embedded fallback.
 The config validator permits SCSI controller 1 only on the machines with two
 controllers: IP22, the O2, the Octane, the Origin 200, Origin 2000 and Onyx2,
 the Fuel and the Tezro.

@@ -114,8 +114,8 @@ pub fn switch_profile(cfg: &mut MachineConfig, from: MachineProfile) {
     cfg.origin2000 = Default::default();
     cfg.onyx2 = Default::default();
     rehome_disks(cfg, from);
-    // Cards need a GIO slot; a second head also needs a Newport board.
-    if !mc_machine(p) || cfg.graphics_board() != Some(GraphicsBoard::Newport) {
+    // Cards need a GIO slot, and a second head a board that takes one.
+    if !p.second_newport_beside(cfg.graphics_board()) {
         cfg.set_dual_head(false);
     }
     // What `MachineConfig::validate` refuses on the new machine, and the
