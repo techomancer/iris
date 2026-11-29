@@ -2,8 +2,9 @@
 # All paths are relative to the directory you run iris from.
 # Command-line flags override any value set here.
 
-# Run without a window. On the Indy and Indigo2 this leaves out Newport (REX3);
-# other graphics boards stay fitted, and the O2 boots on its serial console.
+# Run without a window and with the keyboard unplugged, so a PROM that finds none
+# uses its serial console. On the Indy and Indigo2 this leaves out Newport (REX3);
+# other graphics boards stay fitted.
 # Independent of audio. Can also be set with the --headless command-line flag.
 headless = false
 

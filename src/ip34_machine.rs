@@ -143,7 +143,8 @@ fn build_baseio(
     scsi.set_heartbeat(heartbeat.clone());
     ioc3.set_heartbeat(heartbeat);
     pci.attach(DevFn { device: SCSI_DEVICE, function: 0 }, scsi.clone());
-    let usb = attach_usb(pci, &ioc3, timers, cfg.fuel.usb_input)?;
+    let mut resolved = crate::topology::DevicePlacement::new(cfg)?;
+    let usb = attach_usb(pci, &ioc3, timers, cfg.fuel.usb_input, resolved.keyboard().is_some())?;
     let (reset_ioc3, reset_scsi, reset_usb) = (ioc3.clone(), scsi.clone(), usb.clone());
     let reset_vpro = vpro.as_ref().map(Arc::downgrade);
     xbridge.set_reset_output(Arc::new(move |port| {
@@ -161,7 +162,6 @@ fn build_baseio(
     }));
     let (table, product) = (cfg.machine.profile.table_name().unwrap_or_default(), cfg.machine.profile.product_name().unwrap_or_default());
     let buses = [0, 1].map(|c| scsi.bus_for_channel(c).expect("the ISP12160 has two channels"));
-    let mut resolved = crate::topology::DevicePlacement::new(cfg)?;
     for head in [HEAD_E, HEAD_F] {
         resolved.bind_pci(&format!("xio{head}/pci0"), xbridge.bus(head).clone())?;
     }

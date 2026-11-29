@@ -141,6 +141,13 @@ hashes are given where a change is easiest to understand by reading the commit.
 - A pattern can name a device slot (`hpc3/c1`, `xio15/pci0/2`, `slot_b`) in
   place of its modules, for `log`, `--log`, `[debug] log` and `startup`.
 
+### Keyboard
+
+- `headless` unplugs the keyboard, through a `keyboard` slot and device that
+  `--list-slots` shows (not on the Origin 200, Origin 2000 and Onyx2, which
+  have none), so a PROM that finds none can use its serial console. The O2
+  already did; the others kept their keyboard.
+
 ### Serial ports
 
 - A port's host ends are a `serial` device at it: `backend` is one string or a

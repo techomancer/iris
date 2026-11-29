@@ -78,6 +78,9 @@ pub struct Ps2Controller {
     /// Host keyboard shape (`KeyboardLayout as u8`). Host config, not guest
     /// state, so it is not in snapshots.
     layout: AtomicU8,
+    /// Whether a keyboard is plugged in. Host config, not guest state, so it
+    /// is not in snapshots.
+    keyboard: AtomicBool,
     /// Whether an 8042 sits between the keyboard and the guest, so that
     /// command-byte bit 6 translates the keyboard's codes to set 1. Hosts
     /// that reach each device on its own port ([`Self::write_to`]) have no
@@ -150,6 +153,7 @@ impl Ps2Controller {
             irq,
             running: AtomicBool::new(false),
             layout: AtomicU8::new(KeyboardLayout::Ansi as u8),
+            keyboard: AtomicBool::new(true),
             has_8042,
         }
     }
@@ -181,6 +185,15 @@ impl Ps2Controller {
     /// Send the host's keys and pointer to `sink` from now on. Once, at build.
     pub fn redirect_input(&self, sink: Arc<dyn InputSink>) {
         assert!(self.sink.set(sink).is_ok(), "input redirected twice");
+    }
+
+    /// Unplug the keyboard: its commands go unanswered and the host's keys go nowhere. The mouse stays.
+    pub fn unplug_keyboard(&self) {
+        self.keyboard.store(false, Ordering::Relaxed);
+    }
+
+    pub fn has_keyboard(&self) -> bool {
+        self.keyboard.load(Ordering::Relaxed)
     }
 
     /// Set the host keyboard's physical shape; see [`KeyboardLayout`].
@@ -331,6 +344,9 @@ impl Ps2Controller {
                     }
                 }
             }
+        } else if !self.has_keyboard() && !matches!(state.command_state, CommandState::WriteConfig | CommandState::MouseData) {
+            // Nothing answers a keyboard command with no keyboard to hear it.
+            return;
         } else {
             // Set-3 per-key mode commands accept scan codes until the next
             // command. IRIX exempts Caps Lock and Num Lock from typematic.
@@ -490,7 +506,9 @@ impl Ps2Controller {
                     dlog!(LogModule::Ps2, "PS2: Command Self-Test (AA)");
                 }
                 state.rx_queue.push_back((0x55, Ps2Source::Keyboard)); // controller self-test pass
-                state.rx_queue.push_back((0xAA, Ps2Source::Keyboard)); // keyboard BAT success
+                if self.has_keyboard() {
+                    state.rx_queue.push_back((0xAA, Ps2Source::Keyboard)); // keyboard BAT success
+                }
                 state.next_write_is_mouse = false;
             }
             0x20 => {
@@ -628,6 +646,7 @@ impl Ps2Controller {
 
     /// Push a scancode byte to the keyboard queue (called from UI)
     pub fn push_kb(&self, key: KeyCode, pressed: bool) {
+        if !self.has_keyboard() { return; }
         if let Some(sink) = self.sink.get() {
             return sink.key(key, pressed);
         }
@@ -1451,6 +1470,25 @@ mod tests {
         assert_eq!(p.pop_from(false), None);
         assert!(p.mouse_enabled());
         assert_eq!(p.mouse_pending(), 7);
+    }
+
+    /// With the keyboard unplugged its commands get no answer and the host's
+    /// keys go nowhere, while the mouse still answers.
+    #[test]
+    fn an_unplugged_keyboard_is_silent_and_the_mouse_is_not() {
+        let p = Ps2Controller::new(None);
+        p.start();
+        p.write_to(0xF4, false);
+        assert_eq!(p.pop_from(false), Some(0xFA), "a plugged keyboard acknowledges");
+        p.unplug_keyboard();
+        p.write_to(0xFF, false);
+        p.push_kb(KeyCode::KeyA, true);
+        assert_eq!(p.pop_from(false), None);
+        p.write_command(0xAA);
+        assert_eq!(p.pop_from(false), Some(0x55), "the controller's self-test passes");
+        assert_eq!(p.pop_from(false), None, "no keyboard reports its BAT");
+        p.write_to(0xFF, true);
+        assert_eq!(p.pop_from(true), Some(0xFA));
     }
 
     /// `type_char` sends what the keys themselves would: Shift around a

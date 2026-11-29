@@ -335,6 +335,19 @@ fn mouse_motion_and_buttons_become_boot_mouse_reports() {
     assert_eq!(bus.poll(6), None);
 }
 
+/// With the keyboard unplugged the sink drops the host's keys and the mouse still works.
+#[test]
+fn a_sink_without_a_keyboard_drops_keys_and_keeps_the_mouse() {
+    let bus = Bus::new();
+    let mouse = HidFunction::mouse();
+    bus.plug(0, mouse.clone());
+    let sink = UsbHidInput::without_keyboard(mouse);
+    bus.enumerate(6);
+    sink.key(KeyCode::KeyA, true);
+    sink.mouse(1, 5, -3, 0);
+    assert_eq!(bus.poll(6).unwrap(), [1, 5, 0xfd]);
+}
+
 /// A host that does not poll gets the moves summed, not dropped.
 #[test]
 fn a_slow_host_gets_mouse_moves_folded_together() {

@@ -167,7 +167,7 @@ pub fn visit_paths(cfg: &mut MachineConfig, mut visit: impl FnMut(&mut String)) 
                     a.backend = format!("file:{path}");
                 }
             }
-            DeviceModel::Net(_) | DeviceModel::Camera(_) | DeviceModel::XioBoard(_) | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty => {}
+            DeviceModel::Net(_) | DeviceModel::Camera(_) | DeviceModel::XioBoard(_) | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty | DeviceModel::Keyboard => {}
         }
     }
     if let Some(nfs) = &mut cfg.nfs {

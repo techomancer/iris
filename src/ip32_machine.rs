@@ -183,9 +183,9 @@ impl O2Machine {
         let kits = cfg.o2_kits();
         let mem = O2Memory::from_kits(&kits)?;
         // The PROM's flash, and so its environment, lives in `nvram`.
-        // The net entry's `mac` is the address in the 1-Wire ID chip. `headless`:
-        // no keyboard, so the PROM and the OS take the serial console, as on
-        // an O2 booted without one. The GBE stays: it is part of every O2.
+        // The net entry's `mac` is the address in the 1-Wire ID chip. With no keyboard
+        // placed the PROM and the OS take the serial console, as on an O2
+        // booted without one. The GBE stays: it is part of every O2.
         let mac = cfg.net_end().mac.as_deref().map(crate::config::parse_mac).transpose()?;
         // The SCSI devices: scsi0 is the internal bus, scsi1 the external
         // one. The buses are filled before the controllers exist.
@@ -195,7 +195,7 @@ impl O2Machine {
         let opts = Ip32Options {
             scsi: Some(scsi),
             flash_file: Some(cfg.nvram.clone().into()),
-            keyboard: (!cfg.headless).then_some(o2.mouse),
+            keyboard: resolved.keyboard().is_some().then_some(o2.mouse),
             mac,
             // Beside the flash, as the clock reference is beside its image.
             rtc_file: Some(format!("{}.rtc", cfg.nvram).into()),
@@ -222,7 +222,7 @@ impl O2Machine {
             "iris: O2 with {} MB ({}), {}",
             kits.iter().sum::<u32>(),
             kits.iter().map(|k| format!("{k}")).collect::<Vec<_>>().join("+"),
-            if cfg.headless { "serial console" } else { "graphics console" }
+            if resolved.keyboard().is_some() { "graphics console" } else { "serial console" }
         );
         // The first UART is the console unless `machine.console` names the second.
         let ci_serial = cfg.ci.then(|| Arc::new(crate::dev::serial_host::CiSerialBackend::new()));
@@ -614,7 +614,11 @@ impl O2Machine {
         match self.bus.mace.ps2.devices() {
             Some(d) => d.clone(),
             // Serial console: a keyboard nothing reads.
-            None => Arc::new(crate::dev::ps2::Ps2Controller::new(None)),
+            None => {
+                let ps2 = crate::dev::ps2::Ps2Controller::new(None);
+                ps2.unplug_keyboard();
+                Arc::new(ps2)
+            }
         }
     }
 

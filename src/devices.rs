@@ -39,6 +39,8 @@ pub enum DeviceModel {
     Board(BoardConfig),
     /// `none`: the slot stays empty, with no default.
     Empty,
+    /// The keyboard a machine has, in its `keyboard` slot.
+    Keyboard,
     VirtioSerial(VirtioSerialConfig),
     Virtio9p(Virtio9pConfig),
     /// A device on a serial port: `hostserial`, `midi_synth` or `midi_raw`, by its kind.
@@ -152,6 +154,7 @@ pub const DEVICE_TYPES: &[DeviceTypeSpec] = &[
     DeviceTypeSpec { name: "vpro", family: DeviceFamily::Gfx, keys: &["model"], parse: board, slots: None },
     DeviceTypeSpec { name: "kona", family: DeviceFamily::Gfx, keys: &["model", "raster_managers", "flash"], parse: board, slots: None },
     DeviceTypeSpec { name: "none", family: DeviceFamily::Empty, keys: &[], parse: |_, _| Ok(DeviceModel::Empty), slots: None },
+    DeviceTypeSpec { name: "keyboard", family: DeviceFamily::Keyboard, keys: &[], parse: |_, _| Ok(DeviceModel::Keyboard), slots: None },
     DeviceTypeSpec {
         name: "virtio_serial",
         family: DeviceFamily::Virtio,
@@ -237,6 +240,7 @@ impl DeviceModel {
             DeviceModel::TestDevice(_) => "test_device",
             DeviceModel::Board(b) => b.model.family(),
             DeviceModel::Empty => "none",
+            DeviceModel::Keyboard => "keyboard",
             DeviceModel::VirtioSerial(_) => "virtio_serial",
             DeviceModel::Virtio9p(_) => "virtio_9p",
             DeviceModel::Serial(d) => d.kind.name(),
@@ -302,7 +306,7 @@ impl DeviceModel {
             DeviceModel::Net(d) => changed(d, keys),
             DeviceModel::Camera(d) => changed(d, keys),
             DeviceModel::Audio(d) => changed(d, keys),
-            DeviceModel::XioBoard(_) | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty => toml::Table::new(),
+            DeviceModel::XioBoard(_) | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty | DeviceModel::Keyboard => toml::Table::new(),
         }
     }
 }
