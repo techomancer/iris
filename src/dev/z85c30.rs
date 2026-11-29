@@ -421,8 +421,7 @@ impl Channel {
         self.ip_num.store(ip, Ordering::SeqCst);
         
         if let Some(line) = &self.irq {
-            let other = self.ip_other.load(Ordering::SeqCst);
-            line.set((ip | other) != 0);
+            line.set(ip != 0);
         }
     }
 
@@ -630,9 +629,14 @@ impl Z85c30 {
         let (backend_a, backend_b): (Arc<dyn SerialBackend>, Arc<dyn SerialBackend>) =
             (Arc::new(NullBackend), Arc::new(NullBackend));
 
-        let channel_a = Arc::new(Mutex::new(Channel::new("A", ip_a.clone(), ip_b.clone(), irq.clone())));
+        // Each channel drives its own input of a wired-OR, which delivers under its lock.
+        let (irq_a, irq_b) = match irq.map(IrqLine::wired_or::<2>) {
+            Some([a, b]) => (Some(a), Some(b)),
+            None => (None, None),
+        };
+        let channel_a = Arc::new(Mutex::new(Channel::new("A", ip_a.clone(), ip_b.clone(), irq_a)));
         // Note: Channel B gets ip_b as its 'num' and ip_a as 'other'
-        let channel_b = Arc::new(Mutex::new(Channel::new("B", ip_b, ip_a, irq)));
+        let channel_b = Arc::new(Mutex::new(Channel::new("B", ip_b, ip_a, irq_b)));
         let backend_a = Arc::new(Mutex::new(backend_a));
         let backend_b = Arc::new(Mutex::new(backend_b));
         let console_buf = Arc::new(Mutex::new(VecDeque::new()));
@@ -1250,6 +1254,29 @@ pub(crate) mod tests {
         dst.channel_a.lock().reg_ptr = scc_regs::RR3;
         assert_eq!(dst.read_a_control() & (1 << 1), 1 << 1,
             "B's Tx IP occupies bits 2..0 of A's RR3");
+    }
+
+    /// A's read-to-clear must not overwrite a character B just raised.
+    #[test]
+    fn the_channels_share_one_line_without_a_stale_level() {
+        let (stall, line) = crate::irq::StallingProbe::line();
+        let scc = Z85c30::new(Some(line), &Arc::new(TimerManager::new()));
+        for ch in [&scc.channel_a, &scc.channel_b] {
+            let mut ch = ch.lock();
+            ch.regs[scc_regs::WR1 as usize] = wr1::RX_INT_ALL_PARA;
+            ch.regs[scc_regs::WR3 as usize] = wr3::RX_ENABLE;
+        }
+        {
+            let mut a = scc.channel_a.lock();
+            a.rx_queue.push_back(b'a');
+            a.update_ip();
+        }
+        stall.race(|| _ = scc.read_a_data(), || {
+            let mut st = scc.rx[1].state.lock();
+            st.held.push_back(b'b');
+            scc.rx[1].deliver(&mut st);
+        });
+        assert_eq!(stall.probe.writes(), [true, false, true]);
     }
 
     #[test]
