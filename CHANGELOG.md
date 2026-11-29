@@ -175,6 +175,19 @@ hashes are given where a change is easiest to understand by reading the commit.
   is not its default, beside an entry at the port, is an error. `tftp_dir`,
   `rsh_dir`, `rx_hold` and `nfs_pcap_ip` stay.
 
+### Audio
+
+- A sound chip's host output is an `audio` device at its `audio` port (an
+  ICE1724 card's is `CARD/audio`): `backend` is `default`, `pulse`, `wasapi`,
+  `coreaudio`, `null` or `file:PATH`, with `prebuf_ms`, `latency_ms` and
+  `channels`. A port with no entry plays to the host; `type = "none"` keeps the
+  chip and drops its sound. The `[audio]` table is read with a warning and saved
+  as the entry (an error beside one at the port), as is `--audio-host`, which
+  replaces the file's entry.
+- A serial `midi_synth` plays where its own `backend` says (the same values),
+  not where the machine's sound goes, so it works on machines with no sound
+  port. `[audio] host` and `file` no longer reach it.
+
 ### IndyCam
 
 - The camera is a `camera` device at the Indy's `video` input: `backend` is

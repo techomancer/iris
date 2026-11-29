@@ -165,8 +165,8 @@ pub struct MidiSynth {
 impl MidiSynth {
     /// Load `soundfont` and start playing, at `gain` times rustysynth's own
     /// level, into a host stream that `audio` describes; with `mute` (the
-    /// machine's `no_audio`) the synth parses and renders nothing. When the
-    /// machine's audio goes to a file, the synth's goes to one beside it
+    /// machine's `no_audio`) the synth parses and renders nothing. When `audio`
+    /// goes to a file, the synth's goes to one beside it
     /// (`out.wav` → `out-midi.wav`): each stream writes a file of its own.
     pub fn open(soundfont: &str, gain: f32, audio: &crate::config::AudioConfig, mute: bool) -> Result<Self, String> {
         let font = {

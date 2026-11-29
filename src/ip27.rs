@@ -382,6 +382,10 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>, profile: MachineP
         crate::topology::scsi_bus_slots(s, &format!("xio{widget}/pci0/{d}"), "isp1040", 15);
     }
     crate::topology::open_slot(s, &format!("xio{widget}/pci0/2/ethernet"), &[DeviceFamily::Net], &["ethernet"]);
+    // The Onyx2's MediaIO RAD1.
+    if profile == MachineProfile::Onyx2Ip27 {
+        crate::topology::open_slot(s, &format!("xio{widget}/pci0/7/audio"), &[DeviceFamily::Audio], &["audio"]);
+    }
 }
 
 /// The PCI devices both IP27 I/O boards carry behind their Bridge: two ISP1040s and an IOC3.

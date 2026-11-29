@@ -1129,7 +1129,7 @@ mod tests {
     /// service pass hands them over, in real time: a 440 Hz tone on the
     /// left from the first at 48 kHz and an 880 Hz tone on the right from
     /// the second at 22.05 kHz. They are one stream on the host, so the
-    /// `[audio] file` holds both, each at its own pitch on its own side.
+    /// `file:` audio backend holds both, each at its own pitch on its own side.
     #[test]
     fn both_outputs_play_at_their_own_rates_into_one_stream() {
         use crate::host_audio::test_signal::*;

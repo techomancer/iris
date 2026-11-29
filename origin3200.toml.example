@@ -42,7 +42,7 @@ path = "ignore/origin3200/system.raw"
 overlay = true
 
 # Optional: the ICE1724 audio card in an I-brick PCI slot (bus1-slot2, bus1-slot3, bus2-slot1 or
-# bus2-slot2). It plays as [audio] sets; unset no_audio for sound.
+# bus2-slot2). It plays as its `audio` entry at CARD/audio sets; unset no_audio for sound.
 # [[devices]]
 # type = "ice1724"
 # at   = "bus1-slot2"

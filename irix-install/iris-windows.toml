@@ -30,7 +30,9 @@ thread_affinity = false
 # ci_socket = "127.0.0.1:19851"
 # headless = true
 
-[audio]
+[[devices]]
+type      = "audio"
+at        = "audio"
 # Match IRIX BRES master (44100 Hz). Bump prebuf if you hear tail scratch on Windows.
 prebuf_ms = 40
 # latency_ms = 20

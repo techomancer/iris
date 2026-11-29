@@ -50,7 +50,7 @@ Ensemble ICE1724 with the DMediaPro DM8's converters, the same model as the
 devices the I-brick's option slots are is not established. On an Onyx 3000,
 IRIX 6.5.30 lists it as `Iris Audio Processor: version MAD revision 1` and
 plays through it; it has not been run in an Origin 3200 guest. It plays to the
-host as `[audio]` sets, or silently with `no_audio`.
+host as the `audio` entry at `CARD/audio` sets, or silently with `no_audio`.
 
 ## Nodes and the link
 

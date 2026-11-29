@@ -221,7 +221,7 @@ fn attach_mediaio(timers: &Arc<TimerManager>, cfg: &MachineConfig, bridge: &Brid
     io.monitor.push(mio.ps2());
     let rad = Arc::new(Rad1::mediaio(timers));
     if !cfg.no_audio {
-        rad.enable_output(cfg.audio.clone());
+        rad.enable_output(cfg.audio());
     }
     pci.attach(DevFn { device: MEDIAIO_RAD1_DEVICE, function: 0 }, rad.clone());
     rad.register_locks();

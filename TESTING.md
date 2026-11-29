@@ -231,14 +231,14 @@ A sound card can break anywhere between guest memory and the host's
 speakers, and a CI runner has no speakers. Two backends hear what a card
 sends to the host:
 
-- **`[audio] file`**: the card's host stream played into a WAV file in real
+- **A `file:` audio backend**: the card's host stream played into a WAV file in real
   time, silent where the card was late. It needs no sound card. It goes
   through the stream's prebuffer and rate conversion (no clock following,
   so 48 kHz is copied exactly), but cannot see the host's audio system, its
   sound server or its mixer.
 - **The real device** (Linux): the card plays into the host's default output
   and the test records it back from a loopback. `IRIS_AUDIO_LOOPBACK` names
-  it as `<output host>:<capture source>`: the `[audio] host` the card plays
+  it as `<output host>:<capture source>`: the audio backend the card plays
   through (`default` or `pulse`) and the PulseAudio source that hears the
   default output, recorded with `parec`. With the variable unset these tests
   print `SKIPPED: IRIS_AUDIO_LOOPBACK not set` and pass. With it set, a

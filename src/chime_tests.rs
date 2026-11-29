@@ -2,7 +2,7 @@
 //! A chime is reduced to one `level:note` entry per 100 ms of sound and
 //! compared with a table recorded from our own run of each machine.
 
-use crate::config::{AudioHost, GraphicsBoard, MachineConfig, MachineProfile};
+use crate::config::{AudioConfig, AudioHost, GraphicsBoard, MachineConfig, MachineProfile};
 use crate::dev::audio_dump::tests::{dump, TAP};
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,7 @@ fn boot(profile: MachineProfile, cpu: &str, quiet: usize, edit: fn(&mut MachineC
             cfg.machine.profile = profile;
             cfg.machine.cpu = Some(cpu);
             cfg.no_audio = false;
-            cfg.audio.host = AudioHost::Null;
+            cfg.set_audio(AudioConfig { host: AudioHost::Null, ..Default::default() });
             crate::test_temp::nvram_in(&mut cfg, &dir);
             let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
             cfg.monitor_port = Some(held.local_addr().unwrap().port());

@@ -9,7 +9,7 @@ capture_var) -> Option<iris_audio::Output>`. A device then calls
 `out.set_rate()` when the guest reprograms its clock and `out.write(&[i16])`
 with whole frames. Everything else is the library's, on the far side of its
 ring: rate conversion, following the guest's clock (it bends the ratio by up
-to 0.5%), the prebuffer (`[audio] prebuf_ms`), following the host's default
+to 0.5%), the prebuffer (the `audio` entry's `prebuf_ms`), following the host's default
 device, and running with no device (`null_fallback` is always set, so an
 open never needs a retry).
 
@@ -19,11 +19,11 @@ Rules that follow:
   prebuffer and the cards' once-a-second reopen were removed for this.
 - **What reaches a sound card or the null host is never sample-exact**, even
   at equal rates: the clock follower always runs the frames through the
-  rate converter. `[audio] file` turns the follower off (`max_adjust` 0), so
+  rate converter. A `file:` audio backend turns the follower off (`max_adjust` 0), so
   a card at 48 kHz is recorded exactly and others at a fixed ratio; a guest
   clock off the host's then underruns or skips instead. Tests that need the
   card's exact frames read a tap (`Sink::tap`, `PcmOut::tap`), a detached
-  stream (`host_audio::test_signal::detached`) or an `[audio] file`.
+  stream (`host_audio::test_signal::detached`) or an `audio` entry with a `file:` backend.
 - **Underruns are counted in times, not samples** (`Output::stats()`), and
   only while the device has not called `idle()`. Only HAL2 calls `idle()`
   (codec A disarmed).
@@ -36,7 +36,7 @@ Rules that follow:
   prebuffer and clock follower, and a file or capture hears the mix. Voices
   are not sample-aligned with one another, which is why the ICE1724 still
   sums its analog and S/PDIF engines itself.
-- **The ICE1724 folds to `[audio] channels`** (default 2) itself with its
+- **The ICE1724 folds to the `audio` entry's `channels`** (default 2) itself with its
   BS.775 matrix. The library cannot report how many speakers the host has
   (the Pulse backend opens whatever width is asked and lets the server mix),
   and its own fold of 8 slots to stereo divides the level by four.

@@ -598,14 +598,15 @@ type = "midi_synth"
 at = "serial1"          # the Tezro's first DB9
 path = "GeneralUser-GS.sf2"
 gain = 2.0              # optional
+backend = "null"        # optional: default, pulse, wasapi, coreaudio, null or file:PATH
 ```
 
 `gain` sets how loud the synth plays (`gain = 2.0` is twice as loud). The
 default is the synth's own level, which leaves room for a whole General MIDI
 song: a single line of notes sounds quiet at it, and a loud song with a high
 gain clips. The synth plays as an output stream of its own, beside the
-machine's sound; when `[audio] file` records the machine to a WAV, the synth
-writes its own file beside it (`out.wav` and `out-midi.wav`). It plays
+machine's sound, and its `backend` is its own: the machine's `audio` entry does not touch it. With a
+`file:` backend it writes a WAV beside the name given (`out.wav` and `out-midi.wav`). It plays
 channel messages and resets on GM System On, GS Reset and System Reset; it
 sends nothing back. `no_audio` mutes it.
 
@@ -924,12 +925,13 @@ path  = "cdrom4.iso"
 # backend  = "webcam:0"     # host camera N, or "test_pattern" or "black"
 # standard = "ntsc"         # or "pal"
 
-[audio]
-# host = "default"          # or "pulse", "wasapi", "coreaudio", "null" (discard)
-prebuf_ms = 20              # sound held before playing: the margin against a late guest, and the latency added
+# [[devices]]               # host sound; no entry plays to the host, type = "none" discards it
+# type       = "audio"
+# at         = "audio"      # an ICE1724 card's is CARD/audio
+# backend    = "default"    # or "pulse", "wasapi", "coreaudio", "null" (discard), "file:out.wav"
+# prebuf_ms  = 20           # sound held before playing: the margin against a late guest, and the latency added
 # latency_ms = 20           # what the host's device buffers; unset: its low-latency default
-# channels = 2              # speakers for the Tezro's multichannel card: 2, 4, 6 or 8
-# file = "out.wav"          # play into a WAV file instead of a sound card
+# channels   = 2            # speakers for the Tezro's multichannel card: 2, 4, 6 or 8
 
 # Cards go in the same list. Left without `at`, a virtio device takes a spare slot the
 # board has for it, and a PCI card the first real slot.
@@ -1114,7 +1116,6 @@ Display and audio
   --keyboard <LAYOUT>         Host keyboard: ansi (default), iso or jis
   --headless                  No window; drops Newport (other boards stay fitted), O2 uses serial
   --noaudio                   Disable sound device output (graphics unaffected)
-  --audio-host HOST           Host audio: default, pulse, wasapi, coreaudio or null
 
 Networking
   --nat-subnet <CIDR>         NAT subnet, e.g. 192.168.5.0/24

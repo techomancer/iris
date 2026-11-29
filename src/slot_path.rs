@@ -25,6 +25,7 @@ const TAGS: &[(&str, bool)] = &[
     ("ethernet", false), // the Ethernet port of the part above it
     ("vino", false),
     ("video", false), // the video input of the part above it
+    ("audio", false), // the audio output of the part above it
 ];
 
 const BARE: u8 = 3;

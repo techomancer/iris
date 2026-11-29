@@ -98,8 +98,8 @@ recipe. That is a stated model choice, not Tezro evidence. Its two I/O
 BARs need the bridge's I/O window, which firmware opens. The controller's
 interrupt is masked at reset; its INTA is rotated by the bridge to INTC of the
 bridge's slot, which the PIC wires to input 1 (a model choice; the board's
-wiring is unknown). It plays to the host stream as `[audio]` sets, or silently
-with `no_audio`; `[audio] channels` (2, 4, 6 or 8, default 2) is the number of
+wiring is unknown). It plays to the host stream as the `audio` entry at `CARD/audio` sets, or silently
+with `no_audio`; its `channels` (2, 4, 6 or 8, default 2) is the number of
 host speakers it folds its channels down to.
 
 Memory comes from `banks`: one 512 or 1024 MiB bank per locational bank, from

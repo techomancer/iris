@@ -1,4 +1,4 @@
-# cpal's ALSA backend can spin a core: `[audio] host = "pulseaudio"`
+# cpal's ALSA backend can spin a core: `backend = "pulse"` on the audio device avoids it
 
 **Status: history (2026-11-13).** cpal is gone: every sound device plays
 through the `iris-audio` crate, whose Linux backend is the PulseAudio
@@ -19,7 +19,7 @@ loops, about five million times a second. Seen through PipeWire's ALSA plugin
 with the same period and buffer sizes sleeps normally, so it is cpal's loop,
 not the driver. Not reproduced yet on bare metal; it may need the VM's timing.
 
-**Workaround.** `[audio] host = "pulseaudio"` (or `--audio-host pulseaudio`):
+**Workaround.** an `audio` device with `backend = "pulse"` (or `--device audio@audio,backend=pulse`):
 cpal's own PulseAudio client (pure Rust, the `pulseaudio` feature) talks to a
 PulseAudio server or PipeWire's pipewire-pulse over the socket. The same
 stream used 0.01 s of CPU in 5 s. The default stays ALSA until the bug is

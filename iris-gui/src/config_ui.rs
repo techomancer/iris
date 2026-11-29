@@ -769,7 +769,8 @@ fn show_display(ui: &mut Ui, cfg: &mut MachineConfig, running: bool) {
         });
         ui.end_row();
     });
-    if !cfg.no_audio {
+    if let Some(before) = cfg.audio_output().filter(|_| !cfg.no_audio) {
+        let mut audio = before.clone();
         ui.separator();
         ui.heading(t!("config-audio"));
         subtitle(ui, t!("config-audio-subtitle"));
@@ -790,43 +791,46 @@ fn show_display(ui: &mut Ui, cfg: &mut MachineConfig, running: bool) {
                 AudioHost::Pulse
             };
             ComboBox::from_id_salt("audio_host")
-                .selected_text(label(cfg.audio.host))
+                .selected_text(label(audio.host))
                 .show_ui(ui, |ui| {
                     for h in [AudioHost::Default, native, AudioHost::Null] {
-                        ui.selectable_value(&mut cfg.audio.host, h, label(h));
+                        ui.selectable_value(&mut audio.host, h, label(h));
                     }
                 });
             ui.end_row();
             ui.label(t!("config-audio-prebuffer"));
-            ui.add(DragValue::new(&mut cfg.audio.prebuf_ms).range(5..=200));
+            ui.add(DragValue::new(&mut audio.prebuf_ms).range(5..=200));
             ui.end_row();
             ui.label(t!("config-audio-host-buffer"));
-            let mut ms = cfg.audio.latency_ms.unwrap_or(0);
+            let mut ms = audio.latency_ms.unwrap_or(0);
             if ui.add(DragValue::new(&mut ms).range(0..=200)).changed() {
-                cfg.audio.latency_ms = if ms == 0 { None } else { Some(ms) };
+                audio.latency_ms = if ms == 0 { None } else { Some(ms) };
             }
             ui.end_row();
-            // `[audio] channels`: only the Tezro's multichannel card reads it.
+            // Channels: only the Tezro's multichannel card reads them.
             if cfg.machine.profile == MachineProfile::TezroIp53 {
                 ui.label(t!("config-audio-channels"))
                     .tip(t!("config-audio-channels-tip"));
                 ComboBox::from_id_salt("audio_channels")
-                    .selected_text(cfg.audio.channels.to_string())
+                    .selected_text(audio.channels.to_string())
                     .show_ui(ui, |ui| {
                         for n in [2usize, 4, 6, 8] {
-                            ui.selectable_value(&mut cfg.audio.channels, n, n.to_string());
+                            ui.selectable_value(&mut audio.channels, n, n.to_string());
                         }
                     });
                 ui.end_row();
             }
-            // `[audio] file`: a WAV recording in place of the sound card.
+            // A WAV recording in place of the sound card.
             ui.label(t!("config-audio-file"))
                 .tip(t!("config-audio-file-tip"));
-            let mut file = cfg.audio.file.as_ref().map(|p| p.to_string_lossy().into_owned());
+            let mut file = audio.file.as_ref().map(|p| p.to_string_lossy().into_owned());
             path_row_opt(ui, "audio_file", &mut file, Pick::SaveFile, &wav_filters());
-            cfg.audio.file = file.map(std::path::PathBuf::from);
+            audio.file = file.map(std::path::PathBuf::from);
             ui.end_row();
         });
+        if audio != before {
+            cfg.set_audio(audio);
+        }
         subtitle(ui, t!("config-audio-rate-subtitle"));
     }
 }
