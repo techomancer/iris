@@ -27,19 +27,27 @@ pub const fn event(names: &[&str], name: &str) -> u32 {
 struct Point {
     name:   &'static str,
     events: &'static [&'static str],
+    /// Every site is `dlog_dev!`, so nothing prints without `--features developer`.
+    dev:    bool,
     on:     AtomicU32,
     file:   Mutex<Option<(String, BufWriter<File>)>>,
 }
 
 impl Point {
-    const fn new(name: &'static str, events: &'static [&'static str]) -> Self {
-        Self { name, events, on: AtomicU32::new(0), file: Mutex::new(None) }
+    const fn new(name: &'static str, events: &'static [&'static str], dev: bool) -> Self {
+        Self { name, events, dev, on: AtomicU32::new(0), file: Mutex::new(None) }
     }
 }
 
+macro_rules! is_dev {
+    () => { false };
+    (dev) => { true };
+}
+
 // Each module: its name, then its event names (none for a module that is simply on or off).
+// `dev` before the name marks a module whose every site is `dlog_dev!`.
 macro_rules! catalogue {
-    ($($(#[$doc:meta])* $id:ident $name:literal $events:expr,)*) => {
+    ($($(#[$doc:meta])* $id:ident $($dev:ident)? $name:literal $events:expr,)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         #[repr(usize)]
         pub enum LogModule { $($(#[$doc])* $id,)* }
@@ -48,28 +56,28 @@ macro_rules! catalogue {
             pub const ALL: &'static [LogModule] = &[$(LogModule::$id),*];
         }
 
-        static POINTS: [Point; LogModule::ALL.len()] = [$(Point::new($name, $events)),*];
+        static POINTS: [Point; LogModule::ALL.len()] = [$(Point::new($name, $events, is_dev!($($dev)?))),*];
     };
 }
 
 catalogue! {
     Net "net" &[],
-    Hpc3 "hpc3" &[],
-    Seeq "seeq" &[],
-    Hal2 "hal2" &[],
+    Hpc3 dev "hpc3" &[],
+    Seeq dev "seeq" &[],
+    Hal2 dev "hal2" &[],
     Mc "mc" &[],
     Rex3 "rex3" &[],
-    Mips "mips" crate::cpu::mips_exec::EVENTS,
+    Mips dev "mips" crate::cpu::mips_exec::EVENTS,
     Ioc "ioc" &[],
     Scsi "scsi" &[],
-    Pdma "pdma" crate::dev::hpc3::PDMA_EVENTS,
-    Vino "vino" &[],
-    Dcb "dcb" &[],
+    Pdma dev "pdma" crate::dev::hpc3::PDMA_EVENTS,
+    Vino dev "vino" &[],
+    Dcb dev "dcb" &[],
     Vc2 "vc2" &[],
-    Cmap "cmap" &[],
+    Cmap dev "cmap" &[],
     Xmap "xmap" &[],
     Bt445 "bt445" &[],
-    Scc "scc" &[],
+    Scc dev "scc" &[],
     Ps2 "ps2" &[],
     Rtc "rtc" &[],
     Eeprom "eeprom" &[],
@@ -87,7 +95,7 @@ catalogue! {
     /// parts on real hardware, see machine.rs's `eeprom_mc`/`eeprom_hpc3`.
     Nveeprom "nveeprom" &[],
     /// GR2 (XZ / Extreme) graphics: HQ2, GE7, RE3, VC1, XMAP5, Bt457.
-    Gr2 "gr2" &[],
+    Gr2 dev "gr2" &[],
     /// The Octane's RAD1 PCI audio: rings, status DMA and register accesses
     /// the model does not support.
     Rad1 "rad1" &[],
@@ -133,6 +141,8 @@ impl LogModule {
     fn point(self) -> &'static Point { &POINTS[self as usize] }
 
     pub fn name(self) -> &'static str { self.point().name }
+
+    fn dev_only(self) -> bool { self.point().dev }
 
     pub fn events(self) -> &'static [&'static str] { self.point().events }
 
@@ -289,6 +299,11 @@ impl DevLog {
     /// Turn points on for `log ... on` and `--log`. With no sink yet (a `[debug] startup` command runs before any
     /// monitor client), output goes to stderr, as `--log` does.
     fn enable(&self, pattern: &str) -> Result<Vec<LogModule>, String> {
+        let sel = parse(pattern)?;
+        if !cfg!(feature = "developer") && !sel.is_empty() && sel.iter().all(|(m, _)| m.dev_only()) {
+            let names: Vec<_> = sel.iter().map(|(m, _)| m.name()).collect();
+            return Err(format!("{} print only in a --features developer build", names.join(", ")));
+        }
         let modules = self.select(pattern, true)?;
         if self.writers.lock().is_empty() { self.add_stderr(); }
         Ok(modules)
@@ -591,6 +606,37 @@ mod tests {
         dl.add_stderr();
         assert_eq!(dl.writers.lock().len(), 1);
         dl.select("heart", false).unwrap();
+    }
+
+    /// A point compiled out of this build is an error, not a silent success.
+    #[test]
+    #[cfg(not(feature = "developer"))]
+    fn log_on_for_a_developer_only_module_is_an_error() {
+        let r = LogDevice.execute_command("log", &["hal2", "on"], Box::new(std::io::sink()));
+        assert!(r.unwrap_err().contains("--features developer"));
+        assert!(!devlog_is_active(LogModule::Hal2));
+    }
+
+    /// A module marked `dev` may not have a plain `dlog!` site, which prints in every build.
+    #[test]
+    fn dev_modules_have_no_plain_dlog_site() {
+        fn walk(d: &std::path::Path, bad: &mut Vec<String>) {
+            for e in std::fs::read_dir(d).unwrap().map(Result::unwrap) {
+                let p = e.path();
+                if p.is_dir() { walk(&p, bad); continue; }
+                if p.extension().is_none_or(|x| x != "rs") || p.ends_with("devlog.rs") { continue; }
+                let text = std::fs::read_to_string(&p).unwrap();
+                for (at, _) in text.match_indices("dlog!(") {
+                    let arg = text[at + 6..].split(',').next().unwrap().trim();
+                    let id = arg.rsplit("::").next().unwrap();
+                    if LogModule::ALL.iter().any(|m| m.dev_only() && format!("{m:?}") == id) { bad.push(format!("{}: dlog!({arg}", p.display())); }
+                }
+            }
+        }
+        assert_eq!(LogModule::ALL.iter().filter(|m| m.dev_only()).count(), 10, "update with the catalogue's `dev` marks");
+        let mut bad = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     /// One file cannot take two modules: their writers would overwrite each other.
