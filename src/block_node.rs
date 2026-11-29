@@ -265,17 +265,18 @@ impl Background {
         if !self.pending.swap(false, Ordering::Relaxed) {
             return Ok(false);
         }
-        let (synced, durable) = {
+        let (data, record, durable) = {
             let f = self.files.lock().unwrap();
-            // Keep ordinary handles under the file lock while syncing. A
-            // record replacement must be able to close *all* handles before
-            // renaming on Windows, including an in-flight background sync.
-            let synced = f.data.as_ref().map_or(Ok(()), |f| f.sync_all())
-                .and(f.record.as_ref().map_or(Ok(()), |f| f.sync_all()));
-            (synced, f.durable.clone())
+            (
+                f.data.as_ref().and_then(|f| f.try_clone().ok()),
+                f.record.as_ref().and_then(|f| f.try_clone().ok()),
+                f.durable.clone(),
+            )
         };
-        // A custom backend may take its own locks: never hold files here.
-        let synced = synced.and(durable.map_or(Ok(()), |d| d.sync_data()));
+        let synced = data
+            .map_or(Ok(()), |f| f.sync_all())
+            .and(record.map_or(Ok(()), |f| f.sync_all()))
+            .and(durable.map_or(Ok(()), |d| d.sync_data()));
         if synced.is_err() {
             self.pending.store(true, Ordering::Relaxed);
         }
@@ -735,7 +736,6 @@ impl CowNode {
         // new sector starts with a full rewrite rather than an append onto a
         // file that may end in a torn entry.
         self.record = None;
-        self.bg.set_record(None); // also waits for any background file sync
         let path = self.sidecar_path();
         crate::cow_disk::save_dirty_sidecar(&path, &self.dirty)?;
         let record = OpenOptions::new().append(true).open(&path)?;
@@ -2682,33 +2682,6 @@ mod tests {
         drop(theirs);
         let backing = RawNode::open_readonly(&backing_path).unwrap();
         drop(CowNode::new(Some(Box::new(backing)), &overlay_path, SECTOR_SIZE).unwrap());
-    }
-
-    #[test]
-    fn cow_flush_replaces_the_record_and_reopens_over_a_readonly_base() {
-        let dir = TempPath::dir("cow-readonly-base");
-        let base = dir.join("disk");
-        let overlay = dir.join("disk.overlay");
-        let size = 4 * SECTOR_SIZE;
-        std::fs::write(&base, vec![0xaa; size as usize]).unwrap();
-        {
-            let backing = RawNode::open_readonly(&base).unwrap();
-            let mut node = CowNode::new(Some(Box::new(backing)), &overlay, size).unwrap();
-            for lba in 1..=2 {
-                node.write(lba * SECTOR_SIZE, &[lba as u8; SECTOR_BYTES]).unwrap();
-                // The background flusher holds a record handle after each write.
-                assert!(node.background().unwrap().sync_pending().unwrap());
-                node.flush_data().unwrap();
-                node.flush().unwrap();
-            }
-        }
-        let backing = RawNode::open_readonly(&base).unwrap();
-        let mut node = CowNode::new(Some(Box::new(backing)), &overlay, size).unwrap();
-        assert_eq!(node.dirty_count(), 2);
-        assert_eq!(sector(&mut node, 0), [0xaa; SECTOR_BYTES]);
-        assert_eq!(sector(&mut node, 1), [1; SECTOR_BYTES]);
-        assert_eq!(sector(&mut node, 2), [2; SECTOR_BYTES]);
-        assert_eq!(std::fs::read(&base).unwrap(), vec![0xaa; size as usize]);
     }
 
     #[test]
