@@ -1,13 +1,24 @@
 # Diagnose a slow guest screen in iris-win32 on a Windows virtual machine.
 #
-# Quit IRIS, run this in PowerShell (it starts IRIS), then press Power On
-# within ten seconds. It measures this computer's clock and sleeps, then prints which
-# IRIS threads used the processor, once a second for 30 seconds. Paste the
-# output (also saved to iris-vm-diag.txt beside this script) back.
+# Run this in PowerShell (it starts IRIS if IRIS is not open), then press
+# Power On within ten seconds. It measures this computer's clock and sleeps,
+# then prints which IRIS threads used the processor, once a second for 30
+# seconds. Paste the output (also saved to iris-vm-diag.txt beside this
+# script) back.
 #
 #   powershell -ExecutionPolicy Bypass -File win32-vm-threads.ps1
+#
+# It asks for administrator rights first (one UAC prompt) and goes on in an
+# administrator window: an IRIS running as administrator cannot be read from
+# an ordinary PowerShell. IRIS_DIAG_NO_ELEVATE=1 skips that.
 
 $ErrorActionPreference = "Stop"
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin -and -not $env:IRIS_DIAG_NO_ELEVATE) {
+    Write-Host "Asking Windows to run this as administrator; it goes on in a new window."
+    Start-Process powershell -Verb RunAs -ArgumentList @("-NoExit", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"")
+    exit
+}
 Add-Type -TypeDefinition @'
 using System;
 using System.Diagnostics;
@@ -86,7 +97,7 @@ $out = Join-Path $PSScriptRoot "iris-vm-diag.txt"
 $lines = New-Object System.Collections.Generic.List[string]
 function Say($s) { $lines.Add($s); Write-Host $s }
 
-Say "win32-vm-threads 4"
+Say ("win32-vm-threads 5{0}" -f $(if ($admin) { ", administrator" } else { "" }))
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $os = Get-CimInstance Win32_OperatingSystem
 Say ("machine: {0}; {1} logical processors; {2}" -f $cpu.Name.Trim(), [Environment]::ProcessorCount, $os.Caption)
@@ -101,8 +112,10 @@ Say ("yield: {0:N0} ns; 1 ms sleep, windowless: {1:N0} us; wake another thread: 
 # handle now also keeps the exit code readable once IRIS has gone.
 function Find-Iris {
     $all = @(Get-Process iris-win32 -ErrorAction SilentlyContinue)
-    $open = @($all | Where-Object { try { $null = $_.Handle; $true } catch { $false } })
-    [pscustomobject]@{ Proc = ($open | Sort-Object StartTime | Select-Object -First 1); Hidden = $all.Count - $open.Count }
+    # Each read can be refused on its own (a handle, yet no start time), so
+    # a process counts as readable only when every one went through.
+    $open = @(foreach ($q in $all) { try { $null = $q.Handle; [pscustomobject]@{ P = $q; T = $q.StartTime } } catch {} })
+    [pscustomobject]@{ Proc = ($open | Sort-Object T | Select-Object -First 1).P; Hidden = $all.Count - $open.Count }
 }
 function Say-Hidden($n) {
     Say ("{0} IRIS process(es) running as administrator cannot be read from here: open PowerShell with Run as administrator and run this again." -f $n)
