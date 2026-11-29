@@ -1200,7 +1200,9 @@ pub struct MipsExecutor<T: Tlb, C: CpuModel> {
     pub(crate) pcp: *mut crate::cpu::jitv2::PhysicalCodePage,
     /// The page [`Self::jitv2_arrival_count`] is counting arrivals for —
     /// null when there is none. Compared by pointer: a different page has
-    /// its own counter, so the count restarts there.
+    /// its own counter, so the count restarts there. Reset to null whenever
+    /// the CPU leaves the page ([`Self::jitv2_fold_arrivals`]), so it never
+    /// outlives this CPU's tenancy of the slot.
     ///
     /// The count is per CPU on purpose: this executor belongs to this
     /// thread alone (§6.1.3), so the counter needs no atomics, and the
@@ -3694,6 +3696,10 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     #[cfg(feature = "jitv2")]
     #[inline]
     fn clear_pcp(&mut self) {
+        // The arrivals counted here belong to the page being dropped: fold
+        // them in while its pool is certainly alive (`jitv2_share` drops the
+        // executor's own pool right after this) and forget the page.
+        self.jitv2_fold_arrivals();
         self.set_pcp(std::ptr::null_mut(), u32::MAX, false);
     }
 
@@ -3846,6 +3852,11 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         if same_page {
             return;
         }
+        // Leaving the tracked page: fold its arrival count in now, while this
+        // CPU still holds its tenancy. The lookup below publishes the new
+        // slot, after which the pool may recycle the old one for other
+        // memory, and a late fold would count against that.
+        self.jitv2_fold_arrivals();
         // Diagnostic (`j2 pagewb [on|off]`, default off): write back any
         // dirty L1-D/L2 lines covering the page we're about to fetch/compile
         // from, phys-only (no known virt_addr here, and none needed — see
@@ -4392,10 +4403,6 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         // below fetches for itself, so a full fetch here would run twice for
         // each interpreted instruction.
         let t = self.nanotlb_translate::<{ AccessType::Fetch as u8 }>(pc);
-        // The arrivals counted for the page the CPU was on belong to that
-        // page: fold them into its counter when the fetch moves to another
-        // page, so that the page's total stays exact.
-        self.jitv2_fold_arrivals(self.pcp);
         // Retired AFTER the translation, not before: it is what runs
         // jitv2_track_pcp, the thing that sets `core.jit_trigger = true` on
         // a fresh page's first arrival. Reading/clearing it earlier captured
@@ -4531,15 +4538,20 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     /// total into the page's counter in batches, so every arrival is still
     /// counted and the promotion threshold is unchanged.
     ///
-    /// The count belongs to the page it was made at, so the count for the
-    /// page the CPU leaves is folded in by [`Self::jitv2_fold_arrivals`]
-    /// before the CPU starts counting at the next one.
+    /// The count belongs to the page it was made at. When the CPU leaves
+    /// that page, [`Self::jitv2_fold_arrivals`] folds the count in before
+    /// the CPU gives up its tenancy of the page (`jitv2_track_pcp`,
+    /// `clear_pcp`); a count for any other page is folded here before
+    /// counting starts at `page`.
     ///
-    /// The one bounded exception: a batch that spans a wait boundary (the
-    /// page's request completes while the CPU still holds part of a batch)
-    /// carries at most `HOT_ARRIVAL_BATCH - 1` arrivals into the *next*
-    /// wait, so the page can be promoted a few arrivals early out of
-    /// `HOT_PROMOTE_ARRIVALS`.
+    /// Each CPU holds up to `HOT_ARRIVAL_BATCH - 1` arrivals it has not
+    /// folded yet, so with N CPUs on one page the shared counter lags the
+    /// true total by up to N × (`HOT_ARRIVAL_BATCH - 1`). For the same
+    /// reason a batch that spans a wait boundary (the page's request
+    /// completes while CPUs still hold part of a batch) carries up to that
+    /// many arrivals into the *next* wait, so the page can be promoted early
+    /// by that much out of `HOT_PROMOTE_ARRIVALS`. The threshold is a
+    /// heuristic; neither changes what it is for.
     ///
     /// Returns `true` when the page is due for the hot lane, i.e. when the
     /// caller should put a copy of the request on it.
@@ -4556,6 +4568,11 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
             // it: this arrival belongs to no wait.
             return false;
         }
+        let p = page as *const crate::cpu::jitv2::PhysicalCodePage;
+        if self.jitv2_arrival_page != p {
+            self.jitv2_fold_arrivals();
+            self.jitv2_arrival_page = p;
+        }
         self.jitv2_arrival_count += 1;
         if self.jitv2_arrival_count >= BATCH {
             let n = self.jitv2_arrival_count;
@@ -4565,31 +4582,27 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         page.take_hot_promotion()
     }
 
-    /// Fold the arrivals counted for the page the CPU was on into that
-    /// page's shared counter, if the CPU has moved to another page.
+    /// Fold the arrivals this CPU has counted into the page they were
+    /// counted at, and forget that page.
     ///
-    /// The count is per CPU and per page; the page's own counter is what
-    /// the hot lane's threshold is measured against. Folding it in when the
-    /// CPU leaves the page keeps the page's total exact — a page the CPU
-    /// visits in short bursts would otherwise never reach the threshold.
+    /// The page's own counter is what the hot lane's threshold is measured
+    /// against. Folding the count in when the CPU leaves the page keeps that
+    /// total exact — a page the CPU visits in short bursts would otherwise
+    /// never reach the threshold.
     ///
-    /// `page` is the page the CPU is on now, or null when it is not on a
-    /// JIT page at all.
+    /// Must run while the CPU still holds the page's tenancy (before the
+    /// next page's slot is published, or before `set_pcp(null)` releases
+    /// it): after that the pool may recycle the slot for other memory, and
+    /// the count would land on a page it does not belong to.
     #[cfg(feature = "jitv2")]
     #[inline(always)]
-    pub(crate) fn jitv2_fold_arrivals(&mut self, page: *mut crate::cpu::jitv2::PhysicalCodePage) {
-        let old = self.jitv2_arrival_page;
-        if old == page as *const crate::cpu::jitv2::PhysicalCodePage {
-            return;
-        }
-        let n = self.jitv2_arrival_count;
-        self.jitv2_arrival_count = 0;
-        self.jitv2_arrival_page = page as *const crate::cpu::jitv2::PhysicalCodePage;
+    pub(crate) fn jitv2_fold_arrivals(&mut self) {
+        let old = std::mem::replace(&mut self.jitv2_arrival_page, std::ptr::null());
+        let n = std::mem::take(&mut self.jitv2_arrival_count);
         if n == 0 || old.is_null() {
             return;
         }
-        // The page's slot is stable for the process's lifetime (the pool
-        // never moves or resizes), so the pointer still names the page.
+        // Still this CPU's tenancy (see above), in a pool that is alive.
         let page = unsafe { &*old };
         if !page.is_scheduled() {
             // Its request is over and its counter went with it.

@@ -81,7 +81,14 @@ Two more costs sat on the same path:
   shared line is written once per batch instead of once per arrival.
 - The count belongs to the page it was made at, so the count for the page the
   CPU leaves is folded into that page when the fetch moves on
-  (`jitv2_fold_arrivals`). Without that fold a page the CPU visits in short
+  (`jitv2_fold_arrivals`, called from `jitv2_track_pcp` on a page change and
+  from `clear_pcp`). The fold must run *before* the CPU gives up the page's
+  tenancy — before the lookup publishes the next slot, or `set_pcp(null)`
+  releases it — because the pool may recycle a slot no CPU holds, and a late
+  fold would count against whatever memory the slot holds now. The executor
+  forgets the page once folded, so its pointer never outlives the tenancy
+  (`jitv2_share` drops the executor's own pool right after its `clear_pcp`).
+  Without that fold a page the CPU visits in short
   bursts — alternating between two pages, say — would never accumulate a
   batch, its counter would stay at zero and it would never be promoted: the
   hot lane would silently stop working.
@@ -105,9 +112,11 @@ plus no second fetch translation.
 **One bounded deviation from the old count.** The per-CPU batch belongs to
 the wait it was counted in, but a batch can straddle a wait boundary: if the
 page's request completes while the CPU still holds part of a batch, those
-arrivals are folded into the *next* wait, so the page can be promoted at
-most `HOT_ARRIVAL_BATCH - 1` (15) arrivals early out of
-`HOT_PROMOTE_ARRIVALS` (256). The threshold is a heuristic — how hard a page
+arrivals are folded into the *next* wait, so the page can be promoted up to
+`HOT_ARRIVAL_BATCH - 1` (15) arrivals early **per CPU** out of
+`HOT_PROMOTE_ARRIVALS` (256). On SMP each CPU on the page holds its own
+unfolded batch, so the shared counter lags, or carries over, by up to
+N × 15 with N CPUs (30 on a dual Octane, 105 on an 8-CPU Origin). The threshold is a heuristic — how hard a page
 is being executed — so a few arrivals either way do not change what it is
 for, and the published code was the same in the coverage run below.
 

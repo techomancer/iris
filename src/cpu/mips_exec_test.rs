@@ -8959,34 +8959,45 @@ mod tests {
     /// The arrivals counted for a page the CPU leaves belong to that page:
     /// the count is folded into its shared counter when the CPU moves on, so
     /// a page the CPU visits in short bursts still reaches the promotion
-    /// threshold.
+    /// threshold. Counting at another page folds the first one too, and the
+    /// executor forgets the page once folded (it may be recycled after the
+    /// CPU leaves it).
     #[cfg(feature = "jitv2")]
     #[test]
     fn hot_lane_arrivals_are_folded_into_the_page_the_cpu_leaves() {
         use crate::cpu::jitv2::jitv2::{PhysicalCodePage, HOT_ARRIVAL_BATCH, HOT_PROMOTE_ARRIVALS};
 
         let (mut exec, _mem) = create_executor();
-        let mut page = PhysicalCodePage::new(1, std::ptr::null());
-        let mut other = PhysicalCodePage::new(2, std::ptr::null());
+        let page = PhysicalCodePage::new(1, std::ptr::null());
+        let other = PhysicalCodePage::new(2, std::ptr::null());
         assert!(page.try_schedule_page(), "the page's request is queued");
         assert!(other.try_schedule_page(), "the other page's request is queued");
 
-        // Fewer arrivals at the first page than a batch: the count would be
-        // lost if it were not folded in when the CPU leaves.
-        for _ in 0..(HOT_ARRIVAL_BATCH - 1) {
+        // Fewer arrivals than a batch: lost unless folded when the CPU leaves.
+        let held = HOT_ARRIVAL_BATCH - 1;
+        for _ in 0..held {
             assert!(!exec.jitv2_note_arrival(&page), "not hot yet");
         }
-        // The CPU moves to the other page: the count for the first page is
-        // folded into it.
-        exec.jitv2_fold_arrivals(&mut other as *mut _);
-        // The first page's counter now holds the arrivals, so the promotion
-        // lands as soon as the CPU is back on it.
-        let mut promoted = false;
-        for _ in 0..HOT_PROMOTE_ARRIVALS {
-            exec.jitv2_fold_arrivals(&mut page as *mut _);
-            promoted |= exec.jitv2_note_arrival(&page);
+        // The CPU leaves the page (what `jitv2_track_pcp` does on a page
+        // change): the held count lands on the page it was made at.
+        exec.jitv2_fold_arrivals();
+        // Exactly `held` arrivals reached the shared counter: one short of
+        // the threshold stays cold, the rest crosses it.
+        page.note_waiting_arrivals(HOT_PROMOTE_ARRIVALS - held - 1);
+        assert!(!page.take_hot_promotion(), "the fold added exactly the held arrivals");
+        page.note_waiting_arrivals(1);
+        assert!(page.take_hot_promotion(), "the page reached the threshold across the fold");
+
+        // A second fold has nothing left to add: the page was forgotten.
+        exec.jitv2_fold_arrivals();
+
+        // Counting at another page folds the count held for the first one.
+        for _ in 0..held {
+            exec.jitv2_note_arrival(&other);
         }
-        assert!(promoted, "the page reached the threshold across the fold");
+        exec.jitv2_note_arrival(&page);
+        other.note_waiting_arrivals(HOT_PROMOTE_ARRIVALS - held);
+        assert!(other.take_hot_promotion(), "switching pages folded the other page's count");
     }
 
     /// A page whose request has already been served must not collect the
