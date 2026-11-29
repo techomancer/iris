@@ -228,6 +228,14 @@ fn fifo_backpressure_never_duplicates_64bit_stores() {
     assert_eq!(pixel(g, 1, 1), 5);
 }
 
+/// A trace that cannot start is an error, so `--startup "gr2 trace PATH"` fails the build.
+#[test]
+fn a_trace_that_cannot_start_is_an_error() {
+    let g = &live_gr2(Gr2Variant::Xz);
+    let err = g.cmd_gr2(&["trace", "/nonexistent-dir/gr2.log"], &mut Vec::new()).unwrap_err();
+    assert!(err.to_string().starts_with("gr2 trace /nonexistent-dir/gr2.log:"), "{err}");
+}
+
 #[test]
 #[cfg(feature = "gputrace")]
 fn trace_captures_annotated_hq_and_re3_traffic() {
@@ -330,8 +338,10 @@ fn xmap_mode_table_is_addressed_by_did_times_four() {
 #[test]
 fn xsgi_fin3_handshake_and_open_commands() {
     let g = &live_gr2(Gr2Variant::Xz);
-    let path = std::env::temp_dir().join(format!("gr2_open_test_{}.log", std::process::id()));
     let mut sink = Vec::new();
+    #[cfg(feature = "gputrace")]
+    let path = std::env::temp_dir().join(format!("gr2_open_test_{}.log", std::process::id()));
+    #[cfg(feature = "gputrace")]
     g.cmd_gr2(&["trace", path.to_str().unwrap(), "hq"], &mut sink).unwrap();
 
     cmd(g, 0x14c, 0);
