@@ -2047,7 +2047,18 @@ impl Mgras {
         for id in 0..self.nrss {
             let me = Arc::clone(self);
             let name = if self.nrss == 1 { "MGRAS-RSS".to_string() } else { format!("MGRAS-RSS{id}") };
-            threads.push(thread::Builder::new().name(name).spawn(move || me.rss_loop(id)).expect("spawn MGRAS RSS thread"));
+            // 16 MiB like the MIPS-CPU threads (mips_exec.rs), not the
+            // platform default (~2 MiB). On a wgpu GL raster this thread can
+            // be deep in wgpu-hal's GLES backend / shader compilation when a
+            // panic arrives; the crash_diag panic hook walks the whole stack
+            // with Backtrace::force_capture(). A default-sized stack can
+            // overflow inside the hook before it writes the panic report,
+            // turning a diagnosable wgpu error into a bare SIGABRT. The
+            // interpreter's RSS path gets the same headroom, harmlessly.
+            threads.push(
+                thread::Builder::new().name(name).stack_size(16 * 1024 * 1024)
+                    .spawn(move || me.rss_loop(id)).expect("spawn MGRAS RSS thread"),
+            );
         }
     }
 
