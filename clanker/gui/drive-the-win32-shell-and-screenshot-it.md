@@ -62,3 +62,10 @@ Gotchas:
   `cargo test`): build.rs now falls back to the newest Windows SDK's rc.exe. A stale build once produced one
   that also ran without DPI awareness; `app::run` sets per-monitor-v2 in
   code as well.
+- Open (2026-11-29): a clean quit exits with 0x87A (2170), not 0, in debug,
+  developer and CI release builds alike. Bash shows it as 122 (the low byte).
+  The message loop ends with WM_QUIT 0, shutdown runs, `process::exit(0)` is
+  called; `ExitProcess(0)` gives 0x87A as well, `TerminateProcess(0)` gives 0.
+  So something in DLL_PROCESS_DETACH sets it, after IRIS has saved and
+  stopped everything. Not yet traced to a DLL; a second instance that exits
+  before `AppController::launch` exits 0. Check the egui app for the same.
