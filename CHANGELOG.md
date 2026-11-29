@@ -28,6 +28,11 @@ hashes are given where a change is easiest to understand by reading the commit.
   the panel in), the toolbar has no divider and gap after the library
   button while the sidebar is hidden, and the status bar's "to release"
   hint is in the quieter colour of the bar's other notes.
+- The Windows arm64 downloads are built without the CPU JIT (`jitv2`) for
+  now: in a Windows 11 ARM virtual machine the guest stalled (an empty PROM
+  textport for a second or more, 0-1 MIPS, "Halted, safe to stop" while
+  running) and ran normally with the JIT off. The x64 downloads and the
+  arm64 Mac and Linux ones keep it.
 - `iris-win32` no longer waits for the display's refresh each time it draws.
 - Newport's screen no longer crawls on a host with few free cores, such as a
   virtual machine (seen in VMware on Windows 11 ARM), while the MIPS readout

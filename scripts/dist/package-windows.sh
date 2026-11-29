@@ -35,6 +35,25 @@ ISCC="${ISCC:-/c/Program Files (x86)/Inno Setup 6/ISCC.exe}"
 [ -f "$ISCC" ] || command -v "$ISCC" >/dev/null 2>&1 \
     || die "Inno Setup compiler not found at '$ISCC' (choco install innosetup, or set ISCC)"
 
+# Windows on ARM ships without the CPU JIT (jitv2): in a Windows 11 ARM VM
+# (VMware on Apple silicon) the guest stalled with the CPU thread busy and
+# 0-1 MIPS while the PROM drew its textport, and ran normally with
+# IRIS_JIT_DISPATCH=off (2026-11-29). jitv2 works on arm64 macOS and Linux;
+# put it back here once the Windows arm64 cause is found. The graphics JITs
+# (gpujit) stay.
+without_feature() {
+    local list=",$1," f
+    shift
+    for f in "$@"; do list=${list//,$f,/,}; done
+    list=${list#,}
+    echo "${list%,}"
+}
+if [ "$ARCH" = arm64 ]; then
+    GUI_FEATURES=$(without_feature "$GUI_FEATURES" iris/jitv2 jitv2)
+    CLI_FEATURES=$(without_feature "$CLI_FEATURES" jitv2)
+    log "Windows arm64: without jitv2 (gui: $GUI_FEATURES; cli: $CLI_FEATURES)"
+fi
+
 GUI_FEATURES=$(with_bundled "$GUI_FEATURES")
 build_win32 "$TARGET" "$GUI_FEATURES"
 build_cli "$TARGET" "$CLI_FEATURES"

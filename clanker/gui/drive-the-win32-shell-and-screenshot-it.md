@@ -93,6 +93,18 @@ Gotchas:
   0-MIPS window), which a pinned x64 host does not reproduce.
   `scripts/diag/win32-vm-threads.ps1` measures the VM's clock read, yield,
   thread wake, and samples IRIS's threads once a second while it boots.
+  In the VM (2 vCPUs on Apple silicon; clock read 23 ns, yield 1.5 µs, wake
+  21 µs) only MIPS-CPU was busy through the stall, about 100%, with REX3,
+  jitv2-compile and hptimer idle; with `IRIS_JIT_DISPATCH=off` the guest ran
+  normally. So the Windows arm64 package is built without jitv2
+  (`scripts/dist/package-windows.sh`) until the cause is found. Not the
+  GFIFO wake handshake: Rust's aarch64-pc-windows-msvc has no `rcpc`, so
+  acquire loads are LDAR and cannot pass the release store before them.
+  Suspects to look at first: what differs in jitv2 on Windows arm64 from
+  arm64 macOS and Linux (x18 is the platform register on Windows, the
+  calling convention, icache flushing), and whether a compiled block can
+  loop without returning to the dispatcher and so without counting
+  instructions or taking interrupts.
 - Open (2026-11-29): a clean quit exits with 0x87A (2170), not 0, in debug,
   developer and CI release builds alike. Bash shows it as 122 (the low byte).
   The message loop ends with WM_QUIT 0, shutdown runs, `process::exit(0)` is
