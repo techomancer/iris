@@ -325,16 +325,24 @@ impl Gpu {
         let mut desc = desc.with_env();
         desc.backends = backends;
         // "wgpu tracing on max": keep whatever `with_env` set from
-        // WGPU_DEBUG/WGPU_VALIDATION/..., then OR in every diagnostic wgpu
-        // offers — `InstanceFlags::advanced_debugging()` = `DEBUG` |
-        // `VALIDATION` | `VALIDATION_INDIRECT_CALL` | `GPU_BASED_VALIDATION`.
-        // On the GL backend `DEBUG` enables `GL_DEBUG_OUTPUT` so Mesa/GL
-        // driver messages (incl. shader-compiler diagnostics) reach wgpu's
-        // logging; `VALIDATION`/`GPU_BASED_VALIDATION` make wgpu validate
-        // before the driver sees bad input. `with_env` can still add
+        // WGPU_DEBUG/WGPU_VALIDATION/... and, only when IRIS_WGPU_TRACING_MAX
+        // is set, ADD every diagnostic wgpu offers on top —
+        // `InstanceFlags::advanced_debugging()` = `DEBUG` | `VALIDATION` |
+        // `VALIDATION_INDIRECT_CALL` | `GPU_BASED_VALIDATION`. On the GL
+        // backend `DEBUG` enables `GL_DEBUG_OUTPUT` so Mesa/GL driver
+        // messages (incl. shader-compiler diagnostics) reach wgpu's logging;
+        // `VALIDATION`/`GPU_BASED_VALIDATION` make wgpu validate before the
+        // driver sees bad input. Opt-in rather than forced: OR-ing these
+        // after `with_env()` would otherwise defeat `WGPU_DEBUG=0` /
+        // `WGPU_GPU_BASED_VALIDATION=0`, and `GPU_BASED_VALIDATION` slows
+        // GL work — which on a GL backend can itself starve the
+        // `AdapterContext` lock (`CONTEXT_LOCK_TIMEOUT_SECS`) another thread
+        // needs for `device.poll`. `with_env` can still add
         // `ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER`; full `trace`
         // (wgpu-core `trace.ron`) needs the `wgpu` `trace` feature.
-        desc.flags |= wgpu::InstanceFlags::advanced_debugging();
+        if std::env::var_os("IRIS_WGPU_TRACING_MAX").is_some() {
+            desc.flags |= wgpu::InstanceFlags::advanced_debugging();
+        }
         let instance = wgpu::Instance::new(desc);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: if opts.high_performance {
