@@ -95,6 +95,12 @@ longer preview stubs. Neither takes a Newport resolution preset. An Indigo2's se
 dual-head guides have an XL beside an Extreme (007-9206-003). There is no separate `[impact]` section. See
 [GR2 graphics](graphics/gr2-xz-extreme.md) and [MGRAS design](../clanker/mgras/DESIGN.md).
 
+An `impact` entry at `gio0` adds a second IMPACT of any model beside any first board, in the second GIO graphics slot
+(a 2 MB window at `0x1F400000`). It raises the same three GIO interrupts as the first, reported through the slot's own
+bits of the extended I/O word, and each board answers monitor commands by slot (`mgras gio0 status`). An Indy has no
+such slot. The model decodes the same 1 MB there and does not mirror it; whether the board does, what the slot's
+byte-order bits do to its DMA, and which board a CPU-control graphics reset reaches are not known.
+
 For the R10000 Indigo2 profile and larger RAM banks, see
 [Indigo2 IP28](indigo2-ip28.md). IP28 has its own built-in PROM.
 
