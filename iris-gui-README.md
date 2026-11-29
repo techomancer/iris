@@ -431,7 +431,8 @@ mouse is not captured). **Scale to Fit** keeps the aspect ratio and
 drawn, so there is no black around it and nothing to scroll. Full screen (the
 window's green button) gives the display the whole screen: it hides the
 toolbar and menu bar until the pointer reaches the top, puts the library away
-(the pointer at the left edge slides it in over the display) and slides the
+(the pointer at the left edge slides it in over the display; the library
+button brings back the sidebar) and slides the
 status bar down to a thin line, bringing it back when the pointer comes near
 the bottom edge. In a window, with the library hidden, the pointer at the
 window's left edge slides it in as a floating panel. A disk's or CD-ROM's

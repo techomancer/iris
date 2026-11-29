@@ -63,6 +63,8 @@ pub struct MainWindow {
     _toolbar_delegate: Retained<toolbar::Delegate>,
     toolbar: Retained<objc2_app_kit::NSToolbar>,
     toolbar_layout: Vec<&'static str>,
+    /// Whether the toolbar shows the sidebar separator, as last laid out.
+    toolbar_separator: Option<bool>,
     /// The machine page's tab: 0 Details, 1 Saved States.
     pub summary_tab: usize,
     /// Chrome that comes and goes (`chrome`): the split view's delegate, the
@@ -89,9 +91,35 @@ pub struct MainWindow {
     /// Full screen's chrome is in force (the library only as the floating
     /// panel, the status bar on hover).
     full_chrome: bool,
+    /// Full screen with the library shown as the sidebar, which the library
+    /// button or menu asked for; full screen starts with it hidden.
+    full_sidebar: bool,
+    /// Whether the sidebar was collapsed when full screen began, to put back.
+    collapsed_before_full: bool,
     last: Option<Option<Overview>>,
     /// The sidebar's collapsed state as last applied to the chrome.
     library_shown_as: Option<bool>,
+}
+
+/// `text` in `field`'s font and colour, but its last part `tail` in the
+/// secondary colour the status bar's notes use: the release hint is advice,
+/// not state.
+fn quiet_tail(field: &NSTextField, text: &str, tail: &str) -> Retained<objc2_foundation::NSAttributedString> {
+    use objc2_foundation::{NSAttributedString, NSMutableAttributedString, NSRange};
+    let s = NSMutableAttributedString::new();
+    s.appendAttributedString(&NSAttributedString::initWithString(<NSAttributedString as objc2::AnyThread>::alloc(), &ns(text)));
+    let all = s.length();
+    let start = all.saturating_sub(ns(tail).length());
+    let color = field.textColor().unwrap_or_else(NSColor::labelColor);
+    // SAFETY: each value has the type its attribute key expects.
+    unsafe {
+        if let Some(font) = field.font() {
+            s.addAttribute_value_range(objc2_app_kit::NSFontAttributeName, &font, NSRange::new(0, all));
+        }
+        s.addAttribute_value_range(objc2_app_kit::NSForegroundColorAttributeName, &color, NSRange::new(0, start));
+        s.addAttribute_value_range(objc2_app_kit::NSForegroundColorAttributeName, &NSColor::secondaryLabelColor(), NSRange::new(start, all - start));
+    }
+    Retained::into_super(s)
 }
 
 /// The status bar's height, and how much of it shows when it is tucked away
@@ -439,6 +467,7 @@ impl MainWindow {
             _toolbar_delegate: delegate,
             toolbar: tb.clone(),
             toolbar_layout: Vec::new(),
+            toolbar_separator: None,
             summary_tab: 0,
             edge_left,
             edge_bottom,
@@ -453,6 +482,8 @@ impl MainWindow {
             status_bottom,
             status_hovered: false,
             full_chrome: false,
+            full_sidebar: false,
+            collapsed_before_full: false,
             last: None,
             library_shown_as: None,
         }
@@ -565,24 +596,43 @@ impl MainWindow {
         self.window.setFrame_display(f, true);
     }
 
-    /// In full screen the library is the floating panel; in a window, the
-    /// sidebar.
+    /// In full screen the library is the sidebar once asked for, else the
+    /// floating panel; in a window, the sidebar.
     fn library_hidden(&self) -> bool {
         if self.full_chrome {
-            !self.panel_open
+            !self.panel_open && !self.full_sidebar_shown()
         } else {
             self.sidebar.isCollapsed()
         }
+    }
+
+    /// Full screen shows the sidebar in its split (not dragged shut).
+    fn full_sidebar_shown(&self) -> bool {
+        self.full_sidebar && !self.sidebar.isCollapsed()
     }
 
     /// Show or hide the library, sliding as a sidebar does. The window
     /// keeps its size; the machine's pane takes the room.
     pub fn toggle_library(&mut self) {
         if self.full_chrome {
-            if self.panel_open {
-                self.close_panel();
+            // The real sidebar, as in a window; full screen only starts with
+            // it hidden. The floating panel stays for the pointer at the edge.
+            if self.full_sidebar_shown() {
+                self._split_vc.removeSplitViewItem(&self.sidebar);
+                self.full_sidebar = false;
             } else {
-                self.open_panel();
+                self.panel_open = false;
+                self.panel_seq += 1;
+                self.panel.setHidden(true);
+                self.put_library_back();
+                if !self.full_sidebar {
+                    self.sidebar.setCollapsed(false);
+                    self._split_vc.insertSplitViewItem_atIndex(&self.sidebar, 0);
+                    self.full_sidebar = true;
+                } else {
+                    // SAFETY: the standard action; the sender may be nil.
+                    unsafe { self._split_vc.toggleSidebar(None) };
+                }
             }
             self.sync_library_chrome();
             return;
@@ -613,6 +663,7 @@ impl MainWindow {
     /// was collapsed (the button, the menu, or dragging the divider).
     fn sync_library_chrome(&mut self) {
         self.hide_sidebar_band();
+        self.sync_toolbar();
         let hidden = self.library_hidden();
         if self.library_shown_as == Some(hidden) {
             return;
@@ -761,14 +812,15 @@ impl MainWindow {
         place_on_card(body, &self.sidebar_view);
     }
 
-    /// Full screen: the library only as the floating panel (from the left
-    /// edge or the library button), and the status bar over the display,
-    /// tucked away to a sliver after a moment and brought back from near the
-    /// bottom edge. The display takes the whole screen, so neither moves it.
+    /// Full screen: the library hidden, as the floating panel from the left
+    /// edge or as the sidebar from the library button, and the status bar
+    /// over the display, tucked away to a sliver after a moment and brought
+    /// back from near the bottom edge. The panel and the status bar do not
+    /// move the display; the sidebar narrows it, as in a window.
     ///
-    /// The sidebar leaves the split meanwhile: AppKit slides a collapsed
-    /// sidebar in from the screen's edge in full screen, narrowing the
-    /// display's column. Leaving puts it back as it was, shown or hidden.
+    /// The hidden sidebar leaves the split meanwhile: AppKit slides a
+    /// collapsed sidebar in from the screen's edge in full screen, narrowing
+    /// the display's column. Leaving puts it back as it was, shown or hidden.
     fn set_full_chrome(&mut self, on: bool) {
         if on == self.full_chrome {
             return;
@@ -782,6 +834,8 @@ impl MainWindow {
         // The edge zone and the button follow (`sync_library_chrome`).
         self.library_shown_as = None;
         if on {
+            self.collapsed_before_full = self.sidebar.isCollapsed();
+            self.full_sidebar = false;
             self._split_vc.removeSplitViewItem(&self.sidebar);
             self.split_to_bar.setActive(false);
             self.split_to_root.setActive(true);
@@ -792,7 +846,12 @@ impl MainWindow {
                 let _ = dispatch2::DispatchQueue::main().after(when, crate::app::tuck_status);
             }
         } else {
-            self._split_vc.insertSplitViewItem_atIndex(&self.sidebar, 0);
+            if self.full_sidebar {
+                self.full_sidebar = false;
+            } else {
+                self._split_vc.insertSplitViewItem_atIndex(&self.sidebar, 0);
+            }
+            self.sidebar.setCollapsed(self.collapsed_before_full);
             self.split_to_root.setActive(false);
             self.split_to_bar.setActive(true);
             self.status_bottom.setConstant(0.0);
@@ -840,6 +899,22 @@ impl MainWindow {
             frame.origin.y = frame.origin.y.max(vis.origin.y).min(vis.origin.y + vis.size.height - frame.size.height);
         }
         w.setFrame_display_animate(frame, true, true);
+    }
+
+    /// Lay the toolbar out again when its items or its sidebar separator
+    /// changed: the separator only while the split has the sidebar in it
+    /// (`toolbar::set_layout`).
+    fn sync_toolbar(&mut self) {
+        if self.toolbar_layout.is_empty() {
+            return;
+        }
+        let separator = !self.full_chrome || self.full_sidebar;
+        if self.toolbar_separator == Some(separator) {
+            return;
+        }
+        toolbar::set_layout(&self.toolbar, &self.toolbar_layout, separator);
+        self.toolbar_separator = Some(separator);
+        self.label_library_toggle();
     }
 
     /// The library button and menu item say what they will do.
@@ -899,10 +974,10 @@ impl MainWindow {
         // (empty) machine capsule, so fill the capsule after it.
         let layout = app.toolbar_layout();
         if layout != self.toolbar_layout {
-            toolbar::set_layout(&self.toolbar, &layout);
             self.toolbar_layout = layout;
-            self.label_library_toggle();
+            self.toolbar_separator = None;
         }
+        self.sync_toolbar();
         toolbar::set_title(&title, &model, app.overview().map(|o| o.icon));
         let o = app.overview();
         if self.last.as_ref() != Some(&o) {
@@ -951,13 +1026,19 @@ impl MainWindow {
         if let Some(m) = &bar.mips {
             parts.push(m.clone());
         }
-        if app.display().captured() {
+        let hint = app.display().captured().then(|| {
             let keys = iris_gui_core::controller::keys::CaptureChords::release_text(true);
-            parts.push(t!("main-capture-release", keys = keys));
+            t!("main-capture-release", keys = keys)
+        });
+        if let Some(h) = &hint {
+            parts.push(h.clone());
         }
         let s = parts.join("   ");
         if self.status.stringValue().to_string() != s {
-            self.status.setStringValue(&ns(&s));
+            match &hint {
+                Some(h) => self.status.setAttributedStringValue(&quiet_tail(&self.status, &s, h)),
+                None => self.status.setStringValue(&ns(&s)),
+            }
         }
         let mut converting = false;
         if let Some(job) = app.conversion() {

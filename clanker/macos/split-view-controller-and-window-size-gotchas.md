@@ -89,9 +89,15 @@ list out of the sidebar view.
 
 So in full screen the window removes the sidebar item from the split view
 controller (`removeSplitViewItem`) and inserts it again at index 0 on the way
-out, collapsed or not as it was; the toolbar's sidebar-tracking separator
-copes. The floating panel is the library there (left edge or the library
-button), and the display's leading and top edges move from the safe area to
+out, collapsed or not as it was. The floating panel is the library at the
+left edge there. The library button and menu item (bluu, 2026-11-29: they
+must bring up the real sidebar, full screen only hides it) insert the item
+again, expanded, and remove it again on the next toggle
+(`MainWindow::toggle_library`, `full_sidebar`). With the item out of the
+split the toolbar's sidebar-tracking separator shows as a line and a gap
+after the library button, so the toolbar is laid out without it then
+(`MainWindow::sync_toolbar`); written on Windows, not yet checked on a Mac.
+The display's leading and top edges move from the safe area to
 the pane's own edges (`MainWindow::full_chrome_edges`), so the panel and the
 auto-hidden toolbar float over the picture. Checked by hand on macOS 27 with
 the app in front.

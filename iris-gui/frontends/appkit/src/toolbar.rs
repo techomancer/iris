@@ -47,12 +47,17 @@ struct Title {
     icon: std::cell::Cell<Option<iris_gui_core::controller::profile::MachineIcon>>,
 }
 
+type Shown = (String, String, Option<iris_gui_core::controller::profile::MachineIcon>);
+
 thread_local! {
     static TITLE: std::cell::RefCell<Option<Title>> = const { std::cell::RefCell::new(None) };
+    /// What the capsule last showed, for a capsule built by a new layout.
+    static SHOWN: std::cell::RefCell<Option<Shown>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Show `name`, `model` and the machine's picture in the capsule.
 pub fn set_title(name: &str, model: &str, icon: Option<iris_gui_core::controller::profile::MachineIcon>) {
+    SHOWN.with(|s| *s.borrow_mut() = Some((name.to_string(), model.to_string(), icon)));
     TITLE.with(|t| {
         if let Some(t) = &*t.borrow() {
             if t.name.stringValue().to_string() != name {
@@ -86,12 +91,13 @@ fn sidebar_separator() -> Retained<NSString> {
     unsafe { objc2_app_kit::NSToolbarSidebarTrackingSeparatorItemIdentifier }.copy()
 }
 
-/// The ids left to right, with the sidebar separator after the library button.
-fn with_separator(layout: &[&str]) -> Vec<Retained<NSString>> {
+/// The ids left to right, with the sidebar separator after the library
+/// button when `separator`.
+fn with_separator(layout: &[&str], separator: bool) -> Vec<Retained<NSString>> {
     let mut v = Vec::new();
     for id in layout {
         v.push(identifier(id));
-        if *id == tb::SHOW_LIBRARY {
+        if separator && *id == tb::SHOW_LIBRARY {
             v.push(sidebar_separator());
         }
     }
@@ -99,11 +105,14 @@ fn with_separator(layout: &[&str]) -> Vec<Retained<NSString>> {
 }
 
 /// Show `layout` (ids left to right), replacing what the toolbar shows.
-pub fn set_layout(toolbar: &NSToolbar, layout: &[&str]) {
+/// `separator`: the split has a sidebar for the separator to follow. Full
+/// screen takes the sidebar out of the split, and the separator then shows
+/// as a line and a gap between the library button and the machine.
+pub fn set_layout(toolbar: &NSToolbar, layout: &[&str], separator: bool) {
     for i in (0..toolbar.items().len()).rev() {
         toolbar.removeItemAtIndex(i as isize);
     }
-    for (i, id) in with_separator(layout).iter().enumerate() {
+    for (i, id) in with_separator(layout, separator).iter().enumerate() {
         toolbar.insertItemWithItemIdentifier_atIndex(id, i as isize);
     }
 }
@@ -144,6 +153,9 @@ fn make_item(mtm: MainThreadMarker, id: &NSString) -> Option<Retained<NSToolbarI
         TITLE.with(|t| {
             *t.borrow_mut() = Some(Title { name, model, picture, icon: std::cell::Cell::new(None) })
         });
+        if let Some((name, model, icon)) = SHOWN.with(|s| s.borrow().clone()) {
+            set_title(&name, &model, icon);
+        }
         return Some(item);
     }
     let tip = commands::tip(&key, &KeyMap::default())?;
@@ -220,7 +232,7 @@ fn all_ids() -> Retained<NSArray<NSString>> {
 /// What the toolbar starts with: the stopped layout (the window sets the
 /// real one on its first refresh).
 fn default_ids() -> Retained<NSArray<NSString>> {
-    let v = with_separator(&[tb::SHOW_LIBRARY, tb::TITLE, tb::GAP, tb::POWER_ON]);
+    let v = with_separator(&[tb::SHOW_LIBRARY, tb::TITLE, tb::GAP, tb::POWER_ON], true);
     NSArray::from_retained_slice(&v)
 }
 

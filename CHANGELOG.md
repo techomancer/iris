@@ -23,6 +23,11 @@ hashes are given where a change is easiest to understand by reading the commit.
 - The Windows downloads carry `iris-win32` instead of the egui app: the
   installer and the portable zip, on x64 and arm64. Their names did not change
   and the installer upgrades an older IRIS in place, removing `iris-gui.exe`.
+- Mac: in full screen the library button and menu item show and hide the
+  real sidebar rather than the floating panel (the left edge still slides
+  the panel in), the toolbar has no divider and gap after the library
+  button while the sidebar is hidden, and the status bar's "to release"
+  hint is in the quieter colour of the bar's other notes.
 - `iris-win32` no longer waits for the display's refresh each time it draws.
 - Newport's screen no longer crawls on a host with few free cores, such as a
   virtual machine (seen in VMware on Windows 11 ARM), while the MIPS readout
