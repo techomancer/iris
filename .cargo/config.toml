@@ -14,3 +14,8 @@ ci-clock = "ci-nextest --profile ci-clock --features ci_clock,idle-pause"
 # the same target directory.
 # jitv2 is on so the compile pool's models, which exist only with it, run too.
 loom = ["test", "--config", "build.rustflags=['--cfg', 'loom']", "--features", "jitv2", "--lib", "loom_tests"]
+
+[env]
+# Plain `cargo test` runs one thread per core and each machine test holds one of
+# ppmem's 64 decode tables; a RUST_TEST_THREADS already set still wins.
+RUST_TEST_THREADS = "32"
