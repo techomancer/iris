@@ -303,7 +303,7 @@ impl BrowserWindow {
             let mut notice = vec![ui::art(Art::Ui(iris_gui_core::controller::icons::Icon::Info), 16.0, Tone::Accent), ui::para(Font::Caption, Tone::Dim, why).grow()];
             for (id, label, action) in [
                 (ids::EDIT_ANYWAY, t!("browser-edit-anyway"), BrowserAction::EditAnyway),
-                (ids::REPLAY_LOG, t!("browser-replay-log"), BrowserAction::ReplayLog),
+                (ids::REPLAY_LOG, t!("browser-replay"), BrowserAction::ReplayLog),
             ] {
                 if b.enabled(&action).is_yes() {
                     notice.push(ui::button(id, label).h(26.0));
