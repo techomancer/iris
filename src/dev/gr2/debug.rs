@@ -395,7 +395,7 @@ impl Gr2 {
 
     fn cmd_trace(&self, args: &[&str], w: &mut dyn Write) -> std::io::Result<()> {
         trace_command(args, "gr2 trace", &CLASSES, w, || self.trace_flush(true), || self.stop_trace(), |p, m| self.start_trace(p, m))
-            .or_else(|e| writeln!(w, "{e}"))
+            .map_err(std::io::Error::other)
     }
 
     fn start_trace(&self, path: &str, mask: u32) -> std::io::Result<()> {
