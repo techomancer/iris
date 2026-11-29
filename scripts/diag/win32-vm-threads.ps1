@@ -94,8 +94,10 @@ Say ("clock: {0:N0} Hz, {1:N0} ns a read" -f [Diagnostics.Stopwatch]::Frequency,
 # whatever it asks for, so the sleep here is that tick, not what IRIS gets.
 Say ("yield: {0:N0} ns; 1 ms sleep, windowless: {1:N0} us; wake another thread: {2:N0} us" -f [IrisDiag]::YieldNs(), [IrisDiag]::Sleep1Us(), [IrisDiag]::WakeUs())
 
-$p = Get-Process iris-win32 -ErrorAction SilentlyContinue | Select-Object -First 1
+$p = Get-Process iris-win32 -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1
 if (-not $p) { Say "IRIS (iris-win32) is not running: open it and run this again."; $lines | Set-Content $out; exit 1 }
+# Opened now, the handle keeps the exit code readable once IRIS has gone.
+$null = $p.Handle
 Say ("iris-win32 {0} at {1}" -f $p.Id, $p.Path)
 Write-Host "Press Power On in IRIS now."
 
@@ -104,7 +106,21 @@ $names = @{}
 $a = Snap; $ta = Get-Date
 for ($s = 1; $s -le 30; $s++) {
     Start-Sleep -Milliseconds 1000
-    if ($p.HasExited) { Say "IRIS exited."; break }
+    if ($p.HasExited) {
+        # A crash shows as an NTSTATUS code (0xC0000005 is an access violation).
+        Say ("t={0,2}s  IRIS exited, code 0x{1:X8}" -f $s, $p.ExitCode)
+        $p = $null
+        while (-not $p -and $s -le 30) {
+            $p = Get-Process iris-win32 -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1
+            if (-not $p) { Start-Sleep -Milliseconds 1000; $s++ }
+        }
+        if (-not $p) { break }
+        $null = $p.Handle
+        Say ("t={0,2}s  iris-win32 {1} started again" -f $s, $p.Id)
+        $names = @{}
+        $a = Snap; $ta = Get-Date
+        continue
+    }
     $b = Snap; $tb = Get-Date
     $dt = ($tb - $ta).TotalMilliseconds
     $row = foreach ($id in $b.Keys) {
