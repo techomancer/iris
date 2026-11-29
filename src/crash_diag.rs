@@ -185,19 +185,14 @@ mod unix {
 
     extern "C" fn handler(sig: libc::c_int) {
         if !DUMPED.swap(true, Ordering::SeqCst) {
-            // No heap guarantee on a fault path; `append_to_log` opens+writes
-            // +closes `std::fs`. Keep it minimal, file first, then stderr.
-            let msg = format!(
-                "\n============ iris OS signal ============\n\
-                 signal   : {} ({})\n\
-                 note     : non-Rust abort (e.g. C driver / shader-compiler abort); \
-                            no Rust panic hook ran. See iris-crash.log.\n\
-                 ==========================================\n",
-                sig, sig_name(sig)
-            );
-            append_to_log(msg.as_bytes());
+            // No heap guarantee on a fault path. Avoid `format!`/allocation;
+            // a single `append_to_log` call. File first, then stderr. Content
+            // is a fixed message + a small stack buffer for `sig`/name.
+            let mut buf = [0u8; 256];
+            let n = build_signal_msg(&mut buf, sig);
+            append_to_log(&buf[..n]);
             use std::io::Write;
-            let _ = std::io::stderr().write_all(msg.as_bytes());
+            let _ = std::io::stderr().write_all(&buf[..n]);
             let _ = std::io::stderr().flush();
         }
         // Restore default and re-raise so exit status + core dumps are unchanged.
@@ -205,6 +200,29 @@ mod unix {
             libc::signal(sig, libc::SIG_DFL);
             libc::raise(sig);
         }
+    }
+
+    /// Fixed-format, no-heap: write `sig` + name into `buf`, return length.
+    fn build_signal_msg(buf: &mut [u8], sig: libc::c_int) -> usize {
+        let mut len = 0usize;
+        let put = |s: &[u8], len: &mut usize, buf: &mut [u8]| {
+            let take = s.len().min(buf.len().saturating_sub(*len));
+            buf[*len..*len + take].copy_from_slice(&s[..take]);
+            *len += take;
+        };
+        put(b"\n============ iris OS signal ============\nsignal   : ", &mut len, buf);
+        // tiny no-alloc integer formatting
+        let mut digits = [0u8; 12];
+        let mut di = digits.len();
+        let mut v = sig.unsigned_abs();
+        if v == 0 { di -= 1; digits[di] = b'0'; }
+        while v > 0 { di -= 1; digits[di] = b'0' + (v % 10) as u8; v /= 10; }
+        if sig < 0 { put(b"-", &mut len, buf); }
+        put(&digits[di..], &mut len, buf);
+        put(b" (", &mut len, buf);
+        put(sig_name(sig).as_bytes(), &mut len, buf);
+        put(b")\nnote     : non-Rust abort (e.g. C driver / shader-compiler abort); no Rust panic hook ran. See iris-crash.log.\n==========================================\n", &mut len, buf);
+        len
     }
 
     pub fn install_signal_handlers() {

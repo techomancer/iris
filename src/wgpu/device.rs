@@ -324,6 +324,17 @@ impl Gpu {
         };
         let mut desc = desc.with_env();
         desc.backends = backends;
+        // "wgpu tracing on max": keep whatever `with_env` set from
+        // WGPU_DEBUG/WGPU_VALIDATION/..., then OR in every diagnostic wgpu
+        // offers — `InstanceFlags::advanced_debugging()` = `DEBUG` |
+        // `VALIDATION` | `VALIDATION_INDIRECT_CALL` | `GPU_BASED_VALIDATION`.
+        // On the GL backend `DEBUG` enables `GL_DEBUG_OUTPUT` so Mesa/GL
+        // driver messages (incl. shader-compiler diagnostics) reach wgpu's
+        // logging; `VALIDATION`/`GPU_BASED_VALIDATION` make wgpu validate
+        // before the driver sees bad input. `with_env` can still add
+        // `ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER`; full `trace`
+        // (wgpu-core `trace.ron`) needs the `wgpu` `trace` feature.
+        desc.flags |= wgpu::InstanceFlags::advanced_debugging();
         let instance = wgpu::Instance::new(desc);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: if opts.high_performance {
