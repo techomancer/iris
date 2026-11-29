@@ -154,7 +154,7 @@ pub struct Machine {
     nvram_path: String,
     /// Host-forced Newport resolution from a `newport` entry's `resolution` at construction.
     display_resolution: [crate::dev::ng1::vc2_timings::NewportResolution; 2],
-    /// Whether Newport is active (not headless and Newport is selected).
+    /// Whether Newport is the selected graphics board.
     newport_active: bool,
     /// Indigo2 IP22 fullhouse layout (`!guinness`).
     fullhouse: bool,
@@ -249,7 +249,7 @@ impl Machine {
         let head = resolved.heads().next().map(|b| b.model);
         let display_resolution = [board.as_ref(), resolved.heads().next()].map(|b| b.map_or_else(Default::default, |b| b.resolution));
         let board = board.map(|b| b.model);
-        let newport_active = !cfg.headless && board == Some(GraphicsBoard::Newport);
+        let newport_active = board == Some(GraphicsBoard::Newport);
         let monitor_port = cfg.monitor_port.unwrap_or(crate::monitor::DEFAULT_PORT);
         let cfg_cpu_model = cfg.cpu_part().expect("validate() accepted the cpu");
 
@@ -438,8 +438,8 @@ impl Machine {
                 crate::dev::ng1::rex3::ResidentDisplayMode::ReadbackCompatibility,
         };
 
-        // REX3 Graphics — Newport only; skipped in headless mode or when non-Newport board selected.
-        let rex3: Option<Arc<Rex3>> = if cfg.headless || board != Some(GraphicsBoard::Newport) {
+        // REX3 Graphics — Newport only; skipped when another board, or none, is selected.
+        let rex3: Option<Arc<Rex3>> = if board != Some(GraphicsBoard::Newport) {
             None
         } else {
             let r = Rex3::new(status.clone());
@@ -460,7 +460,7 @@ impl Machine {
             Some(r)
         };
 
-        let rex3_head1: Option<Arc<Rex3>> = if cfg.headless || head != Some(GraphicsBoard::Newport) {
+        let rex3_head1: Option<Arc<Rex3>> = if head != Some(GraphicsBoard::Newport) {
             None
         } else {
             let r = Rex3::new(status.clone());
@@ -493,8 +493,7 @@ impl Machine {
             Some(r)
         };
 
-        // GR2 (XZ / Extreme) in the GIO gfx slot. Created even when headless:
-        // selecting the board is explicit, and the PROM needs it to probe.
+        // GR2 (XZ / Extreme) in the GIO gfx slot, when the board is selected.
         let gr2: Option<Arc<crate::dev::gr2::Gr2>> = match board {
             Some(GraphicsBoard::Xz | GraphicsBoard::Elan | GraphicsBoard::Extreme) => {
                 use crate::dev::gr2::{Gr2, Gr2Variant};
@@ -2117,7 +2116,7 @@ mod stop_order_tests {
         let mut machine = big_stack(move || {
             let mut cfg = crate::bench_runner::bench_config([16, 0, 0, 0], &parts::R4400_150);
             crate::test_temp::nvram_in(&mut cfg, &nv);
-            cfg.headless = false;
+            cfg.set_graphics(Some(crate::devices::BoardConfig::default()));
             Box::new(Machine::new(cfg))
         });
         let hpc3 = machine.hpc3.clone();
@@ -2324,12 +2323,14 @@ mod gr2_checkpoint_tests {
                 .contains("running board"));
             extreme.stop();
 
-            let mut newport = Box::new(Machine::new(config(&path, GraphicsBoard::Newport)));
-            assert!(newport
+            let mut cfg = config(&path, GraphicsBoard::Xz);
+            cfg.set_graphics(None);
+            let mut bare = Box::new(Machine::new(cfg));
+            assert!(bare
                 .load_snapshot_paused("gr2-m15")
                 .unwrap_err()
                 .contains("machine has no GR2 board"));
-            newport.stop();
+            bare.stop();
         });
     }
 }
@@ -2652,5 +2653,31 @@ mod virtio_tests {
         };
         let both = "[virtio_serial]\nenabled = true\n[virtio_9p]\nenabled = true\npath = \"/tmp\"\n";
         assert_eq!(places(both).unwrap(), ["xio15/pci0/7", "xio15/pci0/5"]);
+    }
+}
+
+#[cfg(test)]
+mod headless_tests {
+    use super::*;
+    use crate::display_stop_tests::{big_stack, scratch};
+
+    fn build(dir: &std::path::Path, profile: MachineProfile) -> Box<Machine> {
+        let nv = dir.to_path_buf();
+        big_stack(move || {
+            let mut cfg = crate::bench_runner::bench_config([16, 0, 0, 0], &parts::R4400_150);
+            crate::test_temp::nvram_in(&mut cfg, &nv);
+            cfg.machine.profile = profile;
+            cfg.headless = true;
+            cfg.set_graphics(Some(crate::devices::BoardConfig::default()));
+            Box::new(Machine::new(cfg))
+        })
+    }
+
+    #[test]
+    fn headless_keeps_the_newport() {
+        for (profile, name) in [(MachineProfile::IndyIp24, "headless-indy"), (MachineProfile::Indigo2Ip22, "headless-indigo2")] {
+            let dir = scratch(name);
+            assert!(build(&dir, profile).board.rex3.is_some(), "{profile:?}");
+        }
     }
 }

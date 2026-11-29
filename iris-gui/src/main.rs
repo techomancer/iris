@@ -2880,7 +2880,7 @@ mod machine_storage_integration {
         let mut cfg = iris::config::MachineConfig::default();
         cfg.banks = iris::config::banks_from4([8, 8, 0, 0]);
         cfg.devices.clear();
-        cfg.headless = true;
+        cfg.set_graphics(None);
         cfg.monitor_port = Some(0);
         cfg.ci_socket = "control.sock".into();
         prefs.save_machine("alpha", &mut cfg).unwrap();

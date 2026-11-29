@@ -147,6 +147,9 @@ hashes are given where a change is easiest to understand by reading the commit.
   `--list-slots` shows (not on the Origin 200, Origin 2000 and Onyx2, which
   have none), so a PROM that finds none can use its serial console. The O2
   already did; the others kept their keyboard.
+- `headless` no longer drops the Indy's and Indigo2's Newport. Leave graphics
+  out with a `none` entry at `graphics`; the bench and cpu-test machines and
+  the snapshot fixtures do.
 
 ### Serial ports
 

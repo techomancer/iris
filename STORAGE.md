@@ -294,9 +294,8 @@ directory (`$TMPDIR`, else `/tmp`); on Windows it is TCP `127.0.0.1:19851`.
 default only when they run with the same `TMPDIR`; otherwise give both the
 path, `--ci-socket` to iris and `--socket` or `$IRIS_SOCKET` to iris-ci.
 `--ci` hides the host window unless you add `--ci-display`, while keeping
-offscreen graphics alive for screenshots. Explicit `--headless`
-disables Newport graphics. Use `--serial-log FILE` to keep a transcript of the
-IRIX console.
+offscreen graphics alive for screenshots. Use `--serial-log FILE` to keep a
+transcript of the IRIX console.
 
 ```
 cargo run --release --features lightning -- --ci

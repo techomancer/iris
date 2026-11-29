@@ -3,8 +3,8 @@
 # Command-line flags override any value set here.
 
 # Run without a window and with the keyboard unplugged, so a PROM that finds none
-# uses its serial console. On the Indy and Indigo2 this leaves out Newport (REX3);
-# other graphics boards stay fitted.
+# uses its serial console. Every graphics board stays fitted; to leave graphics
+# out, place a `none` device at `graphics` (HELP.md shows how).
 # Independent of audio. Can also be set with the --headless command-line flag.
 headless = false
 

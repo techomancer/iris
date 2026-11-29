@@ -358,7 +358,6 @@ fn resident_lifecycle_machine_head1_checkpoint_round_trip() {
         .is_some_and(|name| name.starts_with("iris-resident-m7-head1-")));
     on_large_stack(|| {
         let mut cfg = crate::bench_runner::bench_config([16, 0, 0, 0], &crate::cpu::parts::R4400_150);
-        cfg.headless = false;
         cfg.set_graphics(Some(crate::devices::BoardConfig { resolution: crate::dev::ng1::vc2_timings::NewportResolution::Res1024x768, ..Default::default() }));
         cfg.set_dual_head(true);
         cfg.nvram.clear();

@@ -331,7 +331,6 @@ pub const BENCH_CPUS: &[&Part] = &[
 pub fn bench_config(banks: [u32; 4], cpu: &Part) -> MachineConfig {
     let mut cfg = MachineConfig {
         banks: crate::config::banks_from4(banks),
-        headless: true,
         no_audio: true,
         ..Default::default()
     };
@@ -339,6 +338,7 @@ pub fn bench_config(banks: [u32; 4], cpu: &Part) -> MachineConfig {
     // when the file is absent — and here it always is. Same reason
     // bench/run/bare.toml carries a present-but-empty `[scsi]`.
     cfg.devices.clear();
+    cfg.set_graphics(None);
     cfg.set_cpu(cpu);
     cfg
 }
@@ -564,8 +564,8 @@ mod tests {
     #[test]
     fn the_bench_machine_has_no_disks() {
         let cfg = bench_config(BENCH_BANKS, &parts::R4400_150);
-        assert!(cfg.devices.is_empty(), "a bench machine must not try to open a disk image");
-        assert!(cfg.headless && cfg.no_audio);
+        assert!(cfg.disks().is_empty(), "a bench machine must not try to open a disk image");
+        assert!(cfg.no_audio && cfg.graphics_board().is_none());
     }
 
     #[test]

@@ -2421,8 +2421,8 @@ pub struct MachineConfig {
     pub scale: u32,
 
     /// Suppress the standalone window and unplug the keyboard, so a PROM that
-    /// finds none uses its serial console. Newport is not fitted in this
-    /// mode; other graphics boards can remain fitted. Use `no_audio`
+    /// finds none uses its serial console. Every graphics board stays fitted;
+    /// leave graphics out with a `none` entry at `graphics`. Use `no_audio`
     /// independently to suppress host audio output.
     #[serde(default)]
     pub headless: bool,
@@ -4196,7 +4196,7 @@ pub struct Cli {
 
     /// CI mode: enable the control socket and apply speed-favoring fidelity
     /// shortcuts. Hides the window unless --ci-display is set; offscreen
-    /// graphics remain active unless --headless is explicitly set.
+    /// graphics remain active.
     #[arg(long, default_value_t = false)]
     pub ci: bool,
 
@@ -4308,8 +4308,8 @@ impl Cli {
         if self.serial_log_overwrite { cfg.serial_log_overwrite = true; }
         if let Some(mode) = self.serial_log_timestamps { cfg.serial_log_timestamps = mode; }
         if let Some(mhz) = self.clock_fixed_mhz { cfg.clock.fixed_mhz = Some(mhz); }
-        // NB: --ci does NOT imply --headless. REX3 stays alive so screenshots
-        // work; main.rs simply skips the host window when ci && !ci_display.
+        // NB: --ci does NOT imply --headless: the keyboard stays plugged in, and
+        // main.rs simply skips the host window when ci && !ci_display.
 
         // NFS: --nfs-dir enables the in-core NFS export.
         if let Some(dir) = &self.nfs_dir {
