@@ -691,7 +691,7 @@ impl crate::scsi_monitor::ScsiTargets for Aic7880 {
 
 /// Controller 0 answers to `scsi`/`scsi0` and `cow`, controller 1 to `scsi1`
 /// and `cow1`. Only `scsi regs` is this chip's own; the rest is
-/// `scsi_monitor`'s, so the WD33C93A's `wdt`, `defer` and `debug` are not here.
+/// `scsi_monitor`'s, so the WD33C93A's `defer` and `debug` are not here.
 impl crate::traits::Device for Aic7880 {
     fn step(&self, _cycles: u64) {}
 

@@ -364,7 +364,6 @@ interpreter), `--features jitv2_smc_check` (writes onto executing pages), and
 | `scsi next <id> <ord>` | Move a disc to position 1 (next on eject) |
 | `scsi defer <on\|off>` | Deferred SCSI status interrupts |
 | `scsi dayna` | DaynaPort MAC, addresses and counters (any controller) |
-| `scsi wdt [N]` / `scsi wdt file <path>` | WD33C93A transaction ring: last `N` / all to a file **[DEV]** |
 | `scsi0 ...` / `scsi1 ...` | The same, for controller 0 / controller 1 (Indigo2 and O2) |
 | `scsi2 ...` / `cow2 ...` | The same, for the Fibre Channel adapter's loop (its disks are by loop ID); `scsi2 notes` lists what the driver did that the model does not decode |
 | `cow status` / `cow commit [id]` / `cow reset [id]` | Copy-on-write overlays (`cow1 ...` on a second controller) |
@@ -373,12 +372,12 @@ interpreter), `--features jitv2_smc_check` (writes onto executing pages), and
 On the O2 the controllers are Adaptec 7880s: `scsi regs` shows that chip's
 interrupt status, queues and command totals, whether its worker thread is
 running (commands run on it, off the CPU's thread), any completions held
-for a paused sequencer and NetBSD's doorbell, and `wdt` and `defer`
+for a paused sequencer and NetBSD's doorbell, and `defer`
 are not there. Ids are per controller, as in the slots of the `[[devices]]` entries
 (`scsi1/t1` is id 1 on controller 1, so `scsi1 eject 1`).
 
 On the Octane the controllers are ISP1040s: `scsi notes` (`scsi1 notes`)
-shows the command total and anything odd the driver did; `regs`, `wdt`
+shows the command total and anything odd the driver did; `regs`
 and `defer` are not there. It also has `heart status`
 (interrupt bits, mask, counter, bank descriptors), `heart unsupported`
 (HEART registers touched but not modelled) and `ip30 memcfg|bridge|gfx|xbow|unmapped`
@@ -391,7 +390,7 @@ On the Fuel the one controller is a two-channel ISP12160: `scsi` (or
 `scsi0`) and `cow` act on channel 0, `scsi1` and `cow1` on channel 1, and
 ids run 0 to 15 on each (`scsi1/t1` is id 1 on channel 1). `scsi notes`
 shows the whole chip's command total and anything odd the driver did, and
-has no `scsi1` form; `regs`, `wdt` and `defer` are not there. The
+has no `scsi1` form; `regs` and `defer` are not there. The
 Tezro's ISP12160 answers the same way.
 
 Queue position `[0]` is the mounted disc, `[1]` the next on eject. A disc
