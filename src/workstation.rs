@@ -51,6 +51,7 @@ pub fn build(cfg: MachineConfig) -> Result<Box<dyn Workstation>, String> {
 fn build_machine(cfg: MachineConfig) -> Result<Box<dyn Workstation>, String> {
     let cfg = cfg.resolved()?;
     cfg.validate_newport_raster_gate()?;
+    crate::devlog::set_slots(&cfg);
     crate::machine::set_emulator_profile(cfg.machine.profile);
     if let Some(line) = host_id_line(&cfg) {
         eprintln!("iris: {line}");

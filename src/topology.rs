@@ -245,6 +245,38 @@ impl MachineProfile {
     }
 }
 
+const NEWPORT_POINTS: &[&str] = &["rex3", "vc2", "cmap", "xmap", "bt445", "dcb"];
+
+/// Each slot with the trace points of what it holds, as pattern terms.
+pub struct SlotPoints(Vec<(MachineSlot, Vec<&'static str>)>);
+
+impl SlotPoints {
+    /// The slot `at` names, by path or by a machine alias first.
+    pub fn find(&self, at: &str) -> Option<MachineSlotPath> {
+        let (first, rest) = at.split_once('/').unwrap_or((at, ""));
+        let alias = self.0.iter().find(|r| r.0.aliases.iter().any(|a| a == first)).map(|r| &r.0.path);
+        let path = match alias {
+            Some(base) if rest.is_empty() => base.clone(),
+            Some(base) => base.extend(&rest.parse().ok()?),
+            None => at.parse().ok()?,
+        };
+        self.0.iter().any(|r| r.0.path == path).then_some(path)
+    }
+
+    /// The points of every slot at or under `at`; a slot with none takes its parent's, so a SCSI target gets its controller's.
+    pub fn under(&self, at: &MachineSlotPath) -> Vec<&'static str> {
+        let mut at = Some(at.clone());
+        while let Some(p) = at {
+            let points: Vec<_> = self.0.iter().filter(|r| r.0.path.starts_with(&p)).flat_map(|r| r.1.iter().copied()).collect();
+            if !points.is_empty() {
+                return points;
+            }
+            at = p.parent().filter(|p| p.depth() > 0);
+        }
+        Vec::new()
+    }
+}
+
 /// A config placed on its machine's slots: where each device went, the slots grown by what devices brought, and the PCI buses
 /// the constructor built. Constructors make one and every attach reads it, so placement runs once.
 pub struct DevicePlacement {
@@ -347,6 +379,43 @@ impl DevicePlacement {
             Some(s) => Err(format!("the {}'s slot list declares a PCI bus at {}, which the machine did not build", self.machine, s.path)),
             None => Ok(()),
         }
+    }
+
+    /// The trace points of what each slot holds: its built-in part and the device placed there.
+    pub fn trace_points(&self, board: GraphicsBoard) -> SlotPoints {
+        let mut rows: Vec<(MachineSlot, Vec<&'static str>)> = self.slots.iter().map(|s| {
+            let own: &[&str] = match (&s.kind, s.aliases.first().map(String::as_str)) {
+                (MachineSlotKind::Fixed("hpc3"), _) => &["hpc3", "pdma", "seeq", "hal2", "nveeprom"],
+                (MachineSlotKind::Fixed("ioc3"), _) => &["ioc"],
+                (MachineSlotKind::Fixed("rad1"), _) => &["rad1"],
+                (MachineSlotKind::ScsiBus { part: "wd33c93a", .. }, Some("scsi0")) => &["scsi", "pdma.scsi0"],
+                (MachineSlotKind::ScsiBus { part: "wd33c93a", .. }, Some("scsi1")) => &["scsi1", "pdma.scsi1"],
+                (MachineSlotKind::ScsiBus { part: "isp1040", .. }, _) => &["scsi"],
+                _ => &[],
+            };
+            (s.clone(), own.to_vec())
+        }).collect();
+        for (d, at) in self.placed() {
+            let own: &[&str] = match &d.device {
+                DeviceModel::Nvme(_) => &["nvme"],
+                DeviceModel::Ice1724 => &["ice1724"],
+                DeviceModel::Qla2200 => &["scsi"],
+                DeviceModel::Ultra64 => &["ultra"],
+                DeviceModel::Newport => NEWPORT_POINTS,
+                DeviceModel::Graphics => match board {
+                    GraphicsBoard::Newport => NEWPORT_POINTS,
+                    GraphicsBoard::Xz | GraphicsBoard::Elan | GraphicsBoard::Extreme => &["gr2"],
+                    GraphicsBoard::V6 | GraphicsBoard::V8 | GraphicsBoard::V10 | GraphicsBoard::V12 => &["odyssey"],
+                    GraphicsBoard::Ir2 | GraphicsBoard::Ir2x2 | GraphicsBoard::Ir2e | GraphicsBoard::Ir2ex2 | GraphicsBoard::Ir3 => &["kona"],
+                    _ => &[],
+                },
+                _ => &[],
+            };
+            if let Some(row) = rows.iter_mut().find(|r| &r.0.path == at) {
+                row.1.extend(own);
+            }
+        }
+        SlotPoints(rows)
     }
 
     /// `--list-slots`: every slot, what is in it and what it takes. Runs of
@@ -720,6 +789,25 @@ mod tests {
         let mut s = hdd("scsi0/t1", "");
         s.name = Some("scsi0".into());
         assert!(place(&[s], &map).unwrap_err().contains("shadows"), "a local name may not shadow a machine alias");
+    }
+
+    /// A slot's trace points are pattern modules, so each one must name a LogModule.
+    #[test]
+    fn every_slot_point_names_a_log_module() {
+        use crate::devlog::LogModule;
+        for profile in MachineProfile::ALL {
+            for board in GraphicsBoard::ALL {
+                let mut cfg = MachineConfig::default();
+                cfg.machine.profile = profile;
+                cfg.graphics.board = Some(board);
+                for (_, points) in DevicePlacement::lenient(&cfg, &cfg.devices).trace_points(cfg.graphics_board()).0 {
+                    for p in points {
+                        let module = p.split('.').next().unwrap();
+                        assert!(LogModule::ALL.iter().any(|m| m.name() == module), "{p} names no LogModule");
+                    }
+                }
+            }
+        }
     }
 
     fn auto(at: Option<&str>) -> ConfiguredDevice {

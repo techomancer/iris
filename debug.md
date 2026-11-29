@@ -644,6 +644,12 @@ O2 `trace` commands (`all,-jit`) and of the `exception` command (`bus,tlb`); a
 name that matches nothing is an error. The GUI applies `[debug] log` at Start
 and does not turn points off again at the next Start.
 
+A term can also be a slot, as `--list-slots` shows them (`hpc3/c1`, `xio15/pci0/2`, `slot_b`, `scsi0/t1`): it selects the
+points of the devices at or under it, and `-` removes them. `NAME.*` forces the slot where NAME is also a module (`hpc3`
+alone is the module). The WD33C93A controllers and their DMA channels are per slot; modules every instance shares, such as
+`odyssey`, `nvme` and the ISP1040 `scsi`, are selected whole whichever slot names them. A slot with nothing of its own
+takes its parent's, and one with nothing traceable is an error.
+
 `log mips.insn on` prints every instruction `run` and
 `step` execute (`log mips file <path>` writes them to a file instead) **[DEV]**.
 A device's trace is its module: `log ps2 on`, `log scsi on`, `log rtc on`.
