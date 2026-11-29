@@ -74,7 +74,7 @@ widget 11, with nothing on its buses. It sits on link 11 of the IO9 PIC's
 PXBOW, beside the hub's link 10 and the IO9's link 15, so the PROM and IRIX
 find it through that crossbar's link status. Whether it has a crossbar of
 its own in front of it is not known. Either board takes a V12 at widget 12
-with a `vpro` entry whose `model` is `v12`.
+with a `vpro` entry whose `model` is `v12`; the larger one takes a second at widget 13.
 
 The IO9's PCI bus, head 0 of the PIC at widget 15, holds the IOC4 at device
 1, a TI PCI2050 PCI-to-PCI bridge (`104c:ac28`, revision 1) at device 2, the
@@ -301,6 +301,14 @@ nothing counts a processor's stores into the graphics page or returns credits
 for them. IRIX 6.5.30 with the VPro driver reaches the X desktop on the V12
 that way.
 Without the V12 the machine has no graphics.
+
+The interface board of the two- and four-processor Tezro has a second XIO slot, for an optional
+board such as the DM3 (tower guide 007-4564-001, p. 38). A second `vpro` entry at `xio13` puts a
+V12 there: widget 13 is where the DM3 reports in two captured inventories, and the V12 on that
+slot is inferred. It has its own crossbar link, interrupts and window, so a GUI shows two heads,
+`screenshot head=1` captures the second, and the monitor takes `vpro xio13 status` for it. A
+one-processor Tezro has one XIO slot and refuses it, and the Tezro has no XIO port at 8, 9 or 14.
+Which board IRIX calls board 0 is not known; iris puts the one at widget 12 first.
 
 A guest `reboot` restarts the whole node. Bedrock's network-port reset ends in
 a machine hard reset, which powers the V12 on again with everything else, so

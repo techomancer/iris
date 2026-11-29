@@ -455,7 +455,7 @@ pub(crate) fn pci_devices(
         disc_changer,
         scratch,
         reset,
-        display: None,
+        displays: Vec::new(),
         status: None,
         at_batch: None,
         fasttick: None,

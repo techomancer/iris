@@ -732,8 +732,8 @@ pub struct BoardIo {
     pub disc_changer: Option<Arc<dyn DiscChanger>>,
     /// The `scratch = true` volume.
     pub scratch: Option<PathBuf>,
-    /// The graphics board's window, when the product has one.
-    pub display: Option<Arc<dyn GfxDisplay>>,
+    /// The graphics boards' windows, head 0 first.
+    pub displays: Vec<Arc<dyn GfxDisplay>>,
     /// What the graphics board's status bar shows.
     pub status: Option<Arc<crate::status::MachineStatus>>,
     /// IP35 only: per-processor batch hook on a node of several.
@@ -969,7 +969,7 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Worksta
         self.lifecycle = state;
     }
     fn display(&self, n: usize) -> Option<Arc<dyn GfxDisplay>> {
-        self.io.display.clone().filter(|_| n == 0)
+        self.io.displays.get(n).cloned()
     }
     // The chips and node memory keep no saved state, so a snapshot would not restore the machine.
     fn snapshot_refusal(&self) -> Option<String> {
