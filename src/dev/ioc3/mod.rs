@@ -698,7 +698,7 @@ impl Shared {
                 self.serial[p].as_ref().map_or(0, |s| s.read(off))
             }
             _ => {
-                log::debug!("ioc3: read of unimplemented register {a:#x}");
+                crate::dlog!(crate::devlog::LogModule::Ioc, "ioc3: read of unimplemented register {a:#x}");
                 0
             }
         }
@@ -751,7 +751,7 @@ impl Shared {
                     s.write(off, val);
                 }
             }
-            _ => log::debug!("ioc3: write of {val:#x} to unimplemented register {a:#x}"),
+            _ => crate::dlog!(crate::devlog::LogModule::Ioc, "ioc3: write of {val:#x} to unimplemented register {a:#x}"),
         }
     }
 

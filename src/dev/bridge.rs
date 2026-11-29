@@ -779,10 +779,10 @@ impl Bridge {
             match self.up.get(widget) {
                 Some(h) if h.link_up() => {
                     if !h.irq.packet(source, address, vector as u32, set) {
-                        log::debug!("bridge: widget {widget} refused interrupt packet {address:#x} vector {vector}");
+                        crate::dlog!(LogModule::Bridge, "bridge: widget {widget} refused interrupt packet {address:#x} vector {vector}");
                     }
                 }
-                _ => log::debug!("bridge: interrupt packet to widget {widget} dropped; no live link to a host"),
+                _ => crate::dlog!(LogModule::Bridge, "bridge: interrupt packet to widget {widget} dropped; no live link to a host"),
             }
         }
         ret
@@ -967,7 +967,7 @@ impl Bridge {
     /// and released, not held until the link is re-established; what a core
     /// held in reset answers is not established.
     pub fn link_reset(&self) {
-        log::debug!("bridge: inbound link reset");
+        crate::dlog!(LogModule::Bridge, "bridge: inbound link reset");
         self.reset();
     }
 
@@ -1011,7 +1011,7 @@ impl Bridge {
         let host = st.r(reg::int_host(pin as u32));
         if host == 0 && self.part == Part::Bridge {
             // An unprogrammed destination is an interrupt nobody routed.
-            log::debug!("bridge: interrupt pin {pin} changed with no destination programmed");
+            crate::dlog!(LogModule::Bridge, "bridge: interrupt pin {pin} changed with no destination programmed");
             return;
         }
         let dest = int_dest(st.r(reg::INT_DEST_UPPER), st.r(reg::INT_DEST_LOWER));
@@ -1025,8 +1025,8 @@ impl Bridge {
                 crate::dlog!(LogModule::Bridge, "bridge: pin {pin} {} vector {vector} of widget {}", if set { "sets" } else { "clears" }, dest.widget);
                 p.push(Packet { source: source(st), widget: dest.widget, address, vector, set });
             }
-            Some(_) => log::debug!("bridge: interrupt packet to widget {} address {address:#x} vector {vector} is not one its host takes; dropped", dest.widget),
-            None => log::debug!("bridge: interrupt packet to widget {}, which is not a host; dropped", dest.widget),
+            Some(_) => crate::dlog!(LogModule::Bridge, "bridge: interrupt packet to widget {} address {address:#x} vector {vector} is not one its host takes; dropped", dest.widget),
+            None => crate::dlog!(LogModule::Bridge, "bridge: interrupt packet to widget {}, which is not a host; dropped", dest.widget),
         }
     }
 
@@ -1039,7 +1039,7 @@ impl Bridge {
             Some(h) if h.host.accepts(dest.widget, dest.address, number) => {
                 p.push(Packet { source: source(st), widget: dest.widget, address: dest.address, vector: number, set: true })
             }
-            _ => log::debug!("bridge: error interrupt with no usable destination; dropped"),
+            _ => crate::dlog!(LogModule::Bridge, "bridge: error interrupt with no usable destination; dropped"),
         }
     }
 
@@ -1086,7 +1086,7 @@ impl Bridge {
     /// faulting: a firmware self-test provokes one and fails on any
     /// synchronous exception.
     fn invalid_address(&self, st: &mut State, p: &mut Packets, off: u64, write: bool) {
-        log::debug!(
+        crate::dlog!(LogModule::Bridge,
             "bridge: {} of undefined register {off:#x}; flagging an invalid-address error",
             if write { "write" } else { "read" }
         );
@@ -1143,7 +1143,7 @@ impl Bridge {
             let base = off - SLOT_DATA;
             match info.access {
                 Access::Ro | Access::Live => {
-                    log::debug!("bridge: write of {val:#x} to read-only register {base:#x}");
+                    crate::dlog!(LogModule::Bridge, "bridge: write of {val:#x} to read-only register {base:#x}");
                 }
                 Access::Wo => {
                     if base == reg::INT_RESET {
@@ -1205,7 +1205,7 @@ impl Bridge {
         });
         // With the state lock dropped: the functions reset themselves.
         for pin in (0..4).filter(|pin| asserted >> pin & 1 != 0) {
-            log::warn!("bridge: Control drops reset pin {pin}: resetting PCI device {pin} (pin wiring is inferred)");
+            crate::notice!(pin, "bridge: Control drops reset pin {pin}: resetting PCI device {pin} (pin wiring is inferred)");
             self.bus.reset_device(pin);
         }
         ok
@@ -1520,7 +1520,7 @@ impl Bridge {
         if addr >> 32 != 0 {
             let widget = ((addr >> 60) & 0xf) as u8;
             if widget == 0 {
-                log::debug!("bridge: 64-bit DMA names widget 0, which the crossbar cannot answer");
+                crate::dlog!(LogModule::Bridge, "bridge: 64-bit DMA names widget 0, which the crossbar cannot answer");
                 return None;
             }
             return Some(Route::Host(addr & ((1 << 48) - 1), placement(addr & XBRIDGE_DMA64_SWAP != 0), widget));
@@ -1579,7 +1579,7 @@ impl Bridge {
         if addr >> 32 != 0 {
             let widget = ((addr >> 60) & 0xf) as u8;
             if widget == 0 {
-                log::debug!("bridge: 64-bit DMA names widget 0, which the crossbar cannot answer");
+                crate::dlog!(LogModule::Bridge, "bridge: 64-bit DMA names widget 0, which the crossbar cannot answer");
                 return None;
             }
             return Some((addr & ((1 << 48) - 1), placement_for(DEV_SWAP_DIRECT), widget));
@@ -1587,7 +1587,7 @@ impl Bridge {
         let addr = addr as u32;
         // Local space never crosses the swapper.
         if addr < PCI_TRANSLATED {
-            log::debug!("bridge: DMA to PCI-local address {addr:#x} is not carried anywhere");
+            crate::dlog!(LogModule::Bridge, "bridge: DMA to PCI-local address {addr:#x} is not carried anywhere");
             return None;
         }
         let page_shift = if st.r(reg::CONTROL) & CONTROL_PAGE_16K != 0 { 14 } else { 12 };
@@ -1604,12 +1604,12 @@ impl Bridge {
         let index = ((addr - PCI_TRANSLATED) >> page_shift) as usize;
         if index >= ATE_ENTRIES {
             // External static RAM would supply the rest; this board has none.
-            log::debug!("bridge: DMA to {addr:#x} needs translation entry {index}, past the {ATE_ENTRIES} held");
+            crate::dlog!(LogModule::Bridge, "bridge: DMA to {addr:#x} needs translation entry {index}, past the {ATE_ENTRIES} held");
             return None;
         }
         let ate = st.ate[index];
         if ate & ATE_VALID == 0 {
-            log::debug!("bridge: DMA to {addr:#x} uses translation entry {index}, which is not valid");
+            crate::dlog!(LogModule::Bridge, "bridge: DMA to {addr:#x} uses translation entry {index}, which is not valid");
             return None;
         }
         let widget = ((ate >> ATE_TARGET_WIDGET_SHIFT) & 0xf) as u8;
@@ -1649,7 +1649,7 @@ impl Bridge {
                 Some(Route::Host(xio, p, w)) => match self.up.get(w) {
                     Some(h) if !h.link_up() => {
                         // The Crossbow drops it; a dropped read is timed out.
-                        log::debug!("bridge: transfer to widget {w}, whose link is down; dropped");
+                        crate::dlog!(LogModule::Bridge, "bridge: transfer to widget {w}, whose link is down; dropped");
                         dropped = true;
                         false
                     }
@@ -1661,7 +1661,7 @@ impl Bridge {
                         // Approximation: a transfer to a widget that is not a
                         // host is dropped, not routed to a peer; no supported
                         // guest is known to need peer DMA.
-                        log::debug!("bridge: transfer to widget {w}, which is not a host; dropped");
+                        crate::dlog!(LogModule::Bridge, "bridge: transfer to widget {w}, which is not a host; dropped");
                         dropped = w == self.widget.load(Ordering::Acquire) || !(self.link_alive.read())(w);
                         false
                     }
