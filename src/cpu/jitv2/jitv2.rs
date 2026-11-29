@@ -389,12 +389,15 @@ pub const HOT_PROMOTE_ARRIVALS: u32 = 256;
 /// promotion threshold is unchanged — and the shared line is written once
 /// per batch.
 ///
-/// One bounded exception: a batch that spans a wait boundary (the page's
-/// request completes while the CPU still holds part of a batch) carries at
-/// most `HOT_ARRIVAL_BATCH - 1` arrivals into the *next* wait, so the page
-/// can be promoted a few arrivals early out of `HOT_PROMOTE_ARRIVALS`. The
-/// threshold is a heuristic — how hard a page is being executed — so a few
-/// arrivals either way do not change what it is for.
+/// The bound is per CPU: each CPU holds up to `HOT_ARRIVAL_BATCH - 1`
+/// arrivals it has not folded yet, so with N CPUs on one page the shared
+/// counter lags the true total by up to N × (`HOT_ARRIVAL_BATCH - 1`), and a
+/// batch that spans a wait boundary (the page's request completes while CPUs
+/// still hold part of a batch) carries up to that many into the *next* wait,
+/// so the page can be promoted early by that much out of
+/// `HOT_PROMOTE_ARRIVALS` (15 per CPU of 256 at the defaults). The threshold
+/// is a heuristic — how hard a page is being executed — so this does not
+/// change what it is for.
 pub const HOT_ARRIVAL_BATCH: u32 = 16;
 
 /// Requests the hot lane holds (see `CompileQueue::hot`), shared by every CPU
@@ -2160,11 +2163,16 @@ impl PhysicalCodePage {
         !self.page_scheduled.swap(true, Ordering::Relaxed)
     }
 
-    /// Read-only peek at the page-level in-flight flag — diagnostic use
-    /// (`j2 pcp`) only. Never use this to decide whether to send a
-    /// `CompileRequest`: that's `try_schedule_page`'s test-and-set job, and a
-    /// plain load-then-branch here would race it (two callers could both
-    /// observe `false` and both send).
+    /// Read-only peek at the page-level in-flight flag. Used by `j2 pcp`, and
+    /// by the dispatch gate's per-CPU hot-lane counting
+    /// (`MipsExecutor::jitv2_note_arrival` / `jitv2_fold_arrivals`) to skip
+    /// counting arrivals for a page whose request is over: a stale answer
+    /// there only misplaces a few arrivals of a heuristic count.
+    ///
+    /// Never use this to decide whether to send a `CompileRequest`: that's
+    /// `try_schedule_page`'s test-and-set job, and a plain load-then-branch
+    /// here would race it (two callers could both observe `false` and both
+    /// send).
     #[inline]
     pub fn is_scheduled(&self) -> bool {
         self.page_scheduled.load(Ordering::Relaxed)
@@ -2220,9 +2228,10 @@ impl PhysicalCodePage {
     /// arrival.
     ///
     /// The one bounded exception is a batch that spans a wait boundary: if
-    /// the page's request completes while the CPU still holds part of a
-    /// batch, those arrivals are folded into the *next* wait, so the page
-    /// can be promoted a few arrivals early out of `HOT_PROMOTE_ARRIVALS`.
+    /// the page's request completes while CPUs still hold part of a batch,
+    /// those arrivals are folded into the *next* wait, so the page can be
+    /// promoted early by up to `HOT_ARRIVAL_BATCH - 1` arrivals per CPU out
+    /// of `HOT_PROMOTE_ARRIVALS`.
     ///
     /// This only counts. The promotion is a separate step
     /// ([`Self::take_hot_promotion`]): the caller that counts the arrivals
