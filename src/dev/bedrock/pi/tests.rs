@@ -232,14 +232,14 @@ fn the_timer_manager_delivers_expirations_without_mmio_polling() {
     let word = Arc::new(std::sync::atomic::AtomicU64::new(0));
     chip.set_cpu_interrupts(0, &*word);
     let regs = chip.registers();
+    // The counter runs from the chip's creation and a compare it has passed waits a revolution, so
+    // run it past the 10 ms compare, then zero it to count from here.
+    std::thread::sleep(Duration::from_millis(20));
     assert_eq!(regs.write64(reg::RT_COMPARE_A::OFFSET, 12500), BUS_OK);
     assert_eq!(regs.write64(reg::RT_INT_EN_A::OFFSET, 1), BUS_OK);
     chip.start();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while word.load(Ordering::SeqCst) & (1 << 12) == 0 {
-        assert!(std::time::Instant::now() < deadline, "IP4 never rose");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    assert_eq!(regs.write64(reg::RT_COUNTER::OFFSET, 0), BUS_OK);
+    assert!(crate::test_board::until(|| word.load(Ordering::SeqCst) & (1 << 12) != 0), "IP4 never rose");
     chip.stop();
     assert!(!chip.is_running());
 }
