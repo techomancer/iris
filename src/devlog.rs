@@ -281,10 +281,24 @@ impl DevLog {
         set_slots(cfg);
         let pattern = &cfg.debug.log;
         if pattern.is_empty() { return Ok(()); }
-        self.select(pattern, true)?;
-        static STDERR: std::sync::Once = std::sync::Once::new();
-        STDERR.call_once(|| self.add_sink(Arc::new(Mutex::new(std::io::stderr()))));
+        self.enable(pattern)?;
+        self.add_stderr();
         Ok(())
+    }
+
+    /// Turn points on for `log ... on` and `--log`. With no sink yet (a `[debug] startup` command runs before any
+    /// monitor client), output goes to stderr, as `--log` does.
+    fn enable(&self, pattern: &str) -> Result<Vec<LogModule>, String> {
+        let modules = self.select(pattern, true)?;
+        if self.writers.lock().is_empty() { self.add_stderr(); }
+        Ok(modules)
+    }
+
+    fn add_stderr(&self) {
+        static STDERR: std::sync::OnceLock<DevLogWriter> = std::sync::OnceLock::new();
+        let sink = STDERR.get_or_init(|| Arc::new(Mutex::new(std::io::stderr())));
+        let mut writers = self.writers.lock();
+        if !writers.iter().any(|w| Arc::ptr_eq(w, sink)) { writers.push(sink.clone()); }
     }
 
     /// Open a file sink for a module.
@@ -435,7 +449,7 @@ impl Device for LogDevice {
 
         let arg2 = args.get(2).copied().unwrap_or("");
         match args.get(1).copied().unwrap_or("") {
-            "on" => { dl.select(arg0, true)?; }
+            "on" => { dl.enable(arg0)?; }
             "off" => { dl.select(arg0, false)?; }
             "file" if arg2 == "off" || arg2.is_empty() => {
                 for (m, _) in parse(arg0)? { dl.clear_file(m); }
@@ -567,6 +581,16 @@ mod tests {
         assert_eq!(with_slots("scsi1/t3", &octane).unwrap(), "scsi", "both ISP1040s share one module");
         assert!(with_slots("slot_a", &octane).unwrap_err().contains("holds nothing"));
         assert_eq!(with_slots("nonesuch", &octane).unwrap(), "nonesuch");
+    }
+
+    /// `log ... on` with no monitor client (a `[debug] startup` command) reaches stderr, as `--log` does.
+    #[test]
+    fn log_on_with_no_sink_adds_stderr() {
+        let dl = DevLog { writers: Mutex::new(Vec::new()) };
+        dl.enable("heart").unwrap();
+        dl.add_stderr();
+        assert_eq!(dl.writers.lock().len(), 1);
+        dl.select("heart", false).unwrap();
     }
 
     /// One file cannot take two modules: their writers would overwrite each other.
