@@ -61,11 +61,39 @@ fn git_output(args: &[&str]) -> Option<String> {
 fn resources() {
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=app.manifest");
+    find_rc();
     // Required, not optional: without the manifest Windows loads the old
     // common controls, which lack TaskDialogIndirect and the subclassing
     // calls, and the program stops at start with "entry point not found".
     if let Err(e) = embed_resource::compile("app.rc", embed_resource::NONE).manifest_required() {
         panic!("the icon and the manifest could not be compiled into iris-win32: {e}");
+    }
+}
+
+/// embed-resource looks for rc.exe through the registry and does not always
+/// find it (a newer Visual Studio, a build script run from `cargo test`), and
+/// a binary built without the manifest cannot start. When neither `RC` nor
+/// the PATH names one, use the newest Windows SDK's, built for this host.
+#[cfg(windows)]
+fn find_rc() {
+    println!("cargo:rerun-if-env-changed=RC");
+    if std::env::var_os("RC").is_some() || std::process::Command::new("rc.exe").arg("/?").output().is_ok() {
+        return;
+    }
+    let host = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+    let roots = ["ProgramFiles(x86)", "ProgramFiles"].iter().filter_map(std::env::var_os).map(|r| std::path::PathBuf::from(r).join("Windows Kits").join("10").join("bin"));
+    let mut found: Vec<std::path::PathBuf> = roots
+        .filter_map(|bin| std::fs::read_dir(bin).ok())
+        .flatten()
+        .flatten()
+        .map(|version| version.path().join(host).join("rc.exe"))
+        .filter(|rc| rc.is_file())
+        .collect();
+    // The version folders are named 10.0.N.0; the newest sorts last.
+    found.sort();
+    if let Some(rc) = found.pop() {
+        println!("cargo:warning=using {}", rc.display());
+        std::env::set_var("RC", rc);
     }
 }
 

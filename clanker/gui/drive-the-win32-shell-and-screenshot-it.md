@@ -57,6 +57,8 @@ Gotchas:
   not in the data dir, so a scratch run moves the user's windows too.
 - Exit code 0xC0000139 (entry point not found) at start means the binary
   has no manifest, so the v5 common controls were loaded. build.rs now fails
-  the build instead (`manifest_required`). A stale build once produced one
+  the build instead (`manifest_required`). The cause was embed-resource
+  not finding rc.exe in some runs (it looks through the registry; seen under
+  `cargo test`): build.rs now falls back to the newest Windows SDK's rc.exe. A stale build once produced one
   that also ran without DPI awareness; `app::run` sets per-monitor-v2 in
   code as well.

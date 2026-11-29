@@ -59,8 +59,9 @@ struct State {
     follow: bool,
     /// The mouse buttons held, as the guest counts them.
     buttons: u8,
-    /// The last absolute raw position, for devices that report those.
-    last_abs: Option<(i32, i32)>,
+    /// The last absolute raw position, in screen pixels, for input that
+    /// reports positions instead of motion.
+    last_abs: Option<(f32, f32)>,
     /// The last guest pixel the pointer was over (Follow mode).
     last_at: (i32, i32),
     /// How far the picture is scrolled, at Actual Size when it is larger than
@@ -423,6 +424,102 @@ impl State {
     }
 }
 
+/// `RAWMOUSE::usFlags`: the position is absolute, normalized to 0..=65535.
+const MOUSE_MOVE_ABSOLUTE: u16 = 0x0001;
+/// With it: across the whole virtual desktop, not the primary monitor.
+const MOUSE_VIRTUAL_DESKTOP: u16 = 0x0002;
+
+/// The area an absolute raw position is measured across, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AbsSpan {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+impl AbsSpan {
+    /// The virtual desktop (every monitor) or the primary monitor. The
+    /// process is per-monitor DPI aware, so these are physical pixels.
+    fn current(virtual_desktop: bool) -> AbsSpan {
+        unsafe {
+            if virtual_desktop {
+                AbsSpan {
+                    x: GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    y: GetSystemMetrics(SM_YVIRTUALSCREEN),
+                    w: GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                    h: GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                }
+            } else {
+                AbsSpan { x: 0, y: 0, w: GetSystemMetrics(SM_CXSCREEN), h: GetSystemMetrics(SM_CYSCREEN) }
+            }
+        }
+    }
+
+    /// A normalized position (0 is the first pixel, 65535 the last) in
+    /// pixels.
+    fn to_px(self, nx: i32, ny: i32) -> (f32, f32) {
+        let scale = |v: i32, origin: i32, size: i32| origin as f32 + v.clamp(0, 65535) as f32 * (size - 1).max(0) as f32 / 65535.0;
+        (scale(nx, self.x, self.w), scale(ny, self.y, self.h))
+    }
+}
+
+/// The motion between two absolute positions. The first position, and a jump
+/// of more than a quarter of the area at once, give none: that is the remote
+/// side placing its pointer (a reconnect, the pointer entering the window),
+/// not the user moving it, and passing it on would throw the guest's pointer
+/// across its screen.
+fn absolute_motion(last: Option<(f32, f32)>, now: (f32, f32), span: AbsSpan) -> (f32, f32) {
+    let Some(last) = last else { return (0.0, 0.0) };
+    let (dx, dy) = (now.0 - last.0, now.1 - last.1);
+    if dx.abs() > span.w as f32 / 4.0 || dy.abs() > span.h as f32 / 4.0 {
+        return (0.0, 0.0);
+    }
+    (dx, dy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: AbsSpan = AbsSpan { x: 0, y: 0, w: 3840, h: 2160 };
+
+    #[test]
+    fn normalized_positions_cover_the_screen_to_its_last_pixel() {
+        assert_eq!(SCREEN.to_px(0, 0), (0.0, 0.0));
+        assert_eq!(SCREEN.to_px(65535, 65535), (3839.0, 2159.0));
+        let (x, y) = SCREEN.to_px(32768, 32768);
+        assert!((x - 1919.5).abs() < 0.1 && (y - 1079.5).abs() < 0.1, "{x},{y}");
+    }
+
+    #[test]
+    fn a_virtual_desktop_starts_where_its_left_monitor_does() {
+        // A second monitor to the left of the primary one.
+        let desk = AbsSpan { x: -1920, y: 0, w: 5760, h: 2160 };
+        assert_eq!(desk.to_px(0, 0), (-1920.0, 0.0));
+        assert_eq!(desk.to_px(65535, 0).0, 3839.0);
+    }
+
+    #[test]
+    fn motion_is_in_screen_pixels() {
+        // Ten pixels to the right on a 3840-pixel screen is 10 * 65535 / 3839
+        // normalized units; the guest must see ten, not a fraction of them.
+        let a = SCREEN.to_px(30000, 30000);
+        let b = SCREEN.to_px(30000 + 10 * 65535 / 3839, 30000);
+        let (dx, dy) = absolute_motion(Some(a), b, SCREEN);
+        assert!((dx - 10.0).abs() < 0.1, "{dx}");
+        assert_eq!(dy, 0.0);
+    }
+
+    #[test]
+    fn the_first_position_and_large_jumps_are_not_motion() {
+        assert_eq!(absolute_motion(None, (100.0, 100.0), SCREEN), (0.0, 0.0));
+        assert_eq!(absolute_motion(Some((100.0, 100.0)), (3000.0, 100.0), SCREEN), (0.0, 0.0));
+        assert_eq!(absolute_motion(Some((100.0, 100.0)), (100.0, 900.0), SCREEN), (0.0, 0.0));
+        assert_eq!(absolute_motion(Some((100.0, 100.0)), (140.0, 70.0), SCREEN), (40.0, -30.0));
+    }
+}
+
 /// Show the scroll bars a paint asked for. A page as large as the range
 /// hides a bar, so they come and go with the picture's size.
 fn apply_scroll(hwnd: HWND, want: (i32, i32, i32, i32), pan: (i32, i32)) {
@@ -603,14 +700,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                 }
                 let lines = if flags & 0x0400 != 0 { data as f32 / 120.0 } else { 0.0 };
-                // A tablet or a remote session reports positions, not
-                // motion: turn them into motion.
-                let (dx, dy) = if m.usFlags.0 & 0x0001 != 0 {
-                    let now = (m.lLastX, m.lLastY);
-                    let d = s.last_abs.map(|l| ((now.0 - l.0) as f32 / 32.0, (now.1 - l.1) as f32 / 32.0)).unwrap_or((0.0, 0.0));
+                // Remote desktops (RustDesk, RDP), VMware's mouse and tablets
+                // report positions, not motion: turn them into motion in
+                // screen pixels.
+                let (dx, dy) = if m.usFlags.0 & MOUSE_MOVE_ABSOLUTE != 0 {
+                    let span = AbsSpan::current(m.usFlags.0 & MOUSE_VIRTUAL_DESKTOP != 0);
+                    let now = span.to_px(m.lLastX, m.lLastY);
+                    let d = absolute_motion(s.last_abs, now, span);
                     s.last_abs = Some(now);
                     d
                 } else {
+                    // A relative device: forget the last position, so the
+                    // next absolute one does not count as a jump.
+                    s.last_abs = None;
                     (m.lLastX as f32, m.lLastY as f32)
                 };
                 actions.push(DisplayAction::Pointer { dx, dy, buttons: s.buttons, wheel_lines: lines, wheel_points: lines * 16.0 });
