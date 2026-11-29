@@ -504,9 +504,20 @@ mod tests {
         unsafe {
             let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
             assert!(m >= 0 && libc::grantpt(m) == 0 && libc::unlockpt(m) == 0);
-            let mut name = [0 as libc::c_char; 128];
-            assert_eq!(libc::ptsname_r(m, name.as_mut_ptr(), name.len()), 0);
-            (std::fs::File::from_raw_fd(m), std::ffi::CStr::from_ptr(name.as_ptr()).to_string_lossy().into_owned())
+            // macOS has no ptsname_r; its ptsname is not thread-safe, so copy at once.
+            #[cfg(target_os = "linux")]
+            let name = {
+                let mut buf = [0 as libc::c_char; 128];
+                assert_eq!(libc::ptsname_r(m, buf.as_mut_ptr(), buf.len()), 0);
+                std::ffi::CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned()
+            };
+            #[cfg(not(target_os = "linux"))]
+            let name = {
+                let p = libc::ptsname(m);
+                assert!(!p.is_null());
+                std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+            };
+            (std::fs::File::from_raw_fd(m), name)
         }
     }
 
