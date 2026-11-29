@@ -256,7 +256,7 @@ the first `[section]`, because TOML tables continue until the next header.
 | `nveeprom` | `"nveeprom.bin"` | Indigo2 motherboard EEPROM file. GUI paths are relative to the selected machine folder. |
 | `banks` | `[128,128,0,0]` | RAM bank sizes in MB, up to eight entries (two banks on the Fuel, eight on the Tezro and the IP35 brick machines, four elsewhere; entries beyond the profile's bank count must be 0). On the O2 each entry is a DIMM pair's kit (32, 64, 128 or 256), largest first. On the Octane each entry is a pair of DIMMs, 64, 128, 256, 512, 1024 or 2048, filled from bank 0, 8192 in all. See profile constraints below. |
 | `scale` | `1` | Standalone window scale: 1–4. GUI uses its separate vm_scale. |
-| `headless` | `false` | Suppress the standalone window. Newport is not fitted; O2 uses a serial console. Other graphics boards can remain fitted. Audio is independent. |
+| `headless` | `false` | Suppress the standalone window and unplug the keyboard (the `keyboard` slot stays empty), so a PROM that finds none uses its serial console. Newport is not fitted; other graphics boards can remain fitted. Audio is independent. |
 | `no_audio` | `false` | Disable host audio output. The Indy and Indigo2 then have no HAL2; the O2's MACE audio, the Octane's and Onyx2's RAD1 and the Tezro's ICE1724 stay fitted and run silently. |
 | `keyboard` | `ansi` | Physical shape of the host keyboard: `ansi` (US, `\|` above Enter), `iso` (European) or `jis` (Japanese 106/109; use it with the PROM's `keybd` set to Japanese). It decides which SGI key the host's ambiguous key left of Enter sends; the guest applies the character layout. `--keyboard` overrides. |
 | `gdb_port` | `unset` | Start the GDB TCP stub; debugging is unavailable in lightning builds. |
@@ -430,6 +430,7 @@ takes; `--device [NAME:]TYPE[@SLOT][,KEY=VALUE]...` adds or replaces one from th
 | `hostserial` | a serial port, `serialN`, N the number on the machine's case (`serial1` and `serial2`; the Onyx2's MediaIO adds `serial3` and `serial4`); `at` is required | `path` (required): a host serial port such as `"/dev/ttyUSB0"`. Its rate, framing, DTR, RTS and break follow the guest; its CTS, DCD, DSR and RI are the guest's modem inputs. Linux and macOS. See the serial ports section of [HELP.md](HELP.md). |
 | `midi_synth` | a serial port, as `hostserial` | `path` (required): a General MIDI SoundFont (`.sf2`), loaded at start. `gain` (`1.0`, 0 to 16): times the synth's own level, which leaves room for many voices; the host mix clips above full scale. `backend` (the host's default): where it plays, as an `audio` entry's backend (`default`, `pulse`, `wasapi`, `coreaudio`, `null` or `file:PATH`), whatever the machine's own sound does. It plays as a stream of its own (muted by `no_audio`); with a `file:` backend, into a file beside it (`out.wav` → `out-midi.wav`); `IRIS_MIDI_CAPTURE=file.wav` also records it. |
 | `midi_raw` | a serial port, as `hostserial` | `path` (required): a host MIDI port. A raw MIDI device (Linux: `"/dev/snd/midiC1D0"` or `"/dev/midi1"`) passes the bytes as they are, both ways; a host serial port with a MIDI interface (`"/dev/ttyUSB0"`) is set up as `hostserial` does. |
+| `keyboard` | the `keyboard` slot, on every machine but the Origin 200, Origin 2000 and Onyx2 | The keyboard (PS/2, or USB on the machines whose keyboard is), placed by default. `headless`, or `none` at `keyboard`, leaves the slot empty unless an entry places one. |
 | `newport`, `express`, `impact`, `vpro`, `kona` | the graphics slot (alias `graphics`) | A graphics board; see [Graphics boards](#graphics-boards). |
 | `none` | any slot; `at` is required | Leaves the slot empty, so the default for it is not placed. A graphics board slot stays free for another board; any other slot stays held. At a serial, Ethernet or sound port it also drops the host end, as a `serial` with no `backend`; an Ethernet port's MAC goes too, and the machine's own is used, and a sound port's chip keeps running with its sound discarded. The Indy and Indigo2 always have their Ethernet. |
 
@@ -579,7 +580,7 @@ its environment; the DS1687's RAM goes beside it in `<nvram>.rtc`, the
 Octane's 512-byte image, and its clock in `<nvram>.rtc.clock`), `banks`
 (the kit in each of the four DIMM pairs: 32, 64,
 128 or 256 MB, largest first), `serial_log`,
-`headless` (serial console instead of the graphics console and keyboard),
+`headless` (no keyboard, so a serial console instead of the graphics console),
 `[clock] fixed_mhz` (CP0 Count; the CPU runs at twice it, so 90 MHz is a
 180 MHz O2), a `net` device for the Ethernet (`mac`, or a `none` device at `ethernet` for an unplugged
 cable), `[[port_forward]]`, `nat_subnet`, `[nfs]` and `[[devices]]`

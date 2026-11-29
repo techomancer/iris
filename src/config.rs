@@ -1515,7 +1515,7 @@ impl MachineSection {
 /// What only an O2 has (`[o2]` section). The rest of an O2 is the shared
 /// keys: `prom` (an override of its built-in PROM image), `nvram` (the PROM's flash,
 /// which holds its environment), `banks` (the kit in each DIMM pair),
-/// `serial_log`, `headless` (a serial
+/// `serial_log`, `headless` (no keyboard, so a serial
 /// console instead of the graphics console), `[clock] fixed_mhz` (CP0 Count,
 /// half the CPU clock), `[network]`, `[[port_forward]]` and `[scsi.N]`. The
 /// deprecated keys below are the old O2-only spellings of those:
@@ -2420,9 +2420,10 @@ pub struct MachineConfig {
     #[serde(default = "default_scale")]
     pub scale: u32,
 
-    /// Suppress the standalone window. Newport is not fitted in this mode;
-    /// O2 selects a serial console. Other graphics boards can remain fitted.
-    /// Use `no_audio` independently to suppress host audio output.
+    /// Suppress the standalone window and unplug the keyboard, so a PROM that
+    /// finds none uses its serial console. Newport is not fitted in this
+    /// mode; other graphics boards can remain fitted. Use `no_audio`
+    /// independently to suppress host audio output.
     #[serde(default)]
     pub headless: bool,
 

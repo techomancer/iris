@@ -37,7 +37,7 @@ only it has. (`[machine] flash` is the older spelling, still read.)
 # prom = "IP30prom.bin"      # optional: overrides the built-in 4.17 PROM
 nvram = "nvram.bin"           # the DS1685 clock's NVRAM: the PROM's settings
 banks = [128]                 # MB in each HEART bank
-headless = true               # no window; console=d in the NVRAM for a serial console
+headless = true               # no window, no keyboard
 serial_log = "serial.log"
 nat_subnet = "192.0.2.0/24"
 
@@ -48,6 +48,9 @@ flash = "flash-ip30.bin"      # keep the PROM's flash records between runs
 
 # The graphics board is a device entry: type = "impact" (default model "solid"; "high", "max"),
 # type = "vpro" (model "v6", "v8", "v10" or "v12"), or type = "none" at = "graphics".
+[[devices]]                   # headless: no board
+type = "none"
+at   = "graphics"
 
 [[port_forward]]
 proto = "tcp"
@@ -149,9 +152,14 @@ The console is IOC3's first serial port, `serial1`, on TCP 127.0.0.1 (8880
 unless a `serial` device says otherwise), and `serial_log` copies what it sends to a file, adding to
 an existing log unless `serial_log_overwrite` is set; the second port is
 `serial2`. The PROM's `console` variable picks between the
-serial and graphics consoles; `headless` only removes the window.
+serial and graphics consoles; `headless` removes the window and unplugs the
+keyboard. With no keyboard the Octane PROM sends its console to serial itself.
+A power-on with blank NVRAM stops at "Diagnostics failed. [Press any key to
+continue.]" until one key arrives on `serial1`. Whether real hardware stops there
+too is unknown.
 
-A PS/2 keyboard and mouse are always plugged into IOC3's two PS/2 ports;
+A PS/2 keyboard and mouse are plugged into IOC3's two PS/2 ports (the keyboard
+is left out under `headless`);
 the iris window (or iris-gui) and the monitor's `ps2` commands type and
 move them. The PROM and IRIX run the keyboard in scan code set 3. How the
 controller works and what each driver does with it is in

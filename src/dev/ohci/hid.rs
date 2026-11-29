@@ -595,17 +595,24 @@ fn usage_of(key: KeyCode) -> Option<Usage> {
 
 /// The host's keyboard and mouse as the two USB functions.
 pub struct UsbHidInput {
-    keyboard: Arc<HidFunction>,
+    keyboard: Option<Arc<HidFunction>>,
     mouse: Arc<HidFunction>,
 }
 impl UsbHidInput {
     pub fn new(keyboard: Arc<HidFunction>, mouse: Arc<HidFunction>) -> Arc<Self> {
-        Arc::new(Self { keyboard, mouse })
+        Arc::new(Self { keyboard: Some(keyboard), mouse })
+    }
+
+    /// A machine whose keyboard is unplugged: the host's keys go nowhere.
+    pub fn without_keyboard(mouse: Arc<HidFunction>) -> Arc<Self> {
+        Arc::new(Self { keyboard: None, mouse })
     }
 }
 impl InputSink for UsbHidInput {
     fn key(&self, key: KeyCode, pressed: bool) {
-        self.keyboard.key(key, pressed);
+        if let Some(keyboard) = &self.keyboard {
+            keyboard.key(key, pressed);
+        }
     }
     fn mouse(&self, buttons: u8, dx: i32, dy: i32, _wheel: i32) {
         self.mouse.pointer(buttons, dx, dy);

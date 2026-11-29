@@ -41,7 +41,11 @@ use crate::traits::{Device, MachineEvent, MachineEventQueue, MachineFatal};
 /// a thread with a large one, as `main.rs` and iris-gui do.
 pub fn build(cfg: MachineConfig) -> Result<Box<dyn Workstation>, String> {
     let startup = cfg.debug.startup.clone();
+    let keyboard = crate::topology::DevicePlacement::lenient(&cfg, &cfg.devices).keyboard().is_some();
     let machine = build_machine(cfg)?;
+    if !keyboard {
+        machine.get_ps2().unplug_keyboard();
+    }
     for line in &startup {
         eprint!("{}", machine.monitor().run_line(line).map_err(|e| format!("startup {line}: {e}"))?);
     }
@@ -1162,9 +1166,10 @@ mod placement_tests {
             let dev = ScsiDeviceConfig { path: disk.to_string_lossy().into_owned(), overlay: true, ..Default::default() };
             cfg.devices = buses.iter().map(|b| ConfiguredDevice::new(&format!("{}/t1", b.1), DeviceModel::Scsi(dev.clone()))).collect();
             assert_eq!(cfg.disks().len(), buses.len(), "{p:?}");
-            let built = crate::display_stop_tests::big_stack(move || super::build(cfg).map(|m| m.disk_activity().len()));
-            let n = built.unwrap_or_else(|e| panic!("{p:?}: {e}"));
+            let built = crate::display_stop_tests::big_stack(move || super::build(cfg).map(|m| (m.disk_activity().len(), m.get_ps2().has_keyboard())));
+            let (n, keyboard) = built.unwrap_or_else(|e| panic!("{p:?}: {e}"));
             assert!(n >= buses.len(), "{p:?}: {n} disk buses for {} in the map", buses.len());
+            assert!(!keyboard, "{p:?}: headless leaves the keyboard unplugged");
         }
     }
 }

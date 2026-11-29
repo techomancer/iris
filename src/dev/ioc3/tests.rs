@@ -699,6 +699,21 @@ fn the_ps2_keyboard_round_trips() {
 }
 
 #[test]
+fn an_unplugged_ps2_keyboard_reads_with_no_valid_bits_and_answers_nothing() {
+    let r = Rig::new();
+    r.c.ps2().unplug_keyboard();
+    r.w32(CTRL, 0x00c0_0000);
+    for cmd in [0xf2, 0xff, 0xf4] {
+        r.w32(K_TX, cmd);
+        assert_eq!(r.r32(CTRL) & 3, 0, "the transmit is not left pending");
+        assert_eq!(r.r32(K_RX) & (VALID[0] | VALID[1] | VALID[2]), 0, "{cmd:#x}");
+    }
+    assert_eq!(r.r32(reg::INT_STATUS) & int::KEYBOARD, 0);
+    r.w32(M_TX, 0xf2);
+    assert_ne!(r.r32(M_RX) & VALID[2], 0, "the mouse still answers");
+}
+
+#[test]
 fn the_ps2_mouse_round_trips() {
     let r = Rig::new();
     r.w32(M_TX, 0xf2);

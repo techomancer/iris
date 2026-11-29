@@ -33,6 +33,7 @@ pub enum DeviceFamily {
     /// The host output of a sound chip.
     Audio,
     Empty,
+    Keyboard,
 }
 
 impl DeviceFamily {
@@ -50,6 +51,7 @@ impl DeviceFamily {
             DeviceFamily::Video => "cameras",
             DeviceFamily::Audio => "audio backends",
             DeviceFamily::Empty => "nothing",
+            DeviceFamily::Keyboard => "a keyboard",
         }
     }
 }
@@ -305,6 +307,9 @@ impl MachineProfile {
             P::TezroIp53 => crate::ip53_machine::slots(&mut s),
             P::Origin3200Ip35 | P::Onyx3000Ip35 => crate::ip35_machine::slots(&mut s, self == P::Onyx3000Ip35),
         }
+        if !matches!(self, P::Origin200Ip29 | P::Origin2000Ip27 | P::Onyx2Ip27) {
+            open_slot(&mut s, "keyboard", &[DeviceFamily::Keyboard], &[]);
+        }
         // The serial ports a device can take, by the number on the case.
         for (n, _) in crate::dev::serial_dev::ports(self) {
             open_slot(&mut s, &format!("serial{n}"), &[DeviceFamily::Serial], &[]);
@@ -429,6 +434,15 @@ impl DevicePlacement {
                 devices.push(ConfiguredDevice { default: true, ..ConfiguredDevice::new(&slot.path.to_string(), DeviceModel::Board(BoardConfig::new(model))) });
             }
         }
+        // A machine with a keyboard slot has a keyboard in it, unless `headless` leaves it empty or an entry places one or says `none`.
+        let kb = |d: &ConfiguredDevice| match &d.device {
+            DeviceModel::Keyboard => true,
+            DeviceModel::Empty => d.at.as_deref().is_some_and(|at| expand(machine, &slots, at, &mut |_| Ok(None)).is_ok_and(|p| p.to_string() == "keyboard")),
+            _ => false,
+        };
+        if !cfg.headless && slots_take(&slots, DeviceFamily::Keyboard) && !devices.iter().any(kb) {
+            devices.push(ConfiguredDevice { default: true, ..ConfiguredDevice::new("keyboard", DeviceModel::Keyboard) });
+        }
         // A port no entry takes keeps its default listener.
         for (n, tcp) in crate::dev::serial_dev::ports(cfg.machine.profile).iter().filter_map(|p| Some((p.0, p.1?))) {
             let line = crate::dev::serial_dev::SerialDeviceConfig { kind: crate::dev::serial_dev::SerialKind::Line, backend: vec![format!("tcp:{tcp}")], ..Default::default() };
@@ -488,6 +502,11 @@ impl DevicePlacement {
 
     pub fn heads(&self) -> impl Iterator<Item = &BoardConfig> {
         self.boards(true).map(|b| b.0)
+    }
+
+    /// Where the keyboard is plugged in, if one is.
+    pub fn keyboard(&self) -> Option<&MachineSlotPath> {
+        self.placed().find(|(d, _)| matches!(d.device, DeviceModel::Keyboard)).map(|p| p.1)
     }
 
     /// The slot with this path.
@@ -749,6 +768,24 @@ mod tests {
         let mut cfg = MachineConfig::default();
         cfg.machine.profile = p;
         Map(cfg)
+    }
+
+    #[test]
+    fn headless_leaves_the_keyboard_slot_empty_unless_an_entry_fills_it() {
+        for p in MachineProfile::EVERY {
+            let mut cfg = MachineConfig::default();
+            cfg.machine.profile = p;
+            let at = |cfg: &MachineConfig, devices: &[ConfiguredDevice]| DevicePlacement::lenient(cfg, devices).keyboard().map(|at| at.to_string());
+            // The Origin 200, Origin 2000 and Onyx2 have no keyboard to plug in.
+            let has = !matches!(p, MachineProfile::Origin200Ip29 | MachineProfile::Origin2000Ip27 | MachineProfile::Onyx2Ip27);
+            assert_eq!(at(&cfg, &[]).is_some(), has, "{p:?}");
+            let unplugged = [ConfiguredDevice::new("keyboard", DeviceModel::Empty)];
+            assert_eq!(at(&cfg, &unplugged), None, "{p:?}: none at keyboard");
+            cfg.headless = true;
+            assert_eq!(at(&cfg, &[]), None, "{p:?}");
+            let plugged = [ConfiguredDevice::new("keyboard", DeviceModel::Keyboard)];
+            assert_eq!(at(&cfg, &plugged).is_some(), has, "{p:?}");
+        }
     }
 
     impl Map {

@@ -799,7 +799,7 @@ nveeprom = "nveeprom.bin"   # 93CS56 NVRAM EEPROM file (Indigo2 only)
 banks = [128, 128, 0, 0]
 
 scale = 1                   # window scale, kept across guest mode changes; --2x overrides
-headless = false            # no window; drops Newport, the O2 boots on its serial console (audio unaffected)
+headless = false            # no window, no keyboard; drops Newport (audio unaffected)
 no_audio = false            # no sound device output (graphics unaffected)
 lock_aspect_ratio = true    # false = free resize with letterboxing
 vsync = false               # true = wait for the host monitor's vertical sync
@@ -1114,7 +1114,7 @@ Display and audio
   --renderer <RENDERER>       gl (default) or wgpu (builds with the wgpu feature)
   --raster <UNIT>             VPro, IMPACT: cpu (default) or wgpu
   --keyboard <LAYOUT>         Host keyboard: ansi (default), iso or jis
-  --headless                  No window; drops Newport (other boards stay fitted), O2 uses serial
+  --headless                  No window, no keyboard; drops Newport (other boards stay fitted)
   --noaudio                   Disable sound device output (graphics unaffected)
 
 Networking

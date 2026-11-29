@@ -87,16 +87,22 @@ pub(crate) fn attach_ioc3(timers: &Arc<TimerManager>, pci: &PciBus, board: &'sta
     ioc3
 }
 
-/// The OHCI controller at device 5 of head `pci`. With `input`, a USB keyboard and mouse sit on its
-/// first two root ports and take the host's input instead of `ioc3`'s PS/2 pair, or a guest that
-/// opened both would see every key twice.
-pub(crate) fn attach_usb(pci: &PciBus, ioc3: &Ioc3, timers: &Arc<TimerManager>, input: bool) -> Result<Arc<Ohci>, String> {
+/// The OHCI controller at device 5 of head `pci`. With `input`, a USB keyboard (unless `keyboard` is
+/// false, an empty slot) and mouse sit on its first two root ports and take the host's input instead of
+/// `ioc3`'s PS/2 pair, or a guest that opened both would see every key twice.
+pub(crate) fn attach_usb(pci: &PciBus, ioc3: &Ioc3, timers: &Arc<TimerManager>, input: bool, keyboard: bool) -> Result<Arc<Ohci>, String> {
     let usb = Ohci::new(timers);
     if input {
-        let (keyboard, mouse) = (HidFunction::keyboard(), HidFunction::mouse());
-        usb.attach(0, keyboard.clone())?;
-        usb.attach(1, mouse.clone())?;
-        ioc3.ps2().redirect_input(UsbHidInput::new(keyboard, mouse));
+        let mouse = HidFunction::mouse();
+        let sink = if keyboard {
+            let kb = HidFunction::keyboard();
+            usb.attach(0, kb.clone())?;
+            UsbHidInput::new(kb, mouse.clone())
+        } else {
+            UsbHidInput::without_keyboard(mouse.clone())
+        };
+        usb.attach(1, mouse)?;
+        ioc3.ps2().redirect_input(sink);
     }
     pci.attach(DevFn { device: 5, function: 0 }, usb.clone());
     Ok(usb)

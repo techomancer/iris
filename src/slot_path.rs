@@ -26,6 +26,7 @@ const TAGS: &[(&str, bool)] = &[
     ("vino", false),
     ("video", false), // the video input of the part above it
     ("audio", false), // the audio output of the part above it
+    ("keyboard", false),
 ];
 
 const BARE: u8 = 3;
@@ -171,7 +172,7 @@ mod tests {
     #[test]
     fn every_grammar_example_round_trips() {
         for s in [
-            "hpc3/c0/t1", "hpc3/c1/t4", "gio0", "gfx", "pci0/1/t2", "pci0/3", "xio15/pci0/1/t2", "xio11",
+            "hpc3/c0/t1", "hpc3/c1/t4", "gio0", "gfx", "keyboard", "pci0/1/t2", "pci0/3", "xio15/pci0/1/t2", "xio11",
             "xio10/pci0/1/pci0/0", "node1/xio11", "xio15/pci0/1/c1/t2", "xio15/pci0/5/usb0", "xio15/pci0/1/loop3",
             "xio15/pci1/1", "xio15/pci0/0/f1",
         ] {

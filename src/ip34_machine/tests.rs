@@ -113,9 +113,10 @@ fn the_fuel_plugs_a_usb_keyboard_and_mouse_only_when_configured_on() {
     let dir = TempPath::dir("fuel-usb");
     // The OHCI controller is device 5 of head F; its root ports' status registers are at 0x54
     // and 0x58 of its first BAR, and a port is powered by writing 0x100 there.
-    let ports = |usb_input| {
+    let ports = |usb_input, keyboard| {
         let mut cfg = fuel_config(&dir);
         cfg.fuel.usb_input = usb_input;
+        cfg.headless = !keyboard;
         with_machine(cfg, |m| {
             let win = Head::new(m.nodes[0].chip.pio(), 15).map_bar(5, 0x10, 0x0300_0000);
             win.write32(0x54, 0x100);
@@ -127,13 +128,15 @@ fn the_fuel_plugs_a_usb_keyboard_and_mouse_only_when_configured_on() {
             (status, ps2.mouse_enabled())
         })
     };
-    let (status, mouse) = ports(true);
+    let (status, mouse) = ports(true, true);
     for s in status {
         assert_eq!(s & 1, 1, "device connected");
         assert_eq!(s & 0x200, 0x200, "low speed");
     }
     assert!(!mouse, "the USB mouse answers for the host's pointer");
-    let (status, mouse) = ports(false);
+    let (status, _) = ports(true, false);
+    assert_eq!(status.map(|s| s & 1), [0, 1], "headless leaves the keyboard's port empty and keeps the mouse");
+    let (status, mouse) = ports(false, true);
     assert_eq!(status.map(|s| s & 1), [0, 0], "nothing plugged in");
     assert!(mouse, "without the USB pair the PS/2 mouse does");
 }
