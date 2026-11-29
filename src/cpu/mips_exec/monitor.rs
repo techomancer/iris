@@ -534,7 +534,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> MipsCpu<T, C> {
             ("bd".to_string(), "Alias for bp disable".to_string()),
             ("be".to_string(), "Alias for bp enable".to_string()),
             ("bb".to_string(), "Alias for bp delete".to_string()),
-            ("tlb".to_string(), "TLB commands: tlb dump | tlb trans <vaddr> [asid] | tlb debug <on|off> [DEV]".to_string()),
+            ("tlb".to_string(), "TLB commands: tlb dump | tlb trans <vaddr> [asid]".to_string()),
             ("start".to_string(), "Start CPU execution thread".to_string()),
             ("stop".to_string(), "Stop CPU execution thread".to_string()),
             ("status".to_string(), "CPU running/stopped, PC, and why it last stopped (never blocks)".to_string()),
@@ -1824,7 +1824,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> MipsCpu<T, C> {
                 Err("ll stats requires --features llstats".to_string())
             }
             "tlb" => {
-                if actual_args.is_empty() { return Err("Usage: tlb <dump|trans|debug> ...".to_string()); }
+                if actual_args.is_empty() { return Err("Usage: tlb <dump|trans> ...".to_string()); }
                 let exec = self.try_lock_executor()?;
                 let tlb = &exec.tlb;
 

@@ -294,7 +294,6 @@ accesses with suspicion.
 |---|---|
 | `tlb dump` | All TLB entries (48 on R4400/R5000, 64 on R10000) |
 | `tlb trans <vaddr> [asid]` | Translate through the TLB, optionally with another ASID |
-| `tlb debug <on\|off>` | Log TLB operations **[DEV]** |
 | `l1i <check\|dump> <addr\|index>` | L1 instruction cache |
 | `l1d <check\|dump> <addr\|index>` | L1 data cache. For `check`, an address from `0x80000000` up is virtual, except one above 4 GB in the machine's memory, which is physical. `l1i` and `l2` read addresses the same way |
 | `l1d wb <vaddr> <size>` / `l1d pwb <paddr> <size>` | Write cached L1D data back to RAM (virtual / physical range) |
@@ -659,6 +658,7 @@ unmodelled register polled, a refused store, a bus error) are notices, not
 trace points: they print on stderr in every build, the first four times per place
 and register, then at each power of two with a count.
 
+`log mips.tlb on` prints each TLBR, TLBWI, TLBWR and TLBP **[DEV]**.
 `log mips.insn on` prints every instruction `run` and
 `step` execute (`log mips file <path>` writes them to a file instead) **[DEV]**.
 A device's trace is its module: `log ps2 on`, `log scsi on`, `log rtc on`.
