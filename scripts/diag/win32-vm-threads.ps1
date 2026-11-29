@@ -1,7 +1,7 @@
 # Diagnose a slow guest screen in iris-win32 on a Windows virtual machine.
 #
-# Run it in PowerShell with IRIS open, then press Power On within ten
-# seconds. It measures this computer's clock and sleeps, then prints which
+# Quit IRIS, run this in PowerShell (it starts IRIS), then press Power On
+# within ten seconds. It measures this computer's clock and sleeps, then prints which
 # IRIS threads used the processor, once a second for 30 seconds. Paste the
 # output (also saved to iris-vm-diag.txt beside this script) back.
 #
@@ -86,6 +86,7 @@ $out = Join-Path $PSScriptRoot "iris-vm-diag.txt"
 $lines = New-Object System.Collections.Generic.List[string]
 function Say($s) { $lines.Add($s); Write-Host $s }
 
+Say "win32-vm-threads 3"
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $os = Get-CimInstance Win32_OperatingSystem
 Say ("machine: {0}; {1} logical processors; {2}" -f $cpu.Name.Trim(), [Environment]::ProcessorCount, $os.Caption)
@@ -95,9 +96,24 @@ Say ("clock: {0:N0} Hz, {1:N0} ns a read" -f [Diagnostics.Stopwatch]::Frequency,
 Say ("yield: {0:N0} ns; 1 ms sleep, windowless: {1:N0} us; wake another thread: {2:N0} us" -f [IrisDiag]::YieldNs(), [IrisDiag]::Sleep1Us(), [IrisDiag]::WakeUs())
 
 $p = Get-Process iris-win32 -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1
-if (-not $p) { Say "IRIS (iris-win32) is not running: open it and run this again."; $lines | Set-Content $out; exit 1 }
+if (-not $p) {
+    # Not running: start it from where the installer puts it, so this
+    # PowerShell owns the process and can read it.
+    $exe = @("$env:ProgramFiles\IRIS\iris-win32.exe", "$env:LOCALAPPDATA\Programs\IRIS\iris-win32.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $exe) { Say "IRIS (iris-win32) is not running and is not installed in Program Files: open it and run this again."; $lines | Set-Content $out; exit 1 }
+    $p = Start-Process -FilePath $exe -PassThru
+    Start-Sleep -Seconds 3
+    Say "started IRIS"
+}
 # Opened now, the handle keeps the exit code readable once IRIS has gone.
-$null = $p.Handle
+# It fails when IRIS runs as administrator (started by the installer's last
+# page) and this PowerShell does not: then nothing about it can be read.
+try { $null = $p.Handle } catch {
+    Say ("This PowerShell cannot read IRIS ({0}); it may be running as administrator." -f $_.Exception.Message)
+    Say "Quit IRIS and run this again: it starts IRIS itself."
+    $lines | Set-Content $out
+    exit 1
+}
 Say ("iris-win32 {0} at {1}" -f $p.Id, $p.Path)
 Write-Host "Press Power On in IRIS now."
 
