@@ -261,6 +261,20 @@ impl StallingProbe {
         *self.stall.lock().unwrap() = Some((begun_tx, go_rx));
         (begun_rx, go_tx)
     }
+
+    /// Run `first` and hold its delivery in the parent, run `second` on another thread, then
+    /// release. The pause only backs a negative assertion, so it can pass falsely, never fail.
+    pub fn race(&self, first: impl FnOnce() + Send, second: impl FnOnce() + Send) {
+        let (started, go) = self.arm();
+        std::thread::scope(|scope| {
+            scope.spawn(first);
+            started.recv_timeout(std::time::Duration::from_secs(5)).expect("the first delivery is in the parent");
+            let second = scope.spawn(second);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            go.send(()).unwrap();
+            second.join().unwrap();
+        });
+    }
 }
 
 #[cfg(test)]
