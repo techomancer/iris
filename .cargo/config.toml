@@ -17,5 +17,5 @@ loom = ["test", "--config", "build.rustflags=['--cfg', 'loom']", "--features", "
 
 [env]
 # Plain `cargo test` runs one thread per core and each machine test holds one of
-# ppmem's 64 decode tables; a RUST_TEST_THREADS already set still wins.
+# ppmem's 1024 decode tables; a RUST_TEST_THREADS already set still wins.
 RUST_TEST_THREADS = "32"
