@@ -97,7 +97,7 @@ $out = Join-Path $PSScriptRoot "iris-vm-diag.txt"
 $lines = New-Object System.Collections.Generic.List[string]
 function Say($s) { $lines.Add($s); Write-Host $s }
 
-Say ("win32-vm-threads 5{0}" -f $(if ($admin) { ", administrator" } else { "" }))
+Say ("win32-vm-threads 6{0}" -f $(if ($admin) { ", administrator" } else { "" }))
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $os = Get-CimInstance Win32_OperatingSystem
 Say ("machine: {0}; {1} logical processors; {2}" -f $cpu.Name.Trim(), [Environment]::ProcessorCount, $os.Caption)
@@ -114,7 +114,8 @@ function Find-Iris {
     $all = @(Get-Process iris-win32 -ErrorAction SilentlyContinue)
     # Each read can be refused on its own (a handle, yet no start time), so
     # a process counts as readable only when every one went through.
-    $open = @(foreach ($q in $all) { try { $null = $q.Handle; [pscustomobject]@{ P = $q; T = $q.StartTime } } catch {} })
+    # An IRIS that has exited can stay listed for a moment: skip it.
+    $open = @(foreach ($q in $all) { try { $null = $q.Handle; if (-not $q.HasExited) { [pscustomobject]@{ P = $q; T = $q.StartTime } } } catch {} })
     [pscustomobject]@{ Proc = ($open | Sort-Object T | Select-Object -First 1).P; Hidden = $all.Count - $open.Count }
 }
 function Say-Hidden($n) {
