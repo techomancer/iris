@@ -205,7 +205,12 @@ fn with_slots(pattern: &str, slots: &SlotPoints) -> Result<String, String> {
         let (neg, body) = term.strip_prefix('-').map_or((false, term), |t| (true, t));
         let (name, forced) = body.strip_suffix(".*").map_or((body, false), |n| (n, true));
         let module = !forced && (body == "all" || LogModule::ALL.iter().any(|m| glob(body.split('.').next().unwrap_or(""), m.name())));
-        let Some(at) = slots.find(name).filter(|_| !module) else { out.push(term.to_string()); continue };
+        // A module name wins over a slot alias only where the slot holds that module: `scsi1` is the Indigo2's
+        // second WD33C93A, the Octane's second ISP1040 (module `scsi`) and nothing traceable on the O2.
+        let Some(at) = slots.find(name).filter(|at| {
+            let own = slots.under(at);
+            !module || !own.contains(&name)
+        }) else { out.push(term.to_string()); continue };
         let points = slots.under(&at);
         if points.is_empty() {
             return Err(format!("{at} holds nothing a trace point covers"));
@@ -588,12 +593,15 @@ mod tests {
         assert_eq!(with_slots("scsi1,-scsi0/t4", &indy).unwrap(), "scsi1,-scsi,-pdma.scsi0");
         assert_eq!(picked_in("hpc3/c1", Some(&indy)), [("pdma", 1 << 9), ("scsi1", 1)]);
         assert_eq!(with_slots("hpc3", &indy).unwrap(), "hpc3", "a module name is the module");
+        assert_eq!(with_slots("scsi1", &indy).unwrap(), "scsi1", "the Indigo2's second controller has the module");
         assert!(with_slots("hpc3.*", &indy).unwrap().starts_with("hpc3,pdma,seeq,hal2,nveeprom,"));
         assert_eq!(with_slots("gfx", &indy).unwrap(), "rex3,vc2,cmap,xmap,bt445,dcb");
         let octane = on(MachineProfile::OctaneIp30, GraphicsBoard::V12);
         assert_eq!(with_slots("slot_b", &octane).unwrap(), "odyssey");
         assert_eq!(with_slots("xio15/pci0/2,-xio15/pci0/3", &octane).unwrap(), "ioc,-rad1");
         assert_eq!(with_slots("scsi1/t3", &octane).unwrap(), "scsi", "both ISP1040s share one module");
+        assert_eq!(with_slots("scsi1", &octane).unwrap(), "scsi", "no scsi1 module on an Octane");
+        assert!(with_slots("scsi1", &on(MachineProfile::O2Ip32, GraphicsBoard::Newport)).unwrap_err().contains("holds nothing"));
         assert!(with_slots("slot_a", &octane).unwrap_err().contains("holds nothing"));
         assert_eq!(with_slots("nonesuch", &octane).unwrap(), "nonesuch");
     }
