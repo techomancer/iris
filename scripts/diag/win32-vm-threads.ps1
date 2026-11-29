@@ -1,0 +1,124 @@
+# Diagnose a slow guest screen in iris-win32 on a Windows virtual machine.
+#
+# Run it in PowerShell with IRIS open, then press Power On within ten
+# seconds. It measures this computer's clock and sleeps, then prints which
+# IRIS threads used the processor, once a second for 30 seconds. Paste the
+# output (also saved to iris-vm-diag.txt beside this script) back.
+#
+#   powershell -ExecutionPolicy Bypass -File win32-vm-threads.ps1
+
+$ErrorActionPreference = "Stop"
+Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+public static class IrisDiag {
+    [DllImport("kernel32.dll")] static extern IntPtr OpenThread(int access, bool inherit, int id);
+    [DllImport("kernel32.dll")] static extern int GetThreadDescription(IntPtr h, out IntPtr desc);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
+    [DllImport("kernel32.dll")] static extern bool SwitchToThread();
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+    public static string Name(int id) {
+        IntPtr h = OpenThread(0x0800, false, id);
+        if (h == IntPtr.Zero) return "";
+        string n = "";
+        IntPtr p;
+        if (GetThreadDescription(h, out p) >= 0 && p != IntPtr.Zero) { n = Marshal.PtrToStringUni(p); LocalFree(p); }
+        CloseHandle(h);
+        return n;
+    }
+    // Nanoseconds per clock read (QueryPerformanceCounter, as Rust's Instant).
+    public static double ClockReadNs() {
+        const int N = 2000000;
+        long t0 = Stopwatch.GetTimestamp();
+        long x = 0;
+        for (int i = 0; i < N; i++) x ^= Stopwatch.GetTimestamp();
+        long t1 = Stopwatch.GetTimestamp();
+        GC.KeepAlive(x);
+        return (t1 - t0) * 1e9 / Stopwatch.Frequency / N;
+    }
+    // Nanoseconds per SwitchToThread with nothing else to run.
+    public static double YieldNs() {
+        const int N = 200000;
+        long t0 = Stopwatch.GetTimestamp();
+        for (int i = 0; i < N; i++) SwitchToThread();
+        return (Stopwatch.GetTimestamp() - t0) * 1e9 / Stopwatch.Frequency / N;
+    }
+    // Median microseconds a 1 ms sleep takes, with the 1 ms timer period IRIS asks for.
+    public static double Sleep1Us() {
+        timeBeginPeriod(1);
+        double[] s = new double[41];
+        for (int i = 0; i < s.Length; i++) {
+            long t0 = Stopwatch.GetTimestamp();
+            Thread.Sleep(1);
+            s[i] = (Stopwatch.GetTimestamp() - t0) * 1e6 / Stopwatch.Frequency;
+        }
+        timeEndPeriod(1);
+        Array.Sort(s);
+        return s[s.Length / 2];
+    }
+    // Median microseconds for another thread to wake from a wait after being signalled.
+    public static double WakeUs() {
+        double[] s = new double[201];
+        var go = new AutoResetEvent(false);
+        var done = new AutoResetEvent(false);
+        long sent = 0, seen = 0;
+        var t = new Thread(() => { for (int i = 0; i < s.Length; i++) { go.WaitOne(); seen = Stopwatch.GetTimestamp(); done.Set(); } });
+        t.Start();
+        for (int i = 0; i < s.Length; i++) {
+            Thread.Sleep(2);
+            sent = Stopwatch.GetTimestamp();
+            go.Set();
+            done.WaitOne();
+            s[i] = (seen - sent) * 1e6 / Stopwatch.Frequency;
+        }
+        t.Join();
+        Array.Sort(s);
+        return s[s.Length / 2];
+    }
+}
+'@
+
+$out = Join-Path $PSScriptRoot "iris-vm-diag.txt"
+$lines = New-Object System.Collections.Generic.List[string]
+function Say($s) { $lines.Add($s); Write-Host $s }
+
+$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+$os = Get-CimInstance Win32_OperatingSystem
+Say ("machine: {0}; {1} logical processors; {2}" -f $cpu.Name.Trim(), [Environment]::ProcessorCount, $os.Caption)
+Say ("clock: {0:N0} Hz, {1:N0} ns a read" -f [Diagnostics.Stopwatch]::Frequency, [IrisDiag]::ClockReadNs())
+# Windows 11 gives a process without a visible window the 15.6 ms system tick
+# whatever it asks for, so the sleep here is that tick, not what IRIS gets.
+Say ("yield: {0:N0} ns; 1 ms sleep, windowless: {1:N0} us; wake another thread: {2:N0} us" -f [IrisDiag]::YieldNs(), [IrisDiag]::Sleep1Us(), [IrisDiag]::WakeUs())
+
+$p = Get-Process iris-win32 -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $p) { Say "IRIS (iris-win32) is not running: open it and run this again."; $lines | Set-Content $out; exit 1 }
+Say ("iris-win32 {0} at {1}" -f $p.Id, $p.Path)
+Write-Host "Press Power On in IRIS now."
+
+function Snap { $p.Refresh(); $h = @{}; foreach ($t in $p.Threads) { try { $h[$t.Id] = $t.TotalProcessorTime.TotalMilliseconds } catch {} }; $h }
+$names = @{}
+$a = Snap; $ta = Get-Date
+for ($s = 1; $s -le 30; $s++) {
+    Start-Sleep -Milliseconds 1000
+    if ($p.HasExited) { Say "IRIS exited."; break }
+    $b = Snap; $tb = Get-Date
+    $dt = ($tb - $ta).TotalMilliseconds
+    $row = foreach ($id in $b.Keys) {
+        if ($a.ContainsKey($id)) {
+            $pct = 100 * ($b[$id] - $a[$id]) / $dt
+            if ($pct -ge 2) {
+                if (-not $names.ContainsKey($id)) { $n = [IrisDiag]::Name($id); $names[$id] = if ($n) { $n } else { "thread $id" } }
+                [pscustomobject]@{ N = $names[$id]; P = $pct }
+            }
+        }
+    }
+    $text = ($row | Sort-Object P -Descending | ForEach-Object { "{0} {1:N0}%" -f $_.N, $_.P }) -join ", "
+    Say ("t={0,2}s  {1}" -f $s, $text)
+    $a = $b; $ta = $tb
+}
+$lines | Set-Content $out
+Write-Host "Saved to $out"

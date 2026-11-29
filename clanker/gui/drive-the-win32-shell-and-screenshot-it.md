@@ -75,10 +75,24 @@ Gotchas:
 - Presenting (2026-11-29): with `D2D1_PRESENT_OPTIONS_NONE` every
   `EndDraw` blocks the one UI thread until the next refresh: 16.5 ms per
   display paint on a 60 Hz GPU against 0.46 ms presenting at once, and the
-  bars wait as well. In a VMware Windows 11 ARM guest the picture crawled
-  (seen half drawn) though the guest ran at 532 MIPS. Every target now uses
+  bars wait as well. Every target now uses
   `D2D1_PRESENT_OPTIONS_IMMEDIATELY`; DWM composes every HWND render target
-  (they are blt model), so it cannot tear.
+  (they are blt model), so it cannot tear. This was not why the picture
+  crawled in a VMware Windows 11 ARM guest (next item).
+- Few host cores (2026-11-29): the VM crawl was the emulator holding cores
+  it waited with. Pin the process (`$p.ProcessorAffinity = [IntPtr]3` for
+  two cores, `1` for one) and time the PROM's menu by `dump:display` once a
+  second (frames/s goes to 0 when drawing ends): about 2 s on all cores, 8 s
+  on two, over 30 s on one. Per thread (`GetThreadDescription` names them),
+  on two cores hptimer's deadline spin took 37-62% of a core and the guest
+  spun on REX3 STATUS without yielding; both now `yield_now`
+  (`Rex3::guest_waits`, `hptimer` spin), after which two cores drew as fast
+  as all. On one core the rest is jitv2 compiling (about 40%). The tester's
+  VM was faster after that but still held an empty textport box for over a
+  second at 0-1 MIPS (the shell shows "Halted, safe to stop" for a
+  0-MIPS window), which a pinned x64 host does not reproduce.
+  `scripts/diag/win32-vm-threads.ps1` measures the VM's clock read, yield,
+  thread wake, and samples IRIS's threads once a second while it boots.
 - Open (2026-11-29): a clean quit exits with 0x87A (2170), not 0, in debug,
   developer and CI release builds alike. Bash shows it as 122 (the low byte).
   The message loop ends with WM_QUIT 0, shutdown runs, `process::exit(0)` is
