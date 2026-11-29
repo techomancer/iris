@@ -3127,7 +3127,7 @@ impl MachineConfig {
     /// The machine's board: the config's own entry, else the graphics slot's default, none if the config says `none`.
     /// Reads the entries without placing them, so a front end may ask every frame.
     pub fn graphics_entry(&self) -> Option<BoardConfig> {
-        let mut main = self.devices.iter().filter(|d| matches!(d.device, DeviceModel::Board(_) | DeviceModel::Empty) && !Self::is_head(d)).map(|d| &d.device);
+        let mut main = self.devices.iter().filter(|d| (matches!(d.device, DeviceModel::Board(_)) || d.names_graphics(self.machine.profile)) && !Self::is_head(d)).map(|d| &d.device);
         match main.clone().find(|d| matches!(d, DeviceModel::Board(_))).or(main.next()) {
             Some(DeviceModel::Board(b)) => Some(b.clone()),
             Some(_) => None,
@@ -4437,6 +4437,12 @@ mod export_tests {
         assert_eq!(cfg.graphics_board(), Some(GraphicsBoard::Newport));
         cfg.set_graphics(Some(BoardConfig::new(GraphicsBoard::V12)));
         assert!(cfg.validate().unwrap_err().contains("no free slot"), "no VPro in an Indy");
+    }
+
+    #[test]
+    fn a_none_away_from_the_graphics_slot_leaves_the_board() {
+        let cfg = MachineConfig::from_toml_str("[machine]\nprofile = \"onyx3000_ip35\"\n[[devices]]\ntype = \"none\"\nat = \"xio15/pci0/2\"\n").unwrap();
+        assert_eq!(cfg.graphics_board(), Some(GraphicsBoard::Ir3));
     }
 
     #[test]
