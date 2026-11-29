@@ -2219,6 +2219,25 @@ mod snapshot_tests {
         assert!(octane_with_boards(&format!("{}{}", entry("impact", "solid", "slot_b"), entry("impact", "solid", "xio11"))).is_err());
     }
 
+    /// A trace command that names a slot starts that board's trace and no other's.
+    #[cfg(feature = "gputrace")]
+    #[test]
+    fn a_board_trace_starts_on_the_slot_it_names() {
+        std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+            let dir = scratch("slot-trace");
+            let prom = empty_prom(&dir);
+            let m = machine_with(&prom, &dir, |cfg| {
+                let solid = || crate::devices::BoardConfig::new(crate::config::GraphicsBoard::SolidImpact);
+                cfg.set_graphics(Some(solid()));
+                cfg.devices.push(crate::devices::ConfiguredDevice::new("slot_b", crate::devices::DeviceModel::Board(solid())));
+            });
+            let run = |line: &str| m.monitor.run_line(line).unwrap();
+            run(&format!("mgras slot_b trace {}", dir.join("trace.txt").display()));
+            assert!(run("mgras xio12 trace").contains("not active"), "the first board");
+            assert!(run("mgras slot_b trace off").contains("closed"), "the second board");
+        }).unwrap().join().unwrap();
+    }
+
     /// Two IMPACT boards sit at ports 12 and 11, answer there, and save and restore by slot.
     #[test]
     fn two_impact_boards_sit_at_ports_12_and_11_and_round_trip_by_slot() {

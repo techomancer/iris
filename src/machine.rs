@@ -178,39 +178,6 @@ const MGRAS_HEAD1_STATE: &str = "mgras_gio0";
 #[cfg(feature = "wgpu")]
 type ResidentCheckpoint = (toml::Value, (Vec<u32>, Vec<u32>));
 
-/// One Newport head's monitor commands under numbered names: `rex1`,
-/// `vc21`, `xmap1`, `cmap1`, `bt4451`, `dcb1`, `disp1` for the second head.
-/// Both boards name their commands alike and the monitor gives a name to the
-/// first device that has it, so the plain names reach the first head; it has
-/// the `0` names as well.
-struct HeadCommands { rex: Arc<Rex3>, head: u8 }
-
-impl HeadCommands {
-    /// `rex1` on head 1 is the board's `rex`.
-    fn plain<'a>(&self, cmd: &'a str) -> Option<&'a str> {
-        let digit = (b'0' + self.head) as char;
-        cmd.strip_suffix(digit)
-    }
-}
-
-impl Device for HeadCommands {
-    fn step(&self, _cycles: u64) {}
-    fn stop(&self) {}
-    fn start(&self) {}
-    fn is_running(&self) -> bool { self.rex.is_running() }
-
-    fn register_commands(&self) -> Vec<(String, String)> {
-        self.rex.register_commands().into_iter()
-            .map(|(c, _)| (format!("{c}{}", self.head), format!("`{c}` on Newport head {}", self.head)))
-            .collect()
-    }
-
-    fn execute_command(&self, cmd: &str, args: &[&str], writer: Box<dyn std::io::Write + Send>) -> Result<(), String> {
-        let plain = self.plain(cmd).ok_or("Command not found")?;
-        self.rex.execute_command(plain, args, writer)
-    }
-}
-
 impl Machine {
     /// Build the Indy or Indigo2 `cfg` describes. Panics if its PROM cannot
     /// be loaded; [`try_new`](Self::try_new) returns the error instead.
@@ -868,11 +835,11 @@ impl Machine {
         monitor.register_device(Arc::new(mc.clone()));
         monitor.register_device(Arc::new(hpc3.clone()));
         monitor.register_device(phys.clone());
-        if let Some(rex3) = &board.rex3 { monitor.register_device(rex3.clone()); }
-        if let Some(rex3) = &board.rex3_head1 {
-            // With two heads each has numbered commands; the plain ones stay head 0's.
-            if let Some(head0) = &board.rex3 { monitor.register_device(Arc::new(HeadCommands { rex: head0.clone(), head: 0 })); }
-            monitor.register_device(Arc::new(HeadCommands { rex: rex3.clone(), head: 1 }));
+        // With two Newport heads each answers `rex SLOT ...`; a bare `rex` is the first.
+        let heads = [(&board.rex3, "gfx"), (&board.rex3_head1, "gio0")]
+            .map(|(r, at)| r.clone().map(|r| (at.parse().expect("a slot path"), r as Arc<dyn Device>)));
+        for d in crate::monitor::commands_by_slot(&resolved.slots, heads.into_iter().flatten().collect()) {
+            monitor.register_device(d);
         }
         if let Some(td) = &board.testdev { monitor.register_device(td.clone()); }
         if let Some(gr2) = &board.gr2 { monitor.register_device(gr2.clone()); }
@@ -2476,6 +2443,32 @@ mod virtio_tests {
                 let status = phys.read32(0x1F4F_0000u64 + REX3_STATUS as u64).data;
                 assert_ne!(status & STATUS_VRINT, 0);
                 assert_eq!(pin() & map_regs::GIO_EXP0, 0);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// With two Newport heads a command names the head by its slot, and a bare one is the first.
+    #[cfg(feature = "gputrace")]
+    #[test]
+    fn a_rex_trace_starts_on_the_head_in_the_slot_it_names() {
+        let nv = crate::test_temp::TempPath::dir("head-trace");
+        let nv_dir = nv.to_path_buf();
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                let mut cfg = MachineConfig::default();
+                crate::test_temp::nvram_in(&mut cfg, &nv_dir);
+                cfg.devices.clear();
+                cfg.machine.profile = MachineProfile::IndyIp24;
+                cfg.set_graphics(Some(crate::devices::BoardConfig::new(GraphicsBoard::Newport)));
+                cfg.set_dual_head(true);
+                let m = Machine::new(cfg);
+                let run = |line: &str| m.monitor().run_line(line).unwrap();
+                run(&format!("rex gio0 trace {}", nv_dir.join("trace.txt").display()));
+                assert!(run("rex trace off").contains("not active"), "the first head");
+                assert!(run("rex gio0 trace off").contains("closed"), "the second head");
             })
             .unwrap()
             .join()

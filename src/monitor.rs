@@ -459,6 +459,7 @@ fn slot_names(slots: &[crate::topology::MachineSlot], at: &MachineSlotPath) -> V
 /// Each board's monitor commands: alone it answers bare commands, and with a second each answers `CMD SLOT ...`.
 pub(crate) fn commands_by_slot(slots: &[crate::topology::MachineSlot], boards: Vec<(MachineSlotPath, Arc<dyn Device>)>) -> Vec<Arc<dyn Device>> {
     let names: Vec<Vec<String>> = boards.iter().map(|(at, _)| slot_names(slots, at)).collect();
+    let every_slot: Vec<String> = slots.iter().flat_map(|s| slot_names(slots, &s.path)).collect();
     boards
         .iter()
         .enumerate()
@@ -468,6 +469,7 @@ pub(crate) fn commands_by_slot(slots: &[crate::topology::MachineSlot], boards: V
                 board: board.clone(),
                 names: names[i].clone(),
                 others: names.iter().enumerate().filter(|(j, _)| *j != i).flat_map(|(_, n)| n.clone()).collect(),
+                every_slot: every_slot.clone(),
                 first: i == 0,
             }) as Arc<dyn Device>,
         })
@@ -480,6 +482,8 @@ struct SlotCommands {
     board: Arc<dyn Device>,
     names: Vec<String>,
     others: Vec<String>,
+    /// Every slot name of the machine, so a slot with no such board is an error and not the first board's argument.
+    every_slot: Vec<String>,
     first: bool,
 }
 
@@ -498,7 +502,7 @@ impl Device for SlotCommands {
         if self.names.iter().any(|n| n == head) {
             self.board.execute_command(cmd, &args[1..], writer)
         } else if self.first && !self.others.iter().any(|n| n == head) {
-            if head.starts_with("slot_") || head.strip_prefix("xio").is_some_and(|n| n.parse::<u8>().is_ok()) {
+            if self.every_slot.iter().any(|n| n == head) {
                 return Err(format!("no {cmd} board in {head}"));
             }
             self.board.execute_command(cmd, args, writer)
@@ -808,8 +812,9 @@ mod tests {
         let monitor = Monitor::new();
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let (a, b) = (names(&["xio11", "slot_b"]), names(&["xio10", "slot_d"]));
-        monitor.register_device(Arc::new(SlotCommands { board: Arc::new(Echo("first")), names: a.clone(), others: b.clone(), first: true }));
-        monitor.register_device(Arc::new(SlotCommands { board: Arc::new(Echo("second")), names: b, others: a, first: false }));
+        let every = names(&["xio11", "slot_b", "xio10", "slot_d", "xio12", "slot_a"]);
+        monitor.register_device(Arc::new(SlotCommands { board: Arc::new(Echo("first")), names: a.clone(), others: b.clone(), every_slot: every.clone(), first: true }));
+        monitor.register_device(Arc::new(SlotCommands { board: Arc::new(Echo("second")), names: b, others: a, every_slot: every, first: false }));
         assert_eq!(monitor.run("vpro", &["status"]), "first status");
         assert_eq!(monitor.run("vpro", &["slot_d", "status"]), "second status");
         assert_eq!(monitor.run("vpro", &["xio11", "hash"]), "first hash");
