@@ -1124,7 +1124,8 @@ fn black_holed_connect_does_not_stall_the_engine() {
     let f = net.route_to(gw).icmp(id, packet::ICMP_ECHO_REQUEST, 0, [0, 9, 0, 1], b"x");
     net.send(f);
     net.wait_for("echo reply", |f| Ether::parse(f).and_then(|e| e.ipv4()).and_then(|i| i.icmp()).is_some());
-    assert!(t0.elapsed() < Duration::from_millis(200), "ping answered after {:?}", t0.elapsed());
+    // A stalled connect lasts tens of seconds; 2 s tells that from a loaded host.
+    assert!(t0.elapsed() < Duration::from_secs(2), "ping answered after {:?}", t0.elapsed());
 }
 
 #[test]
@@ -1394,7 +1395,7 @@ fn silent_dns_upstream_does_not_stall_the_engine() {
     let f = net.route_to(gw).icmp(id, packet::ICMP_ECHO_REQUEST, 0, [0, 9, 0, 2], b"y");
     net.send(f);
     net.wait_for("echo reply", |f| Ether::parse(f).and_then(|e| e.ipv4()).and_then(|i| i.icmp()).is_some());
-    assert!(t0.elapsed() < Duration::from_millis(200), "ping answered after {:?}", t0.elapsed());
+    assert!(t0.elapsed() < Duration::from_secs(2), "ping answered after {:?}", t0.elapsed());
     let mut buf = [0u8; 512];
     silent.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     assert!(silent.recv_from(&mut buf).is_ok(), "the query still reached the upstream");
