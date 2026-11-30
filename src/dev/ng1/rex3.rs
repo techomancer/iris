@@ -1269,13 +1269,17 @@ impl Default for Rex3Config {
     }
 }
 
+/// How long a DCB command holds BACKBUSY up, in nanoseconds of the head's clock.
+const BACKBUSY_NS: u64 = 1_000_000;
+
 #[derive(Debug)]
 pub struct Rex3DcbState {
     pub dcbmode: u32,
     pub dcbdata0: u32,
     pub dcbdata1: u32,
-    /// Set by DCB addr=12 write/read. Read during STATUS read (CPU thread only — same thread as DCB).
-    pub backbusy_until: Option<std::time::Instant>,
+    /// Set by DCB addr=12 write/read, as `head.now_ns()` plus `BACKBUSY_NS`; a STATUS read clears
+    /// it once passed (CPU thread only — same thread as DCB).
+    pub backbusy_until: Option<u64>,
 }
 
 impl Rex3DcbState {
@@ -2838,7 +2842,7 @@ impl Rex3 {
                 }
             }
             12 => {
-                dcb.backbusy_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1));
+                dcb.backbusy_until = Some(self.head.now_ns() + BACKBUSY_NS);
                 drop(dcb);
                 self.diag.fetch_and(!Self::DIAG_LOCK_DCB, Ordering::Relaxed);
                 return;
@@ -2913,7 +2917,7 @@ impl Rex3 {
                 }
             }
             12 => {
-                dcb.backbusy_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(1));
+                dcb.backbusy_until = Some(self.head.now_ns() + BACKBUSY_NS);
                 drop(dcb);
                 self.diag.fetch_and(!Self::DIAG_LOCK_DCB, Ordering::Relaxed);
                 return 0;
@@ -4922,9 +4926,9 @@ impl Rex3 {
                         let irq = self.fifo_full_cb.lock().clone();
                         if let Some(irq) = irq { irq.set(false); }
                     }
-                    let dcb = self.dcb.lock();
+                    let mut dcb = self.dcb.lock();
                     if let Some(until) = dcb.backbusy_until {
-                        if std::time::Instant::now() < until { val |= STATUS_BACKBUSY; }
+                        if self.head.now_ns() < until { val |= STATUS_BACKBUSY; } else { dcb.backbusy_until = None; }
                     }
                 }
                 BusRead32::ok(val & 0xFFFFF)
