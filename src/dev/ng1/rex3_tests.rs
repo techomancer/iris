@@ -8050,7 +8050,7 @@ fn test_hostw_batch_paints_every_row_of_a_multirow_block() {
         "last row is blank: the batch was dropped before finishing");
 }
 
-/// The real icon-upload shape from `vdma.log`: 98 x 98 RGB24, 49 64-bit words
+/// The real icon-upload shape from a VDMA trace: 98 x 98 RGB24, 49 64-bit words
 /// per row, 4802 words in one batch.
 ///
 /// Drives the batch against the CPU's one-word-per-GO feed, which is the

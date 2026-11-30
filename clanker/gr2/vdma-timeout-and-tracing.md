@@ -19,7 +19,7 @@ clear; our MC does not abort on that write, so the kernel waits for the
 transfer to finish before it reports.
 
 **Rule.** Treat a VDMA timeout seen only under tracing as a tracing
-artefact first; reproduce untraced with `mc vdma on`, whose `VDMA end` lines
+artefact first; reproduce untraced with `log mc on`, whose `VDMA end` lines
 give each transfer's host time. Keep the GIO32 path fast: it translates the
 memory side once per page (a per-byte walk took the DMA lock the CPU polls
 and read a PTE four times a word, ~0.75 us a word; now ~0.15 us).

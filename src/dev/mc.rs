@@ -103,10 +103,6 @@ pub struct MemoryController {
     memcfg_callback: Arc<OnceLock<Box<dyn Fn([Option<BankPlacement>; 4]) + Send + Sync>>>,
     /// Channel to send async machine events (HardReset, PowerOff) to the machine thread.
     event_tx: Arc<OnceLock<MachineEvents>>,
-    /// Set when `mc vdma on` is active; gates the per-transfer logging in dma_worker.
-    vdma_debug: Arc<AtomicBool>,
-    /// Log file for VDMA transactions (set when vdma_debug is enabled).
-    vdma_log: Arc<Mutex<Option<std::fs::File>>>,
     /// Staging buffer for the batched VDMA paths (see `VDMA_CHUNK_QWORDS`).
     ///
     /// Allocated once and reused: the transfer path gathers into it and hands
@@ -161,8 +157,6 @@ impl MemoryController {
             ram_sizes: Arc::new(ram_sizes),
             memcfg_callback: Arc::new(OnceLock::new()),
             event_tx: Arc::new(OnceLock::new()),
-            vdma_debug: Arc::new(AtomicBool::new(false)),
-            vdma_log: Arc::new(Mutex::new(None)),
             vdma_stage: Arc::new(Mutex::new(
                 vec![0u64; crate::dev::mc_vdma::VDMA_CHUNK_QWORDS].into_boxed_slice())),
         }
@@ -510,10 +504,6 @@ impl MemoryController {
                 new_memcfg1,
                 self.ram_sizes
             );
-            eprintln!(
-                "MC: synthesized MEMCFG1 for extended RAM (banks {:?})",
-                self.ram_sizes
-            );
         }
         changed
     }
@@ -564,10 +554,6 @@ impl MemoryController {
     pub(crate) fn gio64_arb(&self) -> u32 { self.state.lock().regs[(REG_GIO64_ARB / 4) as usize] }
 
     pub(crate) fn dma_running(&self) -> bool { self.running.load(Ordering::Relaxed) }
-
-    pub(crate) fn vdma_debug_enabled(&self) -> bool { self.vdma_debug.load(Ordering::Relaxed) }
-
-    pub(crate) fn vdma_log(&self) -> &Mutex<Option<std::fs::File>> { &self.vdma_log }
 
     pub(crate) fn vdma_stage(&self) -> &Mutex<Box<[u64]>> { &self.vdma_stage }
 
@@ -1099,7 +1085,7 @@ impl Device for MemoryController {
 
     fn register_commands(&self) -> Vec<(String, String)> {
         vec![
-            ("mc".to_string(), "Memory Controller commands: mc dma, mc dma xlate [vaddr] [w], mc regs, mc vdma <on|off>".to_string()),
+            ("mc".to_string(), "Memory Controller commands: mc dma, mc dma xlate [vaddr] [w], mc regs".to_string()),
             ("eeprom".to_string(), "CPU/MC EEPROM commands (93C56 @ 0x1fa00030, CPU boot config incl. CACHSZ_REG @ word 0x11 — NOT the NVRAM/MAC chip, see `nveeprom`): eeprom dump | eeprom r <word> | eeprom w <word> <val>".to_string()),
         ]
     }
@@ -1221,28 +1207,10 @@ impl Device for MemoryController {
                     writeln!(writer, "  SYS_SEMA     : {}", s.sys_semaphore as u8).unwrap();
                     writeln!(writer, "  LOCK_MEM     : {:08x}", reg(REG_LOCK_MEMORY)).unwrap();
                     writeln!(writer, "  EISA_LOCK    : {:08x}", reg(REG_EISA_LOCK)).unwrap();
-                } else if !args.is_empty() && args[0] == "vdma" {
-                    let val = match args.get(1).map(|s| *s) {
-                        Some("on") => true,
-                        Some("off") => false,
-                        _ => return Err("Usage: mc vdma <on|off>".to_string()),
-                    };
-                    self.vdma_debug.store(val, Ordering::Relaxed);
-                    let mut log = self.vdma_log.lock();
-                    if val {
-                        match std::fs::File::create("vdma.log") {
-                            Ok(f) => { *log = Some(f); writeln!(writer, "VDMA debug enabled, logging to vdma.log").unwrap(); }
-                            Err(e) => { writeln!(writer, "VDMA debug enabled but failed to open log: {}", e).unwrap(); }
-                        }
-                    } else {
-                        *log = None;
-                        writeln!(writer, "VDMA debug disabled").unwrap();
-                    }
                 } else {
                     writeln!(writer, "MC Status: OK").unwrap();
                     writeln!(writer, "  Usage: mc dma                    — show GIO DMA + µTLB status").unwrap();
                     writeln!(writer, "         mc regs                   — show MC control registers").unwrap();
-                    writeln!(writer, "         mc vdma <on|off>          — log VDMA transactions to vdma.log").unwrap();
                 }
             }
             "eeprom" => {

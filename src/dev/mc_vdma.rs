@@ -67,7 +67,7 @@ use std::sync::atomic::Ordering;
 use parking_lot::{Mutex, Condvar};
 use std::io::Write as IoWrite;
 
-use crate::devlog::LogModule;
+use crate::devlog::{devlog_is_active, LogModule};
 use crate::traits::BUS_BUSY;
 use crate::dev::mc::MemoryController;
 
@@ -523,34 +523,30 @@ impl MemoryController {
         };
         let phys = phys.as_ref();
 
-        // Record the chosen path in vdma.log too — `mc vdma on` is the only
-        // diagnostic available in a lightning build (dlog_dev/developer is
-        // mutually exclusive with it), and "which engine ran this transfer" is
-        // the first thing worth knowing about a corrupted readback.
-        if self.vdma_debug_enabled() {
-            if let Some(f) = self.vdma_log().lock().as_mut() {
-                let path = if job.gio32 {
-                    "GIO32 word"
-                } else if job.word_aligned && job.fill && job.to_host && !job.xlate {
-                    "FILL"
-                } else if job.qword_flat() && !job.fill && !job.to_host {
-                    "MEM->GIO qword"
-                } else if job.qword_flat() && !job.fill && job.to_host {
-                    "GIO->MEM qword"
-                } else if job.line_bulk_ok() {
-                    "PER-LINE bulk"
-                } else if job.word_aligned && !job.xlate {
-                    "generic WORD"
-                } else {
-                    "generic BYTE"
-                };
-                let _ = writeln!(f,
-                    "  path={path} qword_flat={} flat_len={} (mem&7={} gio&7={} zoom={}/{} stride={} lw={} lc={} bc={})",
-                    job.qword_flat(), job.flat_len(),
-                    job.mem_vaddr & 7, job.gio_addr & 7,
-                    job.zoom_count, job.line_zoom, job.stride,
-                    job.line_width, job.line_count, job.byte_count);
-            }
+        // Which engine ran a transfer is the first thing to know about a
+        // corrupted readback.
+        if devlog_is_active(LogModule::Mc) {
+            let path = if job.gio32 {
+                "GIO32 word"
+            } else if job.word_aligned && job.fill && job.to_host && !job.xlate {
+                "FILL"
+            } else if job.qword_flat() && !job.fill && !job.to_host {
+                "MEM->GIO qword"
+            } else if job.qword_flat() && !job.fill && job.to_host {
+                "GIO->MEM qword"
+            } else if job.line_bulk_ok() {
+                "PER-LINE bulk"
+            } else if job.word_aligned && !job.xlate {
+                "generic WORD"
+            } else {
+                "generic BYTE"
+            };
+            dlog!(LogModule::Mc,
+                "  path={path} qword_flat={} flat_len={} (mem&7={} gio&7={} zoom={}/{} stride={} lw={} lc={} bc={})",
+                job.qword_flat(), job.flat_len(),
+                job.mem_vaddr & 7, job.gio_addr & 7,
+                job.zoom_count, job.line_zoom, job.stride,
+                job.line_width, job.line_count, job.byte_count);
         }
 
         if job.gio32 {
@@ -683,13 +679,9 @@ impl MemoryController {
                 mem_vaddr = mem_vaddr.wrapping_add(8);
             }
 
-            if self.vdma_debug_enabled() {
-                if let Some(f) = self.vdma_log().lock().as_mut() {
-                    let _ = writeln!(f,
-                        "  write chunk: {} qwords first={:016x} last={:016x}",
-                        chunk, stage[0], stage[chunk - 1]);
-                }
-            }
+            dlog!(LogModule::Mc,
+                "  write chunk: {} qwords first={:016x} last={:016x}",
+                chunk, stage[0], stage[chunk - 1]);
 
             // Hand off the whole chunk. BUS_ERR means the device declined to
             // batch this address, so fall back to the scalar loop for it rather
@@ -766,13 +758,9 @@ impl MemoryController {
                 }
             }
 
-            if self.vdma_debug_enabled() {
-                if let Some(f) = self.vdma_log().lock().as_mut() {
-                    let _ = writeln!(f,
-                        "  read chunk: {} qwords st={:#x} first={:016x} last={:016x}",
-                        chunk, st, stage[0], stage[chunk - 1]);
-                }
-            }
+            dlog!(LogModule::Mc,
+                "  read chunk: {} qwords st={:#x} first={:016x} last={:016x}",
+                chunk, st, stage[0], stage[chunk - 1]);
 
             // Drain: translate + write out.
             for &data in stage[..chunk].iter() {
@@ -905,14 +893,10 @@ impl MemoryController {
                     self.bulk_write_chunk(phys, job, &stage[..n]);
                 }
 
-                if self.vdma_debug_enabled() {
-                    if let Some(f) = self.vdma_log().lock().as_mut() {
-                        let _ = writeln!(f,
-                            "  line chunk: {} lines x {} qwords = {} qwords ({})",
-                            pending, qpl, n,
-                            if job.to_host { "gio->mem" } else { "mem->gio" });
-                    }
-                }
+                dlog!(LogModule::Mc,
+                    "  line chunk: {} lines x {} qwords = {} qwords ({})",
+                    pending, qpl, n,
+                    if job.to_host { "gio->mem" } else { "mem->gio" });
                 pending = 0;
                 chunk_mem = mem_vaddr;
                 chunk_reps = reps_left;
@@ -1238,10 +1222,10 @@ impl MemoryController {
                 job.mem_vaddr, job.gio_addr, state.size, job.mode,
                 job.to_host, job.fill, job.dir_up, job.xlate, job.word_aligned);
 
-            // Snapshot the µTLB while state is still locked, for the vdma_log page-table
+            // Snapshot the µTLB while state is still locked, for the page-table
             // dump below — translate_addr() re-reads this per-page during the transfer,
             // but the log only needs the entries valid at transfer start.
-            let tlb_snapshot = if self.vdma_debug_enabled() {
+            let tlb_snapshot = if devlog_is_active(LogModule::Mc) {
                 Some((state.tlb_hi, state.tlb_lo))
             } else {
                 None
@@ -1273,12 +1257,8 @@ impl MemoryController {
             let elapsed_us = (elapsed as f64 / freq as f64) * 1_000_000.0;
             dlog_dev!(LogModule::Mc, "MC: DMA Finished in {:.3} us ({} ticks)", elapsed_us, elapsed);
 
-            if self.vdma_debug_enabled() {
-                if let Some(f) = self.vdma_log().lock().as_mut() {
-                    let _ = writeln!(f, "VDMA end: mem={:08x} fault={} {:.3}us",
-                        result.mem_vaddr, result.exc, elapsed_us);
-                }
-            }
+            dlog!(LogModule::Mc, "VDMA end: mem={:08x} fault={} {:.3}us",
+                result.mem_vaddr, result.exc, elapsed_us);
 
             state = lock.lock();
             state.memadr = result.mem_vaddr;
@@ -1300,14 +1280,11 @@ impl MemoryController {
         }
     }
 
-    /// `mc vdma on` transfer header: mode, block shape and the µTLB as latched.
+    /// `log mc` transfer header: mode, block shape and the µTLB as latched.
     fn log_vdma_start(&self, job: &VdmaJob, tlb_hi: [u32; 4], tlb_lo: [u32; 4]) {
-        let mut guard = self.vdma_log().lock();
-        let Some(f) = guard.as_mut() else { return; };
-
         let page_16k  = (job.ctl & 0x2) != 0;
         let pte_8byte = (job.ctl & 0x1) != 0;
-        let _ = writeln!(f,
+        dlog!(LogModule::Mc,
             "VDMA start: dir={} mode={}{} mem={:08x} gio={:08x} xlate={} page={} pte={}B",
             if job.to_host { "gio->mem" } else { "mem->gio" },
             if job.fill { "fill" } else { "copy" },
@@ -1315,17 +1292,17 @@ impl MemoryController {
             job.mem_vaddr, job.gio_addr, job.xlate,
             if page_16k { "16K" } else { "4K" },
             if pte_8byte { 8 } else { 4 });
-        let _ = writeln!(f,
+        dlog!(LogModule::Mc,
             "  block: line_count={} line_width={:#x} line_zoom={} zoom_count={} byte_count={:#x} stride={}",
             job.line_count, job.line_width, job.line_zoom, job.zoom_count, job.byte_count, job.stride);
         if job.xlate {
-            let _ = writeln!(f, "  uTLB:");
+            dlog!(LogModule::Mc, "  uTLB:");
             for i in 0..4 {
                 let hi = tlb_hi[i];
                 let lo = tlb_lo[i];
                 let valid = (lo & 2) != 0;
                 let pte_base = (lo & 0x03ffffc0) << 6;
-                let _ = writeln!(f, "    [{i}] vpnhi={:08x} valid={valid} pte_base={pte_base:08x}",
+                dlog!(LogModule::Mc, "    [{i}] vpnhi={:08x} valid={valid} pte_base={pte_base:08x}",
                     hi & 0xffc00000);
             }
         }
@@ -1957,7 +1934,7 @@ mod line_bulk_tests_support {
     }
 
     /// Shapes the flat path rejects but the per-line path must handle. The
-    /// 164x239 entry is the real Start-menu blit from vdma.log.
+    /// 164x239 entry is the real Start-menu blit from a VDMA trace.
     fn shapes() -> Vec<(&'static str, VdmaJob)> {
         vec![
             ("start-menu 164x239 stride=0", VdmaJob {
