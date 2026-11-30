@@ -692,8 +692,7 @@ impl Codegen {
             flag_builder.set("regalloc_algorithm", algo).unwrap();
         }
         flag_builder.set("enable_verifier", if verify_ir { "true" } else { "false" }).unwrap();
-        let isa_builder = cranelift_native::builder().expect("host ISA not supported");
-        let isa = isa_builder.finish(settings::Flags::new(flag_builder)).unwrap();
+        let isa = crate::host_simd::jit_isa(flag_builder);
         let mut jit_builder = cranelift_jit::JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
         let (shared, paged_state) = match shared {
             Some(shared) => (shared, state.expect("new_module: shared arena given without its PagedArenaState")),

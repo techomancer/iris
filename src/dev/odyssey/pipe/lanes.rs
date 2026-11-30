@@ -11,16 +11,12 @@
 //! only that level, and the dispatch folds away; a portable build picks
 //! its level at run time.
 
-use std::sync::LazyLock;
-
 use fearless_simd::{f32x4, i32x4, Level, Simd};
 
-static LEVEL: LazyLock<Level> = LazyLock::new(Level::new);
-
-/// The host's SIMD level, detected once.
+/// The host's SIMD level, detected once (`crate::host_simd`).
 #[inline(always)]
 pub(crate) fn level() -> Level {
-    *LEVEL
+    crate::host_simd::level()
 }
 
 /// `x as i32 - (x < (x as i32) as f32) as i32` at four lanes, the
