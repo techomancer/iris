@@ -126,7 +126,10 @@ that it apparently doesn't.
 
 **Status: closed, ahead of any nutlb work.** `handle_cp0_side_effects` now
 flushes on reg 10, and `exec_tlbr` flushes itself; `exec_tlb`'s misleading
-"they don't mutate the TLB" comment is corrected in place. Two regression tests
+"they don't mutate the TLB" comment is corrected in place. Both now flush
+**only when bits 7:0 of EntryHi (the ASID) actually changed** — a TLB refill
+that keeps the current ASID is not a barrier. Likewise, nested exceptions
+that set an already-set EXL/ERL skip the flush. Two regression tests
 (`test_mtc0_entryhi_asid_change_invalidates_nanotlb`,
 `test_tlbr_asid_change_invalidates_nanotlb` in `mips_exec_test.rs`) map one VA
 to different PFNs under ASIDs 10 and 11 and assert the second read sees the

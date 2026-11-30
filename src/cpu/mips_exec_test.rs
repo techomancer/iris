@@ -1165,6 +1165,38 @@ mod tests {
                     0xAAAAAAAA means a stale nanotlb slot survived the switch");
     }
 
+    /// A `MTC0 EntryHi` that keeps the ASID is not a barrier: only the ASID
+    /// bits [7:0] feed a cached translation, so a refill write that changes
+    /// VPN2/region must leave the nutlb working set intact.
+    #[cfg(feature = "tlbstats")]
+    #[test]
+    fn test_mtc0_entryhi_with_same_asid_keeps_the_nutlb() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| { test_mtc0_entryhi_with_same_asid_keeps_the_nutlb_inner(); })
+            .unwrap().join().unwrap();
+    }
+    #[cfg(feature = "tlbstats")]
+    fn test_mtc0_entryhi_with_same_asid_keeps_the_nutlb_inner() {
+        use crate::cpu::mips_tlb::MipsTlb;
+
+        let (mut exec, mem) = create_executor_with_tlb(MipsTlb::default());
+        setup_asid_aliased_page(&mut exec, &mem);
+
+        // A different VPN2 with the same ASID 10: a real register write, no
+        // ASID change, therefore no flush.
+        exec.core.write_gpr(8, (2 << 13) | 10);
+        let mtc0_entryhi = (OP_COP0 << 26) | (0x04 << 21) | (8 << 16) | (10 << 11);
+        assert_eq!(exec.exec(mtc0_entryhi), EXEC_COMPLETE);
+        assert_eq!(exec.core.cp0_entryhi & 0xFF, 10);
+
+        let at = crate::cpu::mips_tlb::AccessType::Read as usize;
+        let before = exec.tlb.stats.by_type[at].nutlb_hit;
+        assert_eq!(exec.read_data::<4>(0x1000).unwrap(), 0xAAAA_AAAA);
+        assert_eq!(exec.tlb.stats.by_type[at].nutlb_hit - before, 1,
+                   "same-ASID MTC0 EntryHi must not evict the cached translation");
+    }
+
     /// The nutlb must actually serve repeat accesses, not silently fall
     /// through to `translate_fn` every time. A structure that is never hit is
     /// indistinguishable from one that is absent — except in benchmark noise
