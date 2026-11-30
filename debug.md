@@ -575,7 +575,6 @@ devices are [listed below](#sgi-o2-ip32).
 | `mc regs` | Memory Controller registers, including MEMCFG; CTRLD also lists its write count and last 16 values written |
 | `mc dma` | VDMA (graphics DMA) state |
 | `mc dma xlate [vaddr] [w]` | Walk the VDMA address translation for `vaddr` (default MEMADR) without side effects; `w` = the transfer writes memory |
-| `mc vdma <on\|off>` | VDMA trace to `vdma.log` |
 | `eeprom <dump\|r <word>\|w <word> <val>>` | CPU/MC boot-configuration EEPROM (93C56; cache size etc.) |
 | `nveeprom <dump\|r <word>\|w <word> <val>\|save [file]>` | Indigo2 NVRAM EEPROM (93CS56: PROM environment and MAC) |
 | `hpc3 status` | HPC3 state |
@@ -687,7 +686,9 @@ and the HEART vector it sets or clears, and the interrupt packets and DMA it dro
 refuses. `heart` logs HEART's register
 accesses, one counter read in 256 with the host's clock, and every
 interrupt vector raised or lowered, and on the Octane every access nothing
-answers. `o2audio` logs the O2's audio register accesses and codec writes.
+answers. `o2audio` logs the O2's audio register accesses and codec writes. `mc` logs each VDMA
+transfer (mode, block shape, the µTLB, each chunk, the host time it took) in every build,
+and in a developer build the rest of the memory controller.
 Events: `pdma` — one per HPC3 channel, `hal0`..`hal7`, `scsi0`, `scsi1`,
 `enet0`, `enet1`; `mips` — `insn tlb mem fpu`; `l1i`/`l1d`/`l2c` — `hit
 miss op`; `nvme` — `state admin regs io` ([docs/nvme.md](docs/nvme.md#tracing)).
