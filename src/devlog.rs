@@ -1,4 +1,6 @@
+use std::collections::{hash_map::DefaultHasher, HashMap};
 use std::fmt;
+use std::hash::{BuildHasher, BuildHasherDefault};
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -433,6 +435,38 @@ macro_rules! dlog_unconditional {
     };
 }
 
+/// How many times each (call site, key) has said its notice.
+static NOTICES: Mutex<HashMap<(&'static str, u32, u64), u64, BuildHasherDefault<DefaultHasher>>> =
+    Mutex::new(HashMap::with_hasher(BuildHasherDefault::new()));
+
+/// The count of this notice at `site` and `key`, if it is due: the first four, then each power of two.
+pub fn notice_due(site: (&'static str, u32), key: impl std::hash::Hash) -> Option<u64> {
+    let key = BuildHasherDefault::<DefaultHasher>::default().hash_one(key);
+    let mut seen = NOTICES.lock();
+    if seen.len() >= 4096 { seen.clear(); }
+    let n = seen.entry((site.0, site.1, key)).or_insert(0);
+    *n += 1;
+    (*n <= 4 || n.is_power_of_two()).then_some(*n)
+}
+
+/// Say a notice on stderr, with its count once it repeats.
+#[cold]
+#[inline(never)]
+pub fn notice_say(args: fmt::Arguments, n: u64) {
+    if n > 1 { eprintln!("{args} (#{n})") } else { eprintln!("{args}") }
+}
+
+/// Say on stderr, in every build, a message a guest can trigger repeatedly: the first four times per
+/// call site and `key` (`()` for a site with one thing to say), then at each power of two.
+#[macro_export]
+macro_rules! notice {
+    ($key:expr, $($arg:tt)*) => {
+        if let Some(n) = $crate::devlog::notice_due((file!(), line!()), $key) {
+            $crate::devlog::notice_say(format_args!($($arg)*), n);
+        }
+    };
+}
+
 /// Hot-path log. Compiles to nothing in non-developer (release) builds.
 #[macro_export]
 macro_rules! dlog_dev {
@@ -666,6 +700,14 @@ mod tests {
         let mut bad = Vec::new();
         walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// A notice is said the first four times, then at powers of two, and a different key starts over.
+    #[test]
+    fn a_notice_is_said_a_few_times_and_the_next_key_still_is() {
+        let said: Vec<u64> = (0..10).filter_map(|_| notice_due(("test", 1), ("read32", 0x1000u32))).collect();
+        assert_eq!(said, [1, 2, 3, 4, 8]);
+        assert_eq!(notice_due(("test", 1), ("read32", 0x1004u32)), Some(1));
     }
 
     /// Two modules share one file, in order; an idle tail reaches it on `sync`, and a second path is refused.

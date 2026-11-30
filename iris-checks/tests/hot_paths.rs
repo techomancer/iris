@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 // disassembly cannot show them and a clean result means nothing.
 const CONTROL: &str = r"MipsExecutor.*::(report_[a-z_]*error|handle_exception)";
 const COLD: &str = r"::(report_[a-z_]*error|fault_note|post_refused_store|idle_profile_report|backtrace_from|jitv2_monitor_pfn|handle_exception|breakpoint_hit_reason|debug_|monitor_)";
-const FMT_CALL: &str = r"<(std::io::stdio::_e?print|.*::write_fmt|core::fmt::|alloc::fmt::format|<[ui](8|16|32|64|size)>::_fmt)";
+const FMT_CALL: &str = r"<(std::io::stdio::_e?print|.*::write_fmt|core::fmt::|alloc::fmt::format|<[ui](8|16|32|64|size)>::_fmt|iris::devlog::notice_say)";
 // A hit-path fetch must inline, so it has no symbol of its own.
 const OUT_OF_LINE_FETCH: &str = r"(CpuCache|ShadowCache|DecodeCache).*>::fetch$";
 // #[inline(never)] in the source, so they exist whatever the inliner decides.

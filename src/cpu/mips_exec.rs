@@ -1339,8 +1339,6 @@ pub struct MipsExecutor<T: Tlb, C: CpuModel> {
     /// with `core.cur_code_pfn`, where this CPU reached `pcp`.
     #[cfg(feature = "jitv2")]
     pcp_uncached: bool,
-    /// Refused posted stores so far, so `post_refused_store` can log sparsely.
-    refused_stores: u64,
     /// `jitcheck`'s hardware-read fixup: `validate_jit_determinism`'s two
     /// passes run at genuinely different real wall-clock speed, so any
     /// device register whose value is driven by host time (e.g. the MC's
@@ -2748,7 +2746,7 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
     #[allow(clippy::too_many_arguments)]
     fn report_bus_error(&self, op: BusErrorOp, size: usize, virt_addr: u64, phys_addr: u64, val: u64, mask: u64, status: u32) {
         match op {
-            BusErrorOp::Fetch => eprintln!("Bus error on instruction fetch: PC={:016x} PA={:08x} status={:08x}{}", virt_addr, phys_addr, status, self.fault_note(phys_addr, size)),
+            BusErrorOp::Fetch => crate::notice!(phys_addr >> 12, "Bus error on instruction fetch: PC={:016x} PA={:08x} status={:08x}{}", virt_addr, phys_addr, status, self.fault_note(phys_addr, size)),
             BusErrorOp::Read => {
                 // jitcheck tag: which pass this read happened in, so a
                 // divergence investigation can tell at a glance whether
@@ -2766,10 +2764,10 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
                 };
                 #[cfg(not(feature = "developer"))]
                 let jitcheck_pass = "";
-                eprintln!("Bus error on uncached read{}: PC={:016x} VA={:016x} PA={:016x} status={:08x}{}{}", size*8, self.core.pc, virt_addr, phys_addr, status, jitcheck_pass, self.fault_note(phys_addr, size));
+                crate::notice!((self.core.pc, phys_addr >> 12), "Bus error on uncached read{}: PC={:016x} VA={:016x} PA={:016x} status={:08x}{}{}", size*8, self.core.pc, virt_addr, phys_addr, status, jitcheck_pass, self.fault_note(phys_addr, size));
             }
-            BusErrorOp::Write => eprintln!("Bus error on uncached write{}: PC={:016x} VA={:016x} PA={:016x} val={:016x} status={:08x}{}", size*8, self.core.pc, virt_addr, phys_addr, val, status, self.fault_note(phys_addr, size)),
-            BusErrorOp::MaskedWrite => eprintln!("Bus error on uncached write64_masked: PC={:016x} VA={:016x} PA={:016x} val={:016x} mask={:016x} status={:08x}{}", self.core.pc, virt_addr, phys_addr, val, mask, status, self.fault_note(phys_addr, size)),
+            BusErrorOp::Write => crate::notice!((self.core.pc, phys_addr >> 12), "Bus error on uncached write{}: PC={:016x} VA={:016x} PA={:016x} val={:016x} status={:08x}{}", size*8, self.core.pc, virt_addr, phys_addr, val, status, self.fault_note(phys_addr, size)),
+            BusErrorOp::MaskedWrite => crate::notice!((self.core.pc, phys_addr >> 12), "Bus error on uncached write64_masked: PC={:016x} VA={:016x} PA={:016x} val={:016x} mask={:016x} status={:08x}{}", self.core.pc, virt_addr, phys_addr, val, mask, status, self.fault_note(phys_addr, size)),
         }
     }
 
@@ -2788,12 +2786,8 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
     #[inline(never)]
     fn post_refused_store(&mut self, virt_addr: u64, phys_addr: u64, size: usize, val: u64, status: u32) {
         // The guest never learns a posted store failed, so a probe loop repeats it.
-        self.refused_stores += 1;
-        let n = self.refused_stores;
-        if n <= 4 || n.is_power_of_two() {
-            eprintln!("Unsupported uncached write{} (posted, completes, #{n}): PC={:016x} VA={:016x} PA={:016x} val={:016x} status={:08x}{}",
-                size * 8, self.core.pc, virt_addr, phys_addr, val, status, self.fault_note(phys_addr, size));
-        }
+        crate::notice!((self.core.pc, phys_addr >> 12), "Unsupported uncached write{} (posted, completes): PC={:016x} VA={:016x} PA={:016x} val={:016x} status={:08x}{}",
+            size * 8, self.core.pc, virt_addr, phys_addr, val, status, self.fault_note(phys_addr, size));
     }
 
     /// The bus the JIT reads code from and its compile pool is started on.
@@ -3111,7 +3105,6 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
             jitv2_space: 0,
             #[cfg(feature = "jitv2")]
             pcp_uncached: false,
-            refused_stores: 0,
             #[cfg(feature = "developer")]
             hw_read_fixup_replay: None,
             #[cfg(feature = "developer")]
