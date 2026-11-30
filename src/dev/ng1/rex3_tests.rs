@@ -9830,6 +9830,30 @@ fn legacy_gfifo_register_traffic_marks_framebuffer_dirty() {
     assert!(rex.fb_dirty.swap(false, Ordering::Acquire));
 }
 
+/// Under `ci_clock` the GFIFO is carried out as it is written: STATUS reads idle with nothing
+/// queued after a draw.
+#[cfg(feature = "ci_clock")]
+#[test]
+fn ci_clock_status_reads_idle_after_a_draw() {
+    let rex = &make_rex3_reset();
+    assert!(rex.processor_thread.lock().is_none(), "no processor thread");
+    reg(rex, REX3_COLORRED, 0x0012_3400);
+    reg(rex, REX3_COLORRED, 0x0056_7800);
+    let status = rex.read32(set_addr(REX3_STATUS)).data;
+    assert_eq!(status & (STATUS_GFXBUSY | STATUS_GFIFOLEVEL_MASK), 0, "idle at once, nothing queued");
+}
+
+/// With no processor thread to take it, a stop must not leave a shutdown sentinel in the ring:
+/// the next start's first loop would end on it with the rest of the queue unread.
+#[cfg(feature = "ci_clock")]
+#[test]
+fn ci_clock_a_stopped_rex3_leaves_nothing_queued() {
+    let rex = make_rex3_reset();
+    reg(&rex, REX3_COLORRED, 0x0012_3400);
+    rex.stop();
+    assert!(rex.gfifo.is_empty(), "stop left an entry in the ring");
+}
+
 /// Once the 1 ms has passed a STATUS read drops the deadline, so later reads never ask the head
 /// for the time.
 #[test]

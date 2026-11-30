@@ -275,6 +275,8 @@ impl Machine {
         }
 
         let timer_manager = Arc::new(TimerManager::with_clock(crate::clock::Clock::cpu_or_host()));
+        // The MC, REX3 and WD33C93A run inline where the build counts, which needs a counting manager.
+        assert!(!crate::clock::COUNTING || timer_manager.clock().is_counting());
         // 1. Create all devices first
         // Memory Controller
         let mc_banks: [u32; 4] = cfg.banks[..4].try_into().expect("the MC has four banks");
@@ -2680,5 +2682,58 @@ mod headless_tests {
             let dir = scratch(name);
             assert!(build(&dir, profile).board.rex3.is_some(), "{profile:?}");
         }
+    }
+}
+
+/// Two runs of the Indy's built-in PROM on a counting clock agree on everything the guest can see.
+#[cfg(all(test, feature = "ci_clock"))]
+mod repeatable_run_tests {
+    use super::*;
+    use crate::hptimer::TimerReturn;
+    use crate::test_temp::{nvram_in, TempPath};
+
+    /// Machine time the PROM runs for before the CPU is held.
+    const RUN: std::time::Duration = std::time::Duration::from_millis(40);
+
+    /// Run the PROM for `RUN` of machine time, hold the CPU from a timer on its own instructions,
+    /// and return what a guest could have seen: registers, Count, the console log and the NVRAM
+    /// the stop writes.
+    fn run_prom() -> (crate::cpu::mips_exec::CpuStateDigest, u32, Vec<u8>, Vec<u8>) {
+        let dir = TempPath::dir("ci-clock-two-runs");
+        let d = dir.to_path_buf();
+        std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(move || {
+            let mut cfg = crate::bench_runner::bench_config([128, 128, 0, 0], &parts::R4400_150);
+            nvram_in(&mut cfg, &d);
+            cfg.serial_log = Some(d.join("console.log").to_string_lossy().into_owned());
+            // Compiled code reaches a deadline only at its flushes, so which regions are compiled by
+            // when would decide where the timers land.
+            cfg.jitv2.compile = crate::config::JitCompile::Sync;
+            crate::dev::serial_host::tests::free_ports(&mut cfg);
+            let mut machine = Box::new(Machine::new(cfg));
+            let slot = machine.cpu.park_slot();
+            let hold = slot.clone();
+            machine.get_timer_manager().add_one_shot(RUN, move || {
+                hold.hold(crate::cpu::smp::HOLD_RENDEZVOUS);
+                TimerReturn::Delete
+            });
+            machine.start();
+            machine.cpu_start();
+            slot.wait_parked();
+            let digest = machine.cpu_state_digest().unwrap();
+            // SAFETY: the machine owns the CPU, which is parked.
+            let count = unsafe { &*machine.cpu.core_ptr() }.count_peek();
+            machine.stop();
+            let read = |name: &str| std::fs::read(d.join(name)).unwrap_or_default();
+            (digest, count, read("console.log"), read("nvram"))
+        }).unwrap().join().unwrap()
+    }
+
+    #[test]
+    fn ci_clock_two_runs_of_the_indy_prom_end_in_the_same_state() {
+        let (a, b) = (run_prom(), run_prom());
+        assert!(a.1 > 0, "the clock moved");
+        assert_eq!((a.0.gpr, a.0.pc, a.1), (b.0.gpr, b.0.pc, b.1), "registers and Count");
+        assert_eq!(a.2, b.2, "console log");
+        assert!(!a.3.is_empty() && a.3 == b.3, "NVRAM");
     }
 }

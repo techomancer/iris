@@ -7,7 +7,8 @@ ci-test = "ci-nextest --profile ci"
 # The default features alone: the only run of the real-cache path that tcache
 # (implied by jitv2) compiles out.
 ci-test-default = "nextest run --workspace --profile ci"
-# The nightly instruction-driven clock tests, which need their own build.
+# The nightly instruction-driven clock tests, which need their own build. It also builds jitv2,
+# whose compiles are async by default: a test that compares runs sets `jitv2.compile` to Sync.
 ci-clock = "ci-nextest --profile ci-clock --features ci_clock,idle-pause"
 # The loom concurrency models, built under --cfg loom. A flag, not RUSTFLAGS, so
 # no environment is needed; cargo keeps the loom build beside the normal one in

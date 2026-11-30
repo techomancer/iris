@@ -1430,6 +1430,8 @@ pub(crate) mod tests {
         assert_eq!(weak.strong_count(), 0, "replay cleanup retained an idle board");
     }
 
+    // Needs the processor thread a counting clock does not start.
+    #[cfg(not(feature = "ci_clock"))]
     #[test]
     fn replay_dma_error_returns_while_processor_is_active() {
         let board = replay_board(None, false).unwrap();
@@ -1475,6 +1477,8 @@ pub(crate) mod tests {
         assert_dma_replay_error(result);
     }
 
+    // Needs the processor thread a counting clock does not start.
+    #[cfg(not(feature = "ci_clock"))]
     #[test]
     fn replay_dma_error_reaps_active_processor_after_fifo_drains() {
         let board = replay_board(None, false).unwrap();
@@ -1511,6 +1515,8 @@ pub(crate) mod tests {
         assert_reaped(weak);
     }
 
+    // Needs the processor thread a counting clock does not start.
+    #[cfg(not(feature = "ci_clock"))]
     #[test]
     fn replay_dma_error_returns_after_processor_failure() {
         let board = replay_board(None, false).unwrap();
@@ -1546,6 +1552,8 @@ pub(crate) mod tests {
         assert_dma_replay_error(result);
     }
 
+    // Needs the processor thread a counting clock does not start.
+    #[cfg(not(feature = "ci_clock"))]
     #[test]
     fn replay_dma_error_reaps_failed_processor_with_full_fifo() {
         let board = replay_board(None, false).unwrap();
@@ -1667,6 +1675,8 @@ pub(crate) mod tests {
         assert_eq!(weak.strong_count(), 0, "completed replay retained its board");
     }
 
+    // Needs the processor thread a counting clock does not start.
+    #[cfg(not(feature = "ci_clock"))]
     #[test]
     fn replay_success_drains_checks_and_stops_synchronously() {
         let mut source = replay_board(None, false).unwrap();
@@ -1706,6 +1716,32 @@ pub(crate) mod tests {
         assert!(!rex.is_running());
         assert!(rex.processor_thread.lock().is_none());
         assert!(rex.refresh_thread.lock().is_none());
+        drop(rex);
+        assert_eq!(weak.strong_count(), 0, "successful replay did not release its board synchronously");
+    }
+
+    // The thread-free form of the test above: a counting REX3 has run the GO inline.
+    #[cfg(feature = "ci_clock")]
+    #[test]
+    fn ci_clock_replay_success_checks_and_stops_synchronously() {
+        let mut source = replay_board(None, false).unwrap();
+        let go = (REX3_BASE | super::super::REX3_DRAWMODE0 | 0x800) as u64;
+        assert_eq!(source.rex().write32(go, 0x6), BUS_OK);
+        let hash = source.rex().rec_state_hash();
+        source.rex().stop();
+        source.stopped();
+
+        let board = replay_board(None, false).unwrap();
+        let rex = Arc::clone(board.0.as_ref().unwrap());
+        let weak = Arc::downgrade(&rex);
+        assert_eq!(rex.write32(go, 0x6), BUS_OK);
+        let path = replay_recording("ci-clock-drain", &[Rec::Hash(hash)]);
+        let result = replay_with_board(path.to_str().unwrap(), None, |_, _| Ok(board), |_| {
+            panic!("successful replay must not start asynchronous cleanup")
+        });
+        std::fs::remove_file(path).unwrap();
+        result.expect("strict checkpoint replay should succeed");
+        assert!(!rex.is_running() && rex.refresh_thread.lock().is_none());
         drop(rex);
         assert_eq!(weak.strong_count(), 0, "successful replay did not release its board synchronously");
     }
