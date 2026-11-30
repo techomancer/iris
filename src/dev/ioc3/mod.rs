@@ -265,12 +265,9 @@ const SSRAM_PARITY_ERROR: u32 = 0x0002_0000;
 /// MAC control bit 9: buffer RAM parity checking.
 const ENET_MCR_RAM_PARITY: u32 = 1 << 9;
 
-/// Say once that a narrow access to a 32-bit block was refused.
-fn narrow_once(a: u32, w: usize) {
-    static SAID: AtomicBool = AtomicBool::new(false);
-    if !SAID.swap(true, Ordering::Relaxed) {
-        log::warn!("ioc3: {w}-byte access at {a:#x} to a 32-bit register block refused (reads 0, writes dropped)");
-    }
+/// Say that a narrow access to a 32-bit block was refused.
+fn narrow_refused(a: u32, w: usize) {
+    crate::notice!((), "ioc3: {w}-byte access at {a:#x} to a 32-bit register block refused (reads 0, writes dropped)");
 }
 
 fn is_byte_wide(a: u32) -> bool {
@@ -864,7 +861,7 @@ impl Shared {
         // refused, not widened to a lane. There is no bus error to return
         // from `bar_read`: it reads zero, and the write below is dropped.
         if w != 4 {
-            narrow_once(a, w);
+            narrow_refused(a, w);
             return 0;
         }
         if (reg::SSRAM..reg::SSRAM + reg::SSRAM_SIZE).contains(&a) {
@@ -895,7 +892,7 @@ impl Shared {
             return;
         }
         if w != 4 || a & 3 != 0 {
-            narrow_once(a, w);
+            narrow_refused(a, w);
             return;
         }
         if (reg::SSRAM..reg::SSRAM + reg::SSRAM_SIZE).contains(&a) {

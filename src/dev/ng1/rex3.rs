@@ -271,19 +271,10 @@ pub(crate) fn decode_dm1(v: u32) -> String {
     format!("{} {} host:{} cmp:{} logicop:{}{}", planes, depth, hdepth, dm.compare(), logicop, flags)
 }
 
-/// Say what an access nothing handles, the first few times per register and kind, so a polled one
-/// cannot flood stderr or hide a later one.
+/// Say what an access nothing handles, per register and access kind, so a polled one cannot flood
+/// stderr or hide a later one.
 fn unhandled(kind: &'static str, offset: u32, what: std::fmt::Arguments) {
-    static SEEN: std::sync::OnceLock<Mutex<HashMap<(&'static str, u32), u32>>> = std::sync::OnceLock::new();
-    if first_few(&mut SEEN.get_or_init(Default::default).lock(), kind, offset) {
-        eprintln!("REX3: unhandled {what}");
-    }
-}
-
-fn first_few(seen: &mut HashMap<(&'static str, u32), u32>, kind: &'static str, offset: u32) -> bool {
-    let n = seen.entry((kind, offset)).or_insert(0);
-    *n += 1;
-    *n <= 8
+    crate::notice!((kind, offset), "REX3: unhandled {what}");
 }
 
 pub(crate) fn rex3_reg_name(offset: u32) -> &'static str {

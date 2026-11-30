@@ -655,6 +655,11 @@ alone is the module). The WD33C93A controllers and their DMA channels are per sl
 `odyssey`, `nvme` and the ISP1040 `scsi`, are selected whole whichever slot names them. A slot with nothing of its own
 takes its parent's, and one with nothing traceable is an error.
 
+Messages a guest can trigger over and over that a user should always see (an
+unmodelled register polled, a refused store, a bus error) are notices, not
+trace points: they print on stderr in every build, the first four times per place
+and register, then at each power of two with a count.
+
 `log mips.insn on` prints every instruction `run` and
 `step` execute (`log mips file <path>` writes them to a file instead) **[DEV]**.
 A device's trace is its module: `log ps2 on`, `log scsi on`, `log rtc on`.

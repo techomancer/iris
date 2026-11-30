@@ -1436,7 +1436,7 @@ impl Wd33c93aState {
                                 // DMA path: CONTROL register now valid, driver has set up DMA.
                                 dlog!(self.log_module(), "WD33C93A({}): XFER_INFO DATA_IN DMA, {} bytes", self.id, data.len());
                                 if !self.send_data_chunked(data, 0, dma) {
-                                    eprintln!("WD33C93A: send_data_chunked paused");
+                                    crate::notice!((), "WD33C93A: send_data_chunked paused");
                                     return; // paused mid-chunk, interrupt already raised
                                 }
                                 self.regs[regs::TARGET_LUN as usize] = self.pending_status;
@@ -1708,7 +1708,7 @@ impl Wd33c93aState {
                         self.pending_status = response.status;
                         self.pending_msg = 0x00;
                         if !self.pending_data.is_empty() {
-                            eprintln!("WD33C93A: WARNING pending_data not empty ({} bytes) when staging new response!", self.pending_data.len());
+                            crate::notice!((), "WD33C93A: WARNING pending_data not empty ({} bytes) when staging new response!", self.pending_data.len());
                         }
                         self.pending_data = response.data;
                         self.set_transfer_count(self.pending_data.len() as u32);

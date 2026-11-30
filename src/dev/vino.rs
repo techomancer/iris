@@ -529,7 +529,7 @@ impl Vino {
         for i in 0..4usize {
             let word_addr = addr.wrapping_add((i as u32) * 4);
             let word = { let _r = mem.read32(word_addr as u64); if _r.is_ok() { _r.data } else {
-                    eprintln!("VINO: descriptor_fetch read error at {:#010x}", word_addr);
+                    crate::notice!(word_addr, "VINO: descriptor_fetch read error at {:#010x}", word_addr);
                     0
                 }
             };
@@ -1013,7 +1013,7 @@ impl Vino {
                 reg::I2C_CONTROL => st.i2c_ctrl,
                 reg::I2C_DATA    => st.i2c_data,
                 _ => {
-                    eprintln!("VINO: unknown read at offset {:#06x}", offset);
+                    crate::notice!(offset, "VINO: unknown read at offset {:#06x}", offset);
                     0
                 }
             }
@@ -1067,7 +1067,7 @@ impl Vino {
             reg::CH_FIFO_READ      => chan.fifo_gio_ptr,
             reg::CH_FIFO_WRITE     => chan.fifo_video_ptr,
             _ => {
-                eprintln!("VINO: unknown channel read at ch_off {:#06x}", off);
+                crate::notice!(off, "VINO: unknown channel read at ch_off {:#06x}", off);
                 0
             }
         }
@@ -1174,7 +1174,7 @@ impl Vino {
                 }
             }
             _ => {
-                eprintln!("VINO: unknown write at offset {:#06x} = {:#010x}", offset, val);
+                crate::notice!(offset, "VINO: unknown write at offset {:#06x} = {:#010x}", offset, val);
             }
         }
     }
@@ -1219,7 +1219,7 @@ impl Vino {
             reg::CH_FIFO_READ      => { /* read-only, ignore */ }
             reg::CH_FIFO_WRITE     => { /* read-only, ignore */ }
             _ => {
-                eprintln!("VINO: unknown channel write at ch_off {:#06x} = {:#010x}", off, val);
+                crate::notice!(off, "VINO: unknown channel write at ch_off {:#06x} = {:#010x}", off, val);
             }
         }
     }

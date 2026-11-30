@@ -1290,7 +1290,7 @@ impl ScsiTarget for ScsiDevice {
             scsi_cmd::SGI_EJECT => self.exec_sgi_eject(&req.cdb)?,
             scsi_cmd::SGI_HD2CDROM => self.exec_sgi_hd2cdrom(&req.cdb)?,
             _ => {
-                eprintln!("SCSI: Unimplemented command {:02x} cdb={:02x?}", req.cdb[0], &req.cdb);
+                crate::notice!(req.cdb[0], "SCSI: Unimplemented command {:02x} cdb={:02x?}", req.cdb[0], &req.cdb);
                 self.check_condition(0x05, 0x20, 0x00) // Illegal Request: Invalid Command Operation Code
             }
         };
