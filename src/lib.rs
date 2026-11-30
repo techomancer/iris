@@ -202,6 +202,7 @@ pub mod ip22_bus;
 pub mod monitor;
 pub mod console_edit;
 pub mod locks;
+pub mod host_simd;
 pub mod sync;
 pub mod net;
 pub mod bench_report;

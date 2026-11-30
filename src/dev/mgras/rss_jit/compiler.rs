@@ -60,10 +60,7 @@ impl Compiler {
         let mut flags = settings::builder();
         flags.set("opt_level", "speed").unwrap();
         flags.set("is_pic", "false").unwrap();
-        let isa = cranelift_native::builder()
-            .expect("host ISA not supported")
-            .finish(settings::Flags::new(flags))
-            .unwrap();
+        let isa = crate::host_simd::jit_isa(flags);
         let module = JITModule::new(JITBuilder::with_isa(isa, cranelift_module::default_libcall_names()));
         Compiler { ctx: module.make_context(), module, fctx: FunctionBuilderContext::new(), n: 0 }
     }

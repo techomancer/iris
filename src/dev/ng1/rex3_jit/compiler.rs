@@ -150,8 +150,7 @@ impl ShaderCompiler {
         flag_builder.set("opt_level", "speed").unwrap();
         flag_builder.set("is_pic", "false").unwrap();
 
-        let isa_builder = cranelift_native::builder().expect("host ISA not supported");
-        let isa = isa_builder.finish(settings::Flags::new(flag_builder)).unwrap();
+        let isa = crate::host_simd::jit_isa(flag_builder);
         let jit_builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
         let jit_module = JITModule::new(jit_builder);
 
