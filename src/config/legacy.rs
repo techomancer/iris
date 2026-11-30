@@ -436,13 +436,15 @@ fn audio(cfg: &mut MachineConfig) -> Result<bool, String> {
     Ok(true)
 }
 
-/// `--audio-host` sets the sound port's host over whatever the file set there.
+/// `--audio-host` sets the sound port's host over whatever the file set there; a machine with no sound port says so.
 pub(super) fn audio_flag(cfg: &mut MachineConfig, host: Option<AudioHost>) {
-    if let Some(host) = host.filter(|_| cfg.audio_port().is_some()) {
-        cfg.set_audio(AudioConfig { host, ..cfg.audio() });
-        if !cfg.old_keys.contains(&"--audio-host") {
-            cfg.old_keys.push("--audio-host");
-        }
+    let Some(host) = host else { return };
+    if cfg.audio_port().is_none() {
+        return eprintln!("iris: --audio-host is ignored: this machine has no sound port");
+    }
+    cfg.set_audio(AudioConfig { host, ..cfg.audio() });
+    if !cfg.old_keys.contains(&"--audio-host") {
+        cfg.old_keys.push("--audio-host");
     }
 }
 
