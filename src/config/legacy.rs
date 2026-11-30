@@ -797,7 +797,7 @@ mod tests {
     fn the_graphics_flag_is_the_entry_a_device_argument_would_be() {
         let entry = |name: &str| toml::to_string(&graphics_flag(&mut MachineConfig::default(), name).unwrap()).unwrap();
         let arg = |arg: &str| toml::to_string(&ConfiguredDevice::from_arg(arg).unwrap()).unwrap();
-        for (name, device) in [("vpro:v12", "vpro,model=v12"), ("ir2:2rm", "kona,model=ir2,raster_managers=2"), ("none", "none@graphics"), ("maximumimpact", "impact,model=max")] {
+        for (name, device) in [("vpro:v12", "vpro,model=v12"), ("ir2:2rm", "kona,model=ir2,raster_managers=2"), ("none", "none@graphics"), ("maximumimpact", "impact,model=max"), ("xz", "express,model=xz"), ("ir2e:2rm", "kona,model=ir2e,raster_managers=2")] {
             assert_eq!(entry(name), arg(device), "{name}");
         }
         let mut cfg = MachineConfig::default();
