@@ -577,6 +577,7 @@ pub type MachineSlot = Arc<Mutex<MachineRef>>;
 /// fatal, since the process is going away either way.
 pub fn stop_and_flush(machine: &mut dyn Workstation, at: &str) -> Flushed {
     stop_flushing(machine, |m| m.stop(), |m| m.flush_disks(), at);
+    crate::devlog::DEVLOG.sync();
     Flushed(())
 }
 
@@ -882,6 +883,7 @@ pub fn exit_process(at: &str, code: i32, stop_and_flush: impl FnOnce() -> Flushe
         crate::console_edit::restore_terminal();
     }
     let Flushed(()) = stop_and_flush();
+    crate::devlog::DEVLOG.sync();
     if !exiting {
         eprintln!("iris: exit at {at} suppressed (IRIS_NO_EXIT_ON_POWEROFF)");
         #[cfg(test)]

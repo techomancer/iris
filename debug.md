@@ -638,7 +638,7 @@ in every build.
 |---|---|
 | `log status` | Each module's state |
 | `log <points> <on\|off>` | Enable / disable |
-| `log <module> file <path\|off>` | Send a module's log to a file |
+| `log <points> file <path\|off>` | Send those modules' log to a file instead of the monitor; one file at a time, shared by every module sent to it (`log all file off` closes it). The file is written out on `log status`, on stop, exit and panic, and when it closes; a killed process loses what was still buffered |
 
 `<points>` is comma-separated globs over `module.event`, where a bare module is
 all its events, `all` is everything and a leading `-` removes: `heart`,

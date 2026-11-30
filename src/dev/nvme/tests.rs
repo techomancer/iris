@@ -334,7 +334,7 @@ fn a_failed_enable_is_counted_with_its_reason_across_the_reset() {
 fn the_trace_records_cc_writes_ready_and_commands() {
     use crate::devlog::devlog;
     let path = std::env::temp_dir().join(format!("iris-nvme-trace-{}", std::process::id()));
-    devlog().set_file(LogModule::Nvme, path.to_str().unwrap()).unwrap();
+    devlog().set_file(&[LogModule::Nvme], path.to_str().unwrap()).unwrap();
     devlog().select("nvme.state,nvme.admin", true).unwrap();
     let mut r = Rig::new();
     r.enable();
