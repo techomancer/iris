@@ -20,7 +20,7 @@ cache lines.
   `load(Relaxed) + store(Release)` — one writer, so **no atomic RMW** and no
   shared-line ping-pong. Device/DMA writes keep `fetch_add(Release)` on slot 0.
 - `PhysicalCodePage::current_gen()` reads **all** `gen_slots` counters with
-  `Acquire` and returns their **max**. Any CPU's write, or a device's, is
+  `Acquire` and returns their **sum**. Any CPU's write, or a device's, is
   therefore observed before a snapshot publishes — SMP-correct. The Acquire
   pairs with the store's Release so the compile sees the preceding bytes.
 - `CodePage::gen_slots` says how many counters follow `gen`: 16 from
@@ -42,7 +42,7 @@ cache lines.
 
 The per-CPU slots are single-writer (one guest CPU thread per `cpu_id`), so
 there is no data race; the cross-thread visibility the JIT needs is supplied
-by Release-store / Acquire-load. `current_gen()`'s max means a write by CPU 3
+by Release-store / Acquire-load. `current_gen()`'s sum means a write by CPU 3
 is seen by a compile triggered on CPU 0. Device writes on external slot 0 are
 also included. No per-page generation counter is reset by a CPU store.
 

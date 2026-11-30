@@ -1833,17 +1833,20 @@ impl PhysicalCodePage {
     /// branch needed on the caller's part.
     #[inline]
     pub fn current_gen(&self) -> u64 {
-        // Per-CPU slots: a CPU store bumps only its own slot with a plain
-        // Release store; device/DMA writes bump the external slot. The page's
-        // generation is the maximum of all of them, so a write by any CPU is
-        // observed before code is published. `Acquire` pairs with that
-        // Release, making the preceding data bytes visible to the compile
-        // snapshot (§7/§13.3). `NEVER_COMPILABLE_GEN` is one shared counter,
-        // so reading it repeatedly just returns the same value.
+        // Per-CPU slots, SUMMED. Each slot counts only its own writer's
+        // stores, so the slots drift apart; the page's generation is the
+        // total number of stores across all writers. A store by ANY CPU (or
+        // a device/DMA) increments exactly one slot, so the sum only ever
+        // grows, and `entry_gen == current_gen()` holds exactly when no
+        // store has happened since the snapshot. (Taking the max would miss
+        // a CPU that writes a page whose sum-leader is a different CPU.)
+        // `Acquire` pairs with each store's Release, making the preceding
+        // data bytes visible to the compile snapshot (§7/§13.3).
+        // `NEVER_COMPILABLE_GEN` is one shared counter read `gen_slots`
+        // times: every slot reads 0, sum 0.
         let mut gen = 0u64;
         for slot in 0..self.gen_slots as usize {
-            let g = unsafe { (*self.gen.add(slot)).load(Ordering::Acquire) };
-            gen = gen.max(g);
+            gen = gen.wrapping_add(unsafe { (*self.gen.add(slot)).load(Ordering::Acquire) });
         }
         gen
     }

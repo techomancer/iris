@@ -6432,8 +6432,12 @@ mod tcache_tests {
 
         let phys = BASE + 0x3000;
         let va = kseg0(phys);
+        // CPU-0 store bumps slot 1 of the `GEN_SLOTS`-wide per-page group
+        // (slot 0 = external); the layout is one group per page.
         let gen = |p: u64| unsafe {
-            (*space.gen_window_base().add((p >> 12) as usize)).load(Ordering::Relaxed)
+            (*space.gen_window_base()
+                .add(((p >> 12) as usize) * crate::ppmem::GEN_SLOTS + 1))
+                .load(Ordering::Relaxed)
         };
 
         let before = gen(phys);

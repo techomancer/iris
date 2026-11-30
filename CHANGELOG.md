@@ -354,7 +354,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 ### jitv2 memory
 
 - jitv2 no longer bumps a shared per-page counter on every guest store. Each
-  CPU bumps its own counter slot and a compile reads the maximum of all slots,
+  CPU bumps its own counter slot and a compile reads the sum of all slots,
   so this also removes the cross-CPU cache-line contention. All machines;
   especially SMP guests on small hosts.
 
