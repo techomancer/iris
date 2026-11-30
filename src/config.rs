@@ -4000,6 +4000,11 @@ pub struct Cli {
     #[arg(long = "config-dump", value_name = "FILE")]
     pub config_dump: Option<String>,
 
+    /// Build the configuration in a terminal UI (open, convert, edit and save iris.toml files), then run it; the other
+    /// options change the first file it opens
+    #[arg(long, default_value_t = false)]
+    pub tui: bool,
+
     /// Additional ISO images for CD-ROM ID 4 (can be specified multiple times)
     #[arg(long = "cdrom4-extra", value_name = "ISO")]
     pub cdrom4_extra: Vec<String>,
@@ -4384,7 +4389,7 @@ pub fn load_config() -> (MachineConfig, u32) {
     // against the wrong cwd, and silently booting a default machine instead
     // (different disks, no DaynaPort, whatever they configured) wastes a run
     // before anyone notices.
-    if cli.config != DEFAULT_CONFIG && !std::path::Path::new(&cli.config).exists() {
+    if !cli.tui && cli.config != DEFAULT_CONFIG && !std::path::Path::new(&cli.config).exists() {
         eprintln!("Configuration error: --config {} does not exist", cli.config);
         std::process::exit(1);
     }
@@ -4408,8 +4413,11 @@ pub fn load_config() -> (MachineConfig, u32) {
         std::process::exit(crate::validate_config::report(&cli.config, &cfg));
     }
 
-    let toml_cfg = MachineConfig::load_toml(&cli.config);
-    let mut cfg = cli.apply(toml_cfg);
+    let mut cfg = match cli.tui {
+        // The builder applies the command line to the file it opens; a quit ends the process here.
+        true => tui_config(&cli),
+        false => cli.apply(MachineConfig::load_toml(&cli.config)),
+    };
     if let Err(e) = cfg.resolve_slots() {
         eprintln!("Configuration error: {e}");
         std::process::exit(1);
@@ -4437,6 +4445,25 @@ pub fn load_config() -> (MachineConfig, u32) {
         std::process::exit(1);
     }
     (cfg, scale)
+}
+
+/// The config `iris --tui` builds, or the process ends: on a quit, or when the build has no builder.
+fn tui_config(cli: &Cli) -> MachineConfig {
+    #[cfg(feature = "tui")]
+    match crate::tui::run(cli) {
+        Ok(Some(cfg)) => return cfg,
+        Ok(None) => std::process::exit(0),
+        Err(e) => {
+            eprintln!("iris: --tui: {e}");
+            std::process::exit(1);
+        }
+    }
+    #[cfg(not(feature = "tui"))]
+    {
+        let _ = cli;
+        eprintln!("iris: --tui needs a build with the tui feature");
+        std::process::exit(1);
+    }
 }
 
 /// Parse a CIDR string like "192.168.5.0/24" and return

@@ -15,6 +15,9 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Front ends
 
+- `iris --tui` builds a configuration in the terminal: open, convert and save `iris.toml` files, pick the machine,
+  add and edit devices at its slots, then run it straight into the monitor console. All machines.
+
 - A native Windows front end, `iris-win32`, over the same controllers as the
   Mac and Linux apps: menu bar, library, machine page, guest display with
   mouse capture, settings, the New Machine wizard, the disk browser and the

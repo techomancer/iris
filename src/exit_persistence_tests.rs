@@ -863,7 +863,7 @@ fn no_process_exit_bypasses_the_flush() {
         // The bare-metal test device ends the run with the guest's exit code.
         ("dev/testdev.rs", 1, "bare-metal test device, a harness only"),
         // Command-line and configuration front ends: nothing is running yet.
-        ("config.rs", 13, "command-line and configuration errors, the --validate result, --machine, --device, --list-slots and --config-dump"),
+        ("config.rs", 16, "command-line and configuration errors, the --validate result, --machine, --device, --list-slots, --config-dump and leaving --tui"),
         ("iris_ci_main.rs", 1, "the iris-ci client"),
         ("crash_diag.rs", 1, "fatal-signal handler: the process is already dying"),
     ];

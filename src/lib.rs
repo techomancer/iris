@@ -203,6 +203,8 @@ pub mod monitor;
 pub mod console_edit;
 pub mod locks;
 pub mod host_simd;
+#[cfg(feature = "tui")]
+pub mod tui;
 pub mod sync;
 pub mod net;
 pub mod bench_report;

@@ -10,7 +10,7 @@ are below the inventory.
 
 ### iris (core and standalone CLI)
 
-Source: [Cargo.toml](Cargo.toml). Default features are `tlbvmap,rexdiag,lineedit,embedded-proms,http-media`.
+Source: [Cargo.toml](Cargo.toml). Default features are `tlbvmap,rexdiag,lineedit,tui,embedded-proms,http-media`.
 Select with `cargo build --release --features <comma-separated-list>`; add
 `--no-default-features` to drop the core default bundle.
 
@@ -39,7 +39,7 @@ Select with `cargo build --release --features <comma-separated-list>`; add
 | `decode-cache` | Compatibility flag; decoded-instruction caching for the shadow model is unconditional. | — |
 | `tcache_verify` | Assert transparent-cache/RAM coherence on accesses; very slow. | `tcache` |
 | `embedded-proms` | The SGI PROMs built into the binary, each inflated when its machine starts. Without it a machine needs a `prom` file. | — |
-| `default` | Default bundle: `tlbvmap`, `rexdiag`, `lineedit`, `embedded-proms` and `http-media`. | `tlbvmap`, `rexdiag`, `lineedit`, `embedded-proms`, `http-media` |
+| `default` | Default bundle: `tlbvmap`, `rexdiag`, `lineedit`, `tui`, `embedded-proms` and `http-media`. | `tlbvmap`, `rexdiag`, `lineedit`, `tui`, `embedded-proms`, `http-media` |
 | `rex-dirty-upload` | Track conservative Newport framebuffer damage and copy/upload only dirty regions. Opt-in; the default retains the original REX3 and presentation paths. | — |
 | `rex-jit` | Cranelift compiler for Newport draw shaders; complements precompiled shaders. | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` |
 | `wgpu` | Host-GPU rasterisation through the common wgpu layer (VPro, IMPACT and experimental GPU-authoritative Newport), plus wgpu window composition. Newport production activation is initially validated on Vulkan and D3D12 and fails closed without CPU fallback. Work in progress; see `clanker/plans/GPUTodo.md`. | `dep:bytemuck`, `dep:pollster`, `dep:wgpu`, `dep:ash` |
@@ -55,6 +55,7 @@ Select with `cargo build --release --features <comma-separated-list>`; add
 | `hostcall` | Private user-mode guest syscall services 3000–3009; IRIX handles other calls. | `dep:iris-hostcall` |
 | `hostgl` | Guest replacement-libGL command replay; macOS (CGL) and Linux (EGL) backends. | `hostcall`, `dep:iris-hostgl` |
 | `lineedit` | Terminal console line editing (history, Ctrl-R, cursor keys, Tab completion of command names) when stdin is a terminal. Default on; `--no-default-features` drops rustyline. | `dep:rustyline` |
+| `tui` | `iris --tui`, the configuration builder in the terminal (ratatui). Default on; a build without it refuses `--tui`. | `dep:ratatui` |
 | `http-media` | CD-ROM images given as `http://` or `https://` URLs, read with HTTP `Range` requests (see [STORAGE.md](STORAGE.md#cd-rom-images-over-http)). Default on; without it such a URL is refused when the disc is opened and the build has no HTTP or TLS code. | `dep:ureq` |
 
 Cargo also exposes these **implicit optional-dependency features**:
@@ -665,6 +666,7 @@ iris-gui does not parse this standalone option set; use its named-machine UI.
 | `--list-slots` | Print the machine's slots as a tree, their aliases, what is in each and what it takes, then exit. |
 | `--config-show` | Print the effective config as an iris.toml with only what differs from the machine's defaults, each device at its resolved slot, then exit. |
 | `--config-dump FILE` | Write that file to `FILE`, which must not exist, then exit. |
+| `--tui` | Build the configuration in a terminal UI, then run it (see [HELP.md](HELP.md#building-a-configuration-in-the-terminal)). Opens `--config FILE` when given (a new file when it does not exist); the other options change the first file it opens. Needs a terminal and the `tui` feature. |
 | `--2x` | 2× window scaling for HiDPI/4K monitors |
 | `--headless` | Suppress the standalone window (platform-specific graphics/console behavior, as `headless`; audio unaffected) |
 | `--noaudio` | Disable host audio output, as `no_audio`; graphics is unaffected |

@@ -223,6 +223,13 @@ fn scsi_target(t: &DeviceTypeSpec, opts: toml::Table) -> Result<DeviceModel, Str
     Ok(DeviceModel::Scsi(dev))
 }
 
+impl DeviceTypeSpec {
+    /// The option keys the type takes besides `type`, `name` and `at`.
+    pub fn keys(&self) -> &'static [&'static str] {
+        self.keys
+    }
+}
+
 impl DeviceModel {
     pub fn spec(&self) -> &'static DeviceTypeSpec {
         let name = match self {
