@@ -5,7 +5,7 @@ both windows draw). Indigo2 dual head not re-tested after the move.
 
 ## Symptom
 
-A second `newport` entry (once `graphics.heads = 2`) created the second REX3, but neither the PROM nor IRIX
+A second `newport` entry at `gio0` created the second REX3, but neither the PROM nor IRIX
 listed it.
 
 ## Cause

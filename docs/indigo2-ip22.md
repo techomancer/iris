@@ -64,12 +64,7 @@ iris-ci ping
 
 ## Dual-head Newport
 
-```toml
-[graphics]
-heads = 2
-```
-
-The second board sits in GIO expansion slot 0, with its REX3 at `0x1F4F0000`: the one place IRIX looks for a second Newport. The Ultra64 board uses the same slot, so `heads = 2` turns it off, and `test_device` is refused. Snapshots include `rex3_head1.bin` and `rex3_head1_rgb.bin` / `rex3_head1_aux.bin`.
+A second `newport` device entry, `at = "gio0"`, adds the second board. It sits in GIO expansion slot 0, with its REX3 at `0x1F4F0000`: the one place IRIX looks for a second Newport. The Ultra64 board and `test_device` use the same slot, so neither can be placed with it. Snapshots include `rex3_head1.bin` and `rex3_head1_rgb.bin` / `rex3_head1_aux.bin`.
 
 IRIX's Newport handler reads REX3 STATUS and acts on whatever it finds there, so each board only has to raise an interrupt the driver registered for its slot:
 
