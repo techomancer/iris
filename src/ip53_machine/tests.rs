@@ -703,7 +703,7 @@ fn only_the_larger_board_takes_a_second_board_and_no_other_port_exists() {
     let mut cfg = config_with_vpro(&dir, 1);
     cfg.devices.push(board("xio13"));
     let e = machine(&cfg).err().expect("a second slot on the one-processor board");
-    assert!(e.contains("one XIO slot") && e.contains("007-4564-001"), "{e}");
+    assert!(e.contains("one XIO slot"), "{e}");
     for at in ["xio8", "xio9", "xio14"] {
         let mut cfg = config_with_vpro(&dir, 4);
         cfg.devices.push(board(at));

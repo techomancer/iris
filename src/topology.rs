@@ -1062,7 +1062,7 @@ mod tests {
         ConfiguredDevice::from_table(t).unwrap()
     }
 
-    /// A second board on a machine with one graphics slot is refused with the manual's reason, if the slot would take it.
+    /// A second board on a machine with one graphics slot is refused with the reason, if the slot would take it.
     #[test]
     fn a_second_board_on_a_one_slot_machine_is_told_why() {
         let board = |ty: &str, model: &str, at: &str| format!("[[devices]]\ntype = \"{ty}\"\nmodel = \"{model}\"\n{at}");
@@ -1071,14 +1071,14 @@ mod tests {
             cfg.resolve_slots().and_then(|_| cfg.validate()).unwrap_err()
         };
         let two = board("vpro", "v12", "") + &board("vpro", "v12", "at = \"xio14\"\n");
-        assert!(refused("fuel_ip34", two).contains("007-4480-001 p. 26"));
+        assert!(refused("fuel_ip34", two).contains("a Fuel has one graphics slot"));
         let two = board("kona", "ir2", "") + &board("kona", "ir2", "at = \"xio11\"\n");
-        assert!(refused("onyx2_ip27", two).contains("007-3454-005 p. 8"));
+        assert!(refused("onyx2_ip27", two).contains("an Onyx2 deskside has one graphics slot"));
         // A board the slot would not take anyway is refused for that, not for having one slot.
         let wrong = board("vpro", "v12", "") + &board("impact", "solid", "at = \"xio14\"\n");
-        assert!(!refused("fuel_ip34", wrong).contains("one graphics slot"));
+        assert!(!refused("fuel_ip34", wrong).contains("has one graphics slot"));
         let wrong = board("kona", "ir2", "") + &board("vpro", "v12", "");
-        assert!(!refused("onyx2_ip27", wrong).contains("007-3454-005"));
+        assert!(!refused("onyx2_ip27", wrong).contains("has one graphics slot"));
     }
 
     #[test]

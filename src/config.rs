@@ -3651,7 +3651,7 @@ impl MachineConfig {
         }
         let placement = DevicePlacement::new(self)?;
         if self.machine.profile == MachineProfile::TezroIp53 && self.machine.cpus() == 1 && placement.boards(false).any(|(_, at)| at.last_number() == Some(crate::ip53_machine::OPTION_WIDGET)) {
-            return Err(format!("graphics board at xio{}: a one-processor Tezro has one XIO slot, the VPro's; the optional slot is on the two- and four-processor board (007-4564-001 p. 38)", crate::ip53_machine::OPTION_WIDGET));
+            return Err(format!("graphics board at xio{}: a one-processor Tezro has one XIO slot, the VPro's; the optional slot is on the two- and four-processor board", crate::ip53_machine::OPTION_WIDGET)); // 007-4564-001 p. 38
         }
         if !matches!(self.machine.profile, MachineProfile::OctaneIp30 | MachineProfile::TezroIp53) && placement.boards(false).count() > 1 {
             // Onyx2 and Onyx 3000 pipes are real; iris builds one board.

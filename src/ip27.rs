@@ -367,11 +367,11 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>, profile: MachineP
         match n {
             0 if profile == MachineProfile::Origin2000Ip27 => crate::topology::fixed_slot(s, at, "BaseIO", &[&alias]),
             0 => crate::topology::fixed_slot(s, at, "BaseIO-G", &[&alias]),
-            // The Onyx2's graphics slot, the only one of its board classes modelled.
+            // The Onyx2's graphics slot, the only one of its board classes modelled; its XIO 4 is the only graphics connection (007-3454-005 p. 8).
             _ if *at == "xio8" && profile == MachineProfile::Onyx2Ip27 => {
                 crate::topology::open_slot(s, at, &[DeviceFamily::Gfx], &[&alias, "graphics"]);
                 crate::topology::boards(s, at, &[crate::config::GraphicsBoard::Ir2, crate::config::GraphicsBoard::Ir2e, crate::config::GraphicsBoard::Ir3], None);
-                crate::topology::sole_board(s, at, "an Onyx2 deskside has one set of graphics slots, and its XIO 4 is the only graphics connection (007-3454-005 p. 8)");
+                crate::topology::sole_board(s, at, "an Onyx2 deskside has one graphics slot, `graphics`, and no other graphics connection");
             }
             _ => crate::topology::open_slot(s, at, &[], &[&alias]),
         }
