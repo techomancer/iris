@@ -4221,7 +4221,7 @@ mod tests {
         let page = unsafe { &*exec.pcp };
         let mut entries = [0u64; crate::cpu::jitv2::BITMAP_WORDS];
         entries[0] = 1;
-        assert!(page.publish(&entries, crate::cpu::jitv2::NO_CODE as *const (), page.current_gen(), 0, 0, false));
+        assert!(page.publish(&entries, std::ptr::null(), page.current_gen(), 0, 0, false));
         assert!(page.is_runnable(0) && !page.has_code());
         exec.core.pc = pc;
         exec.core.gpr[1] = 0;
