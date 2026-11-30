@@ -1,0 +1,58 @@
+{
+  "window_size": [1280, 1024],
+  "ui_scale": 1.25,
+  "fullscreen": false,
+  "machines": {
+    "indigo2": {
+      "prom": "(embedded)",
+      "nvram": "nvram.bin",
+      "nveeprom": "nveeprom.bin",
+      "banks": [128, 128, 64, 64],
+      "scale": 1,
+      "headless": false,
+      "no_audio": false,
+      "test_device": false,
+      "cheritest_dump_hook": false,
+      "ci": false,
+      "ci_socket": "/tmp/iris.sock",
+      "ci_display": false,
+      "mouse_scroll_pixels_per_line": 12.0,
+      "lock_aspect_ratio": true,
+      "scsi_deferred_int": true,
+      "scsi": {
+        "1": {
+          "path": "scsi1.raw",
+          "discs": [],
+          "cdrom": false,
+          "overlay": false,
+          "scratch": false,
+          "size_mb": null,
+          "controller": 0
+        },
+        "4": {
+          "path": "irix-6.5.iso",
+          "discs": [],
+          "cdrom": true,
+          "overlay": false,
+          "scratch": false,
+          "size_mb": null,
+          "controller": 0
+        }
+      },
+      "vino": { "source": "off", "standard": "ntsc", "camera_index": 0 },
+      "network": { "mode": "nat", "mac": "08:00:69:12:34:56" },
+      "audio": { "prebuf_ms": 20, "cpal_buffer_frames": 960 },
+      "machine": { "profile": "indigo2_ip22", "cpu": "r4400" },
+      "graphics": { "heads": 1 },
+      "impact": { "gfx": "high" },
+      "debug": { "gui_gl_capture": false, "no_idle": false, "debug_log": "" },
+      "jitv2": {},
+      "perf": { "thread_affinity": false },
+      "clock": {},
+      "ultra64": { "enabled": false }
+    }
+  },
+  "active_machine": "indigo2",
+  "recent_configs": [],
+  "last_config": null
+}

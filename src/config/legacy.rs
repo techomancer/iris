@@ -190,6 +190,7 @@ pub(super) const OLD_KEYS: &[OldKey] = &[
     refuse("node", &["graphics"], "the `at` of the board's [[devices]] entry"),
     refuse("widget", &["graphics"], "the `at` of the board's [[devices]] entry"),
     refuse("bridge_slot", &[], "the `at` of the virtio [[devices]] entry"),
+    refuse("control_port", &["o2", "machine"], "`ci = true` and iris-ci: the screen shots, keys and mouse it drove run over the CI socket now"),
     // The old names `ioc3_a`..`ioc4_d` are not mapped, and `ioc4_c` and `ioc4_d` have no port.
     refuse("console", &["fuel", "tezro", "origin3200", "onyx3000"], "`console = \"serial1\"`, `\"serial2\"` or `\"l1\"` under [machine]; the old values are not translated"),
     // The Tezro's IOC4 ports 2 and 3 have no connector, so no slot to attach an entry to.
@@ -421,7 +422,10 @@ fn vino(cfg: &mut MachineConfig) -> Result<bool, String> {
 /// The older `[audio]` table as the `audio` entry at the sound port. What iris-gui saved as defaults says nothing; a table
 /// where the machine has no sound port is dropped, and one beside an entry there is refused.
 fn audio(cfg: &mut MachineConfig) -> Result<bool, String> {
-    let Some(audio) = cfg.legacy_audio.take() else { return Ok(false) };
+    let Some(mut audio) = cfg.legacy_audio.take() else { return Ok(false) };
+    // Before the comparison below: a file that set only the older buffer key
+    // is a file that asked for something, not one left at its defaults.
+    audio.fold_buffer_frames();
     if audio == AudioConfig::default() {
         return Ok(false);
     }

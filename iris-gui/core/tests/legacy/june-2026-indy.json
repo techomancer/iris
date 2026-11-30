@@ -1,0 +1,41 @@
+{
+  "window_size": null,
+  "ui_scale": 1.1,
+  "fullscreen": false,
+  "machines": {
+    "indy": {
+      "prom": "(embedded)",
+      "nvram": "nvram.bin",
+      "banks": [
+        128,
+        128,
+        0,
+        0
+      ],
+      "scale": 1,
+      "headless": false,
+      "no_audio": false,
+      "ci": false,
+      "ci_socket": "/tmp/iris.sock",
+      "ci_display": false,
+      "scsi": {
+        "1": {
+          "path": "scsi1.raw",
+          "discs": [],
+          "cdrom": false,
+          "overlay": false,
+          "scratch": false,
+          "size_mb": null
+        }
+      },
+      "vino": {
+        "source": "off",
+        "standard": "ntsc",
+        "camera_index": 0
+      }
+    }
+  },
+  "active_machine": "indy",
+  "recent_configs": [],
+  "last_config": null
+}

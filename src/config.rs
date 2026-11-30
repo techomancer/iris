@@ -102,7 +102,7 @@ pub struct ScsiDeviceConfig {
     pub scratch: bool,
     /// Size in MB for an auto-created scratch volume. Ignored when the file
     /// already exists or `scratch=false`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_mb: Option<u32>,
 }
 
@@ -1252,11 +1252,11 @@ impl std::fmt::Display for GraphicsBoard {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct LegacyImpactSection {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gfx: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exp0: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exp1: Option<String>,
 }
 
@@ -1633,17 +1633,17 @@ pub struct Ip27Section {
     /// Persistent 1 MiB node boot flash (of the first node on a deskside; the
     /// second keeps its own beside it, at the name with `.1` added). Absent
     /// means volatile.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flash: Option<String>,
     /// Persistent 2048-byte store for the module controller. Absent means
     /// volatile.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller_store: Option<String>,
     /// The BaseIO card's I/O PROM image (`io6prom.img`, beside the node PROM
     /// on the IRIX 6.5.30 media), loaded into the Bridge's boot flash;
     /// `(embedded)`, or leaving it unset, loads the PROM built into iris. A
     /// deskside key; the Origin 200 has no BaseIO card.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub io_prom: Option<String>,
 }
 
@@ -2121,6 +2121,27 @@ pub struct AudioConfig {
     /// written as the host stream would play it, in real time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<std::path::PathBuf>,
+
+    /// The older `cpal_buffer_frames`: the host buffer as a count of stereo
+    /// frames, before it was said in milliseconds. `legacy` turns it into
+    /// `latency_ms`. This table is not `deny_unknown_fields`, so an older
+    /// file's key was read and silently thrown away rather than refused;
+    /// keeping the field is what makes the setting survive.
+    #[serde(default, rename = "cpal_buffer_frames", skip_serializing)]
+    pub legacy_cpal_buffer_frames: Option<u32>,
+}
+
+impl AudioConfig {
+    /// The older fixed host buffer, in stereo frames, as the milliseconds the
+    /// host device should buffer. The stream is 48 kHz, so a frame is 1/48 ms,
+    /// rounded up so the buffer is never asked to be smaller than it was. An
+    /// explicit `latency_ms` is the current spelling and wins.
+    pub fn fold_buffer_frames(&mut self) {
+        let Some(frames) = self.legacy_cpal_buffer_frames.take() else { return };
+        if self.latency_ms.is_none() {
+            self.latency_ms = Some(u64::from(frames).div_ceil(48).max(1));
+        }
+    }
 }
 
 /// An `audio` entry: the host output of a sound chip.
@@ -2158,7 +2179,7 @@ impl AudioDevice {
             Some(_) => return Err(format!("backend \"{}\" is not a host audio system or file:PATH", self.backend)),
             None => (AudioHost::from_str(&self.backend, true).map_err(|_| format!("backend \"{}\" is not default, pulse, wasapi, coreaudio, null or file:PATH", self.backend))?, None),
         };
-        Ok(AudioConfig { host, file, prebuf_ms: self.prebuf_ms, latency_ms: self.latency_ms, channels: self.channels })
+        Ok(AudioConfig { host, file, prebuf_ms: self.prebuf_ms, latency_ms: self.latency_ms, channels: self.channels, ..Default::default() })
     }
 }
 
@@ -2179,7 +2200,7 @@ fn is_default_audio_channels(n: &usize) -> bool { *n == 2 }
 
 impl Default for AudioConfig {
     fn default() -> Self {
-        Self { host: AudioHost::Default, prebuf_ms: default_audio_prebuf_ms(), latency_ms: None, channels: default_audio_channels(), file: None }
+        Self { host: AudioHost::Default, prebuf_ms: default_audio_prebuf_ms(), latency_ms: None, channels: default_audio_channels(), file: None, legacy_cpal_buffer_frames: None }
     }
 }
 
@@ -2215,13 +2236,13 @@ pub struct VinoConfig {
 #[serde(deny_unknown_fields)]
 pub struct FuelSection {
     /// Persistent 16 MiB boot flash store; absent means volatile flash.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flash: Option<String>,
     /// L1 host console TCP port.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l1_port: Option<u16>,
     /// L1 log, when the L1 is not the console.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l1_log: Option<String>,
     /// Attach the PS/2 keyboard and mouse controller in the onboard IOC3 and
     /// feed it the host's keyboard and mouse.
@@ -2235,11 +2256,11 @@ pub struct FuelSection {
     pub usb_input: bool,
     /// L1 firmware revision as "major.minor.patch", reported to request
     /// 0x0005. Unset: 1.48.1.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l1_revision: Option<String>,
     /// Brick serial reported to L1 request 0x0004, at most 37 bytes. Unset:
     /// the marked synthetic `EMUN00`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brick_serial: Option<String>,
 }
 
@@ -2284,21 +2305,21 @@ pub struct Ip35Section {
     pub c_bricks: Option<u8>,
     /// Persistent 16 MiB boot flash of the first C-brick (the second keeps its
     /// own beside it, at the name with `.1` added). Absent means volatile.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flash: Option<String>,
     /// The first C-brick's L1 host console TCP port.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l1_port: Option<u16>,
     /// L1 log, when the L1 is not the console.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l1_log: Option<String>,
     /// L1 firmware revision as "major.minor.patch", reported to request
     /// 0x0005. Unset: 1.48.1.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l1_revision: Option<String>,
     /// Brick serial the first C-brick reports to L1 request 0x0004, at most 37
     /// bytes. Unset: the marked synthetic `EMUN00`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brick_serial: Option<String>,
 }
 
@@ -2334,13 +2355,13 @@ pub const TEZRO_CPUS: [u8; 3] = [1, 2, 4];
 #[serde(deny_unknown_fields)]
 pub struct TezroSection {
     /// Persistent 16 MiB boot flash store; absent means volatile flash.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flash: Option<String>,
     /// L1 host console TCP port.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l1_port: Option<u16>,
     /// L1 log, when the L1 is not the console.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l1_log: Option<String>,
 }
 
@@ -2366,6 +2387,13 @@ impl TezroSection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachineConfig {
+    /// The file's schema version, [`SCHEMA`]. Accepted and ignored: a stamp
+    /// no older build knows would be refused by it, so this build reads one
+    /// and writes none. A file stamped newer than this build is refused with
+    /// what to do about it (see `parse_toml`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<u32>,
+
     /// Path to the PROM ROM image.
     #[serde(default = "default_prom")]
     pub prom: String,
@@ -2765,6 +2793,16 @@ fn default_nveeprom() -> String {
     "nveeprom.bin".to_string()
 }
 
+/// The configuration schema this build reads, for the `schema` key.
+///
+/// Nothing writes the stamp yet, deliberately. A key an older build does not
+/// know is a hard error under `deny_unknown_fields`, so `schema` has to be
+/// accepted for a release before anything may write it; otherwise the stamp
+/// meant to explain a newer file would itself be the thing that broke it.
+/// Raise this when a change makes a file an older build cannot read, and only
+/// then start writing it.
+pub const SCHEMA: u32 = 1;
+
 /// Maximum number of configurable banks, including Tezro and IP35 bricks.
 pub const MAX_BANKS: usize = 8;
 
@@ -2813,9 +2851,23 @@ fn default_disks() -> Vec<ConfiguredDevice> {
     [("scsi0/t1", disk), ("scsi0/t4", cd)].map(|(at, d)| ConfiguredDevice { default: true, ..ConfiguredDevice::new(at, DeviceModel::Scsi(d)) }).into()
 }
 
+/// Refuse a configuration stamped by a newer build, naming what to do, rather
+/// than letting it fail on whatever key that build added.
+fn check_schema(table: &toml::Table) -> Result<(), String> {
+    let Some(stamp) = table.get("schema") else { return Ok(()) };
+    match stamp.as_integer() {
+        Some(found) if (0..=i64::from(SCHEMA)).contains(&found) => Ok(()),
+        Some(found) => Err(format!(
+            "schema = {found}: this machine was written by a newer IRIS, which reads up to schema {SCHEMA}. Update IRIS to open it."
+        )),
+        None => Err(format!("schema = {stamp} is not a version number")),
+    }
+}
+
 impl Default for MachineConfig {
     fn default() -> Self {
         Self {
+            schema: None,
             prom: default_prom(),
             nvram: default_nvram(),
             nveeprom: default_nveeprom(),
@@ -2912,6 +2964,12 @@ impl MachineConfig {
     /// Parse a config file's text, remembering whether it listed `banks`, and
     /// folding in the spellings older versions wrote.
     fn parse_toml(text: &str) -> Result<Self, toml::de::Error> {
+        // Before any key: a file a newer build wrote should say so, not fail
+        // on the first field this one never had. A text that is not even TOML
+        // falls through to the parse below, which reports it as it always did.
+        if let Ok(table) = toml::from_str::<toml::Table>(text) {
+            check_schema(&table).map_err(<toml::de::Error as serde::de::Error>::custom)?;
+        }
         let mut cfg = toml::from_str::<Self>(text).map_err(|e| legacy::name_replacement(e, text))?;
         let table = toml::from_str::<toml::Table>(text)?;
         cfg.banks_set = table.contains_key("banks");

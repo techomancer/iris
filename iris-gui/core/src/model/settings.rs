@@ -142,6 +142,32 @@ pub struct LibraryFolder {
     pub collapsed: bool,
 }
 
+/// The field name out of serde's `unknown field `x`, expected ...`. That
+/// message is the only place serde names it, so a key no fold claims can
+/// still be found and dropped instead of costing the file.
+fn unknown_field(error: &str) -> Option<String> {
+    let rest = error.strip_prefix("unknown field `")?;
+    Some(rest.split('`').next()?.to_owned())
+}
+
+/// Remove `key` wherever it appears. serde does not say which table held the
+/// field it did not know, so this takes them all; it runs only over a file
+/// that would otherwise not load at all.
+fn remove_key(value: &mut serde_json::Value, key: &str) -> bool {
+    match value {
+        serde_json::Value::Object(members) => {
+            let mut removed = members.remove(key).is_some();
+            for v in members.values_mut() {
+                removed |= remove_key(v, key);
+            }
+            removed
+        }
+        // `|` and not `||`: every element is visited, not just the first hit.
+        serde_json::Value::Array(items) => items.iter_mut().fold(false, |found, v| found | remove_key(v, key)),
+        _ => false,
+    }
+}
+
 impl Default for GuiSettings {
     fn default() -> Self {
         Self {
@@ -411,17 +437,89 @@ impl GuiSettings {
         }
     }
 
-    /// Read the preferences file. An older GUI wrote an absent value as JSON
-    /// `null`, but a machine holds the older `[scsi.N]` tables as a
-    /// `toml::Table`, and TOML's value model has no null: the `size_mb: null`
-    /// of every disk written before the TOML schema made the whole file
-    /// unreadable, so no machine loaded and none could be added. Every field
-    /// here and in a machine has a serde default, so drop a null member and
-    /// let its default stand.
-    fn parse_prefs(text: &str) -> Result<Self, serde_json::Error> {
-        let mut value: serde_json::Value = serde_json::from_str(text)?;
+    /// The highest preferences schema this build understands. Nothing writes
+    /// the stamp yet, by design: it is accepted now so that a later version
+    /// can start writing one without this build refusing the file.
+    const SCHEMA: u32 = iris::config::SCHEMA;
+
+    /// Read the preferences file, leniently, because nothing hand-wrote it.
+    ///
+    /// The live `MachineConfig` is also the migration target for every file
+    /// any older version ever wrote, and it is `deny_unknown_fields`, so each
+    /// schema change silently redefines which old files still load. Three
+    /// rules keep an old file readable:
+    ///
+    /// - A JSON `null` means absent. An older front end wrote `None` that
+    ///   way, but a machine holds the retired `[scsi.N]` tables as a
+    ///   `toml::Table`, and TOML's value model has no null, so a disk's
+    ///   `size_mb: null` alone made whole files unreadable. Every field here
+    ///   and in a machine has a serde default, so an absent member and a null
+    ///   one mean the same thing.
+    /// - Each machine is read on its own, so one unreadable machine leaves
+    ///   the rest of the library alone.
+    /// - A key no fold claims is dropped, loudly, rather than failing the
+    ///   file. Folding stays how a retired key keeps its meaning (see
+    ///   `MachineConfig::fold_deprecated`); this sits under it as the last
+    ///   resort, so a key nobody thought about costs one setting instead of
+    ///   the whole library.
+    ///
+    /// Returns the preferences, and by name the machines that would not read.
+    fn parse_prefs(text: &str) -> Result<(Self, BTreeMap<String, String>), String> {
+        let mut value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         Self::strip_nulls(&mut value);
-        serde_json::from_value(value)
+        Self::check_schema(&value)?;
+        // Take the machines out before reading what surrounds them, so one
+        // machine's trouble cannot reach the preferences themselves.
+        let legacy = match value.get_mut("machines").and_then(serde_json::Value::as_object_mut) {
+            Some(machines) => std::mem::take(machines),
+            None => serde_json::Map::new(),
+        };
+        let mut prefs: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        let mut quarantined = BTreeMap::new();
+        for (name, machine) in legacy {
+            match Self::read_legacy_machine(&name, machine) {
+                Ok(cfg) => {
+                    prefs.machines.insert(name, cfg);
+                }
+                Err(e) => {
+                    quarantined.insert(name, e);
+                }
+            }
+        }
+        Ok((prefs, quarantined))
+    }
+
+    /// Refuse a file a newer version wrote before reading a single key, so it
+    /// says to update rather than naming some field this build never had.
+    fn check_schema(value: &serde_json::Value) -> Result<(), String> {
+        let Some(stamp) = value.get("schema") else { return Ok(()) };
+        match stamp.as_u64() {
+            Some(found) if found <= Self::SCHEMA as u64 => Ok(()),
+            Some(found) => Err(t!("settings-schema-newer", found = found.to_string(), known = Self::SCHEMA.to_string())),
+            None => Err(t!("settings-schema-invalid", value = stamp.to_string())),
+        }
+    }
+
+    /// One machine out of the legacy JSON, folded. A key no fold claims is
+    /// dropped and named in the log, rather than costing the machine.
+    fn read_legacy_machine(name: &str, mut value: serde_json::Value) -> Result<MachineConfig, String> {
+        // Enough rounds for a retired section and its keys, and bounded in
+        // case serde ever stops naming the field it did not know.
+        for _ in 0..32 {
+            let error = match serde_json::from_value::<MachineConfig>(value.clone()) {
+                Ok(mut cfg) => {
+                    cfg.fold_deprecated()?;
+                    return Ok(cfg);
+                }
+                Err(e) => e.to_string(),
+            };
+            let Some(key) = unknown_field(&error) else { return Err(error) };
+            if !remove_key(&mut value, &key) {
+                return Err(error);
+            }
+            log::warn!("{}", t!("machines-key-dropped", name = name, key = key.clone()));
+        }
+        Err(t!("machines-unknown-keys", name = name))
     }
 
     fn strip_nulls(value: &mut serde_json::Value) {
@@ -449,17 +547,19 @@ impl GuiSettings {
         // file dialog path has, so no picked disk would become relative.
         let root = dunce::canonicalize(&root).unwrap_or(root);
         let path = root.join("gui.json");
-        let mut s = match std::fs::read_to_string(&path) {
+        let unreadable = |e: String| {
+            (
+                Self { migration_pending: true, errors: vec![crate::model::machines::file_error(&path, e)], ..Default::default() },
+                BTreeMap::new(),
+            )
+        };
+        let (mut s, quarantined) = match std::fs::read_to_string(&path) {
             Ok(text) => match Self::parse_prefs(&text) {
-                Ok(mut s) => {
-                    let errors: Vec<String> = s.machines.iter_mut().filter_map(|(name, cfg)| cfg.fold_deprecated().err().map(|e| format!("{name}: {e}"))).collect();
-                    s.errors.extend(errors);
-                    s
-                }
-                Err(e) => Self { migration_pending: true, errors: vec![crate::model::machines::file_error(&path, e)], ..Default::default() },
+                Ok(parsed) => parsed,
+                Err(e) => unreadable(e),
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(e) => Self { migration_pending: true, errors: vec![crate::model::machines::file_error(&path, e)], ..Default::default() },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Self::default(), BTreeMap::new()),
+            Err(e) => unreadable(e.to_string()),
         };
         s.root = Some(root.clone());
         if let Some(e) = directory_error {
@@ -475,7 +575,7 @@ impl GuiSettings {
             VM_SCALE_DEFAULT
         } else { s.vm_scale.min(VM_SCALE_MAX) };
 
-        if !s.migration_pending && (!s.machines.is_empty() || s.last_config.is_some()) {
+        if !s.migration_pending && (!s.machines.is_empty() || !quarantined.is_empty() || s.last_config.is_some()) {
             // Leave this original backup intact across retries.
             let backup = root.join("gui.json.pre-toml.bak");
             let result = (|| -> Result<(), String> {
@@ -513,6 +613,15 @@ impl GuiSettings {
         s.machines = machines;
         s.needs_edit = needs_edit;
         s.errors.extend(errors);
+        // A machine that would not read stays behind in the backup and is
+        // named in the library. The rest of it keeps working: an old machine
+        // nobody can parse is not a reason to lock the whole application.
+        let kept = root.join("gui.json.pre-toml.bak");
+        let kept = if kept.exists() { kept } else { path };
+        for (name, error) in quarantined {
+            s.errors.push(t!("machines-quarantined", name = name.clone(), path = kept.display(), error = error.clone()));
+            s.needs_edit.insert(name, error);
+        }
         for e in &s.errors { log::error!("{e}"); }
         s
     }
@@ -623,36 +732,92 @@ mod storage_tests {
         assert_eq!(std::fs::read_to_string(root.0.join("gui.json.pre-toml.bak")).unwrap(), original_text);
     }
 
+    /// Every `gui.json` a shipped version actually wrote must still migrate.
+    /// The fixtures are literal text on purpose: see `tests/legacy/README.md`.
     #[test]
-    fn legacy_json_disks_with_an_absent_size_still_migrate() {
-        let root = TempRoot::new("null-size");
-        // Verbatim what a pre-TOML GUI wrote: the machine inline, and every
-        // absent value a JSON null. The null in `size_mb` sits inside the
-        // older `[scsi.N]` tables, which a machine holds as a `toml::Table`.
-        std::fs::write(root.0.join("gui.json"), r#"{
-          "window_size": null,
-          "ui_scale": 1.1,
-          "machines": {
-            "indy": {
-              "prom": "(embedded)",
-              "nvram": "nvram.bin",
-              "banks": [128, 128, 0, 0],
-              "scsi": { "1": { "path": "scsi1.raw", "discs": [], "cdrom": false,
-                               "overlay": false, "scratch": false, "size_mb": null } },
-              "vino": { "source": "off", "standard": "ntsc", "camera_index": 0 }
-            }
-          },
-          "active_machine": "indy",
-          "last_config": null
-        }"#).unwrap();
+    fn real_legacy_preferences_still_migrate() {
+        for (file, text, machine, disk) in [
+            ("june-2026-indy.json", include_str!("../../tests/legacy/june-2026-indy.json"), "indy", "scsi1.raw"),
+            ("august-2026-appstore.json", include_str!("../../tests/legacy/august-2026-appstore.json"), "indigo2", "scsi1.raw"),
+        ] {
+            let root = TempRoot::new(file);
+            std::fs::write(root.0.join("gui.json"), text).unwrap();
+            let prefs = GuiSettings::load_in(root.0.clone(), &root.0);
+            assert!(prefs.errors.is_empty(), "{file}: {:?}", prefs.errors);
+            assert!(prefs.needs_edit.is_empty(), "{file}: {:?}", prefs.needs_edit);
+            assert!(!prefs.migration_pending, "{file}");
+            assert_eq!(prefs.active_machine.as_deref(), Some(machine), "{file}");
+            let cfg = machines::read(&prefs.machine_path(machine).unwrap()).unwrap();
+            let d = cfg.disk(1).unwrap_or_else(|| panic!("{file}: no disk at 1"));
+            assert_eq!(d.path, root.0.join(disk).to_string_lossy(), "{file}");
+            assert!(d.size_mb.is_none(), "{file}");
+            // What the file held stays readable, byte for byte, in the backup.
+            assert_eq!(std::fs::read_to_string(root.0.join("gui.json.pre-toml.bak")).unwrap(), text, "{file}");
+        }
+    }
+
+    /// The retired `[audio] cpal_buffer_frames` kept its meaning: a fixed
+    /// 960-frame buffer at 48 kHz is the 20 ms the current key says.
+    #[test]
+    fn an_older_audio_buffer_in_frames_becomes_milliseconds() {
+        let root = TempRoot::new("audio-frames");
+        std::fs::write(root.0.join("gui.json"), include_str!("../../tests/legacy/august-2026-appstore.json")).unwrap();
+        let prefs = GuiSettings::load_in(root.0.clone(), &root.0);
+        assert!(prefs.errors.is_empty(), "{:?}", prefs.errors);
+        let cfg = machines::read(&prefs.machine_path("indigo2").unwrap()).unwrap();
+        assert_eq!(cfg.audio().latency_ms, Some(20));
+    }
+
+    /// A key no fold claims costs that one setting, not the machine.
+    #[test]
+    fn a_key_no_fold_claims_is_dropped_and_the_machine_loads() {
+        let root = TempRoot::new("unknown-key");
+        std::fs::write(root.0.join("gui.json"), include_str!("../../tests/legacy/unknown-key.json")).unwrap();
         let prefs = GuiSettings::load_in(root.0.clone(), &root.0);
         assert!(prefs.errors.is_empty(), "{:?}", prefs.errors);
         assert!(!prefs.migration_pending);
-        assert_eq!(prefs.active_machine.as_deref(), Some("indy"));
         let cfg = machines::read(&prefs.machine_path("indy").unwrap()).unwrap();
-        let disk = cfg.disk(1).unwrap();
-        assert_eq!(disk.path, root.0.join("scsi1.raw").to_string_lossy());
-        assert!(disk.size_mb.is_none());
+        assert_eq!(cfg.banks, iris::config::banks_from4([128, 128, 0, 0]));
+        assert!(cfg.disk(1).is_some());
+    }
+
+    /// One machine nobody can read is not a reason to lock the library: the
+    /// rest migrates, the machine is named, and a new one can still be made.
+    #[test]
+    fn one_unreadable_machine_leaves_the_library_usable() {
+        let root = TempRoot::new("one-bad");
+        let text = include_str!("../../tests/legacy/one-bad-machine.json");
+        std::fs::write(root.0.join("gui.json"), text).unwrap();
+        let mut prefs = GuiSettings::load_in(root.0.clone(), &root.0);
+        assert!(prefs.machines.contains_key("good"), "{:?}", prefs.machines.keys().collect::<Vec<_>>());
+        assert!(prefs.needs_edit.contains_key("bad"), "{:?}", prefs.needs_edit);
+        // Its settings are still somewhere the user can reach them.
+        assert_eq!(std::fs::read_to_string(root.0.join("gui.json.pre-toml.bak")).unwrap(), text);
+        assert!(!prefs.migration_pending);
+        prefs.ensure_writable().unwrap();
+        prefs.save_machine("fresh", &mut MachineConfig::default()).unwrap();
+    }
+
+    /// A file from a later version says so, and is left exactly as it is.
+    #[test]
+    fn preferences_from_a_newer_version_say_so_and_are_not_overwritten() {
+        let root = TempRoot::new("newer-schema");
+        let text = include_str!("../../tests/legacy/newer-schema.json");
+        std::fs::write(root.0.join("gui.json"), text).unwrap();
+        let mut prefs = GuiSettings::load_in(root.0.clone(), &root.0);
+        assert!(prefs.migration_pending);
+        assert!(prefs.errors.iter().any(|e| e.contains("99")), "{:?}", prefs.errors);
+        assert!(prefs.save().is_err());
+        assert_eq!(std::fs::read_to_string(root.0.join("gui.json")).unwrap(), text);
+    }
+
+    /// The same gate on a machine's own file, and the stamp this build would
+    /// write is accepted — which is what lets a later one start writing it.
+    #[test]
+    fn a_machine_file_from_a_newer_version_says_so() {
+        let e = MachineConfig::from_toml_str("schema = 99\n").unwrap_err().to_string();
+        assert!(e.contains("newer IRIS") && e.contains("99"), "{e}");
+        MachineConfig::from_toml_str(&format!("schema = {}\n", iris::config::SCHEMA)).unwrap();
     }
 
     #[test]

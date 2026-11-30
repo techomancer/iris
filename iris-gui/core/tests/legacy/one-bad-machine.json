@@ -1,0 +1,13 @@
+{
+  "machines": {
+    "good": {
+      "prom": "(embedded)",
+      "scsi": { "1": { "path": "good.raw", "size_mb": null } }
+    },
+    "bad": {
+      "prom": "(embedded)",
+      "banks": "not an array of bank sizes"
+    }
+  },
+  "active_machine": "good"
+}
