@@ -411,6 +411,36 @@ impl GuiSettings {
         }
     }
 
+    /// Read the preferences file. An older GUI wrote an absent value as JSON
+    /// `null`, but a machine holds the older `[scsi.N]` tables as a
+    /// `toml::Table`, and TOML's value model has no null: the `size_mb: null`
+    /// of every disk written before the TOML schema made the whole file
+    /// unreadable, so no machine loaded and none could be added. Every field
+    /// here and in a machine has a serde default, so drop a null member and
+    /// let its default stand.
+    fn parse_prefs(text: &str) -> Result<Self, serde_json::Error> {
+        let mut value: serde_json::Value = serde_json::from_str(text)?;
+        Self::strip_nulls(&mut value);
+        serde_json::from_value(value)
+    }
+
+    fn strip_nulls(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(members) => {
+                members.retain(|_, v| !v.is_null());
+                for v in members.values_mut() {
+                    Self::strip_nulls(v);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for v in items {
+                    Self::strip_nulls(v);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Load from a settings root other than the user's (tests, alternate roots).
     pub fn load_in(root: PathBuf, old_cwd: &Path) -> Self {
         let directory_error = std::fs::create_dir_all(&root).err();
@@ -420,7 +450,7 @@ impl GuiSettings {
         let root = dunce::canonicalize(&root).unwrap_or(root);
         let path = root.join("gui.json");
         let mut s = match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<Self>(&text) {
+            Ok(text) => match Self::parse_prefs(&text) {
                 Ok(mut s) => {
                     let errors: Vec<String> = s.machines.iter_mut().filter_map(|(name, cfg)| cfg.fold_deprecated().err().map(|e| format!("{name}: {e}"))).collect();
                     s.errors.extend(errors);
@@ -591,6 +621,38 @@ mod storage_tests {
         let reloaded = GuiSettings::load_in(root.0.clone(), &root.0);
         assert_eq!(reloaded.machines["indy"].banks, iris::config::banks_from4([8, 8, 0, 0]));
         assert_eq!(std::fs::read_to_string(root.0.join("gui.json.pre-toml.bak")).unwrap(), original_text);
+    }
+
+    #[test]
+    fn legacy_json_disks_with_an_absent_size_still_migrate() {
+        let root = TempRoot::new("null-size");
+        // Verbatim what a pre-TOML GUI wrote: the machine inline, and every
+        // absent value a JSON null. The null in `size_mb` sits inside the
+        // older `[scsi.N]` tables, which a machine holds as a `toml::Table`.
+        std::fs::write(root.0.join("gui.json"), r#"{
+          "window_size": null,
+          "ui_scale": 1.1,
+          "machines": {
+            "indy": {
+              "prom": "(embedded)",
+              "nvram": "nvram.bin",
+              "banks": [128, 128, 0, 0],
+              "scsi": { "1": { "path": "scsi1.raw", "discs": [], "cdrom": false,
+                               "overlay": false, "scratch": false, "size_mb": null } },
+              "vino": { "source": "off", "standard": "ntsc", "camera_index": 0 }
+            }
+          },
+          "active_machine": "indy",
+          "last_config": null
+        }"#).unwrap();
+        let prefs = GuiSettings::load_in(root.0.clone(), &root.0);
+        assert!(prefs.errors.is_empty(), "{:?}", prefs.errors);
+        assert!(!prefs.migration_pending);
+        assert_eq!(prefs.active_machine.as_deref(), Some("indy"));
+        let cfg = machines::read(&prefs.machine_path("indy").unwrap()).unwrap();
+        let disk = cfg.disk(1).unwrap();
+        assert_eq!(disk.path, root.0.join("scsi1.raw").to_string_lossy());
+        assert!(disk.size_mb.is_none());
     }
 
     #[test]

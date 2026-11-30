@@ -19,3 +19,6 @@ every save — one stale key locks the user out of the GUI.
 The loaders (`MachineConfig::from_toml_str`, which the CLI and the GUI's
 `machines::read` use, and the `gui.json` parse in `Settings::load_in`) all
 call `fold_deprecated`, so a fold there covers the CLI and the GUI.
+
+Keeping the key is not enough on its own when its type is `toml::Table` or
+`toml::Value`: see [[json-null-cannot-reach-a-toml-table]].
