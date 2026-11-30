@@ -18,8 +18,6 @@ const MAX_LINE: usize = 4096;
 
 pub struct Monitor {
     devices: Arc<Mutex<Vec<Arc<dyn Device>>>>,
-    /// The resolved config the machine was built from, for `devices`.
-    config: Arc<Mutex<Option<Arc<MachineConfig>>>>,
     /// Set by `shutdown`; the accept loop exits (dropping its listener, which
     /// frees the port) the next time it wakes.
     shutdown: Arc<AtomicBool>,
@@ -32,7 +30,6 @@ impl Monitor {
     pub fn new() -> Self {
         Self {
             devices: Arc::new(Mutex::new(Vec::new())),
-            config: Arc::new(Mutex::new(None)),
             shutdown: Arc::new(AtomicBool::new(false)),
             bound: Mutex::new(None),
         }
@@ -45,7 +42,6 @@ impl Monitor {
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
         self.devices.lock().clear();
-        self.config.lock().take();
         if let Some(addr) = self.bound.lock().take() {
             let _ = TcpStream::connect(addr); // wake the blocking accept()
         }
@@ -57,19 +53,14 @@ impl Monitor {
     }
 
     /// Every command name a client can type, for Tab completion: the
-    /// devices' own and the three `handle_client` answers itself.
+    /// devices' own and the ones `handle_client` answers itself.
     pub fn command_names(&self) -> Vec<String> {
         let devs = self.devices.lock();
         let own = devs.iter().flat_map(|d| d.register_commands()).map(|(name, _)| name);
-        let mut names: Vec<String> = own.chain(["help", "quit", "exit", "watch", "ports", "devices", "config"].map(String::from)).collect();
+        let mut names: Vec<String> = own.chain(["help", "quit", "exit", "watch", "ports"].map(String::from)).collect();
         names.sort();
         names.dedup();
         names
-    }
-
-    /// The config the machine was built from, which `devices` draws.
-    pub fn set_config(&self, cfg: Arc<MachineConfig>) {
-        *self.config.lock() = Some(cfg);
     }
 
     pub fn register_device(&self, device: Arc<dyn Device>) {
@@ -89,7 +80,7 @@ impl Monitor {
         let devs = self.offering(cmd);
         if devs.is_empty() {
             return Err(match cmd {
-                "ports" | "devices" | "config" => format!("{cmd} is a command for the monitor socket, not a startup line"),
+                "ports" => format!("{cmd} is a command for the monitor socket, not a startup line"),
                 _ => format!("unknown command {cmd}"),
             });
         }
@@ -166,9 +157,9 @@ impl Monitor {
                 }
                 match stream {
                     Ok(stream) => {
-                        let (devices, config) = (self.devices.clone(), self.config.clone());
+                        let devices = self.devices.clone();
                         thread::spawn(move || {
-                            handle_client(stream, devices, config);
+                            handle_client(stream, devices);
                         });
                     }
                     Err(e) => eprintln!("Monitor accept error: {}", e),
@@ -184,7 +175,7 @@ fn audio_status(devices: &[Arc<dyn Device>]) -> String {
     if reports.is_empty() { "No audio device.\n".to_string() } else { reports }
 }
 
-fn handle_client(stream: TcpStream, devices: Arc<Mutex<Vec<Arc<dyn Device>>>>, config: Arc<Mutex<Option<Arc<MachineConfig>>>>) {
+fn handle_client(stream: TcpStream, devices: Arc<Mutex<Vec<Arc<dyn Device>>>>) {
     // Register this connection with DevLog so log output is broadcast here.
     // Wrap in CrlfWriter so bare \n from log messages renders as CRLF on the
     // telnet client side.
@@ -271,18 +262,6 @@ fn handle_client(stream: TcpStream, devices: Arc<Mutex<Vec<Arc<dyn Device>>>>, c
             let _ = writer.flush();
             continue;
         }
-        if cmd == "config" {
-            let cfg = config.lock().clone();
-            let _ = write!(writer, "{}> ", config_report(cfg.as_deref(), args));
-            let _ = writer.flush();
-            continue;
-        }
-        if cmd == "devices" {
-            let cfg = config.lock().clone();
-            let _ = write!(writer, "{}> ", devices_report(cfg.as_deref()));
-            let _ = writer.flush();
-            continue;
-        }
 
         if cmd == "help" {
             is_help = true;
@@ -294,8 +273,6 @@ fn handle_client(stream: TcpStream, devices: Arc<Mutex<Vec<Arc<dyn Device>>>>, c
                 let cmds: Vec<_> = devs.iter().flat_map(|d| d.register_commands()).collect();
                 let _ = writeln!(writer, "{:12} - {}", "watch", WATCH_HELP);
                 let _ = writeln!(writer, "{:12} - {}", "ports", "ports: the host sockets iris listens on (monitor, telnet and other port forwards, VNC, GDB, CI, serial and virtio sockets)");
-                let _ = writeln!(writer, "{:12} - {}", "devices", DEVICES_HELP);
-                let _ = writeln!(writer, "{:12} - {}", "config", CONFIG_HELP);
                 if !cmds.iter().any(|(c, _)| c == "audio") {
                     let _ = writeln!(writer, "{:12} - {}", "audio", "audio status: each sound card's frames moved and skipped, and its host stream");
                 }
@@ -348,26 +325,34 @@ fn handle_client(stream: TcpStream, devices: Arc<Mutex<Vec<Arc<dyn Device>>>>, c
 }
 
 const DEVICES_HELP: &str = "devices: the machine's slots as a tree, what is in each, where it came from (built-in, default, config) and what the serial ports are connected to";
-
-/// What `devices` prints: ASCII with no colour, since the monitor cannot know what its client shows.
-fn devices_report(cfg: Option<&MachineConfig>) -> String {
-    match cfg {
-        Some(cfg) => crate::tree::render(cfg, crate::tree::Look::PLAIN, true).unwrap_or_else(|e| format!("Error: {e}\n")),
-        None => "No machine.\n".into(),
-    }
-}
-
 const CONFIG_HELP: &str = "config show: the config this machine was built from, as an iris.toml with only what differs from the machine's defaults; config dump PATH: write it to a new file";
 
-/// What `config show` and `config dump PATH` answer.
-fn config_report(cfg: Option<&MachineConfig>, args: &[&str]) -> String {
-    let Some(cfg) = cfg else { return "No machine.\n".into() };
-    let done = match args {
-        ["show"] => cfg.to_toml(crate::config::Dump::Minimal),
-        ["dump", path @ ..] if !path.is_empty() => cfg.dump_to(&path.join(" ")).map(|()| format!("Wrote {}\n", path.join(" "))),
-        _ => Err("config show | config dump PATH".into()),
-    };
-    done.unwrap_or_else(|e| format!("Error: {e}\n"))
+/// The `devices` and `config` commands, which answer from the config the machine was built from.
+pub struct ConfigMonitor(pub Arc<MachineConfig>);
+
+impl Device for ConfigMonitor {
+    fn step(&self, _cycles: u64) {}
+    fn stop(&self) {}
+    fn start(&self) {}
+    fn is_running(&self) -> bool { false }
+
+    fn register_commands(&self) -> Vec<(String, String)> {
+        vec![("devices".into(), DEVICES_HELP.into()), ("config".into(), CONFIG_HELP.into())]
+    }
+
+    fn execute_command(&self, cmd: &str, args: &[&str], mut writer: Box<dyn Write + Send>) -> Result<(), String> {
+        let text = match (cmd, args) {
+            // ASCII with no colour: the monitor cannot know what its client shows.
+            ("devices", _) => crate::tree::render(&self.0, crate::tree::Look::PLAIN, true)?,
+            (_, ["show"]) => self.0.to_toml(crate::config::Dump::Minimal)?,
+            (_, ["dump", path @ ..]) if !path.is_empty() => {
+                self.0.dump_to(&path.join(" "))?;
+                format!("Wrote {}\n", path.join(" "))
+            }
+            _ => return Err("config show | config dump PATH".into()),
+        };
+        writer.write_all(text.as_bytes()).map_err(|e| e.to_string())
+    }
 }
 
 const WATCH_HELP: &str = "watch [-n SECONDS] <command> [args]: run a command again every second (or SECONDS), its answer redrawn on one line, until Enter";
@@ -526,26 +511,20 @@ mod tests {
         }
     }
 
-    /// The monitor is a socket, so `devices` draws plain ASCII, and says so when it has no machine.
+    /// `devices` draws plain ASCII, `config show` prints the minimal file and `config dump PATH` writes it to a new path, once.
     #[test]
-    fn devices_draws_plain_ascii_on_a_socket() {
-        assert_eq!(devices_report(None), "No machine.\n");
-        let text = devices_report(Some(&MachineConfig::default().resolved().unwrap()));
+    fn devices_and_config_answer_from_the_machines_config() {
+        let monitor = Monitor::new();
+        monitor.register_device(Arc::new(ConfigMonitor(Arc::new(MachineConfig::default().resolved().unwrap()))));
+        let text = monitor.run_line("devices").unwrap();
         assert!(text.contains("|-- ") && !text.contains('\x1b') && text.is_ascii(), "{text}");
-    }
-
-    /// `config show` prints the minimal file and `config dump` writes it to a new path, once.
-    #[test]
-    fn config_show_and_dump_answer_from_the_machines_config() {
-        assert_eq!(config_report(None, &["show"]), "No machine.\n");
-        let cfg = MachineConfig::default().resolved().unwrap();
-        assert!(config_report(Some(&cfg), &["show"]).contains("[machine]"));
+        assert!(monitor.run_line("config show").unwrap().contains("[machine]"));
         let path = std::env::temp_dir().join(format!("iris-monitor-dump-{}.toml", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let path = path.to_str().unwrap();
-        assert_eq!(config_report(Some(&cfg), &["dump", path]), format!("Wrote {path}\n"));
-        assert!(config_report(Some(&cfg), &["dump", path]).starts_with("Error:"));
-        assert!(config_report(Some(&cfg), &["dump"]).starts_with("Error: config show"));
+        assert_eq!(monitor.run_line(&format!("config dump {path}")), Ok(format!("Wrote {path}\n")));
+        assert!(monitor.run_line(&format!("config dump {path}")).is_err());
+        assert!(monitor.run_line("config dump").unwrap_err().starts_with("config show"));
         std::fs::remove_file(path).unwrap();
     }
 
@@ -602,7 +581,7 @@ mod tests {
         assert_eq!(monitor.run_line(" echo a  b "), Ok("a b\n".into()));
         assert_eq!(monitor.run_line("echo bad"), Err("no".into()));
         assert_eq!(monitor.run_line("nope"), Err("unknown command nope".into()));
-        assert!(monitor.run_line("devices").unwrap_err().contains("monitor socket"));
+        assert!(monitor.run_line("ports").unwrap_err().contains("monitor socket"));
     }
 
     /// A command two devices both offer runs on each, and `help` lists it once.

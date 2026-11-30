@@ -84,7 +84,7 @@ fn build_machine(cfg: MachineConfig) -> Result<Box<dyn Workstation>, String> {
         _ => Ok(Box::new(Machine::try_new(cfg)?)),
     };
     let machine = machine?;
-    machine.monitor().set_config(shown);
+    machine.register_monitor_device(Arc::new(crate::monitor::ConfigMonitor(shown)));
     Ok(machine)
 }
 

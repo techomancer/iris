@@ -242,3 +242,12 @@ fn a_failing_startup_command_fails_the_build() {
     let e = big_stack(move || crate::workstation::build(cfg).err()).expect("the build fails");
     assert_eq!(e, "startup bogus 1: unknown command bogus");
 }
+
+/// `devices` and `config show` are registered on the built machine, so startup lines can run them.
+#[test]
+fn startup_lines_can_run_devices_and_config() {
+    let dir = scratch("startup-devices");
+    let mut cfg = config(&dir, MachineProfile::IndyIp24, Some(GraphicsBoard::Newport));
+    cfg.debug.startup = vec!["devices".into(), "config show".into()];
+    big_stack(move || crate::workstation::build(cfg).expect("machine"));
+}
