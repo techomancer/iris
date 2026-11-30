@@ -75,19 +75,14 @@ const FIRST_FAULTS: usize = 8;
 
 const _: () = assert!(ENTRY_BYTES == 2 * std::mem::size_of::<usize>(), "fat pointer layout");
 
-/// Compare both halves of a fat pointer. Comparing only the data address is
-/// wrong here: a zero-sized device (`UnmappedRam`) shares its address with
-/// whatever field follows it, and only the vtable tells them apart.
+/// Data address only: a type can carry several vtables across codegen units.
+/// Devices must not be zero-sized, or they share an address with a neighbour.
 #[inline]
 fn same(a: Entry, b: Entry) -> bool {
-    // SAFETY: `Entry` is two words, asserted above; reading them as integers
-    // is the comparison `std::ptr::eq` would do on a stable `ptr_metadata`.
-    unsafe {
-        std::mem::transmute::<Entry, [usize; 2]>(a) == std::mem::transmute::<Entry, [usize; 2]>(b)
-    }
+    std::ptr::addr_eq(a, b)
 }
 
-/// Do two entries name the same device through the same vtable?
+/// Do two entries name the same device?
 pub fn entry_eq(a: Entry, b: Entry) -> bool {
     same(a, b)
 }
@@ -955,18 +950,18 @@ mod tests {
     }
 
     #[test]
-    fn same_tells_zero_sized_devices_apart() {
-        struct A;
-        struct B;
-        impl BusDevice for A {}
-        impl BusDevice for B {}
+    fn same_ignores_the_vtable() {
         #[repr(C)]
-        struct Both(A, B);
-        let both = Both(A, B);
-        let a: Entry = &both.0;
-        let b: Entry = &both.1;
-        assert!(std::ptr::addr_eq(a, b), "the test needs them to share an address");
-        assert!(!same(a, b));
-        assert!(same(a, a));
+        struct Both {
+            first: Dummy,
+            _pad: u64,
+        }
+        impl BusDevice for Both {}
+        // A repr(C) struct's first field sits at offset 0: same address, another vtable.
+        let both = Both { first: Dummy(7), _pad: 0 };
+        let inner: Entry = &both.first;
+        let outer: Entry = &both;
+        assert!(same(inner, outer));
+        assert!(!same(dev(1), dev(2)));
     }
 }

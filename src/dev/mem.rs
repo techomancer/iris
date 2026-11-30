@@ -400,11 +400,13 @@ impl BusDevice for Arc<Memory> {
 ///
 /// Swallows writes and returns all 1s on reads.
 /// That is typical for regular machines like PC.
-pub struct BlackHoleRegion;
+pub struct BlackHoleRegion {
+    _pad: u8,
+}
 
 impl BlackHoleRegion {
     pub fn new() -> Self {
-        Self
+        Self { _pad: 0 }
     }
 }
 
@@ -448,7 +450,15 @@ impl BusDevice for BlackHoleRegion {
 
 /// Unmapped RAM region: silently returns 0 for reads, ignores writes.
 /// Used for lomem/himem slots when no bank is mapped there.
-pub struct UnmappedRam;
+pub struct UnmappedRam {
+    _pad: u8,
+}
+
+impl UnmappedRam {
+    pub fn new() -> Self {
+        Self { _pad: 0 }
+    }
+}
 
 impl BusDevice for UnmappedRam {
     fn read8(&self, _addr: u64) -> BusRead8 { BusRead8::ok(0) }

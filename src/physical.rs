@@ -37,11 +37,13 @@ use crate::ppmem::devmap::{entry_eq, Entry, SparseDeviceMap, PHYS_MASK, SLOTS, S
 pub type RamBank = PpMemory;
 
 // Error device: a bus error for every access, logged under `log phys`.
-struct ErrorBus;
+struct ErrorBus {
+    _pad: u8,
+}
 
 impl ErrorBus {
     fn new() -> Self {
-        Self
+        Self { _pad: 0 }
     }
 }
 
@@ -390,7 +392,7 @@ impl Physical {
             aliases: Mutex::new(Vec::new()),
             bank_views: Mutex::new(Vec::new()),
             default: Mutex::new(None),
-            unmapped_ram: UnmappedRam,
+            unmapped_ram: UnmappedRam::new(),
             black_hole: BlackHoleRegion::new(),
             error_bus: ErrorBus::new(),
         })
@@ -1155,6 +1157,13 @@ mod tests {
 
     fn entry_of(phys: &Physical, m: &BankMapping) -> Entry {
         if m.base == m.src { phys.bank_entry(m.bank) } else { phys.bank_view(m.bank, m.base.wrapping_sub(m.src)) }
+    }
+
+    #[test]
+    fn the_sinks_each_have_an_address_of_their_own() {
+        let phys = banked(1);
+        let (a, b, c): (Entry, Entry, Entry) = (&phys.unmapped_ram, &phys.black_hole, &phys.error_bus);
+        assert!(!entry_eq(a, b) && !entry_eq(a, c) && !entry_eq(b, c));
     }
 
     #[test]
