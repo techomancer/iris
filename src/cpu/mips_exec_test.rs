@@ -1326,6 +1326,65 @@ mod tests {
                  got {r:?} — a kernel-filled nutlb entry leaked into user mode");
     }
 
+    /// An `MTC0 Status` that changes no translation bit keeps the nutlb; one
+    /// that changes a translation bit still flushes it.
+    ///
+    /// IRIX writes Status mostly to raise and lower the interrupt mask, and
+    /// those writes leave privilege (EXL/ERL/KSU) and addressing mode
+    /// (KX/SX/UX) alone, so the cached translations stay right and are kept
+    /// (`TRANSLATION_STATUS_MASK`). A write that stores the same value keeps
+    /// them too. A write that moves any bit of the mask must flush: the
+    /// nutlb's tags carry no mode, so a stale entry would otherwise answer
+    /// for the new mode (see `test_nutlb_kernel_entry_unreachable_from_user`
+    /// for the privilege case).
+    #[test]
+    fn test_mtc0_status_flushes_nutlb_only_on_translation_bits() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| { test_mtc0_status_flushes_nutlb_only_on_translation_bits_inner(); })
+            .unwrap().join().unwrap();
+    }
+    fn test_mtc0_status_flushes_nutlb_only_on_translation_bits_inner() {
+        use crate::cpu::mips_tlb::MipsTlb;
+        use crate::cpu::mips_core::{STATUS_ERL, STATUS_FR, STATUS_IE, STATUS_IM_SHIFT, STATUS_KX};
+
+        let (mut exec, mem) = create_executor_with_tlb(MipsTlb::default());
+        exec.install_status_cb();
+        exec.core.cp0_status &= !STATUS_ERL;
+        exec.update_translate_fn();
+
+        let kva: u64 = 0xFFFF_FFFF_8000_4000;
+        mem.set_word(0x4000, 0xDEAD_BEEF);
+        let nutlb_live = |e: &MipsExecutor<MipsTlb, PassthroughCache>| e.core.nutlb_valid.iter().flatten().any(|w| *w != 0);
+        let mtc0_status = |e: &mut MipsExecutor<MipsTlb, PassthroughCache>, v: u32| {
+            e.core.write_gpr(8, v as u64);
+            let op = (OP_COP0 << 26) | (0x04 << 21) | (8 << 16) | (12 << 11);
+            assert_eq!(e.exec(op), EXEC_COMPLETE);
+        };
+        let fill = |e: &mut MipsExecutor<MipsTlb, PassthroughCache>| {
+            assert_eq!(e.read_data::<4>(kva).unwrap(), 0xDEAD_BEEF);
+            assert!(nutlb_live(e), "setup: a kernel read must fill the nutlb");
+        };
+
+        fill(&mut exec);
+        // Interrupt enable and mask, and FR: no translation bit moves.
+        let base = exec.core.cp0_status;
+        mtc0_status(&mut exec, base ^ STATUS_IE ^ (0xFF << STATUS_IM_SHIFT) ^ STATUS_FR);
+        assert!(nutlb_live(&exec), "an interrupt-mask/FR write must keep the nutlb");
+        // The same value again: nothing changes at all.
+        let cur = exec.core.cp0_status;
+        mtc0_status(&mut exec, cur);
+        assert!(nutlb_live(&exec), "a write of the current value must keep the nutlb");
+        assert_eq!(exec.read_data::<4>(kva).unwrap(), 0xDEAD_BEEF, "the kept entry still translates");
+
+        // KX (kernel 64-bit addressing) is a translation bit: flush, while
+        // staying in kernel mode so the entry would otherwise still be used.
+        let kx_flipped = exec.core.cp0_status ^ STATUS_KX;
+        mtc0_status(&mut exec, kx_flipped);
+        assert!(!nutlb_live(&exec), "a KX change must flush the nutlb");
+        assert_eq!(exec.read_data::<4>(kva).unwrap(), 0xDEAD_BEEF, "and refill on the next access");
+    }
+
     /// Segment (unmapped-window) translations must be cached just like TLB
     /// ones — the nutlb stores a finished VA->PA mapping, so where it came
     /// from is irrelevant. kseg0 and kseg1 differ only in cache attribute,

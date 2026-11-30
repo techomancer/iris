@@ -308,10 +308,9 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### CPU
 
-- A `MTC0 Status` write that changes nothing, or changes only non-translation
-  bits (interrupt masks, `FR`, `BEV`, `CU*`, …), no longer discards the
-  address-translation cache. Guests on all machines, including SMP, keep a
-  hot translation working set across such writes; no behaviour change.
+- IRIX spends less host time on address translation: raising or lowering the
+  interrupt mask no longer empties the CPU's translation cache, which halves
+  translation misses on a busy 4-CPU Tezro. All machines.
 
 ### jitv2 compile order
 

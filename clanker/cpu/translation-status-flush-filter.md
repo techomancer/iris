@@ -75,10 +75,31 @@ hit test unchanged).
 - The pre-existing `resync_privilege_state` doc says "unconditional by
   design". That remains true for every caller except `mips_executor_status_cb`,
   which can prove `tlb_flush=false`; re-derivation stays unconditional.
-- Verified: `cargo check` + `cargo check --features jitv2` clean. Full test
-  suite not run in this step. `test_nutlb_kernel_entry_unreachable_from_user`
-  still holds: dropping to user mode via `MTC0 Status` changes
-  `STATUS_KSU_MASK` -> `tlb_flush=true`.
+- Tested: `test_mtc0_status_flushes_nutlb_only_on_translation_bits` pins the
+  filter (an IE/IM/FR write and a same-value write keep the nutlb, a KX write
+  flushes it; it fails on the code before this change), and
+  `test_nutlb_kernel_entry_unreachable_from_user` still holds: dropping to
+  user mode via `MTC0 Status` changes `STATUS_KSU_MASK` -> `tlb_flush=true`.
+
+## Measured (2026-11-29)
+
+4-CPU Tezro (R16000, IRIX 6.5 to telnet, then four parallel fork/exec +
+`find | xargs cat` loops, ~190 s per run), `lightning,jitv2,jitv2_opcodefusion,gpujit`,
+per-CPU counters in a throwaway probe build, same probe on both sides:
+
+| | before | after |
+|---|---|---|
+| Status writes / CPU / s | ~111k | ~117k |
+| of them, no translation bit moved | 94.7% (same value: ~1%) | 94.8% |
+| flushes / CPU / s | 129k | 24k (-81%) |
+| nutlb refills, 4 CPUs, / s | 4.95M | ~2.45M (-50%) |
+
+Before this change almost every flush on a running IRIX came from an
+interrupt-mask write, not from exceptions or ERET. Wall time of the guest
+workload moved ~5% in this change's favour but within host noise (a busy
+host; the same build ranged 9.6-11.3 s); boot-to-telnet (~80 s) is
+timer-bound and did not move. At an assumed 20-50 ns per refill the saving
+is 1-3% of each CPU thread on kernel-heavy work.
 
 ## Investigation note (this session)
 
