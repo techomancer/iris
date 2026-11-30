@@ -425,6 +425,7 @@ in the `irix-gfx-loop` skill (`clanker/skills/irix-gfx-loop/SKILL.md`).
 | `rex SLOT ...`, `vc2 SLOT ...`, `xmap SLOT ...` and so on | With a second Newport head (a `newport` entry at `gio0`) each head answers the commands above after its slot: `rex gio0 status`, `vc2 gio0 status`. A bare command means the first head |
 | `disp status` / `disp debug <on\|off>` | Display timing and framebuffer state |
 | `disp compositor <gl\|sw>` | Switch between the GL and software compositor |
+| `display verify <on\|off>` | IMPACT and VPro boards: compose the frames a board would have left standing and compare them with the one on screen; a difference is a change the board did not see, reported on stderr with a count every 600 checks. Slows the display |
 | `log rex3 on` | In a developer build, each draw's mode, coordinates and colours, and the HOSTRW words that feed it **[DEV]** |
 | `draw debug <on\|off>` | Draw a debug overlay on the framebuffer **[DEV]** |
 

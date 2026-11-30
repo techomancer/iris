@@ -31,7 +31,7 @@ composed 550 to 600 frames of 606 to show 114 to 148 swaps.
 
 ## Checking it
 
-`IRIS_DISPLAY_VERIFY=1` composes every frame a board would have left and
+`display verify on` composes every frame a board would have left and
 compares (`src/display/verify.rs`). "missed" is a change with no mark for two
 frames running; "late" is one the next frame's verdict reported, which is a
 draw caught between its stores and its mark.

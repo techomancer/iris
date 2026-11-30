@@ -743,7 +743,7 @@ Rules for a board:
   double-buffered program costs one compose per swap, not one per retrace.
   A draw path that cannot name its planes or box must say "anything"
   (`Marks::mark_all`, or the board's plain written flag): a missing mark is
-  a stale picture. `IRIS_DISPLAY_VERIFY=1` checks the verdicts: frames a
+  a stale picture. `display verify on` checks the verdicts: frames a
   board would have left are composed anyway and compared.
 - The board does not present, write screenshots or count idle frames. The
   thread shows an unchanged frame again ten times a second for the status
