@@ -20,6 +20,13 @@ machines-file-error = { $path }: { $error }
 machines-list-error = Can't read the machines folder: { $error }
 machines-migrate-error = Couldn't copy { $path } into the machine folder: { $error }
 machines-folder-exists = A machine named { $name } already exists.
+# A machine in an older preferences file that this version can't read. It is
+# left in the backup named by $path; the rest of the library still works.
+machines-quarantined = Couldn't read the machine { $name } from your older preferences, so it wasn't moved to the new format. Its settings are still in { $path }. ({ $error })
+# A key in an older machine that this version has no replacement for. Dropped
+# so the machine still loads; $key keeps its old spelling.
+machines-key-dropped = { $name }: ignoring the setting { $key }, which this version no longer has.
+machines-unknown-keys = { $name } has too many settings this version doesn't recognise.
 
 ## Settings storage
 
@@ -30,6 +37,9 @@ settings-backup-error = Couldn't back up your preferences: { $error }
 settings-migration-failed = Couldn't move your machines to the new format: { $error }
 settings-locked = Fix the problem loading your preferences before changing machines.
 settings-not-saved = Preferences weren't saved because they failed to load. The file on disk is unchanged.
+# $found is the schema the file carries, $known the newest this build reads.
+settings-schema-newer = These preferences were written by a newer version of IRIS (format { $found }; this version reads up to { $known }). Update IRIS to open them.
+settings-schema-invalid = These preferences name the format as { $value }, which isn't a version number.
 
 ## Emulator
 ## Messages from the emulator worker, shown as notifications.

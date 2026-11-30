@@ -1,0 +1,11 @@
+{
+  "machines": {
+    "indy": {
+      "prom": "(embedded)",
+      "banks": [128, 128, 0, 0],
+      "invented_section": { "whatever": 1 },
+      "scsi": { "1": { "path": "scsi1.raw", "size_mb": null } }
+    }
+  },
+  "active_machine": "indy"
+}

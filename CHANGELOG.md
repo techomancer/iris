@@ -20,7 +20,28 @@ hashes are given where a change is easiest to understand by reading the commit.
 - The apps again read preferences written before machines moved to their own
   TOML files. A disk with no fixed size was a JSON `null`, which the older
   `[scsi.N]` tables cannot hold, so the whole preferences file failed with a
-  TOML error: the library stayed empty and no machine could be added.
+  TOML error: the library stayed empty and no machine could be added. Every
+  front end and the sandboxed Mac build were affected, from any build older
+  than October.
+- One machine an older preferences file holds that this version cannot read no
+  longer locks the application. The machines that do read are moved to the new
+  format, the one that does not is named in the library with its error, its
+  settings stay in `gui.json.pre-toml.bak`, and new machines can be made as
+  usual. Only a preferences file that cannot be read or written at all still
+  stops changes to the library.
+- A setting an older machine carries that this version has no replacement for
+  is now dropped, and named in the log, instead of making the file unreadable.
+  A retired key is still meant to be folded into its replacement; this is only
+  the net under that.
+- The older `[audio] cpal_buffer_frames` is read again, as the `latency_ms` it
+  became: a 960-frame buffer is 20 ms at 48 kHz. It had been silently ignored.
+- `[o2] control_port`, retired in November, now says what to write instead
+  (`ci = true` and `iris-ci`) rather than only that the key is unknown.
+- Configuration files take a `schema` version key. Nothing writes it yet, by
+  design: an older IRIS would refuse a key it has never seen, so this version
+  learns to read the stamp and a later one may start writing it. A file
+  stamped newer than the build reading it now says to update IRIS instead of
+  failing on whichever key it did not recognise.
 - A native Windows front end, `iris-win32`, over the same controllers as the
   Mac and Linux apps: menu bar, library, machine page, guest display with
   mouse capture, settings, the New Machine wizard, the disk browser and the
