@@ -363,6 +363,9 @@ hashes are given where a change is easiest to understand by reading the commit.
 - IRIX spends less host time on address translation: raising or lowering the
   interrupt mask no longer empties the CPU's translation cache, which halves
   translation misses on a busy 4-CPU Tezro. All machines.
+- TLB refills that keep the address space, and exceptions taken while one is
+  already being handled, no longer empty the CPU's translation cache. All
+  machines.
 
 ### jitv2 compile order
 

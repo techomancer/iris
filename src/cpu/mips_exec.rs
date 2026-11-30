@@ -4890,13 +4890,20 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         }
         // Architectural effect (Cause/EPC/Status/vector) — the portable part
         // shared with jitv2-verify (§4.2 single-implementation delivery).
+        let old_status = self.core.cp0_status;
         crate::cpu::mips_core::deliver_exception(&mut self.core, status);
 
-        // deliver_exception forces kernel privilege by setting EXL directly on
-        // cp0_status, without going through write_cp0, so this is the only barrier on
-        // the path — and it must re-derive translate_fn, not just flush. The handler
-        // vector is in KSEG0/KSEG1, which only the kernel translator will accept.
-        self.resync_privilege_state();
+        // deliver_exception forces kernel privilege by setting EXL/ERL
+        // directly on cp0_status, without going through write_cp0, so this is
+        // the only barrier on the path — and it must re-derive translate_fn,
+        // not just flush. The handler vector is in KSEG0/KSEG1, which only the
+        // kernel translator will accept. A nested exception that arrives with
+        // EXL already set changes no translation bit (EPC/Cause/vector do not
+        // feed translation), so the per-CPU nutlb working set survives; only
+        // re-derive the cached translators in that case.
+        let tlb_flush = (old_status ^ self.core.cp0_status)
+            & crate::cpu::mips_core::TRANSLATION_STATUS_MASK != 0;
+        self.resync_privilege_state_filtered(tlb_flush);
         // `deliver_exception` clears in_delay_slot itself — see its doc comment.
         status
     }
@@ -4927,8 +4934,11 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         if status & EXEC_IS_CACHE_ERR != 0 {
             self.core.cp0_cacheerr = self.cache.take_cache_err();
         }
+        let old_status = self.core.cp0_status;
         crate::cpu::mips_core::deliver_exception_at(&mut self.core, status, fault_pc, bd);
-        self.resync_privilege_state();
+        let tlb_flush = (old_status ^ self.core.cp0_status)
+            & crate::cpu::mips_core::TRANSLATION_STATUS_MASK != 0;
+        self.resync_privilege_state_filtered(tlb_flush);
         status
     }
 
@@ -4944,8 +4954,11 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     fn handle_exception_syscall(&mut self, status: ExecStatus) -> ExecStatus {
         self.cache.set_llbit(false);
         self.core.syscall_pending = true;
+        let old_status = self.core.cp0_status;
         crate::cpu::mips_core::deliver_exception(&mut self.core, status);
-        self.resync_privilege_state();
+        let tlb_flush = (old_status ^ self.core.cp0_status)
+            & crate::cpu::mips_core::TRANSLATION_STATUS_MASK != 0;
+        self.resync_privilege_state_filtered(tlb_flush);
         status
     }
 
@@ -7671,8 +7684,9 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         } else {
             rt_val as u32 as i32 as i64 as u64
         };
+        let old_entryhi = self.core.cp0_entryhi;
         self.core.write_cp0(rd_val, value);
-        self.handle_cp0_side_effects(rd_val);
+        self.handle_cp0_side_effects(rd_val, old_entryhi);
         self.handle_exec_complete()
     }
 
@@ -7680,12 +7694,13 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     fn exec_dmtc0(&mut self, d: &DecodedInstr) -> ExecStatus {
         let rt_val = self.core.read_gpr(d.rt as u32);
         let rd_val = d.rd as u32;
+        let old_entryhi = self.core.cp0_entryhi;
         self.core.write_cp0(rd_val, rt_val);
-        self.handle_cp0_side_effects(rd_val);
+        self.handle_cp0_side_effects(rd_val, old_entryhi);
         self.handle_exec_complete()
     }
 
-    fn handle_cp0_side_effects(&mut self, reg: u32) {
+    fn handle_cp0_side_effects(&mut self, reg: u32, old_entryhi: u64) {
         // EntryHi (reg 10) carries the current ASID in bits [7:0]. The nanotlb
         // tags hold only a VA, so their validity depends on the ASID that was
         // live when they were filled. Every *other* invalidation site is a
@@ -7708,8 +7723,14 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         if reg == 10 {
             // Flushes the nutlb too — its tags carry no ASID, so entries
             // filled under the old one would otherwise stay live and resolve
-            // to the wrong address space.
-            self.nanotlb_invalidate();
+            // to the wrong address space. Only the ASID bits (7:0) can
+            // change a cached translation: the VPN2/region bits are not in a
+            // nutlb tag. A refill write that keeps the ASID — the common
+            // case on IRIX — therefore needs no barrier at all.
+            const ASID_MASK: u64 = 0xFF;
+            if (old_entryhi ^ self.core.cp0_entryhi) & ASID_MASK != 0 {
+                self.nanotlb_invalidate();
+            }
         }
         // Config (reg 16), K0 field (bits 2:0): KSEG0's cache attribute, read
         // by `kseg0_cache_attr` on every KSEG0/ckseg0 translation.
@@ -7809,6 +7830,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         let g_bit = (entry.entry_hi >> 12) & 1;
 
         // Write to CP0 registers, clearing G bit from EntryHi
+        let old_entryhi = self.core.cp0_entryhi;
         self.core.cp0_entryhi = entry.entry_hi & !0x1000; // Clear bit 12 (G bit)
         self.core.cp0_entrylo0 = (entry.entry_lo[0] & !1) | g_bit; // Set G bit from EntryHi
         self.core.cp0_entrylo1 = (entry.entry_lo[1] & !1) | g_bit; // Set G bit from EntryHi
@@ -7819,8 +7841,13 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         // though the TLB itself is untouched. Same hazard as `MTC0 EntryHi`
         // (see handle_cp0_side_effects): no privilege transition accompanies
         // a TLBR, so without this flush a stale nanotlb slot filled under the
-        // old ASID stays live. Cold path.
-        self.nanotlb_invalidate();
+        // old ASID stays live. Cold path. Skip the barrier when the read
+        // entry kept the same ASID: nothing a cached translation depends on
+        // moved (the TLB itself was not written).
+        const ASID_MASK: u64 = 0xFF;
+        if (old_entryhi ^ self.core.cp0_entryhi) & ASID_MASK != 0 {
+            self.nanotlb_invalidate();
+        }
 
         if mips_log(MIPS_LOG_TLB) { dlog_dev!(LogModule::Mips, "TLBR: Read Index {}\n{}", index, self.tlb.format_entry(index)); }
 
