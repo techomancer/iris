@@ -29,7 +29,9 @@ they describe, update them, and keep them readable: no session logs, no
 bullet per change, one or two lines: what a user or developer now sees, and on
 which machines. No mechanism, no reasoning, no test list. That is the commit's
 job; link a hash if it helps. Internal refactors with no visible effect get no
-entry.
+entry. Extend an existing bullet rather than adding one per pull request; a
+machine has one entry describing it as it is now. See
+`clanker/writing/changelog-entries.md`.
 
 **For agents** (`clanker/`): findings, gotchas, investigation logs,
 measurements, plans and task briefs, the backlog, skills and the MCP server.
