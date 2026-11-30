@@ -1,11 +1,11 @@
 use std::fmt;
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use parking_lot::Mutex;
 use crate::config::MachineConfig;
 use crate::topology::{DevicePlacement, SlotPoints};
+use crate::trace_writer::TraceWriter;
 use crate::traits::Device;
 
 /// The bit of event `name` in a module's `EVENTS` table; a name the table lacks fails the build.
@@ -23,19 +23,19 @@ pub const fn event(names: &[&str], name: &str) -> u32 {
     panic!("no such event")
 }
 
-/// One module's trace state: a bit per named event (all clear is off) and its file sink.
+/// One module's trace state: a bit per named event (all clear is off) and whether its lines go to the file.
 struct Point {
     name:   &'static str,
     events: &'static [&'static str],
     /// Every site is `dlog_dev!`, so nothing prints without `--features developer`.
     dev:    bool,
     on:     AtomicU32,
-    file:   Mutex<Option<(String, BufWriter<File>)>>,
+    to_file: AtomicBool,
 }
 
 impl Point {
     const fn new(name: &'static str, events: &'static [&'static str], dev: bool) -> Self {
-        Self { name, events, dev, on: AtomicU32::new(0), file: Mutex::new(None) }
+        Self { name, events, dev, on: AtomicU32::new(0), to_file: AtomicBool::new(false) }
     }
 }
 
@@ -260,9 +260,11 @@ pub struct DevLog {
     /// All currently connected monitor clients (and any host sinks like stderr).
     /// Entries are pruned on write error.
     writers: Mutex<Vec<DevLogWriter>>,
+    /// The file the modules `log POINTS file PATH` named write to.
+    file:    Mutex<Option<TraceWriter>>,
 }
 
-pub static DEVLOG: DevLog = DevLog { writers: Mutex::new(Vec::new()) };
+pub static DEVLOG: DevLog = DevLog { writers: Mutex::new(Vec::new()), file: Mutex::new(None) };
 
 pub fn devlog() -> &'static DevLog { &DEVLOG }
 
@@ -321,16 +323,34 @@ impl DevLog {
         if !writers.iter().any(|w| Arc::ptr_eq(w, sink)) { writers.push(sink.clone()); }
     }
 
-    /// Open a file sink for a module.
-    pub fn set_file(&self, m: LogModule, path: &str) -> Result<(), String> {
-        let file = File::create(path).map_err(|e| format!("Cannot open {}: {}", path, e))?;
-        *m.point().file.lock() = Some((path.to_string(), BufWriter::new(file)));
+    /// Send the modules' lines to the file at `path` instead of the monitor. One file at a time.
+    pub fn set_file(&self, mods: &[LogModule], path: &str) -> Result<(), String> {
+        let mut file = self.file.lock();
+        match &*file {
+            Some(f) if f.path != path => return Err(format!("log file is {}; `log all file off` first", f.path)),
+            Some(_) => {}
+            None => *file = Some(TraceWriter::create(path).map_err(|e| format!("Cannot open {path}: {e}"))?),
+        }
+        for m in mods { m.point().to_file.store(true, Ordering::Relaxed); }
         Ok(())
     }
 
-    /// Close a module's file sink (output reverts to monitor broadcast).
+    /// Return a module's lines to the monitor; the file closes with its last module.
     pub fn clear_file(&self, m: LogModule) {
-        *m.point().file.lock() = None;
+        m.point().to_file.store(false, Ordering::Relaxed);
+        if !LogModule::ALL.iter().any(|m| m.point().to_file.load(Ordering::Relaxed)) {
+            *self.file.lock() = None;
+        }
+    }
+
+    /// Wait until every line written so far is in the file.
+    pub fn sync(&self) {
+        if let Some(f) = &mut *self.file.lock() { f.sync(); }
+    }
+
+    /// `sync` for a panic hook: skipped when the panic came from inside a write.
+    pub fn try_sync(&self) {
+        if let Some(f) = self.file.try_lock().as_deref_mut().and_then(Option::as_mut) { f.sync(); }
     }
 
     /// Write a log message unconditionally — bypasses the module enabled flag.
@@ -350,14 +370,14 @@ impl DevLog {
     #[cold]
     #[inline(never)]
     pub fn write(&self, m: LogModule, args: fmt::Arguments) {
-        let msg = fmt::format(args);
-
-        // File sink takes priority — write there and return.
-        if let Some((_, f)) = &mut *m.point().file.lock() {
-            let _ = writeln!(f, "[{}] {}", m.name(), msg);
-            let _ = f.flush();
-            return;
+        // The file takes priority over the monitor.
+        if m.point().to_file.load(Ordering::Relaxed) {
+            if let Some(f) = &mut *self.file.lock() {
+                f.line(format_args!("[{}] {}", m.name(), args));
+                return;
+            }
         }
+        let msg = fmt::format(args);
 
         // Broadcast to all connected monitor clients; prune dead connections.
         self.writers.lock().retain(|w| {
@@ -456,10 +476,12 @@ impl Device for LogDevice {
         let dl = &DEVLOG;
 
         if arg0 == "status" {
+            dl.sync(); // the file lags until written out; status is where a user looks
+            let file = dl.file.lock().as_ref().map(|f| f.path.clone()).unwrap_or_default();
             writeln!(writer, "{:<8} {:<24}  file", "module", "events").map_err(|e| e.to_string())?;
             writeln!(writer, "{}", "-".repeat(60)).map_err(|e| e.to_string())?;
             for &m in LogModule::ALL {
-                let path = m.point().file.lock().as_ref().map(|(p, _)| p.clone()).unwrap_or_default();
+                let path = if m.point().to_file.load(Ordering::Relaxed) { &file[..] } else { "" };
                 writeln!(writer, "{:<8} {:<24}  {}", m.name(), m.describe(devlog_mask(m)), path)
                     .map_err(|e| e.to_string())?;
             }
@@ -475,10 +497,9 @@ impl Device for LogDevice {
                 for (m, _) in parse(arg0)? { dl.clear_file(m); }
             }
             "file" => {
-                if parse(arg0)?.len() != 1 {
-                    return Err("log file takes one module".to_string());
-                }
-                for m in dl.select(arg0, true)? { dl.set_file(m, arg2)?; }
+                let mods: Vec<_> = parse(arg0)?.into_iter().map(|(m, _)| m).collect();
+                dl.set_file(&mods, arg2)?;
+                dl.select(arg0, true)?;
             }
             _ => return Err("Usage: log <points> <on|off|file <path|off>>  |  log status".to_string()),
         }
@@ -609,7 +630,7 @@ mod tests {
     /// `log ... on` with no monitor client (a `[debug] startup` command) reaches stderr, as `--log` does.
     #[test]
     fn log_on_with_no_sink_adds_stderr() {
-        let dl = DevLog { writers: Mutex::new(Vec::new()) };
+        let dl = DevLog { writers: Mutex::new(Vec::new()), file: Mutex::new(None) };
         dl.enable("heart").unwrap();
         dl.add_stderr();
         assert_eq!(dl.writers.lock().len(), 1);
@@ -647,11 +668,21 @@ mod tests {
         assert!(bad.is_empty(), "{bad:#?}");
     }
 
-    /// One file cannot take two modules: their writers would overwrite each other.
+    /// Two modules share one file, in order; an idle tail reaches it on `sync`, and a second path is refused.
     #[test]
-    fn a_file_takes_one_module() {
-        let r = LogDevice.execute_command("log", &["net,heart", "file", "/nonexistent/x"], Box::new(std::io::sink()));
-        assert!(r.unwrap_err().contains("one module"));
+    fn modules_share_one_file() {
+        let path = std::env::temp_dir().join(format!("devlog_{}.txt", std::process::id()));
+        let path = path.to_str().unwrap();
+        let dl = DevLog { writers: Mutex::new(Vec::new()), file: Mutex::new(None) };
+        dl.set_file(&[LogModule::Net, LogModule::Seeq], path).unwrap();
+        dl.write(LogModule::Net, format_args!("a"));
+        dl.write(LogModule::Seeq, format_args!("b"));
+        assert!(dl.set_file(&[LogModule::Net], "/nonexistent/x").unwrap_err().starts_with("log file is "));
+        dl.sync();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "[net] a\n[seeq] b\n");
+        dl.clear_file(LogModule::Net);
+        dl.clear_file(LogModule::Seeq);
+        let _ = std::fs::remove_file(path);
     }
 
     /// A monitor connection's log sink holds a handle on its socket. One left

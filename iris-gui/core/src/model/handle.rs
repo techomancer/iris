@@ -1129,6 +1129,7 @@ fn stop_machine_timed_keep(m: Box<dyn Workstation>, abandoned: &Arc<AtomicBool>)
             let mut m = m;
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
                 m.stop();
+                iris::devlog::DEVLOG.sync();
                 m
             }));
             // A stop given up on frees the library once it does finish (the
@@ -1190,6 +1191,7 @@ fn stop_machine_timed(m: Box<dyn Workstation>, abandoned: &Arc<AtomicBool>) -> R
             let mut m = m;
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
                 m.stop();
+                iris::devlog::DEVLOG.sync();
                 drop(m); // Complete teardown before allowing a directory change.
             }));
             late_t.finished();

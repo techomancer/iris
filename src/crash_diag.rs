@@ -128,6 +128,7 @@ fn install_panic_hook() {
         eprint!("{report}");
         use std::io::Write;
         let _ = std::io::stderr().flush();
+        crate::devlog::DEVLOG.try_sync();
 
         IN_HOOK.store(false, Ordering::SeqCst);
         default_hook(info);
