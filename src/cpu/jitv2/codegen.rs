@@ -4207,7 +4207,7 @@ fn emit_inline_mem_guard<const STORE: bool>(
     let arr = if STORE { mc::NUTLB_WRITE } else { mc::NUTLB_READ };
     let set_bytes = std::mem::size_of::<mc::NuTlbEntry>() as i64;
     let arr_base = std::mem::offset_of!(MipsCore, nutlb) as i64
-        + (arr as i64) * (mc::NUM_NUTLB_ENTRIES as i64) * set_bytes;
+        + (arr as i64) * (mc::NUM_NUTLB_WAYS as i64) * (mc::NUM_NUTLB_ENTRIES as i64) * set_bytes;
 
     let idx = ctx.builder.ins().ushr_imm_s(vaddr, 12);
     let idx = ctx.builder.ins().band_imm_s(idx, mc::NUTLB_INDEX_MASK as i64);
@@ -4216,48 +4216,58 @@ fn emit_inline_mem_guard<const STORE: bool>(
     // No uextend: already i64, and ptr_ty is i64 here — Cranelift's verifier
     // rejects a widening that isn't one, which silently declined every region
     // containing a load (see docs/jit-inline-memory.md §9).
-    let entry = ctx.builder.ins().iadd(ctx.core_ptr, entry_off);
+    let entry0 = ctx.builder.ins().iadd(ctx.core_ptr, entry_off);
+    // Way 1 lives after all 256 way-0 entries of this array.
+    let way1_base = ctx.builder.ins().iadd_imm_s(
+        entry0, (mc::NUM_NUTLB_ENTRIES as i64) * set_bytes);
 
-    let e_virttag = ctx.builder.ins().load(i64t, mem, entry,
+    let e0_virttag = ctx.builder.ins().load(i64t, mem, entry0,
         ir::immediates::Offset32::new(std::mem::offset_of!(mc::NuTlbEntry, virttag) as i32));
-    let e_phys = ctx.builder.ins().load(i64t, mem, entry,
+    let e0_phys = ctx.builder.ins().load(i64t, mem, entry0,
         ir::immediates::Offset32::new(std::mem::offset_of!(mc::NuTlbEntry, phys) as i32));
+    let e1_virttag = ctx.builder.ins().load(i64t, mem, way1_base,
+        ir::immediates::Offset32::new(std::mem::offset_of!(mc::NuTlbEntry, virttag) as i32));
+    let e1_phys = ctx.builder.ins().load(i64t, mem, way1_base,
+        ir::immediates::Offset32::new(std::mem::offset_of!(mc::NuTlbEntry, phys) as i32));
+
+    // Tag compare + bitmask bit for both ways, mirroring
+    // `MipsExecutor::nutlb_translate`. Any divergence is a correctness bug.
+    let (hit0, hit1) = {
+        let va_page = ctx.builder.ins().band_imm_s(vaddr, !0xFFFi64);
+        let mut hit = |entry_tag: ir::Value, way: usize| {
+            let tag_eq = ctx.builder.ins().icmp(IntCC::Equal, entry_tag, va_page);
+            // valid[arr][way][idx >> 6] >> (idx & 63) & 1
+            let words_base = std::mem::offset_of!(MipsCore, nutlb_valid) as i64
+                + (arr as i64) * (mc::NUM_NUTLB_WAYS as i64) * (mc::NUM_NUTLB_WORDS as i64) * 8
+                + (way as i64) * (mc::NUM_NUTLB_WORDS as i64) * 8;
+            let word_idx = ctx.builder.ins().ushr_imm_s(idx, 6);
+            let word_off = ctx.builder.ins().imul_imm_s(word_idx, 8);
+            let word_off = ctx.builder.ins().iadd_imm_s(word_off, words_base);
+            let word_ptr = ctx.builder.ins().iadd(ctx.core_ptr, word_off);
+            let word = ctx.builder.ins().load(i64t, mem, word_ptr, ir::immediates::Offset32::new(0));
+            // Shift count is masked to 6 bits by the ISA (x86 `shr` masks to
+            // 63), and Cranelift's `ushr` is defined the same way, so the
+            // explicit `& 63` in the Rust version is redundant here.
+            let bit = ctx.builder.ins().ushr(word, idx);
+            let valid = ctx.builder.ins().band_imm_s(bit, 1);
+            let valid = ctx.builder.ins().icmp_imm_s(IntCC::NotEqual, valid, 0);
+            ctx.builder.ins().band(tag_eq, valid)
+        };
+        (hit(e0_virttag, 0), hit(e1_virttag, 1))
+    };
+    // The Rust path takes way 0 when both somehow match; both cannot be
+    // valid for the same page unless a fill raced, but choose way 0 anyway.
+    let e_phys = ctx.builder.ins().select(hit0, e0_phys, e1_phys);
 
     // Cacheability. The Rust path branches on `TranslateResult::is_cached()`
     // and sends uncached accesses to the bus, never the D-cache — so the
     // inline path must decline them, or an uncached access could be served
-    // from a stale L1-D line. That is reachable, not theoretical: MIPS maps
-    // the same physical page both cached (kseg0) and uncached (kseg1), so a
-    // line filled through kseg0 carries a physical tag that a later kseg1
-    // access would match. C-field lives in phys[2:0] (TR_UNCACHED == 2).
+    // from a stale L1-D line. C-field lives in phys[2:0] (TR_UNCACHED == 2).
     let c_field = ctx.builder.ins().band_imm_s(e_phys, 0x7);
     let cacheable = ctx.builder.ins().icmp_imm_s(
         IntCC::NotEqual, c_field, crate::cpu::mips_exec::TR_UNCACHED as i64);
-
-    // Tag compare + bitmask bit, mirroring `MipsExecutor::nutlb_translate`.
-    // Any divergence here is a correctness bug, not a performance one.
-    let ok = {
-        let va_page = ctx.builder.ins().band_imm_s(vaddr, !0xFFFi64);
-        let tag_eq = ctx.builder.ins().icmp(IntCC::Equal, e_virttag, va_page);
-
-        // valid[arr][idx >> 6] >> (idx & 63) & 1
-        let words_base = std::mem::offset_of!(MipsCore, nutlb_valid) as i64
-            + (arr as i64) * (mc::NUM_NUTLB_WORDS as i64) * 8;
-        let word_idx = ctx.builder.ins().ushr_imm_s(idx, 6);
-        let word_off = ctx.builder.ins().imul_imm_s(word_idx, 8);
-        let word_off = ctx.builder.ins().iadd_imm_s(word_off, words_base);
-        let word_ptr = ctx.builder.ins().iadd(ctx.core_ptr, word_off);
-        let word = ctx.builder.ins().load(i64t, mem, word_ptr, ir::immediates::Offset32::new(0));
-        // Shift count is masked to 6 bits by the ISA (x86 `shr` masks to 63),
-        // and Cranelift's `ushr` is defined the same way, so the explicit
-        // `& 63` in the Rust version is redundant here rather than omitted.
-        let bit = ctx.builder.ins().ushr(word, idx);
-        let valid = ctx.builder.ins().band_imm_s(bit, 1);
-        let valid = ctx.builder.ins().icmp_imm_s(IntCC::NotEqual, valid, 0);
-
-        let ok = ctx.builder.ins().band(tag_eq, valid);
-        ctx.builder.ins().band(ok, cacheable)
-    };
+    let any_hit = ctx.builder.ins().bor(hit0, hit1);
+    let ok = ctx.builder.ins().band(any_hit, cacheable);
 
     let xlat_ok_block = ctx.builder.create_block();
     ctx.builder.ins().brif(ok, xlat_ok_block, &[], slow_block, &[]);

@@ -1355,7 +1355,7 @@ mod tests {
 
         let kva: u64 = 0xFFFF_FFFF_8000_4000;
         mem.set_word(0x4000, 0xDEAD_BEEF);
-        let nutlb_live = |e: &MipsExecutor<MipsTlb, PassthroughCache>| e.core.nutlb_valid.iter().flatten().any(|w| *w != 0);
+        let nutlb_live = |e: &MipsExecutor<MipsTlb, PassthroughCache>| e.core.nutlb_valid.iter().flatten().flatten().any(|w| *w != 0);
         let mtc0_status = |e: &mut MipsExecutor<MipsTlb, PassthroughCache>, v: u32| {
             e.core.write_gpr(8, v as u64);
             let op = (OP_COP0 << 26) | (0x04 << 21) | (8 << 16) | (12 << 11);
@@ -7540,7 +7540,7 @@ mod tests {
         // inside the entry and the tag records nothing about which K0 filled
         // it, so stale entries would keep serving the old cacheability.
         let any_valid = |e: &MipsExecutor<PassthroughTlb, PassthroughCache>| {
-            e.core.nutlb_valid.iter().any(|arr| arr.iter().any(|w| *w != 0))
+            e.core.nutlb_valid.iter().flatten().flatten().any(|w| *w != 0)
         };
 
         // ERL must be clear to fill at all: `nutlb_fill` treats ERL=1 as a

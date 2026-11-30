@@ -1,8 +1,10 @@
-# nutlb — direct-mapped data-side micro-TLB
+# nutlb — two-way set-associative data-side micro-TLB
 
 Status: **shipped, unconditional (no feature flag).** Replaces the Read/Write
 slots of the old 3-entry `nanotlb`; the Fetch slot survives as a separate,
-specialised one-entry structure.
+specialised one-entry structure. Two ways per set were added in November
+2026 (§10); the measurements in this document are from the earlier one-way
+design unless a section says otherwise.
 
 Companion reading: `HACKING.md` (data path), `clanker/testing/` (TLB findings),
 and an earlier nanotlb-associativity note (never checked in) — a previous 4-way/AVX2
@@ -641,9 +643,11 @@ with `&`.
 Ranked by expected value. Revised for Generation 2 — two entries that referred
 to Generation 1 machinery are now moot and marked so.
 
-- **2-way associativity.** Still the obvious next move, and cheaper to try
-  now: with a 16 B entry a 2-way set is 32 B, one cache line, and the probe it
-  competes against is only two operations. But note that Generation 2 is the
+- **2-way associativity — implemented November 2026.** Both ways of a set are
+  probed branchlessly; a fill toggles the set's victim bit, so the hot path
+  pays no LRU store (the JIT's inline probe mirrors this). The arrays grew to
+  16 KiB. The measurement that follows is the original argument for trying it.
+  But note that Generation 2 is the
   *second* time a cheaper hit test beat a smarter one here (§0), so weight the
   extra tag comparison accordingly. Original reasoning: 95–100% of misses are
   same-set conflicts, and more sets demonstrably don't fix that (§8). Caveat
@@ -694,7 +698,8 @@ to Generation 1 machinery are now moot and marked so.
 ### 11.1 Shape
 
 ```rust
-pub const NUTLB_BITS:  usize = 8;                       // 256 entries/array
+pub const NUTLB_BITS:  usize = 8;                       // 256 entries/way
+pub const NUM_NUTLB_WAYS: usize = 2;
 pub const NUM_NUTLB_WORDS: usize = NUM_NUTLB_ENTRIES / 64;   // 4
 
 #[derive(Clone, Copy, Default)]
@@ -704,12 +709,13 @@ pub struct NuTlbEntry {
     pub phys:    u64,   // PA[63:12] in [63:12]; C-field in [2:0]
 }
 
-pub nutlb:       [[NuTlbEntry; NUM_NUTLB_ENTRIES]; 2],   // [0]=Read [1]=Write
-pub nutlb_valid: [[u64; NUM_NUTLB_WORDS]; 2],            // one bit per set
+pub nutlb:       [[[NuTlbEntry; NUM_NUTLB_ENTRIES]; NUM_NUTLB_WAYS]; 2], // [Read|Write][way][set]
+pub nutlb_valid: [[[u64; NUM_NUTLB_WORDS]; NUM_NUTLB_WAYS]; 2],          // one bit per set/way
+pub nutlb_lru:   [[u64; NUM_NUTLB_WORDS]; 2],            // next victim way, flipped on fill
 ```
 
-16 B/entry, so both arrays together are **8 KiB** rather than Generation 1's
-16 KiB. The Read/Write split (§2) and the `phys` encoding are unchanged.
+16 B/entry, two ways, so all arrays together are **16 KiB** — the same as
+Generation 1's one-way 32 B entries, but with twice the residency. The Read/Write split (§2) and the `phys` encoding are unchanged.
 
 **A zero tag is no longer self-evidently invalid.** VA 0 is a legal page
 number, so validity comes *only* from the bitmask. Never test `virttag` without

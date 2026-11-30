@@ -427,7 +427,12 @@ pub struct MipsCore {
     /// the per-probe cost of the ASID/permission/generation checks, paid on
     /// every load and store, outweighed the refills the tags avoided. See
     /// docs/nutlb-design.md §12.
-    pub nutlb_valid: [[u64; NUM_NUTLB_WORDS]; 2],
+    pub nutlb_valid: [[[u64; NUM_NUTLB_WORDS]; NUM_NUTLB_WAYS]; 2],
+
+    /// Next way to evict per set (`0`/`1`), one bit per word. Toggled only on
+    /// a fill, so the hot hit path (including the JIT's inline probe) never
+    /// writes it; the next fill uses the other way of the set.
+    pub nutlb_lru: [[u64; NUM_NUTLB_WORDS]; 2],
 
     /// Called whenever CP0 Status (reg 12) is written, with (old_value, new_value).
     /// The first element is the callback function, the second is an opaque context pointer
@@ -1022,7 +1027,7 @@ pub struct MipsCore {
     /// the cache lines they currently share with `hot`/`pc`/`gpr`. jitv2
     /// reaches fields by `offset_of!` at codegen time, so the offsets adjust
     /// themselves; only locality is at stake, and only for fields *after* it.
-    pub nutlb: [[NuTlbEntry; NUM_NUTLB_ENTRIES]; 2],
+    pub nutlb: [[[NuTlbEntry; NUM_NUTLB_ENTRIES]; NUM_NUTLB_WAYS]; 2],
 
     /// Write-only landing slot for a load whose destination is `r0`.
     ///
@@ -1072,6 +1077,11 @@ mod nutlb_defs {
     pub const NUTLB_BITS: usize = 8;
     pub const NUM_NUTLB_ENTRIES: usize = 1 << NUTLB_BITS;
     pub const NUTLB_INDEX_MASK: u64 = (NUM_NUTLB_ENTRIES as u64) - 1;
+
+    /// Two ways per set. Direct mapping lost most of its hits to same-set
+    /// conflicts (`docs/nutlb-design.md` §8/§10); a second way doubles the
+    /// residents of a set at one extra tag compare per probe.
+    pub const NUM_NUTLB_WAYS: usize = 2;
 
     /// `nutlb_bitmask`: number of u64 words in one array's valid bitmask.
     /// 256 entries / 64 = 4, so a full flush is 4 stores per array.
@@ -1334,7 +1344,8 @@ impl MipsCore {
             nanotlb: [NanoTlbEntry::default(); 3],
             // All-zero = every set invalid, which is what a fresh core
             // wants; the tag array's contents are then unreachable.
-            nutlb_valid: [[0u64; NUM_NUTLB_WORDS]; 2],
+            nutlb_valid: [[[0u64; NUM_NUTLB_WORDS]; NUM_NUTLB_WAYS]; 2],
+            nutlb_lru: [[0u64; NUM_NUTLB_WORDS]; 2],
             status_changed_cb: None,
             // Placeholders — overwritten immediately by
             // MipsExecutor::install_jit_hooks (same pattern as translate_fn's
@@ -1476,7 +1487,7 @@ impl MipsCore {
             ip7_seq_shared: Arc::new(AtomicU64::new(0)),
             // 16 KiB of zeroes. `NuTlbEntry: Copy` so this is a const-promoted
             // memset, not 512 separate initializations.
-            nutlb: [[NuTlbEntry::default(); NUM_NUTLB_ENTRIES]; 2],
+            nutlb: [[[NuTlbEntry::default(); NUM_NUTLB_ENTRIES]; NUM_NUTLB_WAYS]; 2],
             #[cfg(feature = "jitv2")]
             gpr_scratch: 0,
             #[cfg(feature = "jitv2")]
@@ -2262,8 +2273,9 @@ impl MipsCore {
         self.nanotlb[2].invalidate();
     }
 
-    /// Drop every nutlb entry by clearing the valid bitmask. 8 stores total
-    /// (4 words x 2 arrays) no matter how many entries were live.
+    /// Drop every nutlb entry by clearing the valid bitmask and next-victim
+    /// bits. 16 stores total (4 words x 2 arrays x 2 ways) plus 8 LRU words,
+    /// regardless of how many entries were live.
     ///
     /// The tag array is deliberately left untouched: nothing reads a tag
     /// without first testing its bit, so stale tags are unreachable.
@@ -2273,19 +2285,35 @@ impl MipsCore {
     /// the flush is hung there rather than on individual call sites.
     #[inline]
     pub fn nutlb_clear(&mut self) {
-        self.nutlb_valid = [[0u64; NUM_NUTLB_WORDS]; 2];
+        self.nutlb_valid = [[[0u64; NUM_NUTLB_WORDS]; NUM_NUTLB_WAYS]; 2];
+        self.nutlb_lru = [[0u64; NUM_NUTLB_WORDS]; 2];
     }
 
     /// Is set `idx` of array `arr` live?
     #[inline(always)]
-    pub fn nutlb_is_valid(&self, arr: usize, idx: usize) -> bool {
-        (self.nutlb_valid[arr][idx >> 6] >> (idx & 63)) & 1 != 0
+    pub fn nutlb_is_valid(&self, arr: usize, way: usize, idx: usize) -> bool {
+        (self.nutlb_valid[arr][way][idx >> 6] >> (idx & 63)) & 1 != 0
     }
 
     /// Mark set `idx` of array `arr` live.
     #[inline(always)]
-    pub fn nutlb_set_valid(&mut self, arr: usize, idx: usize) {
-        self.nutlb_valid[arr][idx >> 6] |= 1u64 << (idx & 63);
+    pub fn nutlb_set_valid(&mut self, arr: usize, way: usize, idx: usize) {
+        self.nutlb_valid[arr][way][idx >> 6] |= 1u64 << (idx & 63);
+    }
+
+    /// Which way of this set the next fill evicts. Flipped on every fill, so
+    /// the hot hit path never pays an LRU store (the JIT's inline probe does
+    /// not update it either).
+    #[inline(always)]
+    pub fn nutlb_victim(&self, arr: usize, idx: usize) -> usize {
+        ((self.nutlb_lru[arr][idx >> 6] >> (idx & 63)) & 1) as usize
+    }
+
+    /// Set the next victim way for this set.
+    #[inline(always)]
+    pub fn nutlb_set_victim(&mut self, arr: usize, idx: usize, way: usize) {
+        let w = &mut self.nutlb_lru[arr][idx >> 6];
+        *w = (*w & !(1u64 << (idx & 63))) | ((way as u64 & 1) << (idx & 63));
     }
 
     /// Set interrupt bit

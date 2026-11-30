@@ -3462,20 +3462,15 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
     fn nutlb_translate<const W: bool>(&mut self, va: u64) -> TranslateResult {
         let idx = crate::cpu::mips_core::nutlb_index(va);
         let arr = if W { crate::cpu::mips_core::NUTLB_WRITE } else { crate::cpu::mips_core::NUTLB_READ };
-        let e = &self.core.nutlb[arr][idx];
-
-        // The whole hit test: one page compare, one bitmask bit. No
-        // generation, no ASID, no permission — all three are covered by
-        // flushing instead (see `MipsExecutor::nanotlb_invalidate`).
-        //
-        // Bitwise `&`, not `&&`: deliberately branchless. Short-circuit `&&`
-        // emits a second conditional jump for a predicate that is already
-        // this cheap; `&` costs one extra ALU op and zero branches, and is
-        // flat in the miss rate where `&&` degrades with it.
-        //
-        // The bitmask word load is independent of the entry load, so the two
-        // issue in parallel rather than serializing.
-        if (e.virttag == (va & !0xFFF)) & self.core.nutlb_is_valid(arr, idx) {
+        // Two ways per set. Both ways are probed branchlessly: each hit is a
+        // tag compare ANDed with its valid bit; the two results are OR-ed.
+        // No generation/ASID/permission — all covered by flushing.
+        let want = va & !0xFFF;
+        let (e0, e1) = (&self.core.nutlb[arr][0][idx], &self.core.nutlb[arr][1][idx]);
+        let hit0 = (e0.virttag == want) & self.core.nutlb_is_valid(arr, 0, idx);
+        let hit1 = (e1.virttag == want) & self.core.nutlb_is_valid(arr, 1, idx);
+        if hit0 | hit1 {
+            let e = if hit0 { e0 } else { e1 };
             #[cfg(feature = "tlbstats")]
             self.tlb.stats_nutlb_hit(if W { AccessType::Write } else { AccessType::Read });
             #[cfg(feature = "jitstats")]
@@ -3486,17 +3481,12 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
         #[cfg(feature = "tlbstats")]
         {
             let at = if W { AccessType::Write } else { AccessType::Read };
-            // Distinguish conflict from capacity/cold: a valid tag with a
-            // different page number means this set was occupied by someone
-            // else, which is the argument for more sets (or associativity).
-            //
-            // A zero tag is a legal page number, so validity has to come
-            // from the bitmask rather than from the tag being non-zero —
-            // otherwise every post-flush refill would be miscounted as a
-            // conflict.
-            let e = &self.core.nutlb[arr][idx];
-            let occupied = self.core.nutlb_is_valid(arr, idx);
-            if occupied && (e.virttag & !0xFFF) != (va & !0xFFF) {
+            // Conflict: either way holds a valid tag for another page.
+            let occupied0 = self.core.nutlb_is_valid(arr, 0, idx);
+            let occupied1 = self.core.nutlb_is_valid(arr, 1, idx);
+            if (occupied0 && (e0.virttag & !0xFFF) != want)
+                || (occupied1 && (e1.virttag & !0xFFF) != want)
+            {
                 self.tlb.stats_nutlb_conflict(at);
             }
             self.tlb.stats_nutlb_miss(at);
@@ -3507,7 +3497,9 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
         let at = if W { AccessType::Write } else { AccessType::Read };
         let result = (self.translate_fn)(self, va, at);
         if !result.is_exception() {
-            self.nutlb_fill::<W>(va, &result);
+            let way = self.core.nutlb_victim(arr, idx);
+            self.nutlb_fill::<W>(va, &result, way);
+            self.core.nutlb_set_victim(arr, idx, 1 - way);
         }
         result
     }
@@ -3539,7 +3531,7 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
 
     /// Fill the nutlb set for `va` from a successful translation.
     #[inline]
-    fn nutlb_fill<const W: bool>(&mut self, va: u64, result: &TranslateResult) {
+    fn nutlb_fill<const W: bool>(&mut self, va: u64, result: &TranslateResult, way: usize) {
         use crate::cpu::mips_core::*;
 
         // ERL is a do-not-cache window: while it is set, KUSEG/xuseg stop
@@ -3563,14 +3555,14 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
 
         let idx = nutlb_index(va);
         let arr = if W { NUTLB_WRITE } else { NUTLB_READ };
-        let e = &mut self.core.nutlb[arr][idx];
+        let e = &mut self.core.nutlb[arr][way][idx];
         e.virttag = va & !0xFFF;
         e.phys    = (result.phys & !0xFFF) | (result.status & 0x7) as u64;
         // Tag first, then validity. The order matters only for a reader that
         // could observe the entry between the two stores; nothing does today
         // (single-threaded per core), but publishing validity last is the
         // order that stays correct if that ever changes.
-        self.core.nutlb_set_valid(arr, idx);
+        self.core.nutlb_set_valid(arr, way, idx);
     }
 
     /// Invalidate the nanotlb and drop the cached PCP pointer along with it.

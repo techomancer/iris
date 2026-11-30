@@ -350,6 +350,10 @@ hashes are given where a change is easiest to understand by reading the commit.
 - IRIX spends less host time on address translation: raising or lowering the
   interrupt mask no longer empties the CPU's translation cache, which halves
   translation misses on a busy 4-CPU Tezro. All machines.
+- Address translation keeps twice as many recent pages per set on every
+  machine, so workloads that alternate between pages no longer evict each
+  other on every access. SMP guests keep a separate translation cache per
+  CPU.
 
 ### jitv2 memory
 
