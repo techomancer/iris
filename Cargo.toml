@@ -514,3 +514,9 @@ winit = { path = "third_party/winit-0.30.13" }
 # nokhwa -> cocoa/metal. The vendored copy makes `Class` opaque-but-inhabited, as
 # its maintained successor block2 does. Drop when nokhwa stops pulling `block`.
 block = { path = "third_party/block-0.1.6" }
+# shared_memory_extended 0.13.0 (the Ultra64 bridge) is the final release and
+# reaches Windows through win-sys 0.3 and windows 0.34, whose import library binds
+# WaitOnAddress and WakeByAddress* to vertdll.dll, the VBS enclave runtime. When
+# that library comes first on the link line, every std lock faults. The vendored
+# copy's Windows backend uses windows-sys 0.61 instead; nothing else changed.
+shared_memory_extended = { path = "third_party/shared_memory_extended-0.13.0" }
