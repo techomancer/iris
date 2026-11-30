@@ -154,34 +154,13 @@ pub(super) const OLD_KEYS: &[OldKey] = &[
         }
         false => Ok(false),
     }),
-    fold("serial_port_a", When::Placed, |c| {
-        let end = c.serial_port_a.take().map(|p| format!("tcp:{p}"));
-        serial_end(c, 'a', end)
-    }),
-    fold("serial_port_b", When::Placed, |c| {
-        let end = c.serial_port_b.take().map(|p| format!("tcp:{p}"));
-        serial_end(c, 'b', end)
-    }),
-    fold("o2.serial_port", When::Placed, |c| {
-        let end = c.o2.serial_port.take().map(|p| format!("tcp:{p}"));
-        serial_end(c, 'a', end)
-    }),
-    fold("serial_socket_a", When::Placed, |c| {
-        let end = c.serial_socket_a.take().map(|p| format!("unix:{p}"));
-        serial_end(c, 'a', end)
-    }),
-    fold("serial_socket_b", When::Placed, |c| {
-        let end = c.serial_socket_b.take().map(|p| format!("unix:{p}"));
-        serial_end(c, 'b', end)
-    }),
-    fold("serial_log_a", When::Placed, |c| {
-        let end = c.serial_log_a.take().map(|p| format!("log:{p}"));
-        serial_end(c, 'a', end)
-    }),
-    fold("serial_log_b", When::Placed, |c| {
-        let end = c.serial_log_b.take().map(|p| format!("log:{p}"));
-        serial_end(c, 'b', end)
-    }),
+    fold("serial_port_a", When::Placed, |c| serial_end(c.serial_port_a.take(), "tcp:", 'a', c)),
+    fold("serial_port_b", When::Placed, |c| serial_end(c.serial_port_b.take(), "tcp:", 'b', c)),
+    fold("o2.serial_port", When::Placed, |c| serial_end(c.o2.serial_port.take(), "tcp:", 'a', c)),
+    fold("serial_socket_a", When::Placed, |c| serial_end(c.serial_socket_a.take(), "unix:", 'a', c)),
+    fold("serial_socket_b", When::Placed, |c| serial_end(c.serial_socket_b.take(), "unix:", 'b', c)),
+    fold("serial_log_a", When::Placed, |c| serial_end(c.serial_log_a.take(), "log:", 'a', c)),
+    fold("serial_log_b", When::Placed, |c| serial_end(c.serial_log_b.take(), "log:", 'b', c)),
     refuse("xio_board", &[], "a `pci_cage` or `pci_shoehorn` [[devices]] entry at the XIO slot"),
     refuse("nvme", &[], "an `nvme` [[devices]] entry"),
     refuse("fibre_channel", &[], "a `qla2200` [[devices]] entry, with its disks as `hdd` entries at CARD/loopN"),
@@ -226,9 +205,9 @@ impl MachineConfig {
 
 /// An older serial key as an end of the `serial` entry at its channel's port (A listened on 8880, B on 8881). A socket or log
 /// key was served beside the default listener, so a new entry starts with `tcp:` at the default.
-fn serial_end(c: &mut MachineConfig, channel: char, end: Option<String>) -> Result<bool, String> {
+fn serial_end(old: Option<impl std::fmt::Display>, scheme: &str, channel: char, c: &mut MachineConfig) -> Result<bool, String> {
     use crate::dev::serial_dev::{SerialDeviceConfig, SerialKind};
-    let Some(end) = end else { return Ok(false) };
+    let Some(end) = old.map(|p| format!("{scheme}{p}")) else { return Ok(false) };
     let default = Some(if channel == 'a' { 8880 } else { 8881 });
     let (n, tcp) = crate::dev::serial_dev::ports(c.machine.profile).iter().find(|p| p.1 == default).map(|p| (p.0, p.1.unwrap_or(0))).ok_or_else(|| format!("{end}: this machine has no serial channel {channel}"))?;
     let at = format!("serial{n}");
