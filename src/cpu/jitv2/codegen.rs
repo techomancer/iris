@@ -5103,27 +5103,29 @@ fn emit_mem_write_fast(ctx: &mut EmitCtx, value: Value, size: MemSize, path: &In
         let gen_base = ctx.builder.ins().load(ptr_ty, mem, ctx.core_ptr,
             ir::immediates::Offset32::new(core_offset_of_jit_tc_gen()));
         let page = ctx.builder.ins().ushr_imm_s(path.fast_phys, 12);
-        let off = ctx.builder.ins().imul_imm_s(page, 8);
+        // Per-CPU slots: `GEN_SLOTS` counters per page, cpu `n` at slot `n`.
+        // Only this CPU's thread writes its slot, so the store is a plain
+        // load+add+store — no shared atomic RMW on every guest store, which
+        // was the jitv2 tax and ping-ponged between CPUs and compile workers.
+        let cpu = ctx.builder.ins().load(ir::types::I8, mem, ctx.core_ptr,
+            ir::immediates::Offset32::new(std::mem::offset_of!(MipsCore, cpu_id) as i32));
+        let cpu = ctx.builder.ins().uextend(ir::types::I64, cpu);
+        let group = ctx.builder.ins().ishl_imm_s(page, crate::ppmem::GEN_SHIFT as i64);
+        let cpu_slot = ctx.builder.ins().iadd_imm_s(cpu, 1);
+        let slot = ctx.builder.ins().iadd(group, cpu_slot);
+        let off = ctx.builder.ins().imul_imm_s(slot, 8);
         let gp = ctx.builder.ins().iadd(gen_base, off);
-        if ctx.dc_geometry.atomic_gen {
-            let one = ctx.builder.ins().iconst(ir::types::I64, 1);
-            ctx.builder.ins().atomic_rmw(ir::types::I64, mem, ir::AtomicRmwOp::Add, gp, one);
+        let cur = ctx.builder.ins().load(ir::types::I64, mem, gp,
+            ir::immediates::Offset32::new(0));
+        let inc = ctx.builder.ins().iadd_imm_s(cur, 1);
+        // Release, after the bytes: a compile snapshot reading the slot with
+        // Acquire sees them too. On x86_64 a plain store is already Release;
+        // on a weakly ordered host it is `stlr`. No `atomic_rmw`: the slot is
+        // single-writer, and an RMW would put the shared-line ping-pong back.
+        if cfg!(target_arch = "x86_64") {
+            ctx.builder.ins().store(mem, inc, gp, ir::immediates::Offset32::new(0));
         } else {
-            let cur = ctx.builder.ins().load(ir::types::I64, mem, gp,
-                ir::immediates::Offset32::new(0));
-            let inc = ctx.builder.ins().iadd_imm_s(cur, 1);
-            // Release, after the bytes: a compile snapshot that sees the new
-            // generation sees them too, as the Rust side's release bump
-            // (`tc_bump_gen`) gives. On x86_64 a plain store is that already
-            // (stores are not reordered with earlier stores), and Cranelift's
-            // `atomic_store` would add an `mfence` to every guest store; on
-            // a weakly ordered host it is `stlr`. The atomic add above is
-            // sequentially consistent already.
-            if cfg!(target_arch = "x86_64") {
-                ctx.builder.ins().store(mem, inc, gp, ir::immediates::Offset32::new(0));
-            } else {
-                ctx.builder.ins().atomic_store(mem, inc, gp);
-            }
+            ctx.builder.ins().atomic_store(mem, inc, gp);
         }
 
         // tc_invalidate_l2_code: writing the line makes L2's decoded

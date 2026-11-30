@@ -351,6 +351,13 @@ hashes are given where a change is easiest to understand by reading the commit.
   interrupt mask no longer empties the CPU's translation cache, which halves
   translation misses on a busy 4-CPU Tezro. All machines.
 
+### jitv2 memory
+
+- jitv2 no longer bumps a shared per-page counter on every guest store. Each
+  CPU bumps its own counter slot and a compile reads the maximum of all slots,
+  so this also removes the cross-CPU cache-line contention. All machines;
+  especially SMP guests on small hosts.
+
 ### jitv2 compile order
 
 - Under jitv2, code that turns hot while the compile workers are behind is

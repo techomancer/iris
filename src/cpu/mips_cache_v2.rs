@@ -816,6 +816,11 @@ pub trait MipsCache: Send + Sync {
     #[cfg(feature = "jitv2")]
     unsafe fn set_tcache_gen_window(&self, _gen_base: *mut AtomicU64) {}
 
+    /// JIT v2: which guest CPU owns this cache, for the per-CPU generation
+    /// slot a store bumps. Default no-op for caches without an inline store.
+    #[cfg(feature = "jitv2")]
+    fn set_jit_cpu_id(&self, _cpu: u8) {}
+
     /// L1/L2 geometry, so CP0 Config reports this model rather than a build-time constant.
     const IC_SIZE: usize;
     const IC_LINE: usize;
@@ -1494,6 +1499,9 @@ pub struct CpuCache<
     /// the guest just modified.
     #[cfg(feature = "jitv2")]
     tc_gen: UnsafeCell<*mut AtomicU64>,
+    /// Which guest CPU owns this cache; its own gen slot is bumped on stores.
+    #[cfg(feature = "jitv2")]
+    jit_cpu_id: UnsafeCell<u8>,
 }
 
 unsafe impl<const IC_SIZE: usize, const IC_LINE: usize, const IC_WAYS: usize, const IC_TAGS: usize,
@@ -1665,6 +1673,8 @@ impl<const IC_SIZE: usize, const IC_LINE: usize, const IC_WAYS: usize, const IC_
             tc_bitmap: AtomicU64::new(0),
             #[cfg(feature = "jitv2")]
             tc_gen: UnsafeCell::new(std::ptr::null_mut()),
+            #[cfg(feature = "jitv2")]
+            jit_cpu_id: UnsafeCell::new(0),
             #[cfg(feature = "r5ksc_triton")]
             l2_enabled: false, // starts disabled; PROM enables via CONFIG_SE
             // Const-guarded: a direct-mapped model allocates none of these.
@@ -1778,9 +1788,15 @@ impl<const IC_SIZE: usize, const IC_LINE: usize, const IC_WAYS: usize, const IC_
         {
             let g = unsafe { *self.tc_gen.get() };
             if !g.is_null() {
-                let page = (_phys_addr >> 12) as usize;
-                // Release, after the bytes (`PpMemory::bump_gen`).
-                unsafe { (*g.add(page)).fetch_add(1, Ordering::Release) };
+                let slot = ((_phys_addr >> 12) as usize) << crate::ppmem::GEN_SHIFT
+                    | (*unsafe { &*self.jit_cpu_id.get() }) as usize + 1;
+                // Only this CPU's thread stores its slot: a plain Release
+                // store, not the shared `fetch_add` tax. `current_gen()`
+                // takes the max over all CPUs' slots.
+                unsafe {
+                    let c = g.add(slot);
+                    (*c).store((*c).load(Ordering::Relaxed).wrapping_add(1), Ordering::Release);
+                }
             }
         }
     }
@@ -3603,6 +3619,11 @@ impl<const IC_SIZE: usize, const IC_LINE: usize, const IC_WAYS: usize, const IC_
     #[cfg(feature = "jitv2")]
     unsafe fn set_tcache_gen_window(&self, gen_base: *mut AtomicU64) {
         unsafe { self.set_tcache_gen_window_impl(gen_base) }
+    }
+
+    #[cfg(feature = "jitv2")]
+    fn set_jit_cpu_id(&self, cpu: u8) {
+        unsafe { *self.jit_cpu_id.get() = cpu };
     }
 
     const IC_SIZE: usize = IC_SIZE;

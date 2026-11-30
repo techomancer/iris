@@ -98,7 +98,7 @@ impl CodeKey {
 
     /// [`Self::flat`] as a bus answers it, counted by `gen`.
     pub const fn flat_page(addr: u64, gen: *const std::sync::atomic::AtomicU64) -> CodePage {
-        CodePage { key: Self::flat(addr), gen, words: std::ptr::null() }
+        CodePage { key: Self::flat(addr), gen, words: std::ptr::null(), gen_slots: 1 }
     }
 }
 
@@ -111,6 +111,13 @@ impl CodeKey {
 pub struct CodePage {
     pub key: CodeKey,
     pub gen: *const std::sync::atomic::AtomicU64,
+    /// How many generation counters follow `gen` for this page. RAM banks
+    /// publish [`crate::ppmem::GEN_SLOTS`] (one per CPU plus external); ROM /
+    /// MMIO devices have a single never-bumped counter (1). A compile reads
+    /// all of them and takes the max, so a device with one counter is not
+    /// read out of bounds.
+    #[cfg(feature = "jitv2")]
+    pub gen_slots: u8,
     /// The page's 1024 words in the bank's own storage, for a bank that can
     /// hand them out: the JIT's compile workers read the page there, with no
     /// bus and no address. Like `gen` it belongs to the bank, stays put when
@@ -147,7 +154,8 @@ impl CodeBank {
     /// The page holding byte `offset` of this bank, counted by `gen`.
     #[inline]
     pub fn page(&self, offset: u64, gen: *const std::sync::atomic::AtomicU64) -> CodePage {
-        CodePage { key: self.key(offset), gen, words: std::ptr::null() }
+        CodePage { key: self.key(offset), gen, words: std::ptr::null(),
+                   gen_slots: crate::ppmem::GEN_SLOTS as u8 }
     }
 }
 

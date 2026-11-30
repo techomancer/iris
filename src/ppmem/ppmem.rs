@@ -79,13 +79,33 @@ pub fn bitmap_maps_at(bitmap: u64, shift: u32, phys: u64) -> bool {
     region < 64 && bitmap & (1u64 << region) != 0
 }
 
-/// Bytes of RAM per generation counter: one `AtomicU64` per 4KB page.
+/// Generation counters per 4KB page: one per guest CPU plus one for writes
+/// that do not come from a CPU (DMA, devices, the monitor).
 ///
-/// `4096 / 8 == 512`, so a region's gen block is always its data size >> 9 and
-/// sits at its data offset >> 9 — which is what keeps `gen_ptr` a pure shift
-/// off the physical address.
+/// A store from a CPU thread bumps **only its own slot**, with a plain
+/// (non-RMW) store — the shared `fetch_add(1, Release)` on every guest store
+/// was a measurable jitv2 tax and ping-ponged the cache line between CPUs and
+/// compile workers. A compile reads the **maximum** of all slots, so a write
+/// by any CPU (or a device) is always observed before code is published.
+/// `MAX_CPUS` is 8, so 16 slots keeps `GEN_RATIO` a power of two and the gen
+/// window a pure shift off `phys`.
 #[cfg(feature = "jitv2")]
-pub const GEN_RATIO: u64 = (JITV2_PAGE_SIZE as u64) / 8;
+pub const GEN_SLOTS: usize = 16;
+#[cfg(feature = "jitv2")]
+pub const GEN_SHIFT: u32 = 4;
+/// Slot used by writes with no guest CPU (DMA, device, monitor). CPU `n`
+/// uses slot `n` (`0..MAX_CPUS`).
+#[cfg(feature = "jitv2")]
+pub const GEN_EXTERNAL_SLOT: usize = 0;
+
+/// Bytes of RAM per generation-counter *group* (one group = `GEN_SLOTS`
+/// counters for a 4KB page).
+///
+/// `4096 / 16 == 256`, so a region's gen block is its data size >> 8 and sits
+/// at its data offset >> 8 — which keeps both `gen_ptr` and the window's
+/// `gen_window_base + (phys >> 12)` a pure shift off `phys`.
+#[cfg(feature = "jitv2")]
+pub const GEN_RATIO: u64 = (JITV2_PAGE_SIZE as u64) / (GEN_SLOTS as u64) / 8;
 
 /// Size of the generation window: one `AtomicU64` per 4KB page of the 4GB
 /// physical space = 8MB. A larger window scales with it.
@@ -138,7 +158,7 @@ pub trait MappedMemory {
     fn window_base(&self) -> *mut u8;
 
     /// Base of the generation window. The counter for guest physical `p` is at
-    /// `gen_window_base() + (p >> 12)` — a pure shift off the physical
+    /// `gen_window_base() + (p >> 12) * GEN_SLOTS` — a pure shift off the physical
     /// address, no bank lookup, no masking, because banks' gen objects are
     /// mapped here in lockstep with their data.
     ///
@@ -325,35 +345,55 @@ impl PpMemory {
         &self.gen_mem
     }
 
-    /// Number of generation counters this bank has (one per 4KB page).
+    /// Number of 4KB pages this bank has.
     #[cfg(feature = "jitv2")]
     #[inline(always)]
-    fn gen_count(&self) -> usize {
+    fn gen_pages(&self) -> usize {
         self.size_bytes / JITV2_PAGE_SIZE
     }
 
-    /// JIT v2: bump the generation counter for the page containing `addr`.
+    /// Number of generation counters this bank has (`GEN_SLOTS` per page).
+    #[cfg(feature = "jitv2")]
+    #[inline(always)]
+    fn gen_count(&self) -> usize {
+        self.gen_pages() * GEN_SLOTS
+    }
+
+    /// JIT v2: bump the generation counter for the page containing `addr`
+    /// for a write with **no guest CPU** (DMA, device, monitor). Uses the
+    /// shared external slot; CPU stores use [`Self::bump_gen_cpu`] instead.
     #[cfg(feature = "jitv2")]
     #[inline(always)]
     fn bump_gen(&self, addr: u64) {
         let page = self.off(addr) / JITV2_PAGE_SIZE;
         // Release, after the bytes, for the same reason `Memory::bump_gen` is: a
         // compile snapshot that sees the new generation must see them too.
-        unsafe { (*self.gen_base.add(page)).fetch_add(1, Ordering::Release) };
+        unsafe { (*self.gen_base.add(page * GEN_SLOTS + GEN_EXTERNAL_SLOT)).fetch_add(1, Ordering::Release) };
     }
 
-    /// JIT v2: raw pointer to the generation counter for `addr`'s page.
-    ///
-    /// Valid for the lifetime of `&self`. Note the window offers the same
-    /// counter at `gen_window_base + (phys >> 12) * 8` — the two resolve to the
-    /// same physical memory whenever this bank is mapped, because
-    /// [`PpMemSpace::map_bank`] maps data and gen from these same two objects
-    /// in lockstep.
+    /// JIT v2: bump `cpu`'s own generation counter for the page containing
+    /// `addr`. Only the CPU's own thread ever writes this slot, so a plain
+    /// load+store replaces the per-store atomic RMW. `Release` publishes the
+    /// preceding data store to a compile that reads the slot with `Acquire`.
+    #[cfg(feature = "jitv2")]
+    #[inline(always)]
+    fn bump_gen_cpu(&self, addr: u64, cpu: usize) {
+        let page = self.off(addr) / JITV2_PAGE_SIZE;
+        unsafe {
+            let g = self.gen_base.add(page * GEN_SLOTS + 1 + (cpu % (GEN_SLOTS - 1)));
+            (*g).store((*g).load(Ordering::Relaxed).wrapping_add(1), Ordering::Release);
+        }
+    }
+
+    /// JIT v2: pointer to the **first** of `GEN_SLOTS` counters for `addr`'s
+    /// page (slot 0). A `PhysicalCodePage` reads all slots from here via
+    /// [`crate::cpu::jitv2::jitv2::PhysicalCodePage::current_gen`]. The window
+    /// the window offers the group at `gen_window_base + (phys >> 12) * GEN_SLOTS`.
     #[cfg(feature = "jitv2")]
     #[inline]
     pub fn gen_ptr(&self, addr: u64) -> *const AtomicU64 {
         let page = self.off(addr) / JITV2_PAGE_SIZE;
-        unsafe { self.gen_base.add(page) as *const AtomicU64 }
+        unsafe { self.gen_base.add(page * GEN_SLOTS) as *const AtomicU64 }
     }
 
     #[cfg(feature = "jitv2")]
@@ -518,7 +558,7 @@ impl BusDevice for PpMemory {
             let end = self.off(last) / JITV2_PAGE_SIZE;
             // Release, after the bytes (`bump_gen`).
             let bump = |page: usize| unsafe {
-                (*self.gen_base.add(page)).fetch_add(1, Ordering::Release);
+                (*self.gen_base.add(page * GEN_SLOTS + GEN_EXTERNAL_SLOT)).fetch_add(1, Ordering::Release);
             };
             if end >= start {
                 for page in start..=end {
@@ -526,7 +566,7 @@ impl BusDevice for PpMemory {
                 }
             } else {
                 // Wrapped around the mask: bump the two remaining spans.
-                for page in start..self.gen_count() {
+                for page in start..self.gen_pages() {
                     bump(page);
                 }
                 for page in 0..=end {
@@ -699,7 +739,7 @@ pub struct PpMemSpace {
     ///
     /// Mapped in lockstep with `space` — see [`PpMemSpace::map_bank`] — so a
     /// mirrored data page and its counter are the same physical memory. That
-    /// makes `gen_ptr(phys) == gen_window_base + (phys >> 12) * 8` a pure
+    /// makes `gen_ptr(phys) == gen_window_base + (phys >> 12) * GEN_SLOTS` a pure
     /// function of the physical address, with no bank lookup and no masking.
     #[cfg(feature = "jitv2")]
     gen_space: AddrSpace,
@@ -1313,7 +1353,7 @@ impl PpMemSpace {
             let d = if on { GEN_HELD } else { 1u64.wrapping_sub(GEN_HELD) };
             let gens = self.gen_space.base() as *const AtomicU64;
             for a in (page..end).step_by(PAGE_SIZE as usize) {
-                unsafe { (*gens.add((a / PAGE_SIZE as u64) as usize)).fetch_add(d, Ordering::Release) };
+                unsafe { (*gens.add((a / PAGE_SIZE as u64) as usize * GEN_SLOTS)).fetch_add(d, Ordering::Release) };
             }
         }
     }
@@ -1550,7 +1590,7 @@ impl MappedMemory for PpMemSpace {
             // the same counters". That holds for DATA — one object, two views of
             // the same mmap — but **not** for the generation window, which is a
             // separate parallel mapping addressed by a pure shift
-            // (`gen_window_base() + (p >> 12)`, no bank lookup, no masking). Two
+            // (`gen_window_base() + (p >> 12) * GEN_SLOTS`, no bank lookup, no masking). Two
             // addresses aliasing one page therefore index two *different* counters
             // unless the alias's gen range is explicitly mapped onto the same gen
             // object.
@@ -1816,7 +1856,7 @@ mod tests {
         let base = 0x0800_0000u64;
         space.map_bank(0, base, 8 * MB as u64, 8 * MB as u64).unwrap();
         let data = unsafe { space.window_base().add(base as usize + 0x100) as *const u32 };
-        let gen = unsafe { space.gen_window_base().add((base as usize + 0x100) >> 12) };
+        let gen = unsafe { space.gen_window_base().add(((base as usize + 0x100) >> 12) * GEN_SLOTS) };
         unsafe {
             *(data as *mut u32) = 0xFEED_FACE;
             (*gen).fetch_add(7, std::sync::atomic::Ordering::Relaxed);
@@ -2013,12 +2053,12 @@ mod tests {
     /// The low-512KB alias and LOMEM must resolve to the SAME generation
     /// counter — they are the same physical pages.
     ///
-    /// `gen_window_base() + (p >> 12)` is documented as "a pure shift off the
+    /// `gen_window_base() + (p >> 12) * GEN_SLOTS` is documented as "a pure shift off the
     /// physical address, no bank lookup, no masking", which means two addresses
     /// aliasing one page index *different* counters unless the alias's gen
     /// range is explicitly mapped onto the same object. `map_alias` only does
     /// that when the gen range meets host granularity, and the low-512KB alias
-    /// needs just 1KB of counters (512KB / GEN_RATIO = 1024 B < 4096), so the
+    /// needs 16KB of counters (512KB / GEN_RATIO = 16KB, now a whole granule), so the
     /// mapping is skipped — the code says so itself, calling it "harmless,
     /// since an alias is by definition the same physical pages ... hence the
     /// same counters". That reasoning holds for DATA (one mmap, two views) but
@@ -2054,7 +2094,7 @@ mod tests {
         // addresses legitimately differ while their contents must not.
         let genbase = space.gen_window_base();
         let alias_ctr = unsafe { &*genbase.add(0) };
-        let lomem_ctr = unsafe { &*genbase.add(0x0800_0000 >> 12) };
+        let lomem_ctr = unsafe { &*genbase.add((0x0800_0000 >> 12) as usize * GEN_SLOTS) };
 
         let a0 = alias_ctr.load(Ordering::Relaxed);
         let l0 = lomem_ctr.load(Ordering::Relaxed);
@@ -2139,7 +2179,7 @@ mod tests {
         space.map_bank(0, base, 128 * MB as u64, 32 * MB as u64).unwrap();
 
         let gw = space.gen_window_base();
-        let counter = |phys: u64| unsafe { &*gw.add((phys >> 12) as usize) };
+        let counter = |phys: u64| unsafe { &*gw.add(((phys >> 12) as usize) * GEN_SLOTS) };
 
         // Bump the counter for the first page through mirror 0, and observe it
         // through every other mirror.
@@ -2211,9 +2251,9 @@ mod tests {
         space.map_bank(0, 0x0800_0000, 8 * MB as u64, 8 * MB as u64).unwrap();
         let gw = space.gen_window_base();
         for phys in [0x0800_0000u64, 0x0800_1000, 0x0840_0000, 0x087F_F000] {
-            let expect = unsafe { gw.add((phys >> 12) as usize) };
-            let got = unsafe { (gw as *mut u8).add((phys >> 12) as usize * 8) } as *mut AtomicU64;
-            assert_eq!(expect, got, "gen offset is not (phys >> 12) * 8 at {phys:#x}");
+            let expect = unsafe { gw.add(((phys >> 12) as usize) * GEN_SLOTS) };
+            let got = unsafe { (gw as *mut u8).add(((phys >> 12) as usize) * GEN_SLOTS * 8) } as *mut AtomicU64;
+            assert_eq!(expect, got, "gen offset is not (phys >> 12) * GEN_SLOTS * 8 at {phys:#x}");
         }
     }
 
@@ -2221,13 +2261,13 @@ mod tests {
     #[cfg(feature = "jitv2")]
     #[test]
     fn gen_window_sizing() {
-        assert_eq!(GEN_RATIO, 512, "4096 bytes per page / 8 bytes per counter");
-        assert_eq!(GEN_WINDOW_SIZE, 8 * 1024 * 1024, "4GB / 512 = 8MB");
+        assert_eq!(GEN_RATIO, 32, "4096 bytes per page / 16 counters / 8 bytes");
+        assert_eq!(GEN_WINDOW_SIZE, 128 * 1024 * 1024, "4GB / 32 = 128MB");
         // The smallest supported bank must still produce a whole number of
         // host-granularity-sized gen blocks.
         let min_bank = 8 * MB;
         let gen_bytes = min_bank / GEN_RATIO as usize;
-        assert_eq!(gen_bytes, 16 * 1024, "8MB bank => 16KB of counters");
+        assert_eq!(gen_bytes, 256 * 1024, "8MB bank => 256KB of counters (16 per page)");
     }
 
     // ---- cached views ----
@@ -2361,7 +2401,7 @@ mod tests {
         space.map_bank(0, 0, 64 * MB as u64, 64 * MB as u64).unwrap();
         let ((a, _fa), (b, _fb)) = (view_of(&space), view_of(&space));
         let gen = |g: *const AtomicU64| unsafe { (*g).load(Ordering::Relaxed) };
-        let at = || unsafe { space.gen_window_base().add(0x2000 >> 12) as *const AtomicU64 };
+        let at = || unsafe { space.gen_window_base().add((0x2000 >> 12) as usize * GEN_SLOTS) as *const AtomicU64 };
         space.hold_line_page(a, 0x2000);
         space.hold_line_page(b, 0x2040);
         assert_eq!(gen(at()) / GEN_HELD, 2, "a mark for each CPU");
@@ -2402,7 +2442,7 @@ mod tests {
         let (space, _banks) = PpMemSpace::with_bank_sizes(&[64]).unwrap();
         space.allow_unbacked_lines(0, 64 * MB as u64);
         let ((a, _fa), (b, _fb)) = (view_of(&space), view_of(&space));
-        let gen = || unsafe { (*(space.gen_window_base().add(0x10_0000 >> 12) as *const AtomicU64)).load(Ordering::Relaxed) };
+        let gen = || unsafe { (*(space.gen_window_base().add((0x10_0000 >> 12) as usize * GEN_SLOTS) as *const AtomicU64)).load(Ordering::Relaxed) };
         assert_eq!(space.hold_line_page(a, 0x10_0000), Some(true));
         assert_eq!(space.hold_line_page(b, 0x10_0040), Some(true));
         assert_eq!(gen() / GEN_HELD, 0, "no memory, no mark");

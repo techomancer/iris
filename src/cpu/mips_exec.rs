@@ -3268,6 +3268,9 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
     /// so any path already re-running that is covered.
     #[cfg(feature = "jitv2")]
     pub fn install_jit_mem_ptrs(&mut self) {
+        // The cache's inline/interpreter store path bumps this CPU's own gen
+        // slot (single-writer, no shared atomic RMW).
+        self.cache.set_jit_cpu_id(self.core.cpu_id);
         let mut geom = self.cache.jit_dc_geometry();
         geom.atomic_gen = self.core.smp || std::env::var_os("IRIS_JIT_ATOMIC_GEN").is_some();
         // Publish for the async compile workers, which own their Codegens by

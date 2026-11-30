@@ -18,3 +18,5 @@ pub mod ppmem;
 pub use map::{align_up, granularity, is_aligned, AddrSpace, Prot, SharedMem};
 pub use devmap::SparseDeviceMap;
 pub use ppmem::{bitmap_maps, bitmap_maps_at, map_granule, window_shift, MappedMemory, FINE_SHIFT, PpMemSpace, PpMemory, BITMAP_SHIFT, LARGE_WINDOW_SIZE, WINDOW_SIZE};
+#[cfg(feature = "jitv2")]
+pub use ppmem::{GEN_EXTERNAL_SLOT, GEN_RATIO, GEN_SHIFT, GEN_SLOTS, GEN_WINDOW_SIZE};

@@ -242,6 +242,9 @@ pub struct ShadowCache<
     tc_key: AtomicU64,
     #[cfg(feature = "jitv2")]
     tc_gen: UnsafeCell<*mut std::sync::atomic::AtomicU64>,
+    /// Which guest CPU owns this cache; its own gen slot is bumped on stores.
+    #[cfg(feature = "jitv2")]
+    jit_cpu_id: UnsafeCell<u8>,
     /// Decoded instructions, by physical page. Never touches the shadow
     /// arrays above — see `decode_cache`.
     decode: UnsafeCell<crate::cpu::decode_cache::DecodeCache>,
@@ -319,6 +322,8 @@ impl<
             tc_key: AtomicU64::new(0),
             #[cfg(feature = "jitv2")]
             tc_gen: UnsafeCell::new(std::ptr::null_mut()),
+            #[cfg(feature = "jitv2")]
+            jit_cpu_id: UnsafeCell::new(0),
             decode: UnsafeCell::new(crate::cpu::decode_cache::DecodeCache::new()),
             view_space: UnsafeCell::new(std::ptr::null()),
             view: UnsafeCell::new(0),
@@ -361,8 +366,16 @@ impl<
         {
             let g = unsafe { *self.tc_gen.get() };
             if !g.is_null() {
-                // Release, after the bytes (`PpMemory::bump_gen`).
-                unsafe { (*g.add((_phys >> 12) as usize)).fetch_add(1, std::sync::atomic::Ordering::Release) };
+                let slot = ((_phys >> 12) as usize) << crate::ppmem::GEN_SHIFT
+                    | (*unsafe { &*self.jit_cpu_id.get() }) as usize + 1;
+                // Single-writer slot: a plain Release store, not a shared
+                // atomic RMW on every guest store. `current_gen()` reads the
+                // max across all CPUs' slots.
+                unsafe {
+                    let c = g.add(slot);
+                    (*c).store((*c).load(std::sync::atomic::Ordering::Relaxed).wrapping_add(1),
+                               std::sync::atomic::Ordering::Release);
+                }
             }
         }
     }
@@ -941,6 +954,11 @@ impl<
     #[cfg(feature = "jitv2")]
     unsafe fn set_tcache_gen_window(&self, gen_base: *mut std::sync::atomic::AtomicU64) {
         unsafe { *self.tc_gen.get() = gen_base };
+    }
+
+    #[cfg(feature = "jitv2")]
+    fn set_jit_cpu_id(&self, cpu: u8) {
+        unsafe { *self.jit_cpu_id.get() = cpu };
     }
 
     /// Under tcache, a tagless geometry: the inline path is the window alone.

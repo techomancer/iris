@@ -973,7 +973,8 @@ impl JitStats {
 /// somehow executes out of true MMIO, this makes the JIT treat it like an
 /// immutable ROM page instead — the JIT is not in the business of making
 /// that scenario correct or fast, just of not crashing on it.
-static NEVER_COMPILABLE_GEN: AtomicU64 = AtomicU64::new(0);
+static NEVER_COMPILABLE_GEN: [AtomicU64; crate::ppmem::GEN_SLOTS] =
+    [const { AtomicU64::new(0) }; crate::ppmem::GEN_SLOTS];
 
 /// Per-physical-page code cache metadata (§13.1 — one compiled function per
 /// page, internal dispatch by entry offset, superseding the old one-function-
@@ -1007,6 +1008,10 @@ pub struct PhysicalCodePage {
     /// returns null) gets pointed at the shared [`NEVER_COMPILABLE_GEN`]
     /// fallback instead, by `claim()`.
     gen: *const AtomicU64,
+    /// How many counters follow `gen` (RAM: `GEN_SLOTS`, ROM/MMIO: 1).
+    /// Bounds `current_gen()`'s max over the per-CPU slots.
+    #[cfg(feature = "jitv2")]
+    gen_slots: u8,
     /// Offsets some dispatch has asked for an entry point at (§13.2) — a
     /// superset of `compiled` in general (a bit can be requested long before
     /// any compile picks it up, and stays requested across however many
@@ -1571,7 +1576,8 @@ impl PhysicalCodePage {
             addr: std::array::from_fn(|cpu| AtomicU32::new(if claimed && cpu == 0 { pfn << 1 } else { NO_ADDR })),
             words: std::ptr::null(),
             next: NO_SLOT,
-            gen: if gen.is_null() { &NEVER_COMPILABLE_GEN } else { gen },
+            gen: if gen.is_null() { NEVER_COMPILABLE_GEN.as_ptr() } else { gen },
+            gen_slots: 1,
             requested: new_bitmap(),
             denied: new_bitmap_all_set(),
             compiled: new_bitmap(),
@@ -1709,17 +1715,19 @@ impl PhysicalCodePage {
     /// [`Self::claim`] for the page a bus answered with.
     pub fn claim_code(&mut self, code: crate::traits::CodePage, fr1: bool) {
         self.claim(code.key, code.gen, fr1);
+        self.gen_slots = code.gen_slots;
         self.words = code.words;
     }
 
     pub fn claim(&mut self, key: CodeKey, gen: *const AtomicU64, fr1: bool) {
-        debug_assert!(std::ptr::eq(self.gen, &NEVER_COMPILABLE_GEN) && !self.is_claimed(),
+        debug_assert!(std::ptr::eq(self.gen, NEVER_COMPILABLE_GEN.as_ptr()) && !self.is_claimed(),
             "claim() called on a slot that wasn't clean (key={:?}) — every path that reuses a slot must reset it first (see reset_to_unclaimed)",
             self.key);
         debug_assert!(!self.has_code(),
             "claim() called on a slot with a still-published function — mega_flush must reset_to_unclaimed before this slot can be reused");
         self.key = key;
-        self.gen = if gen.is_null() { &NEVER_COMPILABLE_GEN } else { gen };
+        self.gen = if gen.is_null() { NEVER_COMPILABLE_GEN.as_ptr() } else { gen };
+        self.gen_slots = 1;
         self.fr1.store(fr1, Ordering::Relaxed);
         // A freshly-claimed slot has no bail outstanding: `fr1` was just set
         // from the live mode, so there is nothing to correct.
@@ -1802,7 +1810,7 @@ impl PhysicalCodePage {
         for a in &self.addr {
             a.store(NO_ADDR, Ordering::Relaxed);
         }
-        self.gen = &NEVER_COMPILABLE_GEN;
+        self.gen = NEVER_COMPILABLE_GEN.as_ptr();
     }
 
     /// Reset `requested`/`denied`/`compiled` bitmaps, the compiled `func`
@@ -1825,9 +1833,19 @@ impl PhysicalCodePage {
     /// branch needed on the caller's part.
     #[inline]
     pub fn current_gen(&self) -> u64 {
-        // Relaxed: publish-time (§13.3) and mutation-time (§7) orderings are
-        // established by the fetch_or/re-read pair at those call sites, not here.
-        unsafe { (*self.gen).load(Ordering::Relaxed) }
+        // Per-CPU slots: a CPU store bumps only its own slot with a plain
+        // Release store; device/DMA writes bump the external slot. The page's
+        // generation is the maximum of all of them, so a write by any CPU is
+        // observed before code is published. `Acquire` pairs with that
+        // Release, making the preceding data bytes visible to the compile
+        // snapshot (§7/§13.3). `NEVER_COMPILABLE_GEN` is one shared counter,
+        // so reading it repeatedly just returns the same value.
+        let mut gen = 0u64;
+        for slot in 0..self.gen_slots as usize {
+            let g = unsafe { (*self.gen.add(slot)).load(Ordering::Acquire) };
+            gen = gen.max(g);
+        }
+        gen
     }
 
     /// Relaxed read of `entry_gen` — the generation `func`/`compiled` were
@@ -3245,6 +3263,7 @@ impl Jitv2 {
             key: CodeKey::at_address(at.space, at.pfn, uncached),
             gen: bus.gen_ptr(addr),
             words: std::ptr::null(),
+            gen_slots: 1, // no bank answered: a single device counter
         });
         let slot = match self.by_key.get(&code.key) {
             Some(&slot) => slot,

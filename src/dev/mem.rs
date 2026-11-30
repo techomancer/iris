@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 #[cfg(all(test, feature = "jitv2"))]
 use std::sync::atomic::AtomicU64;
+#[cfg(all(test, feature = "jitv2"))]
+use crate::ppmem::GEN_SLOTS;
 use crate::traits::{BusRead8, BusRead16, BusRead32, BusRead64, BusDevice, BUS_OK, BUS_ERR};
 #[cfg(test)]
 use crate::traits::Resettable;
@@ -65,34 +67,41 @@ impl Memory {
             size_words,
             addr_mask: (size_bytes - 1) as u64,
             #[cfg(feature = "jitv2")]
-            gen: (0..size_bytes.div_ceil(JITV2_PAGE_SIZE)).map(|_| AtomicU64::new(0)).collect(),
+            gen: (0..size_bytes.div_ceil(JITV2_PAGE_SIZE) * GEN_SLOTS).map(|_| AtomicU64::new(0)).collect(),
             #[cfg(feature = "jitv2")]
             code_bank: crate::traits::CodeBank::new(),
         }
     }
 
-    /// JIT v2: bump the generation counter for the page containing `addr` (post-mask).
-    /// Must be called on every mutating access so a compiled artifact can detect
-    /// staleness (clanker/jitv2/jit-v2-design.md §7 — "gen bumps ride on the RAM write").
+    /// JIT v2: bump the external-slot generation counter for the page
+    /// containing `addr` (post-mask). Used by writes that have no guest CPU.
     #[cfg(feature = "jitv2")]
     #[inline(always)]
     fn bump_gen(&self, addr: u64) {
         let page = ((addr & self.addr_mask) as usize) / JITV2_PAGE_SIZE;
         // Release, after the bytes: a compile snapshot that sees this generation sees
         // them too (`comp::snapshot_page`). The publish-side re-check (§6.5) cannot
-        // stand in for it: a snapshot that already paired this generation with older
-        // bytes finds the same generation there and publishes them.
-        self.gen[page].fetch_add(1, Ordering::Release);
+        // stand in for it.
+        self.gen[page * GEN_SLOTS + crate::ppmem::GEN_EXTERNAL_SLOT].fetch_add(1, Ordering::Release);
     }
 
-    /// JIT v2: raw pointer to the generation counter for the page containing `addr`.
-    /// Used to populate `PhysicalCodePage::gen` (see src/cpu/jitv2/jitv2.rs). The pointer
-    /// is valid for the lifetime of `&self` (the `gen` vec is never resized after `new`).
+    /// JIT v2: bump `cpu`'s own slot for the page containing `addr`. Only that
+    /// CPU's thread writes the slot, so a plain load+store replaces the
+    /// per-store shared atomic RMW; `Release` publishes the data store.
+    #[cfg(feature = "jitv2")]
+    #[inline(always)]
+    fn bump_gen_cpu(&self, addr: u64, cpu: usize) {
+        let page = ((addr & self.addr_mask) as usize) / JITV2_PAGE_SIZE;
+        let g = &self.gen[page * GEN_SLOTS + (cpu % GEN_SLOTS)];
+        g.store(g.load(Ordering::Relaxed).wrapping_add(1), Ordering::Release);
+    }
+
+    /// JIT v2: pointer to the first of `GEN_SLOTS` counters for `addr`'s page.
     #[cfg(feature = "jitv2")]
     #[inline]
     pub fn gen_ptr(&self, addr: u64) -> *const AtomicU64 {
         let page = ((addr & self.addr_mask) as usize) / JITV2_PAGE_SIZE;
-        &self.gen[page] as *const AtomicU64
+        &self.gen[page * GEN_SLOTS] as *const AtomicU64
     }
 
     /// Set a new address mask. The provided mask is AND-ed with `mem_size_bytes-1`
