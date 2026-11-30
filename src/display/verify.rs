@@ -1,5 +1,5 @@
 //! A check of the boards' "nothing changed" verdicts, for development:
-//! with `IRIS_DISPLAY_VERIFY=1` a frame a board would have left standing is
+//! with `display verify on` a frame a board would have left standing is
 //! composed anyway and compared with the one on screen. A difference is a
 //! change the board did not see.
 //!
@@ -8,11 +8,23 @@
 //! One the next verdict still does not report is missed.
 
 use crate::disp::{Rex3Screen, FB_STRIDE};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Whether verdicts are checked (`IRIS_DISPLAY_VERIFY` set and not 0).
+static ON: AtomicBool = AtomicBool::new(false);
+
+/// Whether verdicts are checked (`display verify on`).
 pub fn on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("IRIS_DISPLAY_VERIFY").is_ok_and(|v| v != "0" && !v.is_empty()))
+    ON.load(Ordering::Relaxed)
+}
+
+/// The monitor's `display verify on|off`.
+pub fn command(args: &[&str]) -> Result<(), String> {
+    match args {
+        ["verify", "on"] => ON.store(true, Ordering::Relaxed),
+        ["verify", "off"] => ON.store(false, Ordering::Relaxed),
+        _ => return Err("Usage: display verify <on|off>".to_string()),
+    }
+    Ok(())
 }
 
 /// One head's check.

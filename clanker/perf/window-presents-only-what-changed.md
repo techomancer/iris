@@ -28,7 +28,7 @@ This is safe because every board that answers `Composed::Unchanged` leaves
 the screen's framebuffer alone: IMPACT's `Taken::None`, VPro's
 `reader::Composed::No`, the O2's `render_direct` with nothing written. A
 board that changes the picture and still answers `Unchanged` would show a
-stale window; `IRIS_DISPLAY_VERIFY=1` is what catches that.
+stale window; `display verify on` is what catches that.
 
 ## 2. The mip chain
 

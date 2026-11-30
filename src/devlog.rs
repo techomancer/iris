@@ -501,10 +501,11 @@ impl Device for LogDevice {
              \x20             a slot (scsi0/t1, xio15/pci0/2) selects its devices' modules; shared ones whole\n\
              \x20             modules: {}{}\n\
              \x20             [DEV] = some of a module's messages appear only in a --features developer build", modules.join(" "), events),
-        )]
+        ), ("display".to_string(), "display verify <on|off>  (compose the frames a board would skip and compare them; slows the display)".to_string())]
     }
 
     fn execute_command(&self, cmd: &str, args: &[&str], mut writer: Box<dyn std::io::Write + Send>) -> Result<(), String> {
+        if cmd == "display" { return crate::display::verify::command(args); }
         if cmd != "log" { return Err(format!("Unknown command: {}", cmd)); }
         let arg0 = args.get(0).copied().unwrap_or("");
         let dl = &DEVLOG;
