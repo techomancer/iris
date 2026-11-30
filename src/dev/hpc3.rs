@@ -387,7 +387,8 @@ struct PdmaChannel {
     cbp_polls: u64,
     /// Device reads when the guest last read CBP, and when.
     reads_at_poll: u64,
-    last_poll: Option<std::time::Instant>,
+    last_poll: Option<u64>,
+    clock: crate::clock::Clock,
     cbp: u32,
     nbdp: u32,
     bc: u32,
@@ -431,7 +432,7 @@ struct PdmaChannel {
 }
 
 impl PdmaChannel {
-    fn new(id: usize, dump_enabled: Arc<AtomicU32>) -> Self {
+    fn new(id: usize, dump_enabled: Arc<AtomicU32>, clock: crate::clock::Clock) -> Self {
         Self {
             id,
             armed: Arc::new(ArmSignal::default()),
@@ -455,6 +456,7 @@ impl PdmaChannel {
             cbp_polls: 0,
             reads_at_poll: 0,
             last_poll: None,
+            clock,
             width_16: false,
             crbdp: 0, cpfxbdp: 0, ppfxbdp: 0, tx_new_packet: true, rx_filled: std::collections::VecDeque::new(), last_rx_ctrl: 0xFFFFFFFF,
         }
@@ -884,11 +886,9 @@ impl DmaClient for PdmaClientImpl {
     fn read_ahead_of_poll(&self) -> Option<u64> {
         let c = self.channel.lock();
         // A guest that has not read CBP for a while is not steering by it.
-        match c.last_poll {
-            Some(t) if t.elapsed() < std::time::Duration::from_millis(50) =>
-                Some(c.dev_reads.saturating_sub(c.reads_at_poll)),
-            _ => None,
-        }
+        const WINDOW_NS: u64 = 50_000_000;
+        let recent = c.last_poll.is_some_and(|t| c.clock.now().saturating_sub(t) < WINDOW_NS);
+        recent.then(|| c.dev_reads.saturating_sub(c.reads_at_poll))
     }
     fn write(&self, val: u32, eop: bool) -> DmaStatus {
         self.channel.lock().dma_write(val, eop)
@@ -939,7 +939,7 @@ impl PdmaChannelOps for PbusDmaOps {
             HPC3_PDMA_CBP => {
                 chan.cbp_polls += 1;
                 chan.reads_at_poll = chan.dev_reads;
-                chan.last_poll = Some(std::time::Instant::now());
+                chan.last_poll = Some(chan.clock.now());
                 if chan.log_active() { dlog_dev!(LogModule::Pdma, "PDMA[{}]: CBP read {:08x}, device has read {} bytes", chan.id, chan.cbp, chan.dev_reads * 4); }
                 chan.cbp
             }
@@ -1320,7 +1320,7 @@ impl Hpc3 {
         let mut pdma_ops: Vec<Arc<dyn PdmaChannelOps>> = Vec::new();
         let mut dma_clients: Vec<Arc<dyn DmaClient>> = Vec::new();
         for i in 0..12 {
-            let mut chan = PdmaChannel::new(i, pdma_dump.clone());
+            let mut chan = PdmaChannel::new(i, pdma_dump.clone(), tm.clock().clone());
             if i == HPC3_PDMA_CHAN_SCSI0 as usize || i == HPC3_PDMA_CHAN_SCSI1 as usize {
                 chan.active_mask = SCSI_CTRL_ACTIVE; // 0x10 for SCSI
             } else if i == HPC3_PDMA_CHAN_ENET_RX as usize || i == HPC3_PDMA_CHAN_ENET_TX as usize {
@@ -2472,6 +2472,20 @@ impl Saveable for Hpc3 {
 mod tests {
     use super::*;
 
+    /// The read-ahead cap's 50 ms window is machine time: host time neither ends it nor keeps it open.
+    #[test]
+    fn the_dma_read_ahead_window_is_machine_time() {
+        let clock = crate::clock::Clock::stepped();
+        let channel = Arc::new(Mutex::new(PdmaChannel::new(0, Arc::new(AtomicU32::new(0)), clock.clone())));
+        let client = PdmaClientImpl::new(channel.clone());
+        assert_eq!(client.read_ahead_of_poll(), None, "never polled");
+        channel.lock().last_poll = Some(clock.now());
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert!(client.read_ahead_of_poll().is_some(), "host time does not end the window");
+        clock.step(51_000_000);
+        assert_eq!(client.read_ahead_of_poll(), None);
+    }
+
     /// INTSTAT as a controller: each SCSI channel's chip and DMA bits are
     /// ORed onto its IOC line; a chip-INT ack also settles the paired PDMA
     /// half; the SEEQ's level goes to Ethernet as it is.
@@ -2483,8 +2497,8 @@ mod tests {
         let (en, en_line) = LevelProbe::line();
         let dump = Arc::new(AtomicU32::new(0));
         let chans = [
-            Arc::new(Mutex::new(PdmaChannel::new(8, dump.clone()))),
-            Arc::new(Mutex::new(PdmaChannel::new(9, dump))),
+            Arc::new(Mutex::new(PdmaChannel::new(8, dump.clone(), crate::clock::Clock::new()))),
+            Arc::new(Mutex::new(PdmaChannel::new(9, dump, crate::clock::Clock::new()))),
         ];
         let state = Arc::new(Mutex::new(Hpc3State { intstat: 0, gio_misc: 0, eeprom_reg: 0, pbus_pio: [0; 0x1000] }));
         let irqs = Arc::new(Hpc3Interrupts {
