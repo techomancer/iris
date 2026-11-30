@@ -30,8 +30,6 @@ pub(super) enum When {
     Placed,
 }
 
-type Taken = fn(&mut MachineConfig) -> Result<Vec<&'static str>, String>;
-
 /// An older key, declared once: its translation and its error both come from the row.
 pub(super) struct OldKey {
     when: When,
@@ -39,20 +37,15 @@ pub(super) struct OldKey {
 }
 
 pub(super) enum How {
-    /// A key moved into its current form, as a file writes it, which the run's warning names; true when the config had it.
+    /// A key moved into its current form, as a file writes it, which the run's warning names; true when the config had it
+    /// (a fold of several keys notes them itself and says false).
     Fold(&'static str, fn(&mut MachineConfig) -> Result<bool, String>),
-    /// Keys whose translations depend on each other: the fold returns the ones the config had.
-    Group(&'static [&'static str], Taken),
     /// An unknown field in `sections` (none: anywhere) that iris does not translate; `instead` says what to write.
     Refuse { key: &'static str, sections: &'static [&'static str], instead: &'static str },
 }
 
 const fn fold(key: &'static str, when: When, f: fn(&mut MachineConfig) -> Result<bool, String>) -> OldKey {
     OldKey { when, how: How::Fold(key, f) }
-}
-
-const fn group(keys: &'static [&'static str], when: When, f: Taken) -> OldKey {
-    OldKey { when, how: How::Group(keys, f) }
 }
 
 const fn refuse(key: &'static str, sections: &'static [&'static str], instead: &'static str) -> OldKey {
@@ -114,8 +107,8 @@ pub(super) const OLD_KEYS: &[OldKey] = &[
     // CP0 Count runs at half the CPU clock.
     fold("o2.cpu_mhz", When::Load, |c| took(c.o2.cpu_mhz.take(), |mhz| c.clock.fixed_mhz = c.clock.fixed_mhz.or(Some(f64::from(mhz) / 2.0)))),
     fold("o2.forwards", When::Load, |c| took((!c.o2.forwards.is_empty()).then(|| std::mem::take(&mut c.o2.forwards)), |f| c.port_forward.extend(f))),
-    group(&["graphics.board", "impact.gfx", "graphics.heads", "graphics.resolution", "graphics.flash"], When::Chosen, graphics),
-    group(&["network.mode", "network.pcap_interface", "network.stream", "network.mac"], When::Chosen, network),
+    fold("graphics", When::Chosen, graphics),
+    fold("network", When::Chosen, network),
     fold("vino", When::Chosen, vino),
     fold("audio", When::Chosen, audio),
     fold("o2.net", When::Chosen, o2_net),
@@ -184,11 +177,6 @@ pub(super) fn fold_all(cfg: &mut MachineConfig, when: When) -> Result<(), String
                 if f(cfg)? {
                     cfg.old_keys.push(key);
                 }
-            }
-            How::Group(keys, f) => {
-                let taken = f(cfg)?;
-                debug_assert!(taken.iter().all(|k| keys.contains(k)), "{taken:?} not in {keys:?}");
-                cfg.old_keys.extend(taken);
             }
             How::Refuse { .. } => {}
         }
@@ -292,7 +280,7 @@ pub(super) fn graphics_flag(cfg: &mut MachineConfig, name: &str) -> Result<Confi
 }
 
 /// The older `[graphics]` board keys and `[impact] gfx` as `[[devices]]` entries, read against the machine the config has now.
-fn graphics(cfg: &mut MachineConfig) -> Result<Vec<&'static str>, String> {
+fn graphics(cfg: &mut MachineConfig) -> Result<bool, String> {
     let impact = cfg.impact.take().and_then(|i| i.gfx).filter(|g| ["solid", "high", "max"].contains(&g.to_ascii_lowercase().as_str()));
     let g = &mut cfg.graphics;
     let board_key = if g.board.is_none() && impact.is_some() { "impact.gfx" } else { "graphics.board" };
@@ -300,7 +288,7 @@ fn graphics(cfg: &mut MachineConfig) -> Result<Vec<&'static str>, String> {
     let keys: Vec<&'static str> = [(board.is_some(), board_key), (heads.is_some(), "graphics.heads"), (res.is_some(), "graphics.resolution"), (flash.is_some(), "graphics.flash")]
         .into_iter().filter_map(|(set, key)| set.then_some(key)).collect();
     if keys.is_empty() {
-        return Ok(keys);
+        return Ok(false);
     }
     if !matches!(heads, None | Some(2)) {
         return Err("graphics.heads must be 1 or 2".into());
@@ -324,7 +312,8 @@ fn graphics(cfg: &mut MachineConfig) -> Result<Vec<&'static str>, String> {
         entries.push(ConfiguredDevice::new("gio0", DeviceModel::Board(BoardConfig { resolution: res.unwrap_or_default(), ..Default::default() })));
     }
     cfg.devices.extend(entries);
-    Ok(keys)
+    cfg.old_keys.extend(keys);
+    Ok(false)
 }
 
 /// `o2.net = false` as an empty Ethernet port, unless the file already has an entry there.
@@ -341,13 +330,13 @@ fn o2_net(cfg: &mut MachineConfig) -> Result<bool, String> {
 
 /// The older `[network]` host-end keys as the `net` entry at the Ethernet port. What iris-gui saved as defaults leaves no entry
 /// and is dropped if one is there; any other key and an entry both set the host end, so the file is refused.
-fn network(cfg: &mut MachineConfig) -> Result<Vec<&'static str>, String> {
+fn network(cfg: &mut MachineConfig) -> Result<bool, String> {
     let n = &mut cfg.network;
     let (mode, iface, stream, mac) = (n.legacy_mode.take(), n.legacy_pcap_interface.take(), n.legacy_stream.take(), n.legacy_mac.take());
     let keys: Vec<&'static str> = [(mode.is_some(), "network.mode"), (iface.is_some(), "network.pcap_interface"), (stream.is_some(), "network.stream"), (mac.is_some(), "network.mac")]
         .into_iter().filter_map(|(set, key)| set.then_some(key)).collect();
     if keys.is_empty() {
-        return Ok(keys);
+        return Ok(false);
     }
     let mode = mode.unwrap_or(NetMode::Nat);
     let arg = match mode {
@@ -357,10 +346,11 @@ fn network(cfg: &mut MachineConfig) -> Result<Vec<&'static str>, String> {
     };
     let net = NetDevice::of(mode, arg.as_deref(), mac);
     if cfg.port_device("ethernet").is_some() {
-        return if net == NetDevice::default() { Ok(Vec::new()) } else { Err(format!("{} and the entry at ethernet both set the Ethernet's host end; keep one", keys.join(", "))) };
+        return if net == NetDevice::default() { Ok(false) } else { Err(format!("{} and the entry at ethernet both set the Ethernet's host end; keep one", keys.join(", "))) };
     }
     cfg.set_net_end(net);
-    Ok(keys)
+    cfg.old_keys.extend(keys);
+    Ok(false)
 }
 
 /// `--net-mode` and `--pcap-interface` plug the Ethernet port over whatever the file set there; `--pcap-interface` alone means pcap.
