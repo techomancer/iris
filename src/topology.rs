@@ -465,6 +465,11 @@ impl DevicePlacement {
         self.at[i].as_ref().ok()
     }
 
+    /// Why device `i` has no slot, if it has none.
+    pub fn error(&self, i: usize) -> Option<&str> {
+        self.at[i].as_ref().err().map(String::as_str)
+    }
+
     /// How a config file writes device `i`'s slot: with its machine alias where it has one, else the full path.
     pub fn at_text(&self, i: usize) -> Option<String> {
         let at = self.at(i)?;

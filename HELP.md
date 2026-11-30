@@ -787,6 +787,32 @@ replaced). The file holds only what differs from the machine's defaults, with ea
 slot it took. It is not validated, so run `--validate` on the result. Example: `iris --machine octane_ip30 --device hostserial@serial1,path=/dev/ttyUSB0 --config-dump octane.toml`.
 In the monitor, `config show` and `config dump PATH` do the same for the running machine.
 
+### Building a configuration in the terminal
+
+`iris --tui` opens a configuration builder in the terminal. It starts in a file browser over the `.toml` files of
+the current directory; `iris --tui --config FILE` opens `FILE` straight away, or starts a new one there when it does
+not exist.
+
+- **Files.** Enter opens a file or a directory, Backspace goes up, `n` makes a new file after asking which machine it
+  is for. A file written in older spellings is converted as it is read, and the builder lists the keys it converted.
+  A file iris cannot read shows iris's reason; `e` opens its text in your editor to fix it.
+- **Slots.** The machine's slots as a tree, with what is in each: the file's own entries in yellow, the machine's
+  defaults dimmed, and what an empty slot takes. Enter on an empty slot offers the device types that fit it; Enter on a
+  device edits its entry (a default becomes an entry of the file). `d` removes an entry, or leaves a default's slot
+  empty. An entry that finds no slot, after a change of machine for instance, is listed in red at the end.
+- **Entries.** A form with the type's keys. A value is TOML when it reads as TOML, else a string, so a path needs no
+  quotes; ←/→ steps through the values of a key that has few, and `b` picks a file for the value. An entry iris
+  could not place is refused with the reason.
+- **Checks.** Under the tree, what a run would stop at (missing disk images, ports in use) and its warnings, kept up to
+  date as you edit.
+- `m` changes the machine, `e` edits the whole file as text in `$VISUAL` or `$EDITOR`.
+- `s` saves, `S` saves under another name. A save writes the current spellings and only what differs from the
+  machine's defaults; comments are not kept, so the first save over a file keeps the original as `FILE.bak`.
+- `r` runs. Paths in a configuration are relative to the directory iris runs from, so choose it: the current
+  directory, the file's directory or the iris checkout above them. The builder offers to save first and shows what
+  the run would stop at, then closes; the machine starts as it would from the file, and the terminal becomes the
+  monitor console.
+
 ```toml
 # ── Top-level scalars (must come before any [section]) ───────────────────────
 
