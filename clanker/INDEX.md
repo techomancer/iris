@@ -580,6 +580,14 @@ Toolchain, dependency upgrades, platform build issues.
 | [dependency-upgrade-gotchas.md](build/dependency-upgrade-gotchas.md) | howto | Dependency upgrade gotchas (2026-08 sweep) |
 | [mmap-rs-fixed-address-aliasing.md](build/mmap-rs-fixed-address-aliasing.md) | design | Host memory aliasing: what mmap-rs actually supports (and where it doesn't) |
 
+## writing/
+
+How the user-facing documents are written.
+
+| Note | Kind | Title |
+|---|---|---|
+| [changelog-entries.md](writing/changelog-entries.md) | rule | Changelog entries are one or two lines of what a user sees; a machine has one entry describing it as it is now; May to July are the shape to copy |
+
 ## plans/
 
 Plans, task briefs and reviews written for agents. Each states its own status; most are done and kept for their reasoning.
