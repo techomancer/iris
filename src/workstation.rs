@@ -834,8 +834,8 @@ unsafe fn errno_location() -> *mut libc::c_int {
     unsafe { libc::__error() }
 }
 
-/// How many exits `IRIS_NO_EXIT_ON_POWEROFF` has turned into returns, for the
-/// tests that wait for one.
+/// How many exits `IRIS_NO_EXIT_ON_POWEROFF` has turned into returns (and
+/// developer-build power-offs, which never exit), for the tests that wait for one.
 #[cfg(test)]
 pub(crate) static EXIT_REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -960,8 +960,14 @@ pub(crate) fn register_system_controller(
                         // does not kill the host process.
                         #[cfg(not(feature = "developer"))]
                         exit_process("power-off", 0, flush);
+                        // A developer build stays up after a power-off; the count
+                        // still tells tests the flush is done.
                         #[cfg(feature = "developer")]
-                        let _ = flush();
+                        {
+                            let _ = flush();
+                            #[cfg(test)]
+                            EXIT_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
                     }
                 }
             }
