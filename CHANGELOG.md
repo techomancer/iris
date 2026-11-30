@@ -17,7 +17,10 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 - `iris --tui` builds a configuration in the terminal: open, convert and save `iris.toml` files, pick the machine,
   add and edit devices at its slots, then run it straight into the monitor console. All machines.
-
+- The apps again read preferences written before machines moved to their own
+  TOML files. A disk with no fixed size was a JSON `null`, which the older
+  `[scsi.N]` tables cannot hold, so the whole preferences file failed with a
+  TOML error: the library stayed empty and no machine could be added.
 - A native Windows front end, `iris-win32`, over the same controllers as the
   Mac and Linux apps: menu bar, library, machine page, guest display with
   mouse capture, settings, the New Machine wizard, the disk browser and the
