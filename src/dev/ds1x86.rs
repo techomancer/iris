@@ -658,6 +658,8 @@ mod tests {
         rtc.write(100, 0x5a);
         // As if the date had been set an hour ago.
         rtc.clock.step(3600 * 1_000_000_000);
+        // The relaunch adds the host time since the save, however slow the host.
+        let saved = std::time::Instant::now();
         rtc.save_nvram(&path).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 8192);
         assert_eq!(&std::fs::read(&clock).unwrap()[..8], b"DS138RF1");
@@ -665,7 +667,8 @@ mod tests {
         let again = Ds1x86::new(8192, path.clone(), RtcOffset { years: -5, ..Default::default() }, Clock::new());
         assert_eq!(again.read(100).data, 0x5a);
         let t = now(&again);
-        assert!((set + 3599..=set + 3601).contains(&t), "2004-06-01 20:00:30, got {}", format_unix_utc(t));
+        let late = saved.elapsed().as_secs() as i64 + 1;
+        assert!((set + 3599..=set + 3600 + late).contains(&t), "2004-06-01 20:00:30, got {}", format_unix_utc(t));
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(&clock).ok();
     }
