@@ -1,8 +1,10 @@
-//! Test-only Newport raster with GPU-authoritative linear planes.
+//! Newport raster with GPU-authoritative linear planes, selected by
+//! `[graphics] raster = "wgpu"` on a `wgpu` build.
 //!
 //! Activation seeds both complete planes before accepting draws. No CPU
 //! framebuffer is passed to the raster after that boundary. Raw planes are
-//! read back only at an explicit observation; this is not a live renderer.
+//! read back only at an explicit, attributed observation; ordinary
+//! presentation reads them in place (`direct.rs`).
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

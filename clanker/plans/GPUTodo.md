@@ -1,20 +1,19 @@
 # REX3 proper GPU mode: implementation plan
 
-Status: the M0-M16 implementation campaign is complete. The remaining M9-M16
-Newport, IMPACT, VPro and GR2 work is consolidated into one commit for upstream
-submission, per maintainer request. Experimental Newport production activation
-and representative application acceptance are complete for the standalone
-`iris` frontend.
-`[graphics] raster = "wgpu"` now selects the GPU-authoritative Newport path,
+Status, 2026-12-01: **complete and merged upstream.** M0-M16 landed as
+#569 (foundation), #750 (M3+M4), #757 (M5+M6), #758 (M7+M8) and #767
+(M9-M16); #868 then removed the superseded `rex-gpu` prototype. With a `wgpu`
+build, `[graphics] raster = "wgpu"` selects the GPU-authoritative Newport path,
 with direct same-device presentation by default and explicit readback
-compatibility when requested. The exact dual-backend gate and the production
-lifecycle matrix pass on Vulkan and D3D12. An installed IRIX 6.5 desktop,
-Showcase and the animated Atlantis demo also pass on CPU raster and both
-resident backends with matching pixels, zero unsupported work, no fallback,
-bounded presentation latency and better live command throughput.
-The submission branch remains cumulative with #757 and #758 until those
-prerequisites merge. Its isolated M9-M16 delta is one commit; rebase that
-commit onto current upstream after the prerequisites land.
+compatibility (`newport_mode = "readback"`) when requested. The dual-backend
+gate and the production lifecycle matrix pass on Vulkan and D3D12. An
+installed IRIX 6.5 desktop, Showcase and the animated Atlantis demo pass on
+CPU raster and both resident backends with matching pixels, zero unsupported
+work, no fallback, bounded presentation latency and better live command
+throughput (TESTING.md). All of that evidence comes from one RTX 5070 host.
+The mode stays opt-in. Cross-board hardening, CI, the iris-gui presenter
+and the adapter matrix continue in `clanker/plans/gpu-hardening.md`.
+The sections below are the implementation record.
 
 ## Goal
 
@@ -34,93 +33,24 @@ The target is correctness and complete GPU ownership first. Optimize batching,
 tile size and command encoding only after representative guest workloads run
 without fallback or routine readback.
 
-## Upstream delivery and existing work
+## Delivery history
 
-Build new, reviewable PRs against upstream `main` on top of the foundation
-that has already merged; do not start a second implementation or replay the
-old foundation commits. After #731 merged, the baseline is `49210388`, which
-also contains the squash merge `bbbe5de0` of #569. Refresh the baseline
-before preparing each PR.
+The work was delivered as reviewable PRs on top of the merged #569
+foundation, each a pair of milestones: #750 (M3+M4: complete raster coverage
+and HostW staging), #757 (M5+M6: HOSTR and explicit observers), #758 (M7+M8:
+lifecycle, telemetry and latency bounds) and #767 (M9-M16: Newport
+activation and frontends, IMPACT fidelity and lifecycle, VPro residency and
+snapshots, GR2 lifecycle and the resident-GPU decision). The fork PRs
+Tzeentchnet/iris#4 through #28 were the source material for these; they are
+references only and are not upstream state.
 
-The local `feature/gpu-m2-display-state` through
-`feature/gpu-m10-frontend` branches contain the rebased candidate work. The
-25 existing PRs, Tzeentchnet/iris#4 through Tzeentchnet/iris#28, are still
-open against other branches in the fork, not upstream `main`; their GitHub
-heads have not been rebased. They are source and review references, not
-evidence that their changes landed upstream. Do not change or close them as
-part of updating this plan.
-
-The rebased M10 candidate passed the 130-case resident gate on Windows with
-Vulkan and D3D12 on an NVIDIA RTX 5070, plus constructor-error and
-production-machine tests. Five intermediate branches passed `cargo check`
-with wgpu. These are candidate results, not tests of merged upstream
-functionality; re-run the relevant checks after adapting each PR. Repeat live
-application and window acceptance on the final integrated code.
-
-### Proposed PR sequence
-
-Use the existing patches and tests as candidates, splitting or combining them
-for review as appropriate. The milestones and checkboxes below describe what
-has landed on upstream `main`, not what has been implemented in a local branch.
-
-1. **M3+M4:** expand #750 with complete raster coverage and HostW staging.
-   Adapt Tzeentchnet/iris#7 through Tzeentchnet/iris#22 as granular commits,
-   preserving strict CPU/JIT/GPU equivalence, ordering, no-fallback tests and
-   all-or-nothing `BUS_BUSY`.
-2. **M5+M6:** pair HOSTR with explicit raw-plane and composed-frame observers.
-   Adapt Tzeentchnet/iris#23 and Tzeentchnet/iris#24 with exact observation,
-   reason attribution and transfer-count tests.
-3. **M7+M8:** pair snapshot/reset/failure lifecycle with telemetry and latency
-   bounds. Adapt Tzeentchnet/iris#25 and Tzeentchnet/iris#26, then rerun
-   representative live workloads before making an efficiency claim.
-4. **M9-M16 consolidated follow-up:** deliver Newport activation and
-   frontends, IMPACT fidelity and lifecycle, VPro residency and snapshots,
-   and GR2 lifecycle plus the evidence-gated resident-GPU decision as one
-   commit. Enable GPU paths explicitly, keep compatibility modes labeled,
-   fail closed, and retain `gr2-jit` after the measured GR2 no-go decision.
-
-The three paired PRs through M8 target upstream `main` and remain buildable
-while production activation is gated. The second and third PRs are cumulative
-until their prerequisites merge because GitHub cannot use a fork-only branch
-as an upstream base. The M9-M16 follow-up is one additional commit atop M8 and
-is likewise cumulative only until #757 and #758 land. Put the isolated fork
-compare link at the top of every cumulative PR body. After a prerequisite
-lands, rebase the next branch onto the updated `main` and rerun its complete
-gate. Reconcile shared code and documentation instead of copying a stale fork
-version over upstream changes.
-
-### Next follow-up and review feedback
-
-- #750 has merged. #757 and #758 carry M5+M6 and M7+M8. Keep the M9-M16
-  submission cumulative until they land, then rebase its single delta commit
-  onto current `main` and rerun the complete gate.
-- The maintainer's broader concern is: "i am not sure efficient wgpu
-  acceleration of rex3 is possible. i hope that it is, we could definitely
-  use some speed boost". Treat M3-M7 as correctness, ownership and lifecycle
-  work. Put representative application telemetry and any efficiency claim in
-  M7+M8; component microbenchmarks alone do not answer the concern.
-- #731 separately questioned how much DID expansion can be parallelized.
-  #748 measured and improved dispatch latency, but did not claim an end-to-end
-  application speedup.
-
-### Upstream PRs to coordinate with
-
-- [#698](https://github.com/techomancer/iris/pull/698) is closed. Its proposed
-  shared presenter and changed-frame API did not land from that PR; current
-  upstream display and presenter APIs are the source of truth.
-- [#679](https://github.com/techomancer/iris/pull/679) has merged. Preserve its
-  documentation and GUI changes while adapting the candidate stack.
-- The pending audio/configuration work in
-  [#690](https://github.com/techomancer/iris/pull/690) and
-  [#694](https://github.com/techomancer/iris/pull/694), and the CI-clock work
-  in [#696](https://github.com/techomancer/iris/pull/696), also touch machine
-  or configuration files used by the candidate. They are not graphics
-  dependencies; preserve their changes, upstream constructor and PROM errors,
-  and explicit GPU errors when preparing activation.
-
-Recheck PR status and actual diffs before each submission: pending work may
-change or merge. Do not assume a pending PR has landed or require it to land
-before an otherwise independent Newport PR.
+The maintainer's concern going in was whether efficient wgpu acceleration of
+REX3 is possible at all. M3-M7 were treated as correctness, ownership and
+lifecycle work, and the efficiency claim was made only from representative
+application telemetry (M8 and the Atlantis acceptance run), not from
+component microbenchmarks. #731 separately questioned how far DID expansion
+parallelizes; #748 improved dispatch latency without claiming an end-to-end
+application speedup.
 
 ## Non-negotiable decisions
 
@@ -1445,8 +1375,9 @@ expected result when the emulated guest CPU is the producer bottleneck.
 
 ## Follow-on questions
 
-The implementation and acceptance questions settled by M0-M10 are recorded
-above. Remaining work is optional frontend or platform expansion:
+The implementation and acceptance questions settled by M0-M16 are recorded
+above. The remaining questions are planned in
+`clanker/plans/gpu-hardening.md`:
 
 - how `iris-gui` selects or hosts a same-device eframe wgpu renderer;
 - how broadly to expand the IRIX application and host-adapter matrix before a

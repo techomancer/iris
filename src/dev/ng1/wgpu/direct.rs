@@ -1,4 +1,5 @@
-//! Test-only scanout of the resident raster's authoritative planes.
+//! Same-device scanout of the resident raster's authoritative planes, used
+//! by `newport_mode = "direct"` (the default for resident Newport).
 
 use std::sync::Arc;
 
