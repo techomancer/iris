@@ -1187,7 +1187,11 @@ impl Wd33c93aState {
             return;
         }
 
-        if !self.bus.has_target(self.target_id as u8) {
+        // Only a selection can time out. Other commands do not address a
+        // target: IRIX 4.0.5 follows a selection timeout with Disconnect,
+        // which must not look like a second selection of the absent target.
+        let selects = matches!(cmd, cmd::SELECT_ATN | cmd::SELECT_ATN_XFER | cmd::SELECT | cmd::SELECT_XFER);
+        if selects && !self.bus.has_target(self.target_id as u8) {
             dlog!(self.log_module(), "WD33C93A({}): No device at target {}, timing out", self.id, self.target_id);
             dlog_dev!(self.log_module(), "SEL_TIMEO tgt={} cmd={:02x} asr={:02x}", self.target_id, cmd, self.asr);
             // First interrupt (0x42): consumed by selectbus's SBIC_WAIT(INT) poll.
@@ -1210,6 +1214,16 @@ impl Wd33c93aState {
             }
             cmd::ASSERT_ATN => {
                 self.update_asr(asr::CIP, 0);
+            }
+            // Disconnect after a selection timeout (the PROM and IRIX 4.0.5 both
+            // issue one to release the bus): the chip is already disconnected,
+            // so the bus is released with no further interrupt. The PROM
+            // retries a command for as long as LCI is set, so it is not set.
+            cmd::DISCONNECT
+                if self.regs[regs::COMMAND_PHASE as usize] == command_phase::DISCONNECTED
+                    && self.irq_fifo.is_empty() =>
+            {
+                self.update_asr(asr::CIP | asr::BSY, 0);
             }
             cmd::DISCONNECT => {
                 self.queue_interrupt(Some(command_phase::DISCONNECTED), scsi_status::DISCONNECT);
