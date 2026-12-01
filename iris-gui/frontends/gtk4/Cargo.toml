@@ -89,3 +89,19 @@ libadwaita = { version = "0.9", features = ["v1_5"] }
 # no text, fonts or embedded images. GTK's own SVG support goes through
 # gdk-pixbuf's loader, which is not installed everywhere.
 resvg = { version = "0.50", default-features = false }
+
+# Real pointer capture (src/capture.rs). GTK 4 has no pointer lock, warp or
+# grab, so capture goes to the display server below it: the Wayland
+# `pointer-constraints` and `relative-pointer` protocols, or an X11
+# `XGrabPointer`. Both are reached through GDK's own connection, so these
+# crates open no display of their own.
+#
+# Versions follow third_party/winit-0.30.13, which already brings all four
+# into the graph, so nothing here resolves a second copy. `client_system` is
+# required, not a preference: the objects are built on GDK's `wl_display`, and
+# only the libwayland backend can wrap a foreign proxy. x11-dl loads Xlib at
+# run time, so a Wayland-only host needs no libX11 installed.
+wayland-client = "0.31.10"
+wayland-backend = { version = "0.3.10", features = ["client_system"] }
+wayland-protocols = { version = "0.32.8", features = ["client", "unstable"] }
+x11-dl = "2.19.1"

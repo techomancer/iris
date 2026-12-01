@@ -378,12 +378,18 @@ address the PROM reports into the machine's NVRAM or EEPROM. The benchmark
 window shows DMIPS, guest MIPS and accuracy as figures, each category's rate
 against the reference, and the machine the run was made on.
 
-**The mouse follows the pointer** rather than being captured: GTK 4 has no
-pointer lock of its own, and Wayland offers one only through protocols it
-does not expose, so IRIS steers the guest's pointer to wherever yours is over
-the display — the same mode the Mac app offers for remote desktops. The
-keyboard reaches the guest while the display is focused, and the keys are
-sent by position, so the guest's own keyboard layout applies.
+**The mouse** is captured by a click on the display, as on the other apps, and
+Ctrl+Alt gives it back; the hint appears the first time. GTK 4 has no pointer
+lock of its own, so the capture is made below it: on Wayland through the
+`pointer-constraints` and `relative-pointer` protocols, bound on GDK's own
+connection, and on X11 through a confining `XGrabPointer` with the pointer
+warped back to the middle of the display. A desktop that will not allow either
+is not left without a mouse — the pointer mode falls back to Follow, which
+steers the guest's pointer to wherever yours is, and a message says so.
+Preferences > Mouse chooses between the two deliberately; Follow also suits
+remote desktops such as RustDesk, which move the pointer without reporting
+motion. The keyboard reaches the guest while the display is focused, and the
+keys are sent by position, so the guest's own keyboard layout applies.
 
 ### The macOS app
 

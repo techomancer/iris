@@ -68,6 +68,16 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Front ends
 
+- The Linux app captures the mouse. A click on the display gives the guest the
+  whole pointer and Ctrl+Alt gives it back, as on the Mac and Windows apps;
+  before, the Linux app could only steer the guest's pointer after the host's,
+  and because Capture is the default pointer mode a fresh install had no working
+  mouse in the guest at all. GTK 4 has no pointer lock, so the capture is made
+  below it: the `pointer-constraints` and `relative-pointer` protocols on
+  Wayland, a confining `XGrabPointer` on X11. A desktop that allows neither
+  falls back to Follow mode and says so. All machines.
+- Preferences > Mouse no longer describes itself in macOS terms on Linux and
+  Windows.
 - `iris --tui` builds a configuration in the terminal: open, convert and save `iris.toml` files, pick the machine,
   add and edit devices at its slots, then run it straight into the monitor console. All machines.
 - `iris --tui`: a device form lists the types that fit its slot and the values of keys that have few; `m` sets the
