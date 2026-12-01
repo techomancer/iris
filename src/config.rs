@@ -1463,6 +1463,11 @@ pub struct MachineSection {
     /// divisor from the board's mode word and refuses the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock_multiplier: Option<u8>,
+    /// Quirk for the Indy, Indigo2 and IP28 memory controller: `false` keeps a GIO bus timeout
+    /// from aborting the read with a bus error, whatever the PROM writes to CPUCTRL1.ABORT_EN.
+    /// IRIX 4.0.5H reads the second graphics slot unprotected and panics on the bus error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gio_timeout_aborts: Option<bool>,
 
     // The keys below are how a file spells what a machine has beyond the
     // shared keys. In memory they live in the machine's own section
@@ -3578,6 +3583,12 @@ impl MachineConfig {
         self.cpu_part()?;
         self.machine.profile.accepts_cpus(self.machine.cpus())?;
         self.clock_ec()?;
+        if self.machine.gio_timeout_aborts.is_some()
+            && !matches!(self.machine.profile, MachineProfile::IndyIp24 | MachineProfile::Indigo2Ip22 | MachineProfile::Indigo2Ip28)
+        {
+            return Err(format!("[machine] gio_timeout_aborts: only the Indy and Indigo2 have the memory controller it changes, not {}",
+                self.machine.profile.label()));
+        }
         crate::dev::serial_dev::validate(self)?;
         let board = self.graphics_board();
         let p = self.machine.profile;

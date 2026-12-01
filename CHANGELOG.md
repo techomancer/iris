@@ -11,6 +11,18 @@ history; author dates can differ after rebases or cherry-picks. Historical
 feature names describe the build at the time, not flags to use today. Commit
 hashes are given where a change is easiest to understand by reading the commit.
 
+## December 2026
+
+### Machines
+
+- IRIX 4.0.5H boots its miniroot on the Indigo2 with the new `[machine] gio_timeout_aborts = false`, which keeps
+  GIO bus timeouts from raising bus errors. Indy and Indigo2.
+
+### Storage
+
+- SCSI: a Disconnect after a selection timeout no longer raises a second timeout interrupt; IRIX 4.0.5H reset the
+  bus and panicked on it. All machines with the WD33C93 (Indy, Indigo2).
+
 ## November 2026
 
 ### Front ends

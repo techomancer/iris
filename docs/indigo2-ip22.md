@@ -104,6 +104,24 @@ byte-order bits do to its DMA, and which board a CPU-control graphics reset reac
 For the R10000 Indigo2 profile and larger RAM banks, see
 [Indigo2 IP28](indigo2-ip28.md). IP28 has its own built-in PROM.
 
+## IRIX 4.0.5H
+
+IRIX 4.0.5H, the first release for the Indigo2, boots its miniroot with this in
+the machine's file:
+
+```toml
+[machine]
+profile = "indigo2_ip22"
+gio_timeout_aborts = false
+```
+
+Its graphics probe reads the second graphics slot (`0x1F400000`) whether or not
+a board is there, with no protection against a bus error. The PROM (5.1 Rev B
+and 5.3 Rev E alike) enables GIO bus time-outs, so the empty slot answers with
+a bus error and 4.0.5H panics before it prints anything. The key keeps GIO
+time-outs from aborting the read. 4.0.5H also predates the year 2000: it shows
+the date in 1920.
+
 ## Remaining gaps
 
 - Full EXTIO bus-error and EISA interrupt paths

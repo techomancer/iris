@@ -111,6 +111,9 @@ pub struct MemoryController {
     /// is per-controller, not per-transfer — uncontended in practice, since
     /// only that one thread runs transfers.
     vdma_stage: Arc<Mutex<Box<[u64]>>>,
+    /// Cleared by the `gio_timeout_aborts = false` quirk: a GIO timeout is then
+    /// recorded but never aborts, whatever CPUCTRL1.ABORT_EN says.
+    gio_aborts: Arc<AtomicBool>,
 }
 
 impl MemoryController {
@@ -159,6 +162,7 @@ impl MemoryController {
             event_tx: Arc::new(OnceLock::new()),
             vdma_stage: Arc::new(Mutex::new(
                 vec![0u64; crate::dev::mc_vdma::VDMA_CHUNK_QWORDS].into_boxed_slice())),
+            gio_aborts: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -527,11 +531,18 @@ impl MemoryController {
 
     /// A GIO access nobody answered. Returns whether the MC aborts it with a
     /// bus error (`CPUCTRL1.ABORT_EN`, which the PROM sets at power-on).
+    /// The `gio_timeout_aborts` quirk: `false` stops GIO timeouts aborting reads.
+    /// CPUCTRL1 still reads back as written.
+    pub fn set_gio_timeout_aborts(&self, on: bool) {
+        self.gio_aborts.store(on, Ordering::Relaxed);
+    }
+
     pub fn report_gio_timeout(&self, addr: u64) -> bool {
         let mut state = self.state.lock();
         state.regs[(REG_GIO_ERROR_ADDR / 4) as usize] = addr as u32;
         // TIME bit (10) only set when ABORT_EN (CPUCTRL1 bit 4) is enabled
-        let abort_en = (state.regs[(REG_CPUCTRL1 / 4) as usize] & (1 << 4)) != 0;
+        let abort_en = (state.regs[(REG_CPUCTRL1 / 4) as usize] & (1 << 4)) != 0
+            && self.gio_aborts.load(Ordering::Relaxed);
         if abort_en {
             state.regs[(REG_GIO_ERROR_STAT / 4) as usize] = 1u32 << 10; // TIME: GIO bus timeout
         }
@@ -1381,6 +1392,16 @@ mod tests {
         assert_eq!(sysid, 0x0000_0013, "Indigo2-class (fullhouse) SYSID — Rev C on both profiles, see MAME mc.cpp");
         let gio_arb = fullhouse.read32((MC_BASE + REG_GIO64_ARB) as u64).data;
         assert_eq!(gio_arb & 0x400, 0, "fullhouse dual GIO — ONE_GIO clear");
+    }
+
+    #[test]
+    fn the_quirk_keeps_gio_timeouts_from_aborting() {
+        let mc = MemoryController::new(Arc::new(Mutex::new(Eeprom93c56::new())), false, [0u32; 4]);
+        mc.write32((MC_BASE + REG_CPUCTRL1) as u64, 0x16);
+        assert!(mc.report_gio_timeout(0x1f46_a07c), "ABORT_EN aborts a timed-out read");
+        mc.set_gio_timeout_aborts(false);
+        assert!(!mc.report_gio_timeout(0x1f46_a07c), "the quirk keeps the read from aborting");
+        assert_eq!(mc.read32((MC_BASE + REG_CPUCTRL1) as u64).data, 0x16, "CPUCTRL1 reads back as written");
     }
 
     #[test]
