@@ -113,7 +113,7 @@ fn the_fuel_plugs_a_usb_keyboard_and_mouse_only_when_configured_on() {
     let dir = TempPath::dir("fuel-usb");
     // The OHCI controller is device 5 of head F; its root ports' status registers are at 0x54
     // and 0x58 of its first BAR, and a port is powered by writing 0x100 there.
-    let ports = |usb_input, keyboard| {
+    let ports = |usb_input, keyboard: bool| {
         let mut cfg = fuel_config(&dir);
         cfg.fuel.usb_input = usb_input;
         cfg.headless = !keyboard;
