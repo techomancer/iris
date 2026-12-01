@@ -219,6 +219,7 @@ pub(crate) fn machine(
                     let cpu_id = node.first_cpu + n;
                     let bus = node.bus.clone();
                     let mut exec = build_cpu::<C>(bus, node.chip.decode.physical().clone(), memory.clone(), spec.module, &timers, count_hz, cpu_id, smp);
+                    exec.set_ids(cfg.machine.prid, cfg.machine.fpu_prid);
                     if let Some(fasttick) = fasttick {
                         exec.core.fasttick_count = fasttick;
                     }

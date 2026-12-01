@@ -1,8 +1,25 @@
 # GR2 XZ and Extreme graphics
 
-IRIS implements the Express-family graphics path in `src/dev/gr2/` for Indy
-XZ, Indigo2 XZ, and Indigo2 Extreme.
-There is no separate Elan setting in the configuration.
+IRIS implements the Express-family graphics path in `src/dev/gr2/` for the Indy
+XZ, both Indigo2 XZ boards and the Indigo2 Extreme.
+
+## Boards
+
+| Machine | Sold as | `hinv` names it | GE7 | RE3 | `model` |
+|---|---|---|---|---|---|
+| Indy | XZ | GR3-XZ | 4 | 1 | `xz` |
+| Indigo2 | XZ (early) | GR3-XZ | 2 | 1 | `xz` |
+| Indigo2 | XZ (late) | GR3-Elan | 4 | 1 | `elan` |
+| Indigo2 | Extreme | GU1-Extreme | 8 | 2 | `extreme` |
+
+All four have 24 bitplanes and a 24-bit Z-buffer. `xz` is the Indy's only Express
+board, and it has the four geometry engines of the late Indigo2 XZ. `elan` and
+`extreme` are Indigo2 only. The board reports its family through its revision
+register: GR3 for `xz` and `elan`, GU1 for `extreme`.
+
+The Extreme has two RE3 raster engines; iris models one, which draws the whole
+frame. The original Indigo's Express boards (XS, XS8, XS24 with and without Z,
+XZ and Elan) are not modelled, since iris has no Indigo machine.
 
 ## Select a board
 
@@ -12,13 +29,13 @@ profile = "indigo2_ip22"    # indy_ip24 also supports xz
 
 [[devices]]
 type  = "express"
-model = "xz"               # elan and extreme are restricted to indigo2_ip22
+model = "xz"               # xz, elan or extreme; elan and extreme are Indigo2 only
 ```
 
-Select **GR2 XZ** or **GR2 Extreme** in iris-gui's General tab. No graphics
+Select **GR2 XZ**, **GR2 Elan** or **GR2 Extreme** in iris-gui's General tab. No graphics
 Cargo feature is needed; `gr2-jit` adds an optional span JIT (see [Express (GR2)](gr2.md)). Non-Newport boards require one head and Guest
-resolution; Newport resolution presets do not apply. Extreme presents eight
-GE7 engines, XZ two. The model shares rendering code rather than reproducing
+resolution; Newport resolution presets do not apply. Each board presents the
+GE7 count in the table above to the guest. The model shares rendering code rather than reproducing
 the physical engines' timing.
 
 ## Implementation

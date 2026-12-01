@@ -1103,7 +1103,8 @@ pub enum GraphicsBoard {
     /// GR2 XZ (`src/dev/gr2`): 2 GE7 on Indigo2; on Indy the XZ has 4 GE7
     /// (the Elan's), so `xz` there is the 4-GE board. In bring-up.
     Xz,
-    /// GR2 Elan (4 GE7); hinv says GR3-Elan. An Indy's XZ is already this board.
+    /// GR2 Elan (4 GE7): the late Indigo2 XZ, which SGI sold as XZ and hinv names GR3-Elan. An Indy's XZ
+    /// is already this board.
     Elan,
     /// GR2 Extreme (8 GE7) (`src/dev/gr2`). In bring-up.
     Extreme,
@@ -1450,6 +1451,18 @@ pub struct MachineSection {
     /// [`crate::identity`].
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub emu_id: u32,
+    /// The CP0 PRId the guest reads, in place of the part's (`prid = 0x0440`). For trying a guest's
+    /// handling of a revision iris does not ship as a part; the processor itself is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prid: Option<u32>,
+    /// The FPU's implementation register (FIR, CP1 register 0), in place of the part's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fpu_prid: Option<u32>,
+    /// The processor clock over the system clock, as CP0 Config.EC reports it: 2 (the default), 3, 4, 6
+    /// or 8 on an R4400, 2 to 8 on an R5000. Only what the guest reads; the R10000 family takes its
+    /// divisor from the board's mode word and refuses the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_multiplier: Option<u8>,
 
     // The keys below are how a file spells what a machine has beyond the
     // shared keys. In memory they live in the machine's own section
@@ -3409,6 +3422,25 @@ impl MachineConfig {
         self.cpu_part().unwrap_or(self.machine.profile.cpus()[0])
     }
 
+    /// The Config.EC field `[machine] clock_multiplier` sets, or `None` to leave the part's (EC 0, divide by 2).
+    pub fn clock_ec(&self) -> Result<Option<u32>, String> {
+        let Some(m) = self.machine.clock_multiplier else { return Ok(None) };
+        let (ratios, names): (&[u8], &str) = match self.cpu().family {
+            parts::Family::R4400 => (&[2, 3, 4, 6, 8], "2, 3, 4, 6 or 8"),
+            parts::Family::R5000 => (&[2, 3, 4, 5, 6, 7, 8], "2 to 8"),
+            _ => return Err(format!("[machine] clock_multiplier: the {} takes its clock divisor from the board", self.cpu().label())),
+        };
+        match ratios.iter().position(|r| *r == m) {
+            Some(ec) => Ok(Some(ec as u32)),
+            None => Err(format!("[machine] clock_multiplier = {m}: the {} runs at {names} times its system clock", self.cpu().label())),
+        }
+    }
+
+    /// The PRId the guest reads: `[machine] prid`, else the part's.
+    pub fn prid(&self) -> u32 {
+        self.machine.prid.unwrap_or_else(|| self.cpu().prid())
+    }
+
     pub fn set_cpu(&mut self, part: &Part) {
         self.machine.cpu = Some(part.name());
     }
@@ -3545,6 +3577,7 @@ impl MachineConfig {
         self.validate_ip27_sections()?;
         self.cpu_part()?;
         self.machine.profile.accepts_cpus(self.machine.cpus())?;
+        self.clock_ec()?;
         crate::dev::serial_dev::validate(self)?;
         let board = self.graphics_board();
         let p = self.machine.profile;

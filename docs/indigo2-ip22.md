@@ -37,7 +37,7 @@ No separate build is required — the same `iris` / `iris-gui` binary supports I
 | IOC sys_id | `0x26` | `0x11` |
 | MAP bits 6–7 | GIO expansion IRQs | GFX DRAIN0/1 feedback |
 | Primary vblank IRQ | L1 `VERTICAL_RETRACE` (extio `SG_RETRACE` on fullhouse) | same — MAP `GFX_DRAIN0` is FIFO drain only |
-| Graphics | Newport or GR2 XZ @ `0x1F000000` | Newport XL, GR2 XZ/Extreme, or IMPACT |
+| Graphics | Newport or GR2 XZ @ `0x1F000000` | Newport XL, GR2 XZ (early `xz` or late `elan`), Extreme, or IMPACT |
 | Audio | HAL2 (shared A2 architecture) | HAL2 |
 
 ## Boot checklist

@@ -577,7 +577,7 @@ impl OctaneMachine {
         let cpus: Vec<Arc<dyn CpuDevice>> = (0..cpu_count)
             .map(|id| {
                 let (sysad, cached, tm, fasttick) = (phys.phys.clone(), flash_lines[id as usize].clone(), &timer_manager, ticks[id as usize].clone());
-                crate::with_cpu!(part, true, false, C => Self::build_cpu::<C>(id, cpu_count, memory.clone(), sysad, cached, tm, count_hz.max(1), fasttick, part.prid()))
+                crate::with_cpu!(part, true, false, C => Self::build_cpu::<C>(id, cpu_count, memory.clone(), sysad, cached, tm, count_hz.max(1), fasttick, (cfg.machine.prid, cfg.machine.fpu_prid), part.prid()))
             })
             .collect();
         let cpu = cpus[0].clone();
@@ -818,6 +818,7 @@ impl OctaneMachine {
         tm: &Arc<TimerManager>,
         count_hz: u64,
         fasttick: Arc<AtomicU64>,
+        ids: (Option<u32>, Option<u32>),
         prid: u32,
     ) -> Arc<dyn CpuDevice>
     where
@@ -827,6 +828,7 @@ impl OctaneMachine {
         let cfg = MipsCpuConfig::for_model::<C>(memory).with_prid(prid);
         let tlb = MipsTlb::new(cfg.tlb_entries);
         let mut exec: MipsExecutor<MipsTlb, C> = MipsExecutor::new(sysad, tlb, &cfg);
+        exec.set_ids(ids.0, ids.1);
         // Cached accesses see the PROM's dirty flash lines; see `CachedFlashLines`.
         exec.cache = C::from(cached as Arc<dyn BusDevice>);
         exec.core.set_timer_manager(tm.clone());

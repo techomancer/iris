@@ -6,8 +6,11 @@ Paths are relative to that directory unless they start with another one.
 The machines these boards ship in, and how to select them, are in
 [GR2 XZ and Extreme graphics](gr2-xz-extreme.md).
 
-Express (GR2) is the graphics board of the Indy XZ, the Indigo2 XZ, the Indigo2 Elan and the Indigo2 Extreme. Iris models the XZ and the Extreme (the `Xz` and `Extreme` graphics boards in `src/config.rs`); there is no Elan setting.
-The XZ carries two geometry engines (GE7), the Elan four and the Extreme eight (inferred from the published counts; `Gr2Variant::ges`). The board has four parts: the HQ2 command engine, the GE7
+Express (GR2) is the graphics board of the Indy XZ, the Indigo2 XZ (early and late) and the Indigo2 Extreme.
+Iris models all four (`model` `xz`, `elan`, `extreme`; `Gr2Variant` in `mod.rs`). The Indy XZ carries four
+geometry engines (GE7), the early Indigo2 XZ (GR3-XZ, `xz`) two, the late Indigo2 XZ (GR3-Elan, `elan`) four and
+the Extreme (GU1-Extreme) eight (`Gr2Variant::ges`). The Extreme has two RE3 raster engines; iris models one.
+[GR2 XZ and Extreme graphics](gr2-xz-extreme.md) has the table. The board has four parts: the HQ2 command engine, the GE7
 geometry engines, the RE3 raster engine with its frame buffer, and the display tables
 (XMAP5 colour maps and a Bt457 RAMDAC; VC1 timing is inferred). The HQ2 and GE7 microcode is stored and read back but
 never run. The model does the work of the microcode in Rust, at the level of the

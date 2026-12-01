@@ -791,7 +791,8 @@ In the monitor, `config show` and `config dump PATH` do the same for the running
 
 `iris --tui` opens a configuration builder in the terminal. It starts in a file browser over the `.toml` files of
 the current directory; `iris --tui --config FILE` opens `FILE` straight away, or starts a new one there when it does
-not exist.
+not exist. Where the current directory has no `iris.toml`, as on a first run, it asks which machine to build and
+asks for a file name on the first save.
 
 - **Files.** Enter opens a file or a directory, Backspace goes up, `n` makes a new file after asking which machine it
   is for. A file written in older spellings is converted as it is read, and the builder lists the keys it converted.
@@ -800,12 +801,17 @@ not exist.
   defaults dimmed, and what an empty slot takes. Enter on an empty slot offers the device types that fit it; Enter on a
   device edits its entry (a default becomes an entry of the file). `d` removes an entry, or leaves a default's slot
   empty. An entry that finds no slot, after a change of machine for instance, is listed in red at the end.
-- **Entries.** A form with the type's keys. A value is TOML when it reads as TOML, else a string, so a path needs no
-  quotes; ←/→ steps through the values of a key that has few, and `b` picks a file for the value. An entry iris
-  could not place is refused with the reason.
+- **Entries.** A form with the device's type, then the type's keys. Enter on a line with a few values (the type, a
+  graphics board's model, true or false) lists them, with typing a value of your own last; ←/→ steps through them.
+  Changing the type keeps the entry's name, slot and the keys both types take. A value is TOML when it reads as TOML,
+  else a string, so a path needs no quotes; `b` picks a file for a path. An entry iris could not place is refused
+  with the reason.
 - **Checks.** Under the tree, what a run would stop at (missing disk images, ports in use) and its warnings, kept up to
   date as you edit.
-- `m` changes the machine, `e` edits the whole file as text in `$VISUAL` or `$EDITOR`.
+- `m` opens the machine settings: the machine, its processor, the processors on each board and the node boards where
+  the machine can have several, the cache model, `cpu_mhz` (the clock IRIX reports, which sets `[clock] fixed_mhz`
+  to half of it), the clock multiplier an R4400 or R5000 reports (`[machine] clock_multiplier`), and the PRId and FPU id the processor reports (`[machine] prid` and `fpu_prid`). A setting the
+  machine does not take is refused with the reason. `e` edits the whole file as text in `$VISUAL` or `$EDITOR`.
 - `s` saves, `S` saves under another name. A save writes the current spellings and only what differs from the
   machine's defaults; comments are not kept, so the first save over a file keeps the original as `FILE.bak`.
 - `r` runs. Paths in a configuration are relative to the directory iris runs from, so choose it: the current
@@ -979,7 +985,8 @@ path  = "cdrom4.iso"
 
 # The graphics board is a device too. Its type is its family and `model` picks the board in it:
 #   newport  (no model; `resolution` = "1024x768", "1280x960" or "1280x1024" forces a video mode, default "guest")
-#   express  model = "xz", "elan" or "extreme"   (elan and extreme: Indigo2 only; an Indy's xz has the Elan's 4 GE7s)
+#   express  model = "xz" (Indy XZ, or early Indigo2 XZ), "elan" (late Indigo2 XZ, GR3-Elan) or "extreme"
+#            (elan and extreme: Indigo2 only; an Indy's xz has the Elan's 4 GE7s)
 #   impact   model = "solid", "high" or "max"    ("solidimpact" and so on also work)
 #   vpro     model = "v6", "v8", "v10" or "v12"  (need IRIX 6.5.10 or later with the VPro driver, and PROM 4.0, or 4.5 for the V10 and V12)
 #   kona     model = "ir2", "ir2e" or "ir3"; raster_managers = 1 or 2; flash = "pipe.flash" keeps the pipe's flash EEPROM

@@ -706,12 +706,17 @@ impl Machine {
         let sysad: Arc<dyn BusDevice> = phys.clone();
         let memory = Arc::new(crate::ip22_bus::memory_map(cfg.machine.profile.ip28()));
         let cfg_ip28 = cfg.machine.profile.ip28();
+        let ids = (cfg.machine.prid, cfg.machine.fpu_prid);
+        // `validate` refused a ratio the part does not run at.
+        let clock_ec = cfg.clock_ec().ok().flatten();
         macro_rules! build_cpu { ($cache:ty) => {{
         let cfg = MipsCpuConfig::for_model::<$cache>(memory.clone()).with_prid(cfg_cpu_model.prid());
         let tlb = MipsTlb::new(cfg.tlb_entries);
         let mut executor: MipsExecutor<MipsTlb, $cache> = MipsExecutor::new(sysad.clone(), tlb, &cfg);
         // The MC decodes 32 physical address bits; see `MipsExecutor::phys_mask`.
         executor.phys_mask = u32::MAX as u64;
+        executor.set_ids(ids.0, ids.1);
+        executor.set_clock_ec(clock_ec);
         if cfg_ip28 {
             // R10000 Config.EC (bits 12:9), the SysClk divisor the mode
             // word latches at reset: 7 is divide by 4.

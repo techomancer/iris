@@ -3,14 +3,18 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::config::{Cli, Dump, GraphicsBoard, MachineConfig, MachineProfile};
+use crate::config::{CacheModel, Cli, Dump, GraphicsBoard, MachineConfig, MachineProfile};
 use crate::devices::{ConfiguredDevice, DeviceModel, DEVICE_TYPES};
 use crate::slot_path::MachineSlotPath;
 use crate::topology::{DeviceFamily, DevicePlacement, MachineSlotKind};
 
 /// The file being edited.
 pub struct Doc {
+    /// Where it is saved; until it is `named`, only the name a save suggests.
     pub path: PathBuf,
+    /// The user has named the file: it was opened, or created under a name. A new machine started without one
+    /// asks for it on the first save.
+    pub named: bool,
     pub cfg: MachineConfig,
     /// Changed since it was opened or saved.
     pub dirty: bool,
@@ -54,13 +58,22 @@ pub struct Unplaced {
     pub error: String,
 }
 
-/// A device entry being written: its type, and a line per key.
+/// A device entry being written (its type, then a line per key), or the machine's own settings.
 #[derive(Clone, Debug)]
 pub struct Form {
+    /// The device type; `machine` for the machine form.
     pub ty: &'static str,
     /// The entry it replaces, `None` for a new one.
     pub index: Option<usize>,
     pub fields: Vec<Field>,
+    pub machine: bool,
+}
+
+impl Form {
+    /// The value of `key`, trimmed; empty when the form has no such line.
+    pub fn value(&self, key: &str) -> &str {
+        self.fields.iter().find(|f| f.key == key).map_or("", |f| f.value.trim())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +83,20 @@ pub struct Field {
     pub value: String,
     /// The values the key takes, when there are few.
     pub choices: Vec<String>,
+    /// What an empty value means, shown in its place.
+    pub hint: String,
+}
+
+impl Field {
+    /// Whether the value names a file, which the file browser can pick.
+    pub fn is_file(&self) -> bool {
+        matches!(self.key.as_str(), "path" | "flash" | "discs" | "prom" | "nvram")
+    }
+}
+
+/// The device type named `ty`.
+fn device_type(ty: &str) -> Option<&'static crate::devices::DeviceTypeSpec> {
+    DEVICE_TYPES.iter().find(|t| t.name == ty)
 }
 
 impl Doc {
@@ -92,20 +119,22 @@ impl Doc {
         Ok(doc)
     }
 
-    /// A new file for `profile` at `path`, which is not written until it is saved.
-    pub fn create(path: &Path, profile: MachineProfile, cli: Option<&Cli>) -> Result<Doc, String> {
+    /// A new file for `profile` at `path`, which is not written until it is saved. Unless `named`, `path` is only
+    /// the name the first save suggests.
+    pub fn create(path: &Path, profile: MachineProfile, cli: Option<&Cli>, named: bool) -> Result<Doc, String> {
         let cfg = MachineConfig::from_toml_str(&format!("[machine]\nprofile = \"{}\"\n", profile.name())).map_err(|e| e.message().to_string())?;
         let cfg = match cli {
             Some(cli) => cli.apply(cfg),
             None => cfg,
         };
-        let mut doc = Doc::settled(path, cfg, path.exists());
+        let mut doc = Doc::settled(path, cfg, named && path.exists());
+        doc.named = named;
         doc.dirty = true;
         Ok(doc)
     }
 
     fn settled(path: &Path, cfg: MachineConfig, exists: bool) -> Doc {
-        let mut doc = Doc { path: path.to_path_buf(), cfg, dirty: false, notes: Vec::new(), exists, backed_up: false };
+        let mut doc = Doc { path: path.to_path_buf(), named: true, cfg, dirty: false, notes: Vec::new(), exists, backed_up: false };
         doc.settle();
         if !doc.cfg.old_keys.is_empty() {
             doc.notes.push(format!("converted from older keys ({}); saving writes the current ones", doc.cfg.old_keys.join(", ")));
@@ -176,7 +205,8 @@ impl Doc {
 
     /// A form for a new device of type `ty` at `path`.
     pub fn new_form(&self, ty: &'static str, path: &MachineSlotPath) -> Form {
-        let mut form = Form { ty, index: None, fields: Vec::new() };
+        let mut form = Form { ty, index: None, fields: Vec::new(), machine: false };
+        form.fields.push(field("type", ty.to_string(), self.type_choices(ty, path)));
         form.fields.push(field("name", String::new(), Vec::new()));
         form.fields.push(field("at", path.to_string(), Vec::new()));
         let spec = DEVICE_TYPES.iter().find(|t| t.name == ty).expect("a device type");
@@ -198,12 +228,151 @@ impl Doc {
         };
         let ty = dev.device.spec().name;
         let table = toml::Table::try_from(&dev).ok()?;
-        let mut form = Form { ty, index, fields: Vec::new() };
+        let mut form = Form { ty, index, fields: vec![field("type", ty.to_string(), self.type_choices(ty, path))], machine: false };
         for key in ["name", "at"].into_iter().chain(dev.device.spec().keys().iter().copied()) {
             let value = table.get(key).map(shown).unwrap_or_default();
             form.fields.push(field(key, value, self.choices(ty, key, Some(path))));
         }
         Some(form)
+    }
+
+    /// The types a form at `path` can switch to: those that fit the slot, and its own.
+    fn type_choices(&self, ty: &'static str, path: &MachineSlotPath) -> Vec<String> {
+        let mut types = self.types_for(path);
+        if !types.contains(&ty) {
+            types.insert(0, ty);
+        }
+        types.into_iter().map(String::from).collect()
+    }
+
+    /// `form` as a device of type `ty`: the same name and slot, and the values of the keys both types take.
+    pub fn retype(&self, form: &Form, ty: &str) -> Result<Form, String> {
+        let spec = device_type(ty).ok_or_else(|| format!("no device type {ty}"))?;
+        let path: MachineSlotPath = form.value("at").parse().unwrap_or_else(|_| MachineSlotPath::root());
+        let choices = form.fields.iter().find(|f| f.key == "type").map(|f| f.choices.clone()).unwrap_or_default();
+        let mut new = Form { ty: spec.name, index: form.index, fields: vec![field("type", spec.name.to_string(), choices)], machine: false };
+        for key in ["name", "at"] {
+            new.fields.push(field(key, form.value(key).to_string(), Vec::new()));
+        }
+        for key in spec.keys() {
+            let choices = self.choices(spec.name, key, Some(&path));
+            let old = form.value(key);
+            let value = if choices.is_empty() || choices.iter().any(|c| c == old) { old.to_string() } else { String::new() };
+            new.fields.push(field(key, value, choices));
+        }
+        Ok(new)
+    }
+
+    /// The machine's settings as a form: the machine, its processor and how many, the node boards where it can
+    /// have several, the cache model, the clock and the identity the processor reports.
+    pub fn machine_form(&self) -> Form {
+        Self::machine_fields(&self.cfg, self.cfg.machine.profile, None)
+    }
+
+    /// `form` again after its machine changed: the lines that machine has, keeping what still applies.
+    pub fn machine_form_for(&self, form: &Form) -> Result<Form, String> {
+        let profile = MachineProfile::from_name(form.value("profile"))?;
+        Ok(Self::machine_fields(&self.cfg, profile, Some(form)))
+    }
+
+    fn machine_fields(cfg: &MachineConfig, profile: MachineProfile, keep: Option<&Form>) -> Form {
+        let same = profile == cfg.machine.profile;
+        let kept = |key: &str, choices: &[String], current: String| {
+            let v = keep.map(|f| f.value(key).to_string()).unwrap_or(current);
+            match choices.is_empty() || choices.contains(&v) {
+                true => v,
+                false => choices[0].clone(),
+            }
+        };
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut fields = vec![field("profile", profile.name().to_string(), MachineProfile::ALL.iter().map(|p| p.name().to_string()).collect())];
+        let cpus: Vec<String> = profile.cpus().iter().map(|p| p.name()).collect();
+        let cpu = if same { cfg.cpu().name() } else { cpus[0].clone() };
+        fields.push(hinted("cpu", kept("cpu", &cpus, cpu), cpus, "the machine's first"));
+        let counts = names(match profile.max_cpus() {
+            4 => &["1", "2", "4"],
+            2 => &["1", "2"],
+            _ => &[],
+        });
+        if !counts.is_empty() {
+            let each = if profile.node_boards_vary() { "processors on each node board" } else { "processors" };
+            let n = if same { cfg.machine.cpus() } else { 1 };
+            fields.push(hinted("cpus", kept("cpus", &counts, n.to_string()), counts, each));
+        }
+        if profile.node_boards_vary() {
+            let n = if same { cfg.node_boards() } else { 1 };
+            fields.push(hinted("nodes", kept("nodes", &names(&["1", "2"]), n.to_string()), names(&["1", "2"]), "node boards"));
+        }
+        let cache = |c: CacheModel| match c {
+            CacheModel::Auto => "auto",
+            CacheModel::Full => "full",
+            CacheModel::Shadow => "shadow",
+        };
+        let caches = names(&["auto", "full", "shadow"]);
+        fields.push(hinted("cache", kept("cache", &caches, cache(cfg.machine.cache).to_string()), caches, "the R10000 family always runs shadow"));
+        let part = profile.part(Some(fields[1].value.as_str())).unwrap_or(profile.cpus()[0]);
+        // The clock IRIX and the PROMs report, twice the Count rate that `[clock] fixed_mhz` sets.
+        let mhz = cfg.clock.fixed_mhz.map(|m| (m * 2.0).to_string()).unwrap_or_default();
+        fields.push(hinted("cpu_mhz", kept("cpu_mhz", &[], mhz), Vec::new(), &format!("the part's, {}", part.mhz)));
+        let ratios: &[&str] = match part.family {
+            crate::cpu::parts::Family::R4400 => &["2", "3", "4", "6", "8"],
+            crate::cpu::parts::Family::R5000 => &["2", "3", "4", "5", "6", "7", "8"],
+            _ => &[],
+        };
+        if !ratios.is_empty() {
+            let ratios = names(ratios);
+            let m = if same { cfg.machine.clock_multiplier.map(|m| m.to_string()).unwrap_or_default() } else { String::new() };
+            let m = keep.map(|f| f.value("clock_multiplier").to_string()).filter(|v| v.is_empty() || ratios.contains(v)).unwrap_or(m);
+            fields.push(hinted("clock_multiplier", m, ratios, "2: the processor clock over the system clock, as Config reports it"));
+        }
+        let hex = |v: Option<u32>| v.map(|v| format!("{v:#06x}")).unwrap_or_default();
+        fields.push(hinted("prid", kept("prid", &[], hex(cfg.machine.prid)), Vec::new(), &format!("the part's, {:#06x}", part.prid())));
+        fields.push(hinted("fpu_prid", kept("fpu_prid", &[], hex(cfg.machine.fpu_prid)), Vec::new(), "the part's"));
+        Form { ty: "machine", index: None, fields, machine: true }
+    }
+
+    /// Write the machine form into the file, as `[machine]` and `[clock]` keys; refused, with the config as it was,
+    /// where the file would not read.
+    pub fn apply_machine(&mut self, form: &Form) -> Result<(), String> {
+        let mut t: toml::Table = toml::from_str(&self.text()?).map_err(|e| e.message().to_string())?;
+        let set = |t: &mut toml::Table, key: &str, v: &str| match v {
+            "" => {
+                t.remove(key);
+            }
+            v => {
+                t.insert(key.to_string(), value(v));
+            }
+        };
+        let m = t.entry("machine").or_insert_with(|| toml::Table::new().into()).as_table_mut().ok_or("[machine] is not a table")?;
+        for key in ["profile", "cpu", "cpus", "nodes", "prid", "fpu_prid", "clock_multiplier"] {
+            set(m, key, form.value(key));
+        }
+        // A key the machine has no line for goes back to its default, and so does the default cache.
+        m.remove("c_bricks");
+        match form.value("cache") {
+            "" | "auto" => m.remove("cache"),
+            v => m.insert("cache".into(), v.into()),
+        };
+        let clock = t.entry("clock").or_insert_with(|| toml::Table::new().into()).as_table_mut().ok_or("[clock] is not a table")?;
+        match form.value("cpu_mhz") {
+            "" => {
+                clock.remove("fixed_mhz");
+            }
+            v => {
+                let mhz: f64 = v.parse().ok().filter(|m: &f64| *m > 0.0).ok_or_else(|| format!("cpu_mhz {v}: a clock in MHz"))?;
+                clock.insert("fixed_mhz".into(), (mhz / 2.0).into());
+            }
+        }
+        if clock.is_empty() {
+            t.remove("clock");
+        }
+        let text = toml::to_string(&t).map_err(|e| e.to_string())?;
+        // What a run would refuse of these keys; the rest of the file is checked as any edit is.
+        let cfg = MachineConfig::from_toml_str(&text).map_err(|e| e.message().to_string())?;
+        cfg.cpu_part()?;
+        cfg.machine.profile.accepts_cpus(cfg.machine.cpus())?;
+        cfg.clock_ec()?;
+        self.set_text(&text)
     }
 
     fn choices(&self, ty: &str, key: &str, path: Option<&MachineSlotPath>) -> Vec<String> {
@@ -225,7 +394,7 @@ impl Doc {
     pub fn apply(&mut self, form: &Form) -> Result<(), String> {
         let mut t = toml::Table::new();
         t.insert("type".into(), form.ty.into());
-        for f in &form.fields {
+        for f in form.fields.iter().filter(|f| f.key != "type") {
             let v = f.value.trim();
             if !v.is_empty() {
                 t.insert(f.key.clone(), value(v));
@@ -299,10 +468,13 @@ impl Doc {
         self.exists && !self.backed_up
     }
 
-    /// Save to `to` (the file's own path when `None`). Replacing the file it was opened from keeps that one as `.bak`
+    /// Save to `to` (the file's own path when `None`, which a file not yet `named` does not have). Replacing the file it was opened from keeps that one as `.bak`
     /// the first time. Says what it did.
     pub fn save(&mut self, to: Option<PathBuf>) -> Result<String, String> {
         let text = self.text()?;
+        if to.is_none() && !self.named {
+            return Err("the file has no name yet: save it as one".into());
+        }
         let path = to.unwrap_or_else(|| self.path.clone());
         let mut said = format!("saved {}", path.display());
         if path == self.path && self.replaces() {
@@ -314,10 +486,11 @@ impl Doc {
             return Err(format!("{} exists", path.display()));
         }
         std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-        if path != self.path {
+        if path != self.path || !self.named {
             self.path = path;
             self.backed_up = true;
         }
+        self.named = true;
         self.exists = true;
         self.dirty = false;
         Ok(said)
@@ -337,7 +510,11 @@ impl Doc {
 }
 
 fn field(key: &str, value: String, choices: Vec<String>) -> Field {
-    Field { key: key.to_string(), value, choices }
+    Field { key: key.to_string(), value, choices, hint: String::new() }
+}
+
+fn hinted(key: &str, value: String, choices: Vec<String>, hint: &str) -> Field {
+    Field { hint: hint.to_string(), ..field(key, value, choices) }
 }
 
 /// A value as a form shows it: a string bare, anything else as TOML.
@@ -458,6 +635,86 @@ mod tests {
         assert!(text.contains("type = \"hdd\"") && !text.contains("[scsi"), "{text}");
         assert!(std::fs::read_to_string(dir.join("old.toml.bak")).unwrap().contains("[scsi.2]"));
         assert!(!doc.replaces(), "the .bak is made once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A device form starts with its type, which lists what fits the slot; a new type keeps the name, the slot
+    /// and the keys both types take, and drops a model the new type does not have.
+    #[test]
+    fn a_form_changes_its_device_type() {
+        let doc = Doc::settled(Path::new("t.toml"), MachineConfig::from_toml_str("[machine]\nprofile = \"indigo2_ip22\"\n").unwrap(), false);
+        let gfx: MachineSlotPath = "gfx".parse().unwrap();
+        let form = doc.edit_form(None, &gfx).unwrap();
+        assert_eq!((form.fields[0].key.as_str(), form.value("type")), ("type", "newport"));
+        assert!(form.fields[0].choices.iter().any(|c| c == "express"), "{:?}", form.fields[0].choices);
+        let mut xz = doc.retype(&form, "express").unwrap();
+        assert_eq!((xz.ty, xz.value("at")), ("express", form.value("at")));
+        assert!(xz.fields.iter().find(|f| f.key == "model").unwrap().choices.iter().any(|c| c == "xz"));
+        xz.fields.iter_mut().find(|f| f.key == "model").unwrap().value = "xz".into();
+        let impact = doc.retype(&xz, "impact").unwrap();
+        assert_eq!(impact.value("model"), "", "xz is not an IMPACT");
+        let mut doc = doc;
+        doc.apply(&xz).unwrap();
+        assert!(doc.text().unwrap().contains("type = \"express\""), "{}", doc.text().unwrap());
+        assert!(doc.retype(&form, "nope").is_err());
+    }
+
+    /// The machine form sets the processor, the processors per board, the node boards, the cache model, the
+    /// Count clock and the reported ids, and refuses what the machine does not take.
+    #[test]
+    fn the_machine_form_writes_machine_keys() {
+        let mut doc = indy("");
+        let form = doc.machine_form();
+        let keys: Vec<&str> = form.fields.iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(keys, ["profile", "cpu", "cache", "cpu_mhz", "clock_multiplier", "prid", "fpu_prid"], "an Indy has one processor and one board");
+        let mut form = form;
+        form.fields.iter_mut().find(|f| f.key == "profile").unwrap().value = "origin2000_ip27".into();
+        let mut form = doc.machine_form_for(&form).unwrap();
+        let set = |form: &mut Form, k: &str, v: &str| form.fields.iter_mut().find(|f| f.key == k).unwrap().value = v.into();
+        assert!(form.fields.iter().any(|f| f.key == "nodes"));
+        set(&mut form, "cpus", "2");
+        set(&mut form, "nodes", "2");
+        set(&mut form, "cache", "full");
+        set(&mut form, "cpu_mhz", "180");
+        set(&mut form, "prid", "0x0926");
+        set(&mut form, "fpu_prid", "0x0900");
+        doc.apply_machine(&form).unwrap();
+        let c = &doc.cfg;
+        assert_eq!((c.machine.profile, c.machine.cpus(), c.node_boards(), c.total_cpus()), (MachineProfile::Origin2000Ip27, 2, 2, 4));
+        assert_eq!((c.machine.cache, c.clock.fixed_mhz, c.machine.prid, c.machine.fpu_prid), (CacheModel::Full, Some(90.0), Some(0x926), Some(0x900)));
+        assert_eq!(c.prid(), 0x926);
+        assert!(!doc.machine_form().fields.iter().any(|f| f.key == "clock_multiplier"), "an R10000 takes it from the board");
+        // Read back, the form shows what was written.
+        let again = doc.machine_form();
+        assert_eq!((again.value("nodes"), again.value("prid"), again.value("cpu_mhz")), ("2", "0x0926", "180"));
+        set(&mut form, "cpus", "3");
+        assert!(doc.apply_machine(&form).is_err());
+        assert_eq!(doc.cfg.machine.cpus(), 2, "refused, as it was");
+        // Back to an Indy: the keys it has no line for go.
+        set(&mut form, "profile", "indy_ip24");
+        let form = doc.machine_form_for(&form).unwrap();
+        doc.apply_machine(&form).unwrap();
+        assert_eq!((doc.cfg.machine.profile, doc.cfg.node_boards(), doc.cfg.machine.cpus()), (MachineProfile::IndyIp24, 1, 1));
+        let mut form = doc.machine_form();
+        set(&mut form, "clock_multiplier", "5");
+        assert!(doc.apply_machine(&form).unwrap_err().contains("2, 3, 4, 6 or 8"), "an R4400 has no 5");
+        set(&mut form, "clock_multiplier", "3");
+        doc.apply_machine(&form).unwrap();
+        assert_eq!(doc.cfg.clock_ec(), Ok(Some(1)));
+    }
+
+    /// A machine started without a name asks for one: a plain save refuses, a save under a name names it.
+    #[test]
+    fn an_unnamed_machine_is_saved_under_a_name() {
+        let dir = std::env::temp_dir().join(format!("iris-tui-unnamed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut doc = Doc::create(&dir.join("iris.toml"), MachineProfile::Indigo2Ip22, None, false).unwrap();
+        assert!(!doc.named && doc.save(None).is_err());
+        let to = dir.join("mine.toml");
+        doc.save(Some(to.clone())).unwrap();
+        assert!(doc.named && !doc.dirty && doc.path == to);
+        assert!(std::fs::read_to_string(&to).unwrap().contains("indigo2_ip22"));
+        doc.save(None).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

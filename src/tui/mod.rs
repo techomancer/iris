@@ -148,8 +148,10 @@ impl Browser {
 }
 
 enum MachineThen {
-    Set,
+    /// A new file under this name.
     New(PathBuf),
+    /// A new machine with no name yet: the first save asks for one, suggesting this.
+    Untitled(PathBuf),
 }
 
 enum PromptThen {
@@ -171,6 +173,8 @@ enum ConfirmThen {
 enum Popup {
     Types { path: MachineSlotPath, types: Vec<&'static str>, sel: usize },
     Form { form: Form, sel: usize, edit: Option<Input>, error: String },
+    /// The values a form's line takes, as a list, with typing one last.
+    Choose { form: Form, field: usize, sel: usize, error: String },
     Machine { sel: usize, then: MachineThen },
     Prompt { title: String, input: Input, then: PromptThen },
     Confirm { text: String, keys: &'static str, then: ConfirmThen },
@@ -225,10 +229,14 @@ impl<'a> App<'a> {
                 app.open(&path);
             } else {
                 match cli.machine.as_deref().map(MachineProfile::from_name) {
-                    Some(Ok(p)) => app.create(&path, p),
+                    Some(Ok(p)) => app.create(&path, p, true),
                     _ => app.popup = Some(Popup::Machine { sel: 0, then: MachineThen::New(path) }),
                 }
             }
+        } else if !Path::new(DEFAULT_CONFIG).exists() {
+            // As a first run with no file: a machine to build, named when it is saved.
+            app.popup = Some(Popup::Machine { sel: 0, then: MachineThen::Untitled(PathBuf::from(DEFAULT_CONFIG)) });
+            app.status = "choose a machine to build, or Esc for the files".into();
         } else {
             app.status = "Enter opens a file, n makes a new one, ? for help".into();
         }
@@ -272,10 +280,13 @@ impl<'a> App<'a> {
         }
     }
 
-    fn create(&mut self, path: &Path, profile: MachineProfile) {
-        match Doc::create(path, profile, self.cli.take()) {
+    fn create(&mut self, path: &Path, profile: MachineProfile, named: bool) {
+        match Doc::create(path, profile, self.cli.take(), named) {
             Ok(doc) => {
-                self.status = format!("new {} for the {}; s saves it", path.display(), profile.label());
+                self.status = match named {
+                    true => format!("new {} for the {}; s saves it", path.display(), profile.label()),
+                    false => format!("a new {}; s saves it under a name you choose", profile.label()),
+                };
                 self.set_doc(doc);
             }
             Err(e) => self.status = e,
@@ -294,8 +305,20 @@ impl<'a> App<'a> {
     }
 
     fn save(&mut self, to: Option<PathBuf>) {
+        if to.is_none() && self.doc.as_ref().is_some_and(|d| !d.named) {
+            self.save_as();
+            return;
+        }
         if let Some(doc) = &mut self.doc {
             self.status = doc.save(to).unwrap_or_else(|e| format!("not saved: {e}"));
+        }
+    }
+
+    /// Ask where to save the file.
+    fn save_as(&mut self) {
+        if let Some(doc) = &self.doc {
+            let name = doc.path.to_string_lossy().to_string();
+            self.popup = Some(Popup::Prompt { title: "Save as".into(), input: Input::new(&name), then: PromptThen::SaveAs });
         }
     }
 
@@ -493,19 +516,13 @@ impl<'a> App<'a> {
                 }
                 self.recheck();
             }
-            KeyCode::Char('m') => {
-                let sel = MachineProfile::ALL.iter().position(|p| *p == doc.cfg.machine.profile).unwrap_or(0);
-                self.popup = Some(Popup::Machine { sel, then: MachineThen::Set });
-            }
+            KeyCode::Char('m') => self.popup = Some(Popup::Form { form: doc.machine_form(), sel: 0, edit: None, error: String::new() }),
             KeyCode::Char('e') => match doc.text() {
                 Ok(text) => return Flow::Editor(text, Target::Doc),
                 Err(e) => self.status = e,
             },
             KeyCode::Char('s') => self.save(None),
-            KeyCode::Char('S') => {
-                let name = doc.path.to_string_lossy().to_string();
-                self.popup = Some(Popup::Prompt { title: "Save as".into(), input: Input::new(&name), then: PromptThen::SaveAs });
-            }
+            KeyCode::Char('S') => self.save_as(),
             KeyCode::Char('r') => self.popup = Some(Popup::Run { dirs: run_dirs(&doc.path), sel: 0 }),
             KeyCode::Char('o') | KeyCode::Tab => {
                 self.screen = Screen::Browse;
@@ -526,8 +543,8 @@ impl<'a> App<'a> {
             Popup::Types { path, types, mut sel } => match k.code {
                 KeyCode::Enter => {
                     let form = self.doc.as_ref().expect("a doc").new_form(types[sel], &path);
-                    // The first of the type's own keys: name and at come first.
-                    let first = 2.min(form_len(&form) - 1);
+                    // The first of the type's own keys: type, name and at come first.
+                    let first = 3.min(form_len(&form) - 1);
                     self.popup = Some(Popup::Form { form, sel: first, edit: None, error: String::new() });
                 }
                 KeyCode::Esc => {}
@@ -544,15 +561,8 @@ impl<'a> App<'a> {
                 KeyCode::Enter => {
                     let p = MachineProfile::ALL[sel];
                     match then {
-                        MachineThen::Set => {
-                            if let Some(doc) = &mut self.doc {
-                                doc.set_machine(p);
-                                self.status = format!("now a {}; entries that no longer fit are listed at the end", p.label());
-                                self.sel = 0;
-                            }
-                            self.recheck();
-                        }
-                        MachineThen::New(path) => self.create(&path, p),
+                        MachineThen::New(path) => self.create(&path, p, true),
+                        MachineThen::Untitled(path) => self.create(&path, p, false),
                     }
                 }
                 KeyCode::Esc => {}
@@ -566,6 +576,30 @@ impl<'a> App<'a> {
                 }
             },
             Popup::Form { form, sel, edit, error } => return self.form_key(form, sel, edit, error, k),
+            Popup::Choose { form, field, mut sel, error } => {
+                let n = form.fields[field].choices.len() + 1;
+                match k.code {
+                    KeyCode::Enter if sel + 1 == n => {
+                        let value = form.fields[field].value.clone();
+                        self.popup = Some(Popup::Form { form, sel: field, edit: Some(Input::new(&value)), error });
+                    }
+                    KeyCode::Enter => {
+                        let mut form = form;
+                        form.fields[field].value = form.fields[field].choices[sel].clone();
+                        let (form, error) = self.changed(form, field, error);
+                        self.popup = Some(Popup::Form { form, sel: field, edit: None, error });
+                    }
+                    KeyCode::Esc => self.popup = Some(Popup::Form { form, sel: field, edit: None, error }),
+                    _ => {
+                        if up {
+                            sel = sel.saturating_sub(1);
+                        } else if down {
+                            sel = (sel + 1).min(n - 1);
+                        }
+                        self.popup = Some(Popup::Choose { form, field, sel, error });
+                    }
+                }
+            }
             Popup::Prompt { title, mut input, then } => match k.code {
                 KeyCode::Enter => {
                     let path = PathBuf::from(input.text.trim());
@@ -594,6 +628,11 @@ impl<'a> App<'a> {
                     ConfirmThen::SaveBeforeRun(_) if back => {}
                     ConfirmThen::SaveBeforeRun(dir) => {
                         if yes {
+                            if self.doc.as_ref().is_some_and(|d| !d.named) {
+                                self.save_as();
+                                self.status = "save it, then r runs it".into();
+                                return Flow::Go;
+                            }
                             self.save(None);
                             if self.doc.as_ref().is_some_and(|d| d.dirty) {
                                 return Flow::Go;
@@ -645,7 +684,10 @@ impl<'a> App<'a> {
         let n = form_len(&form);
         if let Some(mut input) = edit {
             match k.code {
-                KeyCode::Enter => form.fields[sel].value = input.text,
+                KeyCode::Enter => {
+                    form.fields[sel].value = input.text;
+                    (form, error) = self.changed(form, sel, error);
+                }
                 KeyCode::Esc => {}
                 _ => {
                     input.key(k);
@@ -675,6 +717,7 @@ impl<'a> App<'a> {
                     (Some(i), false) => (i + len - 1) % len,
                 };
                 f.value = f.choices[next].clone();
+                (form, error) = self.changed(form, sel, error);
             }
             KeyCode::Char('b') if !apply => {
                 let start = self.doc.as_ref().and_then(|d| d.path.parent().map(Path::to_path_buf)).filter(|p| !p.as_os_str().is_empty());
@@ -685,14 +728,27 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('a') | KeyCode::Enter if apply || k.code == KeyCode::Char('a') => {
                 let doc = self.doc.as_mut().expect("a doc");
-                match doc.apply(&form) {
+                let done = match form.machine {
+                    true => doc.apply_machine(&form),
+                    false => doc.apply(&form),
+                };
+                match done {
                     Ok(()) => {
-                        self.status = format!("{} written", form.ty);
+                        self.status = match form.machine {
+                            true => "machine settings written; entries that no longer fit are listed at the end".into(),
+                            false => format!("{} written", form.ty),
+                        };
+                        self.sel = self.sel.min(self.doc.as_ref().map_or(0, |d| d.rows().0.len()));
                         self.recheck();
                         return Flow::Go;
                     }
                     Err(e) => error = e,
                 }
+            }
+            KeyCode::Enter if !form.fields[sel].choices.is_empty() => {
+                let at = form.fields[sel].choices.iter().position(|c| *c == form.fields[sel].value).unwrap_or(0);
+                self.popup = Some(Popup::Choose { form, field: sel, sel: at, error });
+                return Flow::Go;
             }
             KeyCode::Enter => {
                 let value = form.fields[sel].value.clone();
@@ -703,6 +759,20 @@ impl<'a> App<'a> {
         }
         self.popup = Some(Popup::Form { form, sel, edit: None, error });
         Flow::Go
+    }
+
+    /// `form` after its line `field` changed: a new type or machine brings the lines that one has.
+    fn changed(&self, form: Form, field: usize, error: String) -> (Form, String) {
+        let doc = self.doc.as_ref().expect("a doc");
+        let redone = match (form.machine, form.fields[field].key.as_str()) {
+            (false, "type") if form.value("type") != form.ty => doc.retype(&form, form.value("type")),
+            (true, "profile" | "cpu") => doc.machine_form_for(&form),
+            _ => return (form, error),
+        };
+        match redone {
+            Ok(f) => (f, String::new()),
+            Err(e) => (form, e),
+        }
     }
 
     /// Go to `dir` and run there, after a look at what the run would refuse.
@@ -763,11 +833,12 @@ impl<'a> App<'a> {
     fn footer(&self) -> &'static str {
         match (&self.popup, &self.screen) {
             (Some(Popup::Form { edit: Some(_), .. }), _) => "type the value · Enter: keep · Esc: undo · Ctrl-U: clear",
-            (Some(Popup::Form { .. }), _) => "Enter: edit · ←/→: choose · b: browse for a file · a: apply · Esc: cancel",
+            (Some(Popup::Form { .. }), _) => "Enter: edit or choose · ←/→: next choice · b: browse for a file · a: apply · Esc: cancel",
+            (Some(Popup::Choose { .. }), _) => "↑/↓: choose · Enter: take · Esc: back to the form",
             (Some(_), _) => "↑/↓: choose · Enter: take · Esc: back",
             (None, Screen::Browse) if matches!(self.browser.pick, Pick::Value { .. }) => "Enter: take this file · Backspace: up · Esc: back to the form",
             (None, Screen::Browse) => "Enter: open · n: new file · Backspace: up · Tab: back · ?: help · q: quit",
-            (None, Screen::Slots) => "Enter: add/edit · d: remove · m: machine · e: edit as text · s: save · S: save as · r: run · o: files · ?: help · q: quit",
+            (None, Screen::Slots) => "Enter: add/edit · d: remove · m: machine settings · e: edit as text · s: save · S: save as · r: run · o: files · ?: help · q: quit",
         }
     }
 
@@ -838,7 +909,7 @@ impl<'a> App<'a> {
         let hl = Style::new().add_modifier(Modifier::REVERSED);
         match p {
             Popup::Help => {
-                let area = centred(f.area(), 74, 22);
+                let area = centred(f.area(), 78, 30);
                 f.render_widget(Clear, area);
                 f.render_widget(Paragraph::new(HELP).wrap(Wrap { trim: false }).block(Block::bordered().title(" help · any key closes ")), area);
             }
@@ -870,9 +941,20 @@ impl<'a> App<'a> {
                             l
                         }
                         _ => {
-                            let mut spans = vec![key, Span::raw(fl.value.clone())];
-                            if !fl.choices.is_empty() {
-                                spans.push(Span::styled(format!("   ←/→ {}", fl.choices.join(", ")), Style::new().add_modifier(Modifier::DIM)));
+                            let dim = Style::new().add_modifier(Modifier::DIM);
+                            let mut spans = vec![key];
+                            match fl.value.is_empty() && !fl.hint.is_empty() {
+                                true => spans.push(Span::styled(format!("({})", fl.hint), dim)),
+                                false => spans.push(Span::raw(fl.value.clone())),
+                            }
+                            let list = fl.choices.join(", ");
+                            if fl.choices.len() > 1 && list.chars().count() <= 36 {
+                                spans.push(Span::styled(format!("   ←/→ {list}"), dim));
+                            } else if fl.choices.len() > 1 {
+                                spans.push(Span::styled(format!("   Enter: choose of {}", fl.choices.len()), dim));
+                            }
+                            if fl.is_file() {
+                                spans.push(Span::styled("   b: browse", dim));
                             }
                             Line::from(spans)
                         }
@@ -889,11 +971,22 @@ impl<'a> App<'a> {
                     lines.push(Line::from(""));
                     lines.push(Line::from(error.clone()).red());
                 }
-                let title = match form.index {
-                    Some(_) => format!(" {} ", form.ty),
-                    None => format!(" new {} ", form.ty),
+                let title = match (form.machine, form.index) {
+                    (true, _) => " machine settings ".to_string(),
+                    (false, Some(_)) => format!(" {} ", form.ty),
+                    (false, None) => format!(" new {} ", form.ty),
                 };
                 f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(Block::bordered().title(title)), area);
+            }
+            Popup::Choose { form, field, sel, .. } => {
+                let fl = &form.fields[*field];
+                let mut items: Vec<ListItem> = fl.choices.iter().map(|c| ListItem::new(c.clone())).collect();
+                items.push(ListItem::new("type a value…").dim());
+                let w = fl.choices.iter().map(|c| c.chars().count()).max().unwrap_or(0).max(20) as u16 + 6;
+                let area = centred(f.area(), w, items.len() as u16 + 2);
+                f.render_widget(Clear, area);
+                let list = List::new(items).block(Block::bordered().title(format!(" {} ", fl.key))).highlight_style(hl);
+                f.render_stateful_widget(list, area, &mut ListState::default().with_selected(Some(*sel)));
             }
             Popup::Prompt { title, input, .. } => {
                 let area = centred(f.area(), 64, 3);
@@ -931,8 +1024,13 @@ Enter on an empty slot adds a device of a type that fits there; on a device it e
 an entry of the file). d removes an entry, or leaves a default's slot empty. Entries that found no slot are listed \
 in red at the end.
 
-m changes the machine. e edits the whole file as text in $VISUAL or $EDITOR. s saves (the first save over a file \
-keeps the original as .bak; comments are not kept), S saves under another name.
+In a form, Enter on a line with a few values (type, model, true/false) lists them, ←/→ steps through them, and \
+b picks a file for a path. Changing a device's type keeps its name, slot and the keys both types take.
+
+m opens the machine settings: the machine, processor, processors per board, node boards, cache model, the \
+clock IRIX reports (cpu_mhz, twice the Count rate) and the PRId and FPU id the processor reports. e edits the whole file as text in $VISUAL or $EDITOR. s \
+saves (the first save over a file keeps the original as .bak; comments are not kept; a new machine asks for a \
+name), S saves under another name.
 
 r runs: choose the directory to run from, since paths in the file are relative to it. The builder closes, the \
 machine starts as it would from the file, and the terminal becomes the monitor.

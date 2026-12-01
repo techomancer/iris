@@ -17,6 +17,14 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 - `iris --tui` builds a configuration in the terminal: open, convert and save `iris.toml` files, pick the machine,
   add and edit devices at its slots, then run it straight into the monitor console. All machines.
+- `iris --tui`: a device form lists the types that fit its slot and the values of keys that have few; `m` sets the
+  processor, processors per board, node boards, cache model, clock and reported ids; a first run with no `iris.toml`
+  builds a machine and asks for a name when it is saved.
+- `[machine] prid` and `fpu_prid` set the processor and FPU ids the guest reads. All machines.
+- `[machine] clock_multiplier` sets the processor-to-system clock ratio an R4400 or R5000 reports (default 2).
+  Indy, Indigo2 and O2.
+- With the shadow cache model (the default in jitv2 builds), the R4400's secondary cache now sizes as 1 MB in
+  the PROM's `hinv` and in IRIX. It sized as 128 KB before. Indy and Indigo2.
 - The apps again read preferences written before machines moved to their own
   TOML files. A disk with no fixed size was a JSON `null`, which the older
   `[scsi.N]` tables cannot hold, so the whole preferences file failed with a
