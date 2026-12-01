@@ -537,6 +537,7 @@ Running IRIX as a guest: install, network setup, shell quirks, X defaults.
 
 | Note | Kind | Title |
 |---|---|---|
+| [irix-405h-needs-gio-timeouts-off.md](irix/irix-405h-needs-gio-timeouts-off.md) | rule | IRIX 4.0.5H probes the empty second GR2 slot unprotected and panics on the GIO timeout bus error: `gio_timeout_aborts = false`; the WD33C93 Disconnect-after-timeout fix it also needed |
 | [midi-on-a-serial-port.md](irix/midi-on-a-serial-port.md) | howto | Testing MIDI in a guest: `startmidi -p rs232` on RS-232 ports, a minimal libmd sender, checking the synth with `serial` and `IRIS_MIDI_CAPTURE` |
 | [b9600-is-a-number-not-a-cflag-bit.md](irix/b9600-is-a-number-not-a-cflag-bit.md) | rule | IRIX 6.5's `B9600` is 9600: OR-ing it into `c_cflag` sets PARENB and HUPCL; use `cfsetospeed` |
 | [telnet-lines-are-cut-at-256.md](irix/telnet-lines-are-cut-at-256.md) | rule | A command line sent over telnet is cut at 256 characters (tty canonical mode): keep `irix-sh.py run` commands short or push a script; some images' xdm grabs the server until a console login |
