@@ -261,6 +261,11 @@ pub struct ShadowCache<
     /// `cache_op` (`MipsCache::set_cache_op_pa`): the R10000's secondary set
     /// and way come from it.
     op_pa: UnsafeCell<Option<u64>>,
+    /// R4400 secondary: the slots an Index_Store_Tag last made invalid, and
+    /// the slot the latest secondary Index_Store_Tag went to (`usize::MAX`
+    /// for none). See [`Self::sd_presumed_refilled`].
+    sd_invalidated: UnsafeCell<Box<[bool]>>,
+    sd_last_ist: UnsafeCell<usize>,
 }
 
 // Safety: the CPU thread is the only accessor, as for every other cache model
@@ -326,7 +331,36 @@ impl<
             foreign: UnsafeCell::new(Vec::new()),
             refill: UnsafeCell::new(vec![u64::MAX; Self::PI_SETS].into_boxed_slice()),
             op_pa: UnsafeCell::new(None),
+            sd_invalidated: UnsafeCell::new(vec![false; if Self::R10K { 0 } else { Self::L2_LINES }].into_boxed_slice()),
+            sd_last_ist: UnsafeCell::new(usize::MAX),
         }
+    }
+
+    /// The tag an R4400 secondary Index_Load_Tag at `virt_addr` (slot `idx`)
+    /// reads when the stored one is empty, or `None` to read the stored one.
+    ///
+    /// A real secondary refills on a cached miss; this one never sees the
+    /// load, so it cannot know a line came back. The R4000 sizing probe the
+    /// IP22 PROM and IRIX both run depends on exactly that: invalidate the
+    /// tags at 128 KB, 256 KB ... 4 MB, load from each, invalidate index 0
+    /// again, then read the tags upward until one is invalid: the first
+    /// boundary that wraps onto index 0. Read stored, every tag is invalid
+    /// and the secondary sizes as 128 KB.
+    ///
+    /// So a slot an Index_Store_Tag invalidated is presumed refilled, as a
+    /// clean exclusive line at the address read, once a later secondary
+    /// Index_Store_Tag has gone to another slot. A slot no Index_Store_Tag
+    /// has touched reads invalid, as the full model's does without loads.
+    fn sd_presumed_refilled(&self, idx: usize, virt_addr: u64) -> Option<u32> {
+        let inval = unsafe { &*self.sd_invalidated.get() };
+        if !inval.get(idx).copied().unwrap_or(false) || unsafe { *self.sd_last_ist.get() } == idx {
+            return None;
+        }
+        // Unmapped (kseg0/kseg1/xkphys) operands: the low 29 bits are the
+        // physical address the line would hold.
+        let pa = virt_addr & 0x1FFF_FFFF;
+        let taglo = ((pa >> 17) << 13) as u32 | 4 << 10 | (((virt_addr >> 12) & 7) << 7) as u32;
+        Some(r4k_store_taglo(false, CACH_SD, taglo))
     }
 
     /// ppmem's window base if `phys` is RAM the window maps, as the region
@@ -1102,6 +1136,15 @@ impl<
             let s = self.shadow(sel);
             if op == C_IST {
                 let old = std::mem::replace(&mut s.tags[idx], r4k_store_taglo(Self::R5K, sel, phys_addr as u32) as u64);
+                if sel == CACH_SD {
+                    // The invalidation idiom: TagLo 0. A tag test's pattern
+                    // with an invalid state but address bits round-trips.
+                    let invalid = s.tags[idx] == 0;
+                    unsafe {
+                        (*self.sd_invalidated.get())[idx] = invalid;
+                        *self.sd_last_ist.get() = idx;
+                    }
+                }
                 // The O2's POST keeps its stack in R5000 primary data lines
                 // as it does in R10000 ones. An instruction line, with no
                 // Index Store Data to fill it, could hold only memory.
@@ -1110,7 +1153,12 @@ impl<
                 }
                 return 0;
             }
-            return r4k_load_taglo(Self::R5K, sel, s.tags[idx] as u32) as u64;
+            let stored = if sel == CACH_SD {
+                self.sd_presumed_refilled(idx, virt_addr).unwrap_or(s.tags[idx] as u32)
+            } else {
+                s.tags[idx] as u32
+            };
+            return r4k_load_taglo(Self::R5K, sel, stored) as u64;
         }
 
         // op[1:0] = 10 is not defined on the R10000 (NEC U12754EJ1V0UMJ1
@@ -1247,6 +1295,10 @@ impl<
             let s = self.shadow(sel);
             s.tags.fill(0);
             s.mru.fill(false);
+        }
+        unsafe {
+            (*self.sd_invalidated.get()).fill(false);
+            *self.sd_last_ist.get() = usize::MAX;
         }
         unsafe { (*self.decode.get()).flush() };
     }
@@ -1421,7 +1473,8 @@ pub type R10000O2ShadowCache =
 /// SGI Indy / Indigo2 R4400: the full model's geometry and identity — 16 KB
 /// direct-mapped primaries with 16-byte lines, a 1 MB secondary with 128-byte
 /// lines, PRId/FIR, 48 TLB entries, MIPS III — so CP0 Config and a PROM's
-/// cache sizing see the same part. `shadow_matches_the_full_models` pins it.
+/// cache sizing see the same part (the secondary's size probe through
+/// `sd_presumed_refilled`). `shadow_matches_the_full_models` pins it.
 pub type R4400ShadowCache =
     ShadowCache<16384, 16, 16384, 16, 1048576, 128, false, 0x0000_0440, 0x0000_0500, 48, { model::R4400 }>;
 
@@ -1748,6 +1801,30 @@ mod tests {
         }
         check::<R4400ShadowCache, R4400Cache>("R4400", &[CACH_PI, CACH_PD, CACH_SD]);
         check::<R5000ShadowCache, R5000Cache>("R5000", &[CACH_PI, CACH_PD]);
+    }
+
+    /// The secondary-cache size probe an R4400 PROM and IRIX run: invalidate
+    /// the tags at each power of two from 128 KB, load from each (which this
+    /// model never sees), invalidate index 0, then read upward until a tag is
+    /// empty: the boundary that wrapped onto index 0. The shadow R4400 sizes as
+    /// its 1 MB, not as the 128 KB that reading every invalidated tag back gave.
+    #[test]
+    fn the_r4400_secondary_sizes_as_its_megabyte() {
+        let c = R4400ShadowCache::from(Arc::new(Memory::new(1)) as Arc<dyn BusDevice>);
+        let base = 0xFFFF_FFFF_8800_0000u64;
+        let steps: Vec<u64> = (17..=22).map(|b| 1u64 << b).collect();
+        for &b in &steps {
+            c.cache_op(C_IST | CACH_SD, base + b, 0);
+        }
+        for sel in [CACH_PI, CACH_PD, CACH_SD] {
+            c.cache_op(C_IST | sel, base, 0);
+        }
+        let size = steps.iter().copied().find(|&b| c.cache_op(C_ILT | CACH_SD, base + b, 0) == 0);
+        assert_eq!(size, Some(1 << 20));
+        // A tag written with address bits but an invalid state still reads back as written.
+        c.cache_op(C_IST | CACH_SD, base + 0x2_0000, 0x1234_0000);
+        c.cache_op(C_IST | CACH_SD, base + 0x4_0000, 0);
+        assert_eq!(c.cache_op(C_ILT | CACH_SD, base + 0x2_0000, 0) as u32 & 0xFFFF_E000, 0x1234_0000 & 0xFFFF_E000);
     }
 
     /// Under tcache the JIT serves this model through the window alone, and
