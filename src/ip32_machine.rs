@@ -252,7 +252,7 @@ impl O2Machine {
         let boot = Arc::new(BootState::new());
         let memory = Arc::new(crate::ip32::memory_map());
         let cpu: Arc<dyn CpuDevice> = crate::with_cpu!(part, true, true, C =>
-            Self::build_cpu::<C>(memory.clone(), sysad, &timer_manager, arcs_fpu, count_hz, boot.clone(), part.prid()));
+            Self::build_cpu::<C>(memory.clone(), sysad, &timer_manager, arcs_fpu, count_hz, boot.clone(), (cfg.machine.prid, cfg.machine.fpu_prid, cfg.clock_ec()?), part.prid()));
         let world = Arc::new(crate::cpu::smp::World::new());
         world.set_slots(vec![cpu.park_slot()]);
         bus.ram.set_world(world.clone());
@@ -364,7 +364,7 @@ impl O2Machine {
     }
 
     fn build_cpu<C>(memory: Arc<crate::memory_map::MemoryMap>, sysad: Arc<dyn BusDevice>, tm: &Arc<TimerManager>, arcs_fpu: bool, count_hz: u64, boot: Arc<BootState>,
-                    prid: u32) -> Arc<dyn CpuDevice>
+                    ids: (Option<u32>, Option<u32>, Option<u32>), prid: u32) -> Arc<dyn CpuDevice>
     where
         C: crate::cpu::mips_cache_v2::CpuModel + MipsCache + From<Arc<dyn BusDevice>> + 'static,
         MipsCpu<MipsTlb, C>: CpuDevice,
@@ -372,6 +372,8 @@ impl O2Machine {
         let cfg = MipsCpuConfig::for_model::<C>(memory).with_prid(prid);
         let tlb = MipsTlb::new(cfg.tlb_entries);
         let mut exec: MipsExecutor<MipsTlb, C> = MipsExecutor::new(sysad, tlb, &cfg);
+        exec.set_ids(ids.0, ids.1);
+        exec.set_clock_ec(ids.2);
         exec.core.set_timer_manager(tm.clone());
         // Count runs at half the pipeline clock on both CPUs.
         exec.core.set_count_hz(count_hz.max(1));

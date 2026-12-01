@@ -2810,6 +2810,25 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
         self.jitv2.lock().buses().set(self.jitv2_cpu, self.jitv2_space, self.cached_bus.clone(), self.sysad.clone());
     }
 
+    /// The identity the guest reads in place of the part's: `[machine] prid` (CP0 PRId) and
+    /// `fpu_prid` (the FPU's FIR), each kept across a reset. `None` leaves that one as built.
+    pub fn set_ids(&mut self, prid: Option<u32>, fir: Option<u32>) {
+        if let Some(prid) = prid {
+            (self.core.reset_prid, self.core.cp0_prid) = (prid, prid);
+        }
+        if let Some(fir) = fir {
+            (self.core.reset_fir, self.core.fpu_fir) = (fir, fir);
+        }
+    }
+
+    /// Config.EC (bits 30:28), the processor-to-system clock ratio an R4400 or R5000 reports; read-only to
+    /// software, so it holds across resets. `None` leaves it as built.
+    pub fn set_clock_ec(&mut self, ec: Option<u32>) {
+        if let Some(ec) = ec {
+            self.core.cp0_config = (self.core.cp0_config & !(7 << CONFIG_EC)) | (ec & 7) << CONFIG_EC;
+        }
+    }
+
     /// Create a new executor from a config and a bus (sysad) and a TLB.
     /// The cache hierarchy is constructed internally as a unified R4000Cache.
     pub fn new(sysad: Arc<dyn BusDevice>, mut tlb: T, cfg: &MipsCpuConfig) -> Self
