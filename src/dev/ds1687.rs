@@ -590,6 +590,8 @@ mod tests {
         src.write8(reg(0x0b), 0x02);
         assert_eq!(src.clock_reference(), None, "rewriting the same time is not a set");
         set_2004(&src);
+        // The restore adds the host time since the save, however slow the host.
+        let saved = std::time::Instant::now();
         let mut r = src.clock_reference().expect("set");
         // As if saved an hour ago.
         let saved_at = i64::from_le_bytes(r[8..16].try_into().unwrap()) - 3600;
@@ -597,8 +599,9 @@ mod tests {
         let dst = MaceRtc::new(Clock::stepped());
         let set = 1_086_116_400;
         let got = dst.restore_clock(&r).expect("a reference");
-        assert!((set + 3599..=set + 3601).contains(&got), "2004-06-01 20:00 UTC, got {got}");
-        assert!((set + 3599..=set + 3601).contains(&dst.now()));
+        let late = saved.elapsed().as_secs() as i64 + 1;
+        assert!((set + 3599..=set + 3600 + late).contains(&got), "2004-06-01 20:00 UTC, got {got}");
+        assert!((set + 3599..=set + 3600 + late).contains(&dst.now()));
         assert!(dst.clock_set(), "the restored clock is the guest's and is saved again");
         assert_eq!(MaceRtc::new(Clock::stepped()).restore_clock(&[0; 24]), None, "zeros are no reference");
     }
