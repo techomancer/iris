@@ -375,6 +375,9 @@ impl Gr2 {
         writeln!(w, "GR2 {} ({} GE7, board rev {})", v.name(), v.ges(), v.board_rev())?;
         writeln!(w, "  hq: running={} gepc={:#06x} numge={:#x}  shram[TP_PROBE_ID]={}",
             r.hq.running, r.hq.gepc, r.hq.numge, r.shram[TP_PROBE_ID])?;
+        if r.ucode_fp.hq != 0 {
+            writeln!(w, "  microcode: {}", r.ucode_fp)?;
+        }
         writeln!(w, "  fifo: hq {}  re3 {}  idle={}", self.hq_fifo.len(), self.re3_fifo.len(), self.idle())?;
         writeln!(w, "  vc1: sysctl={:#04x} vid_ep={:#06x} did_ep={:#06x}  xmap0.mode[0]={:#010x}",
             r.vc1.sysctl, r.vc1.reg16(vc1::VID_EP), r.vc1.reg16(vc1::DID_EP), r.xmap[0].mode[0])?;

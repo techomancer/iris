@@ -36,6 +36,8 @@ pub struct Ge7 {
     pub count: u32,
     pub win: [[u32; GE_WINDOW_WORDS]; GE_MAX],
     pub ucode: [GeMicroword; GE_UCODE_WORDS],
+    /// The program as it is downloaded (`microcode`).
+    pub hash: super::microcode::Running,
 }
 
 impl Ge7 {
@@ -60,6 +62,11 @@ impl Ge7 {
         let mut w = GeMicroword { stage: [0; 4], hq: hq_bits };
         w.stage.copy_from_slice(&self.win[0][STAGE0..=STAGE3]);
         self.ucode[pc as usize & (GE_UCODE_WORDS - 1)] = w;
+        self.hash.start(pc as usize);
+        for v in w.stage {
+            self.hash.add(v);
+        }
+        self.hash.add(hq_bits);
     }
 
     /// `gepc` write: reload the staging registers from the stored word and

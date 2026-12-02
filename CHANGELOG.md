@@ -13,6 +13,12 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ## December 2026
 
+### Graphics
+
+- IRIX 4.0.5H GL programs draw on the Indigo2 XZ: lighting, depth clears and pixel DMA work, so buttonfly, ideas,
+  atlantis, insect, bongo and arena render. GR2 (Indy and Indigo2).
+- `gr2 status` and the log name the microcode the kernel loaded (IRIX 4.0.5H, 5.3 or 6.5) by its fingerprint. GR2.
+
 ### Machines
 
 - IRIX 4.0.5H boots its miniroot on the Indigo2 with the new `[machine] gio_timeout_aborts = false`, which keeps

@@ -92,6 +92,22 @@ pub const HQ_GL_FIN3: u32 = 0x155;
 /// glFinish / SwapBuffers: `readback_trigger` (0x228C); the client then spins
 /// on version bit 0 (FIN3) and acks at the FIN3 port.
 pub const GL_FINISH: u32 = 0xa3;
+/// GL_FINISH in IRIX 4.0.5's microcode numbering (see `remap_405`). Only
+/// the FIN3 bookkeeping in front of the FIFO sees raw 4.0.5 indices.
+pub const IRISGL_405_FINISH: u32 = 0xa4;
+/// IRIX 4.0.5's GR2 microcode numbers its GL tokens one higher than later
+/// releases from 0x0A0 upwards: zclear 0x0A0, finish 0x0A4, pixel DMA 0x0B6,
+/// read done 0x0BE, two-sided 0x0D5, lighting 0x0DC (each found from the
+/// protocol around it: the far-z value once a frame, the FIN3 spin, the VDMA
+/// rows, the mailbox ack, the lighting state words). Tokens up to 0x09E
+/// (matrices, the lighting loads, clear) are the same; what 4.0.5's 0x09F is
+/// is not known. The top of the range is what traces showed; above 0x0DC
+/// nothing has been seen yet.
+const REMAP_405: std::ops::RangeInclusive<u32> = 0x0a0..=0x0dc;
+/// A 4.0.5 FIFO index in later numbering, modifier bits kept.
+pub fn remap_405(index: u32) -> u32 {
+    if (index as usize) < FIFO_WORDS && REMAP_405.contains(&(index & 0x1ff)) { index - 1 } else { index }
+}
 /// glFlush / SwapBuffers: `swap_sync` (0x2018).
 pub const GL_FLUSH: u32 = 0x006;
 /// SwapBuffers: `swap_buffers` (0x279C) = swap interval, then ioctl 1005.
@@ -645,6 +661,9 @@ pub struct Hq2Engine {
     /// end): words collected for the current chunk (up to 48 pixels).
     pix: [u32; PIX_WORDS],
     pix_n: u32,
+    /// The microcode was started the IRIX 4.0.5 way (start argument on FIFO
+    /// word 0): its GL tokens use the 4.0.5 numbering (`remap_405`).
+    ucode_405: u32,
 }
 
 impl Hq2Engine {
@@ -756,6 +775,7 @@ impl Hq2Engine {
     /// all its arguments.
     pub fn push(&mut self, index: u32, val: u32, out: &mut dyn Re3Sink, done: Option<&mut dyn FnMut(String)>) {
         let mut done = done;
+        let index = if self.ucode_405 != 0 { remap_405(index) } else { index };
         if index == HQ_TOKEN_UNSTALL {
             if self.need == OPEN {
                 self.complete(out, &mut done);
@@ -767,22 +787,27 @@ impl Hq2Engine {
         }
         // FIFO index 0 (GE_DATA) is a data port too: the kernel's pixel-DMA
         // trigger streams its arguments there.
-        // Any index whose token bits are PUC_DATA is a data port: the ITOF
-        // variant (0x41DF, integer DATA) carries e.g. software fragments.
+        // Any index whose token bits are PUC_DATA or 0 is a data port: the
+        // modifier variants carry integer DATA, e.g. 0x41DF software
+        // fragments (IRIX 5.3+) and 0x4000 / 0x7000 IRIS GL rect corners and
+        // colour indices (IRIX 4.0.5, whose libgl sends DATA to word 0).
         if index == PUC_DATA || index == HQ_TOKEN_GEDMA || index == 0
-            || (index < FIFO_WORDS as u32 && index & 0x1ff == PUC_DATA) {
+            || (index < FIFO_WORDS as u32 && matches!(index & 0x1ff, PUC_DATA | 0)) {
             if self.need == 0 && self.gl_port_wants_data(val, out, &mut done) {
                 return;
             }
             if self.need == 0 {
-                if self.restarted != 0 && index == PUC_DATA {
+                if self.restarted != 0 && (index == PUC_DATA || index == 0) {
                     // Microcode reset path (kernel Gr2Start): one argument
-                    // (0/1/2 by board rev), then FIN2.
+                    // (0/1/2 by board rev), then FIN2. IRIX 5.3 and later
+                    // write it to PUC_DATA, IRIX 4.0.5 to FIFO word 0.
                     self.restarted = 0;
+                    self.ucode_405 = (index == 0) as u32;
                     self.cmd = HQ_TOKEN_UNSTALL;
                     self.args[0] = val;
                     self.nargs = 1;
                     self.complete(out, &mut done);
+                    return;
                 }
                 // Stray argument: the last command took fewer words than
                 // the host sent (usually a stream mistaken for fixed-size).
@@ -1165,7 +1190,7 @@ impl Hq2Engine {
         }
         if i + 1 == wpr {
             let row = self.img_rows_done;
-            if self.cmd == HQ2_GL_DMA_WRITE || self.cmd == HQ2_GL_DMA_WRITE_ZOOM {
+            if matches!(self.cmd, HQ2_GL_DMA_WRITE | HQ2_GL_DMA_WRITE_ZOOM) {
                 let words = self.img_row;
                 let zoom = if self.cmd == HQ2_GL_DMA_WRITE_ZOOM { gl::PixZoom::Both } else { gl::PixZoom::None };
                 self.gl_pixel_row(x as i32, y as i32, row, w, rows, fmt, &words[..wpr.min(IMG_ROW_WORDS)], zoom, out);
