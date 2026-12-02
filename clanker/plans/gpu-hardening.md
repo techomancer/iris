@@ -149,8 +149,8 @@ Closed into phase 2 (2026-12-01):
 
 Progress (2026-12-01): `IRIS_GPU_TESTS=require` turns a no-adapter skip
 into a failure; `software` also asks the unit tests for wgpu's fallback
-adapter. `.github/workflows/rust.yml` job `gpu`: WARP and lavapipe on ready
-pull requests and main, Metal (unit tests only, not gating) on main;
+adapter. `.github/workflows/rust.yml` job `gpu`: lavapipe on ready pull
+requests and main, Metal (unit tests only, not gating) on main;
 `cargo check --features wgpu` now runs on Linux too. Not yet run on a
 runner: nothing in the job gates. Lavapipe gates once it has passed there.
 
@@ -171,12 +171,18 @@ binary, one test per process, 2026-12-01):
   written, the VPro unit set is too slow for a WARP job; it needs a smaller
   size or a step count for software adapters.
 - Common layer and board tests: not reached.
+
+So the job has no WARP leg (dropped 2026-12-01, reason in a comment above
+the job). Bring it back once the IMPACT crash is explained and fixed or
+excluded with that reason, and the VPro unit tests take a size or step count
+a software adapter finishes in minutes. If lavapipe shows the same VPro
+slowness, the same change serves both.
 `dev::odyssey::golden::vertices::the_vertex_side_gives_the_golden_numbers`
 fails on this Windows checkout with and without `wgpu` and zero numeric
 difference: unrelated, not investigated.
 
 - Run the wgpu test sets on a software adapter: WARP (D3D12) on the Windows
-  runner, lavapipe (Vulkan) on Linux. They supplement the hardware gate
+  runner (dropped for now, see above), lavapipe (Vulkan) on Linux. They supplement the hardware gate
   rather than replace it (`GPUTodo.md`, Validation).
 - Add `cargo check --features wgpu` on Linux.
 - A macOS Metal job that runs the tests but does not gate, to collect
