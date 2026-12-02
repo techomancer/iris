@@ -11,11 +11,10 @@ to expect before any GL token arrives.
 
 | Microcode | HQ2 | GE7 |
 |---|---|---|
-| IRIX 4.0.5H (Indigo2 XZ, 2 GE7) | 4a52c35c71629420 | 33dcb595b1e8c21a |
+| IRIX 4.0.5H (Indigo2 XZ) | 0a975c91d018b85b | 11772fbe1704f99a |
 | IRIX 5.3 (Indy XZ; Indigo2 Elan: same) | c284461a3f71e5de | 75192aab05e1d1ed |
 | IRIX 6.5, kernel 10070055 (Indy XZ) | d95f6f15576206de | 9235ea923b03b29b |
-| PROM textport, Indy XZ / Indigo2 Elan | 209f012803bcbff6 | e44db23970c54f5f |
-| PROM textport, Indigo2 XZ (2 GE7) | cf16c2ac832084ce | af73c06f31d7291f |
+| PROM textport, Indy and Indigo2 | 209f012803bcbff6 | e44db23970c54f5f |
 
 5.3 and 6.5 load different microcode even though the HLE treats their
 tokens the same so far: sweep both when mapping state.
