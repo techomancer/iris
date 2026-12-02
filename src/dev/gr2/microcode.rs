@@ -63,11 +63,10 @@ pub struct Fingerprints {
 
 /// Microcode that has been seen, by HQ2 fingerprint. The PROM's textport
 /// microcode is not a release: the IP22/IP24 PROM reads 209f012803bcbff6 /
-/// GE7 e44db23970c54f5f (cf16c2ac832084ce / af73c06f31d7291f on the 2-GE7
-/// Indigo2 XZ).
+/// GE7 e44db23970c54f5f.
 const KNOWN: &[(u64, &str)] = &[
-    // GE7 33dcb595b1e8c21a.
-    (0x4a52_c35c_7162_9420, "IRIX 4.0.5H"),
+    // GE7 11772fbe1704f99a.
+    (0x0a97_5c91_d018_b85b, "IRIX 4.0.5H"),
     // GE7 75192aab05e1d1ed; the same on an Indy XZ and an Indigo2 Elan.
     (0xc284_461a_3f71_e5de, "IRIX 5.3"),
     // GE7 9235ea923b03b29b.
