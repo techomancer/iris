@@ -40,6 +40,7 @@ fn main() {
     let scroll_pixels_per_line = cfg.mouse_scroll_pixels_per_line;
     let lock_aspect_ratio = cfg.lock_aspect_ratio;
     let ui_renderer = cfg.renderer;
+    let gpu_present = cfg.graphics.wgpu_present();
     iris::display::set_host_vsync(cfg.vsync);
     // An iOS simulator runs this program for tests; it has no window to open.
     let headless = cfg.headless || cfg!(target_os = "ios");
@@ -204,7 +205,7 @@ fn main() {
             #[cfg(feature = "wgpu")]
             iris::wgpu::set_display(event_loop.owned_display_handle());
             let display = machine.get_display().expect("a graphics board must be present in non-headless mode");
-            let mut ui = match Ui::new(machine.get_ps2(), display, machine.disc_changer(), machine.get_timer_manager(), &event_loop, scale, scroll_pixels_per_line, lock_aspect_ratio, ui_renderer) {
+            let mut ui = match Ui::new(machine.get_ps2(), display, machine.disc_changer(), machine.get_timer_manager(), &event_loop, scale, scroll_pixels_per_line, lock_aspect_ratio, ui_renderer, gpu_present) {
                 Ok(ui) => ui,
                 Err(error) => {
                     eprintln!("iris: cannot initialize the graphics window: {error}");

@@ -152,10 +152,10 @@ HostW, ordered HostR synchronization and scanout then use the bounded resident
 command stream; ordinary work neither accesses CPU framebuffer shadows nor
 falls back to CPU raster. Unsupported work and device loss stop the machine.
 
-`newport_mode = "direct"` is the default. It requires the standalone window
+`gpu_present = "direct"` is the default. It requires the standalone window
 to use `renderer = "wgpu"` on the same validated Vulkan or D3D12 device.
 Screenshots, CI and VNC map requested composed output, but ordinary
-presentation performs no readback. Explicit `newport_mode = "readback"` uses
+presentation performs no readback. Explicit `gpu_present = "readback"` uses
 the ordinary compositor after an attributed 16 MiB two-plane observation and
 is never selected as a fallback. HostR, snapshots and other raw consumers use
 separately attributed observation boundaries.

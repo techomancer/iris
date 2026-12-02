@@ -23,7 +23,7 @@ use super::super::consts::tex;
 use super::super::view::DestViews;
 use super::super::vram::Vram;
 use super::{GpuRaster, Observation, Rec, Slot, TexSlot, DIRTY_BLOCK_SHIFT};
-use crate::wgpu::{Gpu, GpuOptions};
+use crate::wgpu::Gpu;
 
 /// The test memory: 4 MB, a power of two.
 const VRAM_BYTES: u64 = 1 << 22;
@@ -68,15 +68,7 @@ impl Lcg {
     }
 }
 
-fn gpu() -> Option<Arc<Gpu>> {
-    match Gpu::new(&GpuOptions::default()) {
-        Ok(g) => Some(g),
-        Err(e) => {
-            eprintln!("skipped: {e}");
-            None
-        }
-    }
-}
+use crate::wgpu::test_gpu::gpu;
 
 #[test]
 fn readback_observations_count_calls_and_bytes() {

@@ -950,7 +950,7 @@ impl GpuRaster {
             stream_now: 0,
             stream: None,
             mirror: VramPtr::null(),
-            fault: Arc::new(parking_lot::Mutex::new(None)),
+            fault: crate::gpu_fault::GpuFault::new("VPro GPU raster"),
             gpu_dirty: vec![0; blocks.div_ceil(64)],
             gpu_dirty_any: false,
             dropped: 0,
@@ -980,11 +980,12 @@ impl GpuRaster {
     }
 
     pub fn fault(&self) -> Option<String> {
-        self.fault.lock().clone()
+        self.fault.message()
     }
 
+    /// A device failure: sticky, and no reset clears it.
     fn fail(&mut self, operation: &str, error: impl std::fmt::Display) -> String {
-        let first = self.fault.lock().is_none();
+        let first = !self.fault.is_set();
         let message = fail_gpu(&self.fault, operation, error);
         if first {
             self.faults += 1;
@@ -992,9 +993,14 @@ impl GpuRaster {
         message
     }
 
+    /// Work the GPU path does not do: it fails the board (no CPU fallback),
+    /// but a board power-on clears it.
     pub fn reject(&mut self, operation: &str, reason: String) {
         self.rejections += 1;
-        self.fail(operation, reason);
+        if !self.fault.is_set() {
+            self.faults += 1;
+        }
+        self.fault.fail(crate::gpu_fault::GpuFaultKind::Rejected, operation, reason);
     }
 
     fn note_observation(&mut self, reason: Observation, bytes: u64) {

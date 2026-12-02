@@ -1037,30 +1037,32 @@ pub struct Ui {
     scroll_pixels_per_line: f64,
     lock_aspect_ratio: bool,
     renderer: crate::config::UiRenderer,
+    /// `[graphics] gpu_present`: with `direct`, a board drawing on the GPU
+    /// is presented from its own device or not at all.
+    gpu_present: crate::config::WgpuPresent,
 }
 
 impl Ui {
-    pub fn new(ps2: Arc<Ps2Controller>, display: Arc<dyn GfxDisplay>, discs: Option<Arc<dyn DiscChanger>>, timer_manager: Arc<TimerManager>, event_loop: &EventLoop<()>, scale: u32, scroll_pixels_per_line: f64, lock_aspect_ratio: bool, renderer: crate::config::UiRenderer) -> Result<Self, String> {
-        let view = Self::open(display, event_loop, crate::machine::emulator_name().to_string(), scale, renderer)?;
-        Ok(Self { ps2, views: vec![view], discs, timer_manager, initial_scale: scale, scroll_pixels_per_line, lock_aspect_ratio, renderer })
+    pub fn new(ps2: Arc<Ps2Controller>, display: Arc<dyn GfxDisplay>, discs: Option<Arc<dyn DiscChanger>>, timer_manager: Arc<TimerManager>, event_loop: &EventLoop<()>, scale: u32, scroll_pixels_per_line: f64, lock_aspect_ratio: bool, renderer: crate::config::UiRenderer, gpu_present: crate::config::WgpuPresent) -> Result<Self, String> {
+        let view = Self::open(display, event_loop, crate::machine::emulator_name().to_string(), scale, renderer, gpu_present)?;
+        Ok(Self { ps2, views: vec![view], discs, timer_manager, initial_scale: scale, scroll_pixels_per_line, lock_aspect_ratio, renderer, gpu_present })
     }
 
     /// A window of its own for another head of the machine (a second Newport).
     /// Keyboard and mouse reach the guest from either window.
     pub fn add_head(&mut self, display: Arc<dyn GfxDisplay>, event_loop: &EventLoop<()>) -> Result<(), String> {
         let title = format!("{} (head {})", crate::machine::emulator_name(), self.views.len());
-        self.views.push(Self::open(display, event_loop, title, self.initial_scale, self.renderer)?);
+        self.views.push(Self::open(display, event_loop, title, self.initial_scale, self.renderer, self.gpu_present)?);
         Ok(())
     }
 
     /// Open a window and put its renderer in `display`'s renderer slot.
-    fn open(display: Arc<dyn GfxDisplay>, event_loop: &EventLoop<()>, title: String, scale: u32, renderer: crate::config::UiRenderer) -> Result<View, String> {
+    fn open(display: Arc<dyn GfxDisplay>, event_loop: &EventLoop<()>, title: String, scale: u32, renderer: crate::config::UiRenderer, gpu_present: crate::config::WgpuPresent) -> Result<View, String> {
+        let board_presenter = crate::gfx_display::needs_board_presenter(&*display, gpu_present);
         #[cfg(feature = "wgpu")]
-        if display.requires_same_device_wgpu_presenter()
-            && renderer != crate::config::UiRenderer::Wgpu
-        {
+        if board_presenter && renderer != crate::config::UiRenderer::Wgpu {
             return Err(
-                "the Newport direct resident mode requires renderer = \"wgpu\" and cannot fall back to GL"
+                "a GPU raster presented directly requires renderer = \"wgpu\" and cannot fall back to GL;                  select graphics.gpu_present = \"readback\" explicitly to read every frame back"
                     .into(),
             );
         }
@@ -1080,16 +1082,16 @@ impl Ui {
                 Ok((window, window_size, resize_request, display_res)) => {
                     return Ok(View::new(display, window, window_size, resize_request, display_res));
                 }
-                Err(e) if display.requires_same_device_wgpu_presenter() => {
+                Err(e) if board_presenter => {
                     return Err(format!(
-                        "the Newport direct resident mode requires its same-device wgpu presenter: {e}"
+                        "a GPU raster presented directly requires a wgpu presenter on the board's device: {e}"
                     ));
                 }
                 Err(e) => eprintln!("iris: the wgpu renderer is unavailable ({e}); drawing with GL"),
             }
         }
         #[cfg(not(feature = "wgpu"))]
-        let _ = renderer;
+        let _ = (renderer, board_presenter);
 
         let template = ConfigTemplateBuilder::new()
             .with_alpha_size(8)
@@ -1294,7 +1296,7 @@ impl Ui {
 
     /// Run the UI event loop (blocks the current thread)
     pub fn run(self, event_loop: EventLoop<()>) {
-        let Ui { ps2, views, discs, timer_manager, initial_scale, scroll_pixels_per_line, lock_aspect_ratio, renderer: _ } = self;
+        let Ui { ps2, views, discs, timer_manager, initial_scale, scroll_pixels_per_line, lock_aspect_ratio, renderer: _, gpu_present: _ } = self;
         let scale = initial_scale;
 
         let mouse_delta = Arc::new(Mutex::new(MouseDelta { accum: (0.0, 0.0), wheel: 0.0, buttons: 0 }));

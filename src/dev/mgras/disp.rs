@@ -494,6 +494,7 @@ impl Mgras {
             match sc.read(rss, &self.front_view().dcb, out, frame::OUT_STRIDE) {
                 Ok(size) => {
                     self.gpu_frames[1].fetch_add(1, Ordering::Relaxed);
+                    self.gpu_frame_bytes.fetch_add((size.0 * size.1 * 4) as u64, Ordering::Relaxed);
                     return Some(size);
                 }
                 Err(e) => self.fail_gpu("scan-out readback", e),

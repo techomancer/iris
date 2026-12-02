@@ -69,13 +69,17 @@ See "Comparing two builds" in [bench/README.md](bench/README.md).
 buffer cache, IRIX's own tools, X on REX3), driven over `iris-ci`.
 
 **GPU parity tests** — with the `wgpu` feature, the host-GPU raster path
-(`src/wgpu`, `src/dev/odyssey/wgpu`) is checked against the CPU pipeline: the
-same triangles, shaded fragments and clears go through both, and the two board
-memories are compared word for word. They need a GPU, or lavapipe, and print
-`skipped` without one.
+(`src/wgpu` and the Newport, IMPACT and VPro units under `src/dev`) is checked
+against the CPU pipeline: the same primitives go through both, and the two
+board memories are compared word for word. The board tests also check the
+fault, snapshot and direct-presentation rules. They need a GPU or a software
+adapter (WARP, lavapipe). Without one they print `skipped` and pass, so set
+`IRIS_GPU_TESTS=require` when a missing adapter should fail them instead, and
+`IRIS_GPU_TESTS=software` to run the unit tests on the software adapter even
+where a hardware one exists.
 
 ```sh
-cargo test --features wgpu --lib -- wgpu::tests odyssey::wgpu
+IRIS_GPU_TESTS=require cargo test --features wgpu --lib -- wgpu:: gpu_fault     mgras_tests::wgpu_ odyssey::tests::present odyssey::tests::fault
 ```
 
 **GL suites in a live guest** — `test/gltest/glsuite.sh` runs every GL check

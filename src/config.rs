@@ -1290,11 +1290,13 @@ pub struct GraphicsSection {
     /// the `wgpu` feature).
     #[serde(default)]
     pub raster: RasterUnit,
-    /// Newport wgpu raster presentation mode. Unset means `direct`, which
-    /// shares authoritative GPU planes with the wgpu renderer. `readback`
-    /// explicitly selects the slower GL/CPU compatibility path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub newport_mode: Option<NewportWgpuMode>,
+    /// How a wgpu raster (Newport, IMPACT, VPro) reaches the window. Unset
+    /// means `direct`: the wgpu renderer presents the board's GPU frames,
+    /// with no readback. `readback` explicitly selects the slower path that
+    /// reads every frame back for the GL/CPU compositor (and iris-gui).
+    /// `newport_mode`, its name when only Newport had it, is still read.
+    #[serde(default, alias = "newport_mode", skip_serializing_if = "Option::is_none")]
+    pub gpu_present: Option<WgpuPresent>,
     /// The wgpu backend for `raster = "wgpu"`: `auto`, `vulkan`, `metal`,
     /// `dx12` or `gl`.
     #[serde(default = "default_gpu_backend")]
@@ -1319,10 +1321,11 @@ pub enum RasterUnit {
     Wgpu,
 }
 
-/// How an authoritative Newport wgpu framebuffer reaches display consumers.
+/// How a GPU-authoritative wgpu framebuffer reaches the window (`[graphics]
+/// gpu_present`, `--gpu-present`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
-pub enum NewportWgpuMode {
+pub enum WgpuPresent {
     #[default]
     Direct,
     Readback,
@@ -1334,8 +1337,8 @@ impl GraphicsSection {
         self.threads.unwrap_or(default).max(1)
     }
 
-    pub fn newport_wgpu_mode(&self) -> NewportWgpuMode {
-        self.newport_mode.unwrap_or_default()
+    pub fn wgpu_present(&self) -> WgpuPresent {
+        self.gpu_present.unwrap_or_default()
     }
 }
 
@@ -1356,7 +1359,7 @@ impl Default for GraphicsSection {
             threads: None,
             tile: default_graphics_tile(),
             raster: RasterUnit::Cpu,
-            newport_mode: None,
+            gpu_present: None,
             gpu_backend: default_gpu_backend(),
         }
     }
@@ -3263,44 +3266,72 @@ impl MachineConfig {
         }
     }
 
-    /// Validate Newport's authoritative GPU mode independently so checked
-    /// machine construction enforces it even without full config validation.
-    pub(crate) fn validate_newport_raster_gate(&self) -> Result<(), String> {
-        let newport = self.graphics_board() == Some(GraphicsBoard::Newport);
-        if self.graphics.newport_mode.is_some()
-            && (!newport || self.graphics.raster != RasterUnit::Wgpu)
+    /// The configured boards whose raster can run on the GPU (Newport,
+    /// IMPACT, VPro): the machine's board and every other board entry.
+    fn gpu_raster_boards(&self) -> Vec<GraphicsBoard> {
+        let mut boards: Vec<GraphicsBoard> = Vec::new();
+        let configured = self.graphics_board().into_iter().chain(self.devices.iter().filter_map(|d| match &d.device {
+            DeviceModel::Board(b) => Some(b.model),
+            _ => None,
+        }));
+        for board in configured.filter(|b| *b == GraphicsBoard::Newport || b.is_impact() || b.is_vpro()) {
+            if !boards.contains(&board) {
+                boards.push(board);
+            }
+        }
+        boards
+    }
+
+    /// The GPU raster contract every board with one shares
+    /// (`clanker/plans/gpu-hardening.md`, phase 1), checked on its own so
+    /// that checked machine construction enforces it even without full
+    /// config validation: the backend gate (`crate::wgpu::gate`), and no
+    /// per-frame readback unless `gpu_present = "readback"` asks for it.
+    pub(crate) fn validate_gpu_raster_gate(&self) -> Result<(), String> {
+        let boards = self.gpu_raster_boards();
+        if self.graphics.gpu_present.is_some()
+            && (boards.is_empty() || self.graphics.raster != RasterUnit::Wgpu)
         {
             return Err(
-                "graphics.newport_mode applies only to a newport board \
+                "graphics.gpu_present applies only to a Newport, IMPACT or VPro board \
                  with graphics.raster = \"wgpu\""
                     .into(),
             );
         }
-        if self.graphics.raster != RasterUnit::Wgpu || !newport {
+        if self.graphics.raster != RasterUnit::Wgpu || boards.is_empty() {
             return Ok(());
         }
         if !cfg!(feature = "wgpu") {
             return Err("graphics.raster = \"wgpu\" needs a build with the wgpu feature".into());
         }
-        if matches!(self.graphics.gpu_backend.as_str(), "metal" | "gl") {
-            return Err(format!(
-                "Newport graphics.raster = \"wgpu\" supports only validated Vulkan and \
-                 D3D12 devices; graphics.gpu_backend {:?} is not supported",
-                self.graphics.gpu_backend
-            ));
+        #[cfg(feature = "wgpu")]
+        for board in &boards {
+            crate::wgpu::gate::check_backend_name(Self::raster_board(*board), &self.graphics.gpu_backend)?;
         }
         let visible_window = !self.headless && (!self.ci || self.ci_display);
         if visible_window
-            && self.graphics.newport_wgpu_mode() == NewportWgpuMode::Direct
+            && self.graphics.wgpu_present() == WgpuPresent::Direct
             && self.renderer != UiRenderer::Wgpu
         {
-            return Err(
-                "Newport direct wgpu raster requires renderer = \"wgpu\"; select \
-                 graphics.newport_mode = \"readback\" explicitly for GL/CPU compatibility"
-                    .into(),
-            );
+            let names: Vec<&str> = boards.iter().map(|b| Self::raster_board_name(*b)).collect();
+            return Err(format!(
+                "{} direct wgpu raster requires renderer = \"wgpu\"; select \
+                 graphics.gpu_present = \"readback\" explicitly to read every frame back \
+                 for the GL/CPU compositor",
+                names.join(" and ")
+            ));
         }
         Ok(())
+    }
+
+    fn raster_board_name(board: GraphicsBoard) -> &'static str {
+        if board == GraphicsBoard::Newport { "Newport" } else if board.is_impact() { "IMPACT" } else { "VPro" }
+    }
+
+    #[cfg(feature = "wgpu")]
+    fn raster_board(board: GraphicsBoard) -> crate::wgpu::gate::RasterBoard {
+        use crate::wgpu::gate::RasterBoard;
+        if board == GraphicsBoard::Newport { RasterBoard::Newport } else if board.is_impact() { RasterBoard::Impact } else { RasterBoard::Vpro }
     }
 
     /// The processor `[machine] cpu` names, resolved against the final
@@ -3715,7 +3746,7 @@ impl MachineConfig {
         if self.renderer == UiRenderer::Wgpu && !cfg!(feature = "wgpu") {
             return Err("renderer = \"wgpu\" needs a build with the wgpu feature".into());
         }
-        self.validate_newport_raster_gate()?;
+        self.validate_gpu_raster_gate()?;
         if self.graphics.raster == RasterUnit::Wgpu && !cfg!(feature = "wgpu") {
             return Err("graphics.raster = \"wgpu\" needs a build with the wgpu feature".into());
         }
@@ -4077,9 +4108,9 @@ pub struct Cli {
     #[arg(long = "raster", value_name = "UNIT")]
     pub raster: Option<RasterUnit>,
 
-    /// Newport wgpu presentation: `direct` (default, same-device wgpu) or explicit `readback` compatibility.
-    #[arg(long = "newport-mode", value_name = "MODE")]
-    pub newport_mode: Option<NewportWgpuMode>,
+    /// wgpu raster presentation: `direct` (default, same-device wgpu) or explicit `readback` compatibility.
+    #[arg(long = "gpu-present", alias = "newport-mode", value_name = "MODE")]
+    pub gpu_present: Option<WgpuPresent>,
 
     /// What draws the window: `gl` (default) or `wgpu` (needs a build with the `wgpu` feature).
     #[arg(long = "renderer", value_name = "RENDERER")]
@@ -4295,7 +4326,7 @@ impl Cli {
         if let Some(cpu) = &self.cpu { cfg.machine.cpu = Some(cpu.clone()); }
         if let Some(cache) = self.cache { cfg.machine.cache = cache; }
         if let Some(r) = self.raster { cfg.graphics.raster = r; }
-        if let Some(m) = self.newport_mode { cfg.graphics.newport_mode = Some(m); }
+        if let Some(m) = self.gpu_present { cfg.graphics.gpu_present = Some(m); }
         if let Some(r) = self.renderer { cfg.renderer = r; }
         if self.scale2x { cfg.scale = 2; }
         if self.headless  { cfg.headless  = true; }
@@ -4526,9 +4557,9 @@ mod export_tests {
     #[test]
     fn newport_readback_mode_is_explicit_in_toml_and_cli() {
         let toml_cfg: MachineConfig = toml::from_str(
-            "[graphics]\nraster = \"wgpu\"\nnewport_mode = \"readback\"\n",
+            "[graphics]\nraster = \"wgpu\"\ngpu_present = \"readback\"\n",
         ).unwrap();
-        assert_eq!(toml_cfg.graphics.newport_wgpu_mode(), NewportWgpuMode::Readback);
+        assert_eq!(toml_cfg.graphics.wgpu_present(), WgpuPresent::Readback);
         if cfg!(feature = "wgpu") {
             toml_cfg.validate().expect("explicit readback compatibility");
         } else {
@@ -4539,7 +4570,7 @@ mod export_tests {
             "iris", "--raster", "wgpu", "--newport-mode", "direct", "--renderer", "wgpu",
         ]).unwrap();
         let cfg = cli.apply(MachineConfig::default());
-        assert_eq!(cfg.graphics.newport_wgpu_mode(), NewportWgpuMode::Direct);
+        assert_eq!(cfg.graphics.wgpu_present(), WgpuPresent::Direct);
         if cfg!(feature = "wgpu") {
             cfg.validate().expect("direct CLI selection");
         } else {
@@ -4548,48 +4579,82 @@ mod export_tests {
     }
 
     #[test]
-    fn newport_mode_is_rejected_when_it_cannot_apply() {
+    fn gpu_present_is_rejected_when_it_cannot_apply() {
         let mut cfg = MachineConfig::default();
-        cfg.graphics.newport_mode = Some(NewportWgpuMode::Readback);
+        cfg.graphics.gpu_present = Some(WgpuPresent::Readback);
         let error = cfg.validate().unwrap_err();
         assert!(error.contains("applies only"), "{error}");
+        // A board with no GPU raster.
         cfg.graphics.raster = RasterUnit::Wgpu;
-        cfg.set_graphics(Some(crate::devices::BoardConfig::new(GraphicsBoard::SolidImpact)));
-        assert!(cfg.validate().unwrap_err().contains("applies only"));
+        cfg.set_graphics(Some(crate::devices::BoardConfig::new(GraphicsBoard::Extreme)));
+        assert!(cfg.validate_gpu_raster_gate().unwrap_err().contains("applies only"));
     }
 
     #[test]
-    fn newport_resident_raster_gate_leaves_other_boards_and_cpu_selection_alone() {
+    fn newport_mode_is_still_read_as_gpu_present() {
+        let cfg: MachineConfig = toml::from_str("[graphics]
+raster = \"wgpu\"
+newport_mode = \"readback\"
+").unwrap();
+        assert_eq!(cfg.graphics.gpu_present, Some(WgpuPresent::Readback));
+        let cli = Cli::try_parse_from(["iris", "--newport-mode", "readback"]).unwrap();
+        assert_eq!(cli.apply(MachineConfig::default()).graphics.gpu_present, Some(WgpuPresent::Readback));
+    }
+
+    #[test]
+    fn gpu_raster_gate_leaves_cpu_raster_and_boards_without_one_alone() {
         let mut cfg = MachineConfig::default();
         assert_eq!(cfg.graphics.raster, RasterUnit::Cpu);
-        assert!(cfg.validate_newport_raster_gate().is_ok());
+        for board in [GraphicsBoard::Newport, GraphicsBoard::SolidImpact, GraphicsBoard::V10] {
+            cfg.set_graphics(Some(crate::devices::BoardConfig::new(board)));
+            cfg.graphics.gpu_backend = "metal".into();
+            assert!(cfg.validate_gpu_raster_gate().is_ok(), "{board:?} on the CPU raster");
+        }
         cfg.graphics.raster = RasterUnit::Wgpu;
-        cfg.set_graphics(Some(crate::devices::BoardConfig::new(GraphicsBoard::SolidImpact)));
-        assert!(cfg.validate_newport_raster_gate().is_ok());
-        cfg.set_graphics(Some(crate::devices::BoardConfig::new(GraphicsBoard::V10)));
-        assert!(cfg.validate_newport_raster_gate().is_ok());
-        cfg.set_graphics(Some(crate::devices::BoardConfig::new(GraphicsBoard::Newport)));
-        cfg.renderer = UiRenderer::Wgpu;
-        assert_eq!(
-            cfg.validate_newport_raster_gate().is_ok(),
-            cfg!(feature = "wgpu")
-        );
-        cfg.graphics.raster = RasterUnit::Cpu;
-        assert!(cfg.validate_newport_raster_gate().is_ok());
+        cfg.set_graphics(Some(crate::devices::BoardConfig::new(GraphicsBoard::Extreme)));
+        assert!(cfg.validate_gpu_raster_gate().is_ok());
+    }
+
+    /// Every GPU raster board presents directly with the wgpu renderer, or
+    /// reads frames back only when `gpu_present = "readback"` asks.
+    #[test]
+    fn every_gpu_raster_board_needs_the_wgpu_renderer_or_explicit_readback() {
+        for board in [GraphicsBoard::Newport, GraphicsBoard::HighImpact, GraphicsBoard::V12] {
+            let mut cfg = MachineConfig::default();
+            cfg.set_graphics(Some(crate::devices::BoardConfig::new(board)));
+            cfg.graphics.raster = RasterUnit::Wgpu;
+            let error = cfg.validate_gpu_raster_gate().unwrap_err();
+            if !cfg!(feature = "wgpu") {
+                assert!(error.contains("wgpu feature"), "{error}");
+                continue;
+            }
+            assert!(error.contains("requires renderer = \"wgpu\"") && error.contains("gpu_present = \"readback\""), "{board:?}: {error}");
+            cfg.graphics.gpu_present = Some(WgpuPresent::Readback);
+            assert!(cfg.validate_gpu_raster_gate().is_ok(), "{board:?}: explicit readback");
+            cfg.graphics.gpu_present = None;
+            cfg.renderer = UiRenderer::Wgpu;
+            assert!(cfg.validate_gpu_raster_gate().is_ok(), "{board:?}: direct");
+            cfg.renderer = UiRenderer::Gl;
+            cfg.headless = true;
+            assert!(cfg.validate_gpu_raster_gate().is_ok(), "{board:?}: no window, no frames to read back");
+        }
     }
 
     #[test]
-    fn newport_wgpu_rejects_unvalidated_backends() {
-        let mut cfg = MachineConfig::default();
-        cfg.graphics.raster = RasterUnit::Wgpu;
-        cfg.renderer = UiRenderer::Wgpu;
-        for backend in ["metal", "gl"] {
-            cfg.graphics.gpu_backend = backend.into();
-            let error = cfg.validate_newport_raster_gate().unwrap_err();
-            if cfg!(feature = "wgpu") {
-                assert!(error.contains("only validated Vulkan and D3D12"), "{error}");
-            } else {
-                assert!(error.contains("wgpu feature"), "{error}");
+    fn every_gpu_raster_board_rejects_unvalidated_backends() {
+        for board in [GraphicsBoard::Newport, GraphicsBoard::MaxImpact, GraphicsBoard::V6] {
+            let mut cfg = MachineConfig::default();
+            cfg.set_graphics(Some(crate::devices::BoardConfig::new(board)));
+            cfg.graphics.raster = RasterUnit::Wgpu;
+            cfg.renderer = UiRenderer::Wgpu;
+            for backend in ["metal", "gl"] {
+                cfg.graphics.gpu_backend = backend.into();
+                let error = cfg.validate_gpu_raster_gate().unwrap_err();
+                if cfg!(feature = "wgpu") {
+                    assert!(error.contains("only validated Vulkan and D3D12"), "{board:?}: {error}");
+                } else {
+                    assert!(error.contains("wgpu feature"), "{error}");
+                }
             }
         }
     }

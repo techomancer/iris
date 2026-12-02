@@ -58,7 +58,7 @@ static NEXT_MACHINE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 fn build_machine(cfg: MachineConfig) -> Result<Box<dyn Workstation>, String> {
     let mut cfg = cfg.resolved()?;
     cfg.machine_id = NEXT_MACHINE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    cfg.validate_newport_raster_gate()?;
+    cfg.validate_gpu_raster_gate()?;
     crate::devlog::set_slots(&cfg);
     crate::machine::set_emulator_profile(cfg.machine.profile);
     if let Some(line) = host_id_line(&cfg) {
@@ -105,7 +105,7 @@ fn build_machine(cfg: MachineConfig) -> Result<Box<dyn Workstation>, String> {
 #[test]
 fn build_checks_newport_resident_mode_without_prior_full_validation() {
     let mut cfg = MachineConfig::default();
-    cfg.graphics.newport_mode = Some(crate::config::NewportWgpuMode::Readback);
+    cfg.graphics.gpu_present = Some(crate::config::WgpuPresent::Readback);
     let error = build(cfg).err().expect("Newport mode gate");
     assert!(error.contains("applies only"), "{error}");
 }

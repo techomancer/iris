@@ -393,8 +393,10 @@ pub struct Mgras {
     /// (and holders of `submit` with the board idle).
     #[cfg(feature = "wgpu")]
     gpu_unit: UnsafeCell<Option<Box<wgpu::GpuRaster>>>,
+    /// The GPU path's sticky fault (`crate::gpu_fault`): bus accesses fail
+    /// and the display shows nothing new once it is latched.
     #[cfg(feature = "wgpu")]
-    gpu_fault: SpinLock<Option<String>>,
+    gpu_fault: Arc<crate::gpu_fault::GpuFault>,
     /// PIO read advances engine 0 has done; engine 1 waits for each before
     /// it goes on drawing (see `rss_loop`).
     pio_advances: AtomicU64,
@@ -441,6 +443,10 @@ pub struct Mgras {
     scan: Mutex<disp::Scan>,
     /// Frames the GPU scan-out presented on the GPU, and read back.
     gpu_frames: [AtomicU64; 2],
+    /// Bytes of the frames read back (`gpu_frames[1]`): the display's
+    /// readback for a renderer that cannot take the GPU's frame
+    /// (`gpu_present = "readback"`) or a consumer that wants it in memory.
+    gpu_frame_bytes: AtomicU64,
     /// The GPU scan-out over the GPU unit's pixel pages, the display
     /// thread's alone, and the device it runs on (the wgpu window shares
     /// it, so frames are presented with no readback).
@@ -506,6 +512,7 @@ impl Hq3Sink for HqSink<'_> {
         self.0.drain_rss();
         // SAFETY: the RSS is drained and idle; only the HQ3 feeds it now.
         let _ = unsafe { &mut *self.0.rss.get() }.gpu_sync_transfer(
+            Some(line),
             #[cfg(feature = "wgpu")]
             wgpu::Observation::DmaRead,
         );
@@ -556,6 +563,17 @@ impl Hq3Sink for HqSink<'_> {
 }
 
 impl Mgras {
+    /// Where a GPU raster fault stops the machine (`crate::gpu_fault`).
+    /// Nothing to do on the CPU raster path.
+    pub fn set_fatal_sender(&self, sender: std::sync::mpsc::Sender<crate::traits::MachineFatal>) {
+        #[cfg(feature = "wgpu")]
+        if self.gpu_device.is_some() {
+            self.gpu_fault.set_machine_sender(sender);
+        }
+        #[cfg(not(feature = "wgpu"))]
+        let _ = sender;
+    }
+
     /// The `mgras probe` answer for GE readback address `addr`, if any.
     pub(super) fn probe_answer(&self, addr: u32) -> Option<u32> {
         self.probe.iter().find_map(|p| {
@@ -621,7 +639,10 @@ impl Mgras {
         }
         #[cfg(feature = "wgpu")]
         let (unit, scanout, device) = if gpu {
-            let g = crate::wgpu::Gpu::new(&crate::wgpu::GpuOptions { backend: backend.to_string(), ..Default::default() })?;
+            let g = crate::wgpu::gate::open_raster_gpu(
+                crate::wgpu::gate::RasterBoard::Impact,
+                &crate::wgpu::GpuOptions { backend: backend.to_string(), ..Default::default() },
+            )?;
             eprintln!("mgras: raster engine on the GPU: {}", g.caps);
             let unit = Box::new(wgpu::GpuRaster::new(&g)?);
             let scanout = Box::new(wgpu::scanout::MgrasScanout::new(&g, &unit.pix_buffer())?);
@@ -664,7 +685,7 @@ impl Mgras {
             (*p).rss_fifo.set_heads(nrss);
             #[cfg(feature = "wgpu")]
             {
-                addr_of_mut!((*p).gpu_fault).write(SpinLock::new(None));
+                addr_of_mut!((*p).gpu_fault).write(crate::gpu_fault::GpuFault::new("IMPACT GPU raster"));
                 addr_of_mut!((*p).gpu_scanout).write(UnsafeCell::new(scanout));
                 addr_of_mut!((*p).gpu_device).write(device);
                 addr_of_mut!((*p).gpu_unit).write(UnsafeCell::new(unit));
@@ -673,7 +694,7 @@ impl Mgras {
                     // from the planes as they are (zeroed).
                     u.attach(&(*planes).mem, &(*planes).cid, &mut (*planes).te);
                     addr_of_mut!((*(*p).rss.get()).gpu).write(wgpu::GpuLink::new(u));
-                    addr_of_mut!((*(*p).rss.get()).gpu_fault).write(&(*p).gpu_fault);
+                    addr_of_mut!((*(*p).rss.get()).gpu_fault).write(Arc::as_ptr(&*std::ptr::addr_of!((*p).gpu_fault)));
                 }
             }
             addr_of_mut!((*p).mem).write(SpinLock::new(None));
@@ -702,7 +723,7 @@ impl Mgras {
             return Err("IMPACT engines must be stopped before taking a snapshot".into());
         }
         #[cfg(feature = "wgpu")]
-        if let Some(error) = self.gpu_fault.lock().as_ref() {
+        if let Some(error) = self.gpu_fault.message() {
             return Err(format!("IMPACT GPU raster unit is faulted: {error}"));
         }
         let _submit = self.submit.lock();
@@ -848,7 +869,7 @@ impl Mgras {
             if let Some(unit) = (*self.gpu_unit.get()).as_mut() {
                 unit.attach(&planes.mem, &planes.cid, &mut planes.te);
                 (*self.rss.get()).gpu = wgpu::GpuLink::new(unit);
-                (*self.rss.get()).gpu_fault = &self.gpu_fault;
+                (*self.rss.get()).gpu_fault = Arc::as_ptr(&self.gpu_fault);
             }
         }
         self.fifo_cfg.store(meta.fifo_cfg, Ordering::Release);
@@ -1185,19 +1206,24 @@ impl Mgras {
 
     #[cfg(feature = "wgpu")]
     fn fail_gpu(&self, operation: &str, error: String) {
-        let mut fault = self.gpu_fault.lock();
-        if fault.is_none() {
-            let message = format!("{operation}: {error}");
-            eprintln!("mgras: GPU raster unit failed: {message}");
-            *fault = Some(message);
-        }
+        self.gpu_fault.fail(crate::gpu_fault::GpuFaultKind::Device, operation, error);
     }
 
     fn gpu_failed(&self) -> bool {
         #[cfg(feature = "wgpu")]
-        return self.gpu_fault.lock().is_some();
+        return self.gpu_fault.is_set();
         #[cfg(not(feature = "wgpu"))]
         false
+    }
+
+    /// Composed frames presented on the GPU, and read back with their bytes.
+    #[cfg(test)]
+    pub(crate) fn frame_traffic(&self) -> (u64, u64, u64) {
+        (
+            self.gpu_frames[0].load(Ordering::Relaxed),
+            self.gpu_frames[1].load(Ordering::Relaxed),
+            self.gpu_frame_bytes.load(Ordering::Relaxed),
+        )
     }
 
     /// Whether frames are composed on the GPU (the GPU unit's scan-out).
@@ -1216,28 +1242,51 @@ impl Mgras {
         {
             // SAFETY: idle with `submit` held (the callers).
             let Some(u) = (unsafe { &mut *self.gpu_unit.get() }) else { return };
-            let f = self.front();
-            let (main, overlay) = frame::scanout_buffers(rss, &f.dcb);
-            let (_, screen_h) = frame::display_size(&f.dcb);
-            let top = screen_h as i32 - 1 - y;
-            let (lo, hi) = ((top - h as i32 + 1).max(0), top.min(rss::HEIGHT as i32 - 1));
-            if lo <= hi {
-                let bufs: Vec<pixmem::Buffer> = std::iter::once(main).chain(overlay).collect();
-                u.upload_rows(&rss.mem, &bufs, lo as u32, hi as u32);
+            if let Some((bufs, lo, hi)) = self.screen_rows(rss, y, h) {
+                u.upload_rows(&rss.mem, &bufs, lo, hi);
             }
         }
         #[cfg(not(feature = "wgpu"))]
         let _ = (rss, y, h);
     }
 
+    /// The displayed buffers (main, and overlay if any) and the framebuffer
+    /// rows `lo..=hi` that screen rows `y..y + h` are in; None when they
+    /// are off the framebuffer. A host GL composite writes there, and those
+    /// whole rows go back to the GPU unit after it.
+    #[cfg(feature = "wgpu")]
+    fn screen_rows(&self, rss: &Rss, y: i32, h: usize) -> Option<(Vec<pixmem::Buffer>, u32, u32)> {
+        let f = self.front();
+        let (main, overlay) = frame::scanout_buffers(rss, &f.dcb);
+        let (_, screen_h) = frame::display_size(&f.dcb);
+        let top = screen_h as i32 - 1 - y;
+        let (lo, hi) = ((top - h as i32 + 1).max(0), top.min(rss::HEIGHT as i32 - 1));
+        (lo <= hi).then(|| (std::iter::once(main).chain(overlay).collect(), lo as u32, hi as u32))
+    }
+
+    /// Before a host GL composite at screen rows `y..y + h`: bring the
+    /// mirror current in the rows it reads and `gpu_upload_screen_rows`
+    /// sends back, not everywhere (`mirror_sync`). Each frame of a host GL
+    /// program then costs a readback of its own rows, and only of the pages
+    /// drawing marked there. Idle with `submit` held (the callers).
+    fn mirror_sync_screen_rows(&self, y: i32, h: usize) {
+        #[cfg(feature = "wgpu")]
+        {
+            // SAFETY: idle with `submit` held.
+            let rss = unsafe { &mut *self.rss.get() };
+            if let Some((bufs, lo, hi)) = self.screen_rows(rss, y, h) {
+                let _ = rss.gpu_sync_box(&bufs, (0, lo as i32, rss::WIDTH as i32 - 1, hi as i32), wgpu::Observation::HostComposite);
+            }
+        }
+        #[cfg(not(feature = "wgpu"))]
+        let _ = (y, h);
+    }
+
     /// Composite a host GL frame at a screen position (see `disp::composite`).
     pub fn composite(&self, x: i32, y: i32, bgra: &[u8], stride: usize, w: usize, h: usize) -> bool {
         let sub = self.submit.lock();
         self.wait_idle();
-        self.mirror_sync(
-            #[cfg(feature = "wgpu")]
-            wgpu::Observation::HostComposite,
-        );
+        self.mirror_sync_screen_rows(y, h);
         // SAFETY: idle with `submit` held.
         let rss = unsafe { &mut *self.rss.get() };
         let ok = disp::composite(rss, &self.front().dcb, x, y, bgra, stride, w, h);
@@ -1256,10 +1305,7 @@ impl Mgras {
     pub fn composite_index(&self, x: i32, y: i32, bgra: &[u8], stride: usize, w: usize, h: usize, overlay: bool) -> bool {
         let sub = self.submit.lock();
         self.wait_idle();
-        self.mirror_sync(
-            #[cfg(feature = "wgpu")]
-            wgpu::Observation::HostComposite,
-        );
+        self.mirror_sync_screen_rows(y, h);
         // SAFETY: idle with `submit` held.
         let rss = unsafe { &mut *self.rss.get() };
         let ok = disp::composite_index(rss, &self.front().dcb, x, y, bgra, stride, w, h, overlay);
@@ -1655,6 +1701,7 @@ impl Mgras {
                 // that, in order (the FIFO is empty, so this fits).
                 // SAFETY: idle with `submit` held.
                 let _ = unsafe { &mut *self.rss.get() }.gpu_sync_transfer(
+                    None,
                     #[cfg(feature = "wgpu")]
                     wgpu::Observation::PioRead,
                 );

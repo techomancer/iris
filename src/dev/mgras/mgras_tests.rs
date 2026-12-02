@@ -204,10 +204,7 @@ fn snapshot_preserves_a_partial_command_fifo_packet() {
 #[cfg(feature = "wgpu")]
 #[test]
 fn wgpu_snapshot_reseeds_the_resident_mirror() {
-    let m = super::record::tests::live_board_raster(
-        GraphicsBoard::HighImpact,
-        crate::config::RasterUnit::Wgpu,
-    );
+    let Some(m) = super::record::tests::gpu_board(GraphicsBoard::HighImpact) else { return };
     x_server(&m);
     direct_rss(&m, FILLMODE, FILL_FAST, false);
     direct_rss(&m, FILL_COLOR_R, 0x21, false);
@@ -228,6 +225,161 @@ fn wgpu_snapshot_reseeds_the_resident_mirror() {
     block(&m, 46, 55, 46, 55);
     assert_eq!(m.fb_pixel(46, 55), 0x21);
     m.stop_engines();
+}
+
+/// A device lost under the GPU unit (`crate::gpu_fault`): the next readback
+/// latches it, bus accesses fail, the display shows nothing new, the
+/// machine is told once, and the frame counters show no readback was
+/// served from stale planes.
+#[cfg(feature = "wgpu")]
+#[test]
+fn wgpu_device_loss_closes_the_board_and_reaches_the_machine() {
+    let Some(m) = super::record::tests::gpu_board(GraphicsBoard::HighImpact) else { return };
+    let (tx, rx) = std::sync::mpsc::channel();
+    m.set_fatal_sender(tx);
+    x_server(&m);
+    direct_rss(&m, FILLMODE, FILL_FAST, false);
+    direct_rss(&m, FILL_COLOR_R, 0x21, false);
+    block(&m, 45, 55, 45, 55);
+    assert_eq!(m.fb_pixel(45, 55), 0x21);
+    let base = crate::dev::mgras::MGRAS_SLOT_GFX_BASE as u64;
+    assert_eq!(m.read32(base).status, BUS_OK);
+
+    block(&m, 46, 55, 46, 55);
+    m.gpu_device.as_ref().expect("GPU unit").inject_device_loss("board test");
+    let _ = m.fb_pixel(46, 55);
+
+    let fault = m.gpu_fault.message().expect("the loss is latched");
+    assert!(fault.contains("device lost"), "{fault}");
+    assert_eq!(m.gpu_fault.kind(), Some(crate::gpu_fault::GpuFaultKind::Device));
+    assert_ne!(m.read32(base).status, BUS_OK);
+    assert_ne!(m.write32(base, 0), BUS_OK);
+    let mut screen = m.head.screen().lock();
+    let want = crate::display::Want { readback: true, gpu: false };
+    assert!(!crate::display::Head::capture(&*m, &mut screen, want), "the display is NotReady");
+    drop(screen);
+    let fatal = rx.try_recv().expect("the machine hears of the loss");
+    assert_eq!(fatal.source, "IMPACT GPU raster");
+    assert!(rx.try_recv().is_err(), "once");
+    assert_eq!(m.frame_traffic().1, 0, "no frame was read back");
+    m.stop_engines();
+}
+
+/// Direct presentation (`gpu_present = "direct"`): ordinary drawing, and
+/// frames composed for a window presenting on the board's device, move no
+/// pixels back to the CPU: no frame readback and no mirror sync. Only an
+/// explicit observation afterwards does. Newport's counterpart is
+/// `ng1/wgpu/direct_tests.rs` `assert_no_plane_traffic`.
+#[cfg(feature = "wgpu")]
+#[test]
+fn wgpu_direct_frames_read_nothing_back() {
+    use crate::display::{Composed, Head, Want};
+    let Some(m) = super::record::tests::gpu_board(GraphicsBoard::HighImpact) else { return };
+    x_server(&m);
+    direct_rss(&m, FILLMODE, FILL_FAST, false);
+    let want = Want { readback: false, gpu: true };
+    for (k, colour) in [0x21u32, 0x42, 0x63].into_iter().enumerate() {
+        direct_rss(&m, FILL_COLOR_R, colour, false);
+        let x = 40 + 20 * k as u32;
+        block(&m, x, 50, x + 10, 60);
+        Head::vblank_start(&*m, k as u32, 0);
+        let mut screen = m.head.screen().lock();
+        assert!(Head::capture(&*m, &mut screen, want), "frame {k} captured");
+        assert!(matches!(Head::compose(&*m, &mut screen, want), Composed::Gpu { .. }), "frame {k} stays on the GPU");
+        drop(screen);
+        Head::vblank_end(&*m, k as u32, 0);
+    }
+    assert_eq!(m.frame_traffic(), (3, 0, 0), "three frames presented, none read back");
+    // SAFETY: the engines are idle between commands; a read of counters.
+    let unit = unsafe { &*m.gpu_unit.get() }.as_ref().expect("the GPU unit");
+    let observed: Vec<_> = unit.observation_counts().filter(|(_, calls, _)| *calls != 0).collect();
+    assert!(observed.is_empty(), "no mirror sync while drawing and presenting: {observed:?}");
+    assert_eq!((unit.syncs, unit.read_back), (0, 0));
+
+    // An explicit observation syncs, is counted, and shows the GPU drew.
+    assert_eq!(m.fb_pixel(45, 55), 0x21);
+    assert_eq!(m.fb_pixel(85, 55), 0x63);
+    // SAFETY: as above.
+    let unit = unsafe { &*m.gpu_unit.get() }.as_ref().expect("the GPU unit");
+    assert!(unit.counts().1 >= 3, "the GPU unit drew the fills");
+    assert!(unit.observation_counts().any(|(_, calls, bytes)| calls != 0 && bytes != 0));
+    assert_eq!(m.frame_traffic().1, 0, "an observation is not a frame readback");
+    m.stop_engines();
+}
+
+/// A host GL composite on the GPU unit brings the mirror current only in
+/// the rows it writes and sends back: GPU drawing beside the frame in
+/// those rows survives the upload, and drawing elsewhere is not read back
+/// for it (a later observation still finds it marked).
+#[cfg(feature = "wgpu")]
+#[test]
+fn wgpu_host_composite_syncs_only_its_rows() {
+    let Some(m) = super::record::tests::gpu_board(GraphicsBoard::HighImpact) else { return };
+    x_server(&m);
+    {
+        // The screen as the X server leaves it: window ID 0 everywhere, an
+        // RGB mode, both buffers showing the drawing at page 0x240, 1024
+        // lines (`disp::tests::screen`).
+        let mut f = m.front();
+        f.dcb.xmap.set_modes(0, 0x15, 0);
+        f.dcb.xmap.set_scanout(0, 0x240 | 0x240 << 10 | 0x40 << 20, 0);
+        let vc3 = &mut f.dcb.vc3;
+        vc3.regs[4] = 0;
+        vc3.sram[0x2000] = 0;
+        vc3.sram[0x2001] = 0x7FF << 5;
+        for y in 0..1024 {
+            vc3.sram[y] = 0x2000;
+        }
+        vc3.sram[1024] = 0xFFFF;
+    }
+    direct_rss(&m, FILLMODE, FILL_FAST, false);
+    direct_rss(&m, FILL_COLOR_R, 0x21, false);
+    block(&m, 40, 50, 50, 60);
+    direct_rss(&m, FILL_COLOR_R, 0x42, false);
+    block(&m, 40, 900, 50, 910);
+
+    // A host GL frame of 8 x 20 at (100, 45): B, G, R, A.
+    let frame: Vec<u8> = [0x33u8, 0x22, 0x11, 0xFF].repeat(8 * 20);
+    assert!(m.composite(100, 45, &frame, 8 * 4, 8, 20), "the window takes the frame");
+    let counts = |name: &str| {
+        // SAFETY: the engines are idle after the composite; a read of counters.
+        let unit = unsafe { &*m.gpu_unit.get() }.as_ref().expect("the GPU unit");
+        unit.observation_counts().find(|(n, _, _)| *n == name).map(|(_, calls, bytes)| (calls, bytes)).unwrap()
+    };
+    let (calls, composite_bytes) = counts("host-composite");
+    assert_eq!(calls, 1);
+    assert!(composite_bytes > 0, "the rows' drawn pages came back");
+
+    assert_eq!(m.fb_pixel(100, 45), 0x33_2211, "the frame");
+    assert_eq!(m.fb_pixel(107, 64), 0x33_2211);
+    assert_eq!(m.fb_pixel(45, 55), 0x21, "the GPU's drawing in the frame's rows survives the upload");
+    assert_eq!(m.fb_pixel(45, 905), 0x42, "and elsewhere");
+    let (_, later_bytes) = counts("validation");
+    assert!(later_bytes > 0, "the drawing elsewhere was still marked, not read back for the composite");
+    // SAFETY: as above.
+    let unit = unsafe { &*m.gpu_unit.get() }.as_ref().expect("the GPU unit");
+    let uploads: Vec<_> = unit.upload_counts().collect();
+    assert!(uploads.iter().any(|&(cause, bytes)| cause == "composite" && bytes > 0), "{uploads:?}");
+    assert!(uploads.iter().any(|&(cause, bytes)| cause == "planes" && bytes > 0), "power-on: {uploads:?}");
+    assert_eq!(uploads.iter().map(|(_, bytes)| bytes).sum::<u64>(), unit.uploaded, "the causes add up");
+    m.stop_engines();
+}
+
+/// A frontend that cannot present on the board's device must refuse a GPU
+/// raster in direct mode rather than read every frame back
+/// (`gfx_display::needs_board_presenter`).
+#[cfg(feature = "wgpu")]
+#[test]
+fn only_a_gpu_raster_in_direct_mode_needs_the_board_presenter() {
+    use crate::config::WgpuPresent;
+    use crate::gfx_display::needs_board_presenter;
+    let Some(gpu) = super::record::tests::gpu_board(GraphicsBoard::SolidImpact) else { return };
+    assert!(needs_board_presenter(&*gpu, WgpuPresent::Direct));
+    assert!(!needs_board_presenter(&*gpu, WgpuPresent::Readback));
+    gpu.stop_engines();
+    let cpu = live_board();
+    assert!(!needs_board_presenter(&*cpu, WgpuPresent::Direct));
+    cpu.stop_engines();
 }
 
 #[test]

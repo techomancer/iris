@@ -29,6 +29,7 @@ mod interrupts;
 mod monitor;
 mod objects;
 mod pixels;
+mod present;
 mod program;
 mod query;
 mod raster;

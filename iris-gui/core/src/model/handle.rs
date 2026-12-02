@@ -634,10 +634,22 @@ fn worker_loop(
                 // Read before the closure moves the config into it.
                 let vnc_listen = cfg_owned.vnc.listen.clone();
                 let vnc_max_fps = cfg_owned.vnc.max_fps;
+                let gpu_present = cfg_owned.graphics.wgpu_present();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     // A machine that cannot be built panics here, so the
                     // catch_unwind below reports why.
                     let mut m = iris::workstation::build(cfg_owned).unwrap_or_else(|e| panic!("{e}"));
+                    // The capture renderer reads every frame back. A GPU
+                    // raster gets that only when `gpu_present = "readback"`
+                    // asks: iris-gui has no presenter on the board's device.
+                    // The machine has not started: nothing to stop or flush.
+                    let mut heads = (0..if dual { 2 } else { 1 }).filter_map(|n| m.display(n));
+                    if heads.any(|d| iris::gfx_display::needs_board_presenter(&*d, gpu_present)) {
+                        panic!(
+                            "iris-gui cannot present a GPU raster directly; set [graphics] \
+                             gpu_present = \"readback\" to read every frame back"
+                        );
+                    }
                     m.register_system_controller();
                     // Install the capture renderer before the CPU starts
                     // so the very first REX3 frame already lands in the

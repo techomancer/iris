@@ -301,6 +301,7 @@ fn build_baseio(
         status: None,
         fasttick: None,
         cpus: None,
+        gpu_faults: Vec::new(),
     }
     .with_cards(&cards))
 }
@@ -439,6 +440,7 @@ fn build_bricks(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>], l1s: &
             Arc::new(move || reset.power_on()),
             Box::new(move |io| {
                 io.displays.push(vpro.display());
+                io.gpu_faults.push(vpro.gpu_fault());
                 io.monitor.push(vpro.clone());
                 io.devices.push(vpro);
             }),

@@ -166,6 +166,7 @@ pub mod topology;
 pub mod tree;
 pub mod identity;
 pub mod traits;
+pub mod gpu_fault;
 #[macro_use]
 pub mod devlog;
 pub mod ppmem;

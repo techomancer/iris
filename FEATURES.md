@@ -84,7 +84,7 @@ turn off those dependency defaults.
 | `hostgl` | Enable hostcall and host OpenGL on macOS (CGL) and Linux (EGL) in the embedded core. | `hostcall`, `iris/hostgl` |
 | `perfetto` | Perfetto recording controls in the Debug tab. | `iris/perfetto` |
 | `rex-dirty-upload` | Enable opt-in Newport damage tracking and partial uploads in the embedded core. | `iris/rex-dirty-upload` |
-| `wgpu` | Enable experimental GPU-authoritative raster backends in the embedded core. iris-gui can host Newport only in explicit `newport_mode = "readback"`; direct presentation still requires the standalone frontend. | `iris/wgpu` |
+| `wgpu` | Enable experimental GPU-authoritative raster backends in the embedded core. iris-gui can host a wgpu raster (Newport, IMPACT, VPro) only with explicit `gpu_present = "readback"`; direct presentation still requires the standalone frontend. | `iris/wgpu` |
 
 Every core feature above is also selectable for the GUI via `iris/<feature>`:
 
@@ -396,9 +396,9 @@ How the host draws the graphics board. The board itself is a `[[devices]]` entry
 |---|---|---|
 | `graphics.threads` | `2` (O2: `3`) | Threads the board's fragment pipeline draws on, at least 1. VPro and InfiniteReality: the screen tiles' owners, besides its front-end and raster threads; more help on a host with cores to spare. O2: the threads CRIME's rendering engine draws on in all: its own thread sets primitives up and walks them in 8x8 blocks, the others draw the blocks; 1 does everything on the engine's thread. |
 | `graphics.tile` | `32` | The fragment pipeline's screen tile size in pixels. VPro and InfiniteReality: a power of two from 8 to 256; with many threads, 64 can be faster. O2: the bin size, 32 to 128. Each tile's or bin's work runs in order on one worker at a time. |
-| `graphics.raster` | `cpu` | VPro, IMPACT and Newport: where the raster unit runs. `cpu` keeps the existing board path; `wgpu` draws on the host GPU through wgpu compute (needs a build with the `wgpu` feature). Newport's experimental production mode makes its complete RGB and auxiliary planes GPU-authoritative and has no unsupported-operation CPU fallback. An IMPACT board then has one raster engine, whatever `IRIS_MGRAS_ENGINES` says. |
-| `graphics.newport_mode` | `direct` when Newport uses wgpu | `direct` shares the resident GPU with the wgpu window presenter and fails startup rather than falling back to GL/CPU; `readback` explicitly selects the slow compatibility/validation compositor, synchronizing both complete planes for each newly composed frame. It applies only to Newport with `raster = "wgpu"`. |
-| `graphics.gpu_backend` | `auto` | The wgpu backend for `raster = "wgpu"`: auto, vulkan, metal, dx12 or gl. `WGPU_BACKEND` overrides it. Experimental production Newport initially accepts only Vulkan or D3D12; `auto` must resolve to one of them. |
+| `graphics.raster` | `cpu` | VPro, IMPACT and Newport: where the raster unit runs. `cpu` keeps the existing board path; `wgpu` draws on the host GPU through wgpu compute (needs a build with the `wgpu` feature). Newport's experimental production mode makes its complete RGB and auxiliary planes GPU-authoritative and has no unsupported-operation CPU fallback. An IMPACT board then has one raster engine, whatever `IRIS_MGRAS_ENGINES` says. With `wgpu` a GPU failure is terminal: the board answers bus errors, the window keeps its last frame, and the machine stops and refuses to start or reset again. |
+| `graphics.gpu_present` | `direct` when a board uses wgpu | How a `raster = "wgpu"` board (Newport, IMPACT, VPro) reaches a visible window. `direct` presents the board's GPU frames through `renderer = "wgpu"` with no readback, and startup fails if the renderer is not wgpu. `readback` explicitly selects the slow path that reads each newly composed frame back for the GL/CPU compositor (Newport synchronizes both complete planes; IMPACT and VPro read the composed frame). `newport_mode` (and `--newport-mode`), its earlier Newport-only name, is still read. |
+| `graphics.gpu_backend` | `auto` | The wgpu backend for `raster = "wgpu"`: auto, vulkan, metal, dx12 or gl. `WGPU_BACKEND` overrides it. Newport, IMPACT and VPro accept only Vulkan or D3D12, the backends their GPU rasters have been validated on: `metal` and `gl` are refused, and startup fails if `auto` or `WGPU_BACKEND` resolves to another. On macOS use `raster = "cpu"`. |
 
 <a id="devices"></a>
 
@@ -864,6 +864,7 @@ tests, and subprocesses the tests start. A normal run never needs them.
 | `IRIS_CONST_MODE` | Select the opt-in constant-dedup codegen test shape. | [src/cpu/jitv2/mod.rs](src/cpu/jitv2/mod.rs) |
 | `IRIS_CORPUS_DIR` | Corpus directory consumed by opt-in JIT corpus tests. | [src/cpu/jitv2/mod.rs](src/cpu/jitv2/mod.rs) |
 | `IRIS_CPUTEST_ELF` | The cpu-tests binary the integration tests run, instead of `cpu-tests/build/cputest.elf`. | [tests/common/cputest.rs](tests/common/cputest.rs) |
+| `IRIS_GPU_TESTS` | With the `wgpu` feature: `require` makes a GPU test fail, rather than print `skipped` and pass, when it finds no usable adapter; `software` also requires one and runs the unit tests on wgpu's software fallback adapter (WARP, lavapipe). | [src/wgpu/test_gpu.rs](src/wgpu/test_gpu.rs) |
 | `IRIS_GUI_STORAGE_TEST` | Internal subprocess switch of the GUI storage tests: the machine-storage root. | [iris-gui/src/main.rs](iris-gui/src/main.rs) |
 | `IRIS_HOT_PATH_BINARY` | The release binary the hot-path checks disassemble, instead of `target/release/iris`. | [iris-checks/tests/hot_paths.rs](iris-checks/tests/hot_paths.rs) |
 | `IRIS_HTTP_TEST_URL` | `http(s)://` image URL for the ignored HTTP media test against a real server. | [src/http_disk.rs](src/http_disk.rs) |
@@ -1131,7 +1132,7 @@ map only requested composed output; ordinary presentation maps neither raw
 planes nor composed output. If the required presenter cannot be created,
 startup fails and the already-started machine is stopped and flushed.
 
-Set `[graphics] newport_mode = "readback"` only when deliberately validating
+Set `[graphics] gpu_present = "readback"` only when deliberately validating
 through the ordinary GL/CPU compositor. Each newly composed frame observes
 both full planes (16 MiB) and is attributed as compatibility traffic. The
 frontend gives that explicit operation a two-second minimum timeout. Readback

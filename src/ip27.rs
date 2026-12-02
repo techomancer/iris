@@ -467,6 +467,7 @@ pub(crate) fn pci_devices(
         at_batch: None,
         fasttick: None,
         cpus: None,
+        gpu_faults: Vec::new(),
     })
 }
 

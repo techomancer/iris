@@ -312,6 +312,22 @@ pub(super) mod tests {
         live_board_with(kind, raster, false)
     }
 
+    /// A live board on the GPU raster, or None after
+    /// `crate::wgpu::test_gpu::skip` when there is no device to put it on.
+    #[cfg(feature = "wgpu")]
+    pub fn gpu_board(kind: GraphicsBoard) -> Option<Arc<Mgras>> {
+        let m = Mgras::with_raster(
+            kind,
+            std::array::from_fn(|_| crate::irq::IrqLine::unconnected()),
+            crate::status::MachineStatus::detached(),
+            crate::config::RasterUnit::Wgpu,
+            "auto",
+        );
+        let m = crate::wgpu::test_gpu::or_skip(m)?;
+        m.start_engines();
+        Some(m)
+    }
+
     /// As `live_board_raster`, set up as the Octane's board where `octane`.
     pub fn live_board_with(kind: GraphicsBoard, raster: crate::config::RasterUnit, octane: bool) -> Arc<Mgras> {
         let m = Mgras::with_raster(kind, std::array::from_fn(|_| crate::irq::IrqLine::unconnected()), crate::status::MachineStatus::detached(), raster, "auto")

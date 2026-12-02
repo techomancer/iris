@@ -447,16 +447,23 @@ impl Mgras {
         // SAFETY: as above.
         if let Some(u) = unsafe { &*self.gpu_unit.get() } {
             let (batches, records) = u.counts();
-            writeln!(w, "GPU unit: {records} records in {batches} batches, {} dropped; {} MiB uploaded, {} MiB read back in {} syncs; scan-out frames presented on the GPU {}, read back {}",
+            writeln!(w, "GPU unit: {records} records in {batches} batches, {} dropped; {} MiB uploaded, {} MiB read back in {} syncs; scan-out frames presented on the GPU {}, read back {} ({} MiB)",
                 u.dropped, u.uploaded >> 20, u.read_back >> 20, u.syncs,
-                self.gpu_frames[0].load(Ordering::Relaxed), self.gpu_frames[1].load(Ordering::Relaxed))?;
+                self.gpu_frames[0].load(Ordering::Relaxed), self.gpu_frames[1].load(Ordering::Relaxed),
+                self.gpu_frame_bytes.load(Ordering::Relaxed) >> 20)?;
             let observations: Vec<_> = u
                 .observation_counts()
                 .filter(|(_, count, _)| *count != 0)
                 .map(|(name, count, bytes)| format!("{name}:{count}/{bytes}B"))
                 .collect();
             writeln!(w, "  observations (reason:count/bytes): {}", observations.join(" "))?;
-            if let Some(error) = self.gpu_fault.lock().as_ref() {
+            let uploads: Vec<_> = u
+                .upload_counts()
+                .filter(|(_, bytes)| *bytes != 0)
+                .map(|(cause, bytes)| format!("{cause}:{bytes}B"))
+                .collect();
+            writeln!(w, "  uploads (cause:bytes): {}", uploads.join(" "))?;
+            if let Some(error) = self.gpu_fault.message() {
                 writeln!(w, "  fault: {error}")?;
             }
         }

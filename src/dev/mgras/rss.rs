@@ -1215,7 +1215,7 @@ pub struct Rss {
     #[cfg(feature = "wgpu")]
     pub gpu: super::wgpu::GpuLink,
     #[cfg(feature = "wgpu")]
-    pub gpu_fault: *const crate::locks::SpinLock<Option<String>>,
+    pub gpu_fault: *const crate::gpu_fault::GpuFault,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -3129,6 +3129,7 @@ impl Rss {
     /// PIO read, high half: takes the next doubleword.
     pub fn pio_read_hi(&mut self) -> u32 {
         let _ = self.gpu_sync_transfer(
+            None,
             #[cfg(feature = "wgpu")]
             super::wgpu::Observation::PioRead,
         );
@@ -3158,19 +3159,32 @@ impl Rss {
     }
 
     /// With the GPU unit: bring the mirror current where the armed read
-    /// transfer reads (its block, in the buffer reads come from): the
-    /// guest's pixel reads cost a readback of what they read, not of
-    /// everything drawn since the last.
+    /// transfer reads line `line` (None: the PIO stream's current line), in
+    /// the buffer reads come from: the guest's pixel reads cost a readback
+    /// of what they read, not of everything drawn since the last.
+    ///
+    /// A line is `XFRSIZE` pixels from the block's start column, which may
+    /// run past its end column, and a DMA read takes as many lines as the
+    /// guest asks, which may run past its end row (`get_line` follows the
+    /// block's direction either way). So the box is the block's rows
+    /// through `line`'s, and the transfer's columns: the block's corners
+    /// alone missed pixels a read returned, which then came from a stale
+    /// mirror.
     pub fn gpu_sync_transfer(
         &mut self,
+        #[allow(unused_variables)] line: Option<u32>,
         #[cfg(feature = "wgpu")] reason: super::wgpu::Observation,
     ) -> Result<u64, String> {
         #[cfg(feature = "wgpu")]
         if let Some(g) = self.gpu.get() {
             let Some(x) = self.xfer.get().filter(|x| x.read) else { return Ok(0) };
+            if x.width == 0 {
+                return Ok(0);
+            }
             let b = x.block;
-            let (ax, ay) = self.to_fb(b.xs, b.ys);
-            let (bx, by) = self.to_fb(b.xe, b.ye);
+            let last_row = (b.rows() - 1).max(line.unwrap_or(x.rd_line).min(i32::MAX as u32) as i32);
+            let (ax, ay) = self.block_px(&b, 0, 0);
+            let (bx, by) = self.block_px(&b, (x.width - 1).min(i32::MAX as u32) as i32, last_row);
             let src = self.source();
             let result = g.sync_box(
                 &mut self.mem,
@@ -3183,21 +3197,24 @@ impl Rss {
         Ok(0)
     }
 
+    /// With the GPU unit: bring the mirror current in framebuffer box `b`
+    /// of buffers `bufs` (only the pages drawing marked there).
+    #[cfg(feature = "wgpu")]
+    pub fn gpu_sync_box(&mut self, bufs: &[Buffer], b: (i32, i32, i32, i32), reason: super::wgpu::Observation) -> Result<u64, String> {
+        let Some(g) = self.gpu.get() else { return Ok(0) };
+        let result = g.sync_box(&mut self.mem, bufs, b, reason);
+        self.gpu_result("mirror readback", result)
+    }
+
     #[cfg(feature = "wgpu")]
     fn gpu_result(&self, operation: &str, result: Result<u64, String>) -> Result<u64, String> {
         match result {
             Ok(bytes) => Ok(bytes),
             Err(error) => {
-                let message = format!("{operation}: {error}");
-                if let Some(fault) = unsafe { self.gpu_fault.as_ref() } {
-                    let mut fault = fault.lock();
-                    if fault.is_none() {
-                        eprintln!("mgras: GPU raster unit failed: {message}");
-                        *fault = Some(message.clone());
-                    }
-                    Err(fault.as_ref().unwrap().clone())
-                } else {
-                    Err(message)
+                // SAFETY: the board owns the fault and outlives its engines.
+                match unsafe { self.gpu_fault.as_ref() } {
+                    Some(fault) => Err(fault.fail(crate::gpu_fault::GpuFaultKind::Device, operation, error)),
+                    None => Err(format!("{operation}: {error}")),
                 }
             }
         }

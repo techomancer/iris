@@ -103,13 +103,13 @@ impl Odyssey {
         if self.state.fifo.level() != 0 {
             return Err("VPro command FIFO is not empty".into());
         }
-        if let Some(error) = self.state.shared.gpu_fault.lock().as_ref() {
+        if let Some(error) = self.state.shared.gpu_fault.message() {
             return Err(format!("VPro GPU raster unit is faulted: {error}"));
         }
         self.state.with_stopped_board(|board| {
             board.gpu_sync_result(super::gpu_unit::Observation::Snapshot)
         })?;
-        if let Some(error) = self.state.shared.gpu_fault.lock().as_ref() {
+        if let Some(error) = self.state.shared.gpu_fault.message() {
             return Err(format!("VPro GPU raster unit is faulted: {error}"));
         }
         let (board_name, memory_bytes, board, vram, line_phase) =
@@ -512,7 +512,7 @@ mod tests {
             crate::clock::Clock::new(),
         ));
         let ram = Arc::new(HeartRam::try_new([128, 0, 0, 0]).expect("ram"));
-        let vpro = match Odyssey::new(
+        let vpro = Odyssey::new(
             11,
             "v6",
             heart,
@@ -520,13 +520,8 @@ mod tests {
             crate::status::MachineStatus::detached(),
             (2, 32),
             (crate::config::RasterUnit::Wgpu, "auto"),
-        ) {
-            Ok(vpro) => vpro,
-            Err(error) => {
-                eprintln!("skipped: {error}");
-                return;
-            }
-        };
+        );
+        let Some(vpro) = crate::wgpu::test_gpu::or_skip(vpro) else { return };
         let marker = 0x51c2_93a4_b5d6_e7f8;
         vpro.state.with_stopped_board(|board| {
             board.vram.ptr_shared().store(0, 8, marker);

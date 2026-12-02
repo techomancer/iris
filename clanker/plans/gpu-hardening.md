@@ -1,8 +1,12 @@
 # GPU raster: hardening across the boards
 
-Status, 2026-12-01: plan. Phase 0 done (stale "test-only" module headers in
-`src/dev/ng1/`, the `GPUTodo.md` status and delivery sections). Phases 1-7
-open.
+Status, 2026-12-01: Phase 0 done (stale "test-only" module headers in
+`src/dev/ng1/`, the `GPUTodo.md` status and delivery sections). Phase 1's
+shared gate, fault policy and present opt-in done (see "Phase 1 results");
+zero-readback tests, the direct-mode fallback, the IMPACT composite sync
+and upload split closed the same day; Newport's own fault latch open. Phase 2:
+the IMPACT transfer-read bug fixed, `IRIS_GPU_TESTS` and the CI job written
+(not yet run on a runner). Phases 3-7 open.
 
 Follows `GPUTodo.md` (Newport, M0-M16, merged), `wgpu-raster.md` (the common
 layer and the VPro and IMPACT raster units) and `wgpu-ui.md` (the plain
@@ -14,9 +18,9 @@ below are folded in.
 
 | Board | GPU raster | Framebuffer owner in wgpu mode | Backend gate | Direct present (`iris`) | Direct present (iris-gui) | End-to-end guest measurement |
 |---|---|---|---|---|---|---|
-| Newport (REX3) | `src/dev/ng1/wgpu/` (resident) | GPU; CPU sees only attributed readback | Vulkan, D3D12 only (`validate_newport_raster_gate`, `src/config.rs`) | yes, default | no; `newport_mode = "readback"` only | Atlantis, Showcase, desktop (TESTING.md) |
-| IMPACT (MGRAS) | `src/dev/mgras/wgpu/` | GPU pages plus a CPU mirror for readers | none: any `gpu_backend` | yes (`renderer = "wgpu"`) | no; iris-gui ignores `renderer` | none; parity tests only |
-| VPro (Odyssey) | `src/dev/odyssey/wgpu/` | GPU at every framebuffer boundary (M13) | none: any `gpu_backend` | yes (`wgpu-ui.md`) | no | none; parity tests and replay only |
+| Newport (REX3) | `src/dev/ng1/wgpu/` (resident) | GPU; CPU sees only attributed readback | Vulkan, D3D12 only (`src/wgpu/gate.rs`) | yes, default | no; `newport_mode = "readback"` only | Atlantis, Showcase, desktop (TESTING.md) |
+| IMPACT (MGRAS) | `src/dev/mgras/wgpu/` | GPU pages plus a CPU mirror for readers | Vulkan, D3D12 only (`src/wgpu/gate.rs`) | yes (`renderer = "wgpu"`) | no; iris-gui ignores `renderer` | none; parity tests only |
+| VPro (Odyssey) | `src/dev/odyssey/wgpu/` | GPU at every framebuffer boundary (M13) | Vulkan, D3D12 only (`src/wgpu/gate.rs`) | yes (`wgpu-ui.md`) | no | none; parity tests and replay only |
 | Express (GR2) | none; `gr2-jit` (M16 no-go) | CPU | n/a | no | no | span benchmarks only |
 | O2 (CRIME/GBE) | none | guest RAM | n/a | no | no | none |
 | InfiniteReality (KONA) | none | CPU pixel store | n/a | no | no | none |
@@ -71,7 +75,87 @@ Then:
 Done when the board table above has no "none" in the backend column and
 every row passes the same lifecycle test list.
 
+#### Phase 1 results (2026-12-01)
+
+Decisions (user): Newport's fault policy for all three boards; per-frame
+readback only by explicit opt-in; no Metal override (no macOS host to test);
+the gate lives in `src/wgpu/gate.rs`.
+
+The contract as it now stands:
+
+| Item | Newport | IMPACT | VPro |
+|---|---|---|---|
+| Backend gate | `gate::open_raster_gpu` (`machine.rs`) | same (`mgras/mod.rs` `with_raster_at`) | same (`odyssey/board.rs` `enable_gpu`) |
+| Config gate | `MachineConfig::validate_gpu_raster_gate`: names, and direct needs `renderer = "wgpu"` unless `gpu_present = "readback"` | same | same |
+| Sticky fault | `ResidentRaster` latch, `MachineFatal` | `crate::gpu_fault::GpuFault` | `GpuFault` |
+| `BUS_ERR` / `NotReady` | yes | yes | yes |
+| Machine stops, refuses start/reset | Indigo2 `Machine` | Indigo2 `Machine`, `OctaneMachine` | `OctaneMachine`, `sn::Machine` (Fuel, Tezro, Onyx 3000) |
+| Board power-on | clears lesser faults, not device loss | no board reset (nothing to clear: all faults are device faults) | clears a rejection, not a device failure |
+| Device-loss injection test | `rex3_tests.rs`, `resident_tests.rs` | `mgras_tests.rs` `wgpu_device_loss_closes_the_board_and_reaches_the_machine` | `odyssey/tests/fault.rs` `injected_device_loss_closes_the_gpu_board_for_good` |
+| Machine-level fatal test | `machine.rs` `fatal_device_event_stops_machine_and_blocks_restart` | (Indigo2 path shared) | `ip30_machine.rs` `a_gpu_board_fault_stops_the_octane_for_good` |
+
+On Newport every resident fault (including an unsupported-operation
+rejection) is sent to the machine, so the board-level "lesser faults clear
+at reset" path is reached only without a machine. `GpuFault` copies that.
+
+Audit corrections: VPro's scan-out already counts composed frames and
+readback bytes (`odyssey/wgpu/scanout.rs` `counts`, printed by `odyssey/debug.rs` `gpu_text`).
+IMPACT's scan-out has the same `counts` but nothing showed it; the board
+now keeps `gpu_frame_bytes` beside `gpu_frames` and the monitor prints it.
+
+Done since (2026-12-01):
+
+- Zero-readback tests for an ordinary workload in direct mode: IMPACT
+  `mgras_tests.rs` `wgpu_direct_frames_read_nothing_back`, VPro
+  `odyssey/tests/present.rs` `direct_frames_read_nothing_back`. Three
+  frames drawn and composed for a same-device renderer: no frame readback,
+  no unit observation; then one explicit observation is counted and shows
+  the GPU drew.
+- No silent fallback to readback in direct mode on any board.
+  `gfx_display::needs_board_presenter` (Newport's own flag, or `direct`
+  with a board GPU) is checked by the `iris` window (`ui.rs` `open`: a GL
+  renderer or a failed same-device presenter fails startup) and by iris-gui
+  (`core/src/model/handle.rs`: refused before the capture renderer goes in).
+  The window learns `gpu_present` from `main.rs`.
+
+- IMPACT host GL composite syncs only its rows: `Mgras::composite` and
+  `composite_index` call `mirror_sync_screen_rows`, a `sync_box` over the
+  displayed buffers' full-width rows that `gpu_upload_screen_rows` sends
+  back (`screen_rows` gives both the same box). Test
+  `wgpu_host_composite_syncs_only_its_rows`: GPU drawing beside the frame
+  in its rows survives the upload; drawing elsewhere stays marked.
+- IMPACT uploads split by cause (`wgpu::Upload`: planes, transfer, TRAM,
+  composite; `upload_counts`, printed by `mgras stats`). Staged transfer
+  pixels were not counted at all before.
+
+Open in phase 1:
+
+- Newport keeps its own `ResidentError` latch rather than `GpuFault`.
+
+Closed into phase 2 (2026-12-01):
+
+- `transfer_reads_see_the_drawing` (step 64, line 4): a real bug, not a test
+  artefact. `Rss::gpu_sync_transfer` synced the block's corners, but a read
+  line is `XFRSIZE` pixels from the start column (may pass `xe`) and HQ3's
+  DMA loop reads as many lines as the guest asks (may pass `ye`); those
+  pixels came from a stale mirror. It now takes the line read (`Some(line)`
+  for DMA, None for PIO's `rd_line`) and syncs the block's rows through that
+  line across the transfer's columns. The drawing itself always matched.
+- Silent skips: every GPU test opens its device through
+  `src/wgpu/test_gpu.rs` (`gpu`, `or_skip`), including the IMPACT board
+  tests, which used to panic with no adapter (`record::tests::gpu_board`).
+
 ### 2. GPU tests in CI
+
+Progress (2026-12-01): `IRIS_GPU_TESTS=require` turns a no-adapter skip
+into a failure; `software` also asks the unit tests for wgpu's fallback
+adapter. `.github/workflows/rust.yml` job `gpu`: WARP and lavapipe on ready
+pull requests and main, Metal (unit tests only, not gating) on main;
+`cargo check --features wgpu` now runs on Linux too. Not yet run on a
+runner: lavapipe stays non-gating until it has passed there.
+`dev::odyssey::golden::vertices::the_vertex_side_gives_the_golden_numbers`
+fails on this Windows checkout with and without `wgpu` and zero numeric
+difference: unrelated, not investigated.
 
 - Run the wgpu test sets on a software adapter: WARP (D3D12) on the Windows
   runner, lavapipe (Vulkan) on Linux. They supplement the hardware gate

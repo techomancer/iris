@@ -20,15 +20,7 @@ use super::super::test_gen::{self, hilo, pos, Prim, Regs, Rng};
 use super::{xline_step, GpuLink, GpuRaster, Observation};
 use crate::wgpu::{Gpu, GpuOptions};
 
-fn gpu() -> Option<Arc<Gpu>> {
-    match Gpu::new(&GpuOptions::default()) {
-        Ok(g) => Some(g),
-        Err(e) => {
-            eprintln!("skipped: {e}");
-            None
-        }
-    }
-}
+use crate::wgpu::test_gpu::gpu;
 
 /// Pages refreshed and compared every step (all of them), per engine, and
 /// the clip-ID rows the generators reach.
@@ -698,7 +690,7 @@ fn transfer_reads_see_the_drawing() {
             p.exec(reg::IR, 0x8);
             for line in 0..p.rng.range(1, 8) as u32 {
                 let want = p.cpu.dma_read_line(line);
-                p.gpu.gpu_sync_transfer(Observation::DmaRead).unwrap();
+                p.gpu.gpu_sync_transfer(Some(line), Observation::DmaRead).unwrap();
                 let got = p.gpu.dma_read_line(line);
                 assert_eq!(got, want, "step {step}, line {line}: the read differs\n{}", p.recent());
                 lines_read += 1;
