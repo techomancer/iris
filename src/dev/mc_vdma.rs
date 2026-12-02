@@ -433,8 +433,11 @@ impl MemoryController {
         let pte_shift = if pte_8byte { 3 } else { 2 };
         w.page_16k = page_16k;
         w.pte_8byte = pte_8byte;
-        // VPNhi: top 10 bits [31:22] match µTLB tag
-        let Some(i) = (0..4).find(|&i| (vaddr & 0xffc0_0000) == (tlb_hi[i] & 0xffc0_0000)) else {
+        // Each µTLB entry points at one page of PTEs: 4 KB of 4-byte PTEs
+        // maps 4 MB (tag vaddr[31:22]), of 8-byte PTEs 2 MB (tag [31:21]).
+        // IRIX 4.0.5 uses 8-byte PTEs and fills the entries 2 MB apart.
+        let seg_mask: u32 = if pte_8byte { 0xffe0_0000 } else { 0xffc0_0000 };
+        let Some(i) = (0..4).find(|&i| (vaddr & seg_mask) == (tlb_hi[i] & seg_mask)) else {
             w.result = Err(DmaXlateFault::TlbMiss);
             return w;
         };
@@ -446,21 +449,18 @@ impl MemoryController {
         }
         // PTEBase is bits [25:6] of TLBLO (mask 0x03ffffc0), shifted left 6 → phys addr
         let pte_base = (tlb_lo[i] & 0x03ff_ffc0) << 6;
-        // VPNlo: bits [21:page_shift], index into page table
-        let vpn_lo = (vaddr & 0x003f_ffff) >> page_shift;
+        // VPNlo: the bits below the tag, down to page_shift, index the page table
+        let vpn_lo = (vaddr & !seg_mask) >> page_shift;
         let pte_addr = pte_base + (vpn_lo << pte_shift);
         w.pte_base = pte_base;
         w.vpn_lo = vpn_lo;
         w.pte_addr = pte_addr;
-        // Read PTE — 4 or 8 bytes. For 8-byte PTEs, read64 and take the low word.
+        // Read the PTE. An 8-byte entry holds the hardware PTE in its first
+        // word (IRIX 4.0.5: the kernel's own kvtophys reads that word; the
+        // second is software state), so both sizes read 32 bits at pte_addr.
         let pte = self.phys().and_then(|phys| {
-            if pte_8byte {
-                let r = phys.read64(pte_addr as u64);
-                r.is_ok().then_some(r.data as u32)
-            } else {
-                let r = phys.read32(pte_addr as u64);
-                r.is_ok().then_some(r.data)
-            }
+            let r = phys.read32(pte_addr as u64);
+            r.is_ok().then_some(r.data)
         });
         let Some(pte) = pte else {
             w.result = Err(DmaXlateFault::PteRead);
@@ -1459,6 +1459,41 @@ mod tests {
         // And the untranslated identity still holds when xlate is off.
         let j_off = job(|j| j.mem_vaddr = VBASE);
         assert_eq!(mc.dma_xlate_qword(&j_off, VBASE, false), Some(VBASE));
+    }
+
+    /// 8-byte PTEs (DMA_CTL bit 0, IRIX 4.0.5): the hardware PTE is the
+    /// entry's first word, and one page of entries maps 2 MB, so the kernel
+    /// fills the µTLB 2 MB apart and the tag is vaddr[31:21]. Page table as
+    /// 4.0.5 leaves it: software state in the second word of each entry.
+    #[test]
+    fn eight_byte_ptes_use_the_first_word_and_2mb_entries() {
+        use crate::dev::eeprom_93c56::Eeprom93c56;
+        use std::sync::Arc;
+        use parking_lot::Mutex as PlMutex;
+
+        let mem: Arc<dyn BusDevice> = Arc::new(Memory::new(8));
+        let mc = MemoryController::new(Arc::new(PlMutex::new(Eeprom93c56::new())), true, [8, 0, 0, 0]);
+        mc.set_phys(mem.clone());
+
+        const PT0: u32 = 0x0001_0000; // PTEs for 0xc0000000..0xc0200000
+        const PT1: u32 = 0x0001_1000; // PTEs for 0xc0200000..0xc0400000
+        let pte = |pa: u32| ((pa >> 6) & 0x03ff_ffc0) | 0x2 | 0x4 | 0x1;
+        // Page 0x135 of the first 2 MB -> 0x00300000, page 1 of the second -> 0x00340000.
+        mem.write32((PT0 + 0x135 * 8) as u64, pte(0x0030_0000));
+        mem.write32((PT0 + 0x135 * 8 + 4) as u64, 0x1be0);
+        mem.write32((PT1 + 8) as u64, pte(0x0034_0000));
+        mem.write32((PT1 + 8 + 4) as u64, 0x1be0);
+        let lo = |pt: u32| ((pt >> 6) & 0x03ff_ffc0) | 0x2;
+        let tlb_hi = [0xc000_0000, 0xc020_0000, 0, 0];
+        let tlb_lo = [lo(PT0), lo(PT1), 0, 0];
+        let ctl = DMA_CTL_XLATE | 0x1;
+
+        let w = mc.dma_xlate_walk(ctl, tlb_hi, tlb_lo, 0xc013_5010, true);
+        assert_eq!(w.entry, Some(0));
+        assert_eq!(w.result.ok(), Some(0x0030_0010));
+        let w = mc.dma_xlate_walk(ctl, tlb_hi, tlb_lo, 0xc020_1008, false);
+        assert_eq!(w.entry, Some(1), "0xc0200000 is the second entry's 2 MB");
+        assert_eq!(w.result.ok(), Some(0x0034_0008));
     }
 
     #[test]
