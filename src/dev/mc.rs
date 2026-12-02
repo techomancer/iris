@@ -1130,7 +1130,7 @@ impl Device for MemoryController {
                             Some(i) => writeln!(writer, "  µTLB[{i}] hi={:08x} lo={:08x} valid={}  pte_base={:08x}",
                                 tlb_hi[i], tlb_lo[i], tlb_lo[i] & 2 != 0, w.pte_base).unwrap(),
                             None => writeln!(writer, "  no µTLB entry for VPNhi {:08x} (entries {:08x?})",
-                                vaddr & 0xffc0_0000, tlb_hi).unwrap(),
+                                vaddr & if w.pte_8byte { 0xffe0_0000 } else { 0xffc0_0000 }, tlb_hi).unwrap(),
                         }
                         if w.entry.is_some() && w.pte_addr != 0 {
                             writeln!(writer, "  vpn_lo={:#x}  pte_addr={:08x}  pte={}", w.vpn_lo, w.pte_addr,
