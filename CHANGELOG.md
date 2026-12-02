@@ -13,6 +13,12 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ## December 2026
 
+### Front ends
+
+- `iris --tui`: `c` opens the file's other settings, every key this machine reads outside its devices and the
+  machine form: the PROM, NVRAM and Indigo2 EEPROM files, memory banks, `[rtc_offset]`, ports, logs, networking, NFS,
+  port forwards, VNC, graphics, jitv2, debug and each machine's own keys. Long forms scroll. All machines.
+
 ### Graphics
 
 - IRIX 4.0.5H GL programs draw on the Indigo2 XZ: lighting, depth clears and pixel DMA work, so buttonfly, ideas,

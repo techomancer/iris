@@ -804,14 +804,22 @@ asks for a file name on the first save.
 - **Entries.** A form with the device's type, then the type's keys. Enter on a line with a few values (the type, a
   graphics board's model, true or false) lists them, with typing a value of your own last; ←/→ steps through them.
   Changing the type keeps the entry's name, slot and the keys both types take. A value is TOML when it reads as TOML,
-  else a string, so a path needs no quotes; `b` picks a file for a path. An entry iris could not place is refused
+  else a string, so a path needs no quotes; `b` picks a file for a path, or a directory for a key that takes one (`.` takes the one shown). An entry iris could not place is refused
   with the reason.
 - **Checks.** Under the tree, what a run would stop at (missing disk images, ports in use) and its warnings, kept up to
   date as you edit.
 - `m` opens the machine settings: the machine, its processor, the processors on each board and the node boards where
   the machine can have several, the cache model, `cpu_mhz` (the clock IRIX reports, which sets `[clock] fixed_mhz`
   to half of it), the clock multiplier an R4400 or R5000 reports (`[machine] clock_multiplier`), and the PRId and FPU id the processor reports (`[machine] prid` and `fpu_prid`). A setting the
-  machine does not take is refused with the reason. `e` edits the whole file as text in `$VISUAL` or `$EDITOR`.
+  machine does not take is refused with the reason.
+- `c` opens every other key of the file that this machine reads: the `prom`, `nvram` and (on an Indigo2) `nveeprom`
+  files, the memory `banks`, `[rtc_offset]`, what the machine has beyond the shared `[machine]` keys (a Fuel's L1
+  port, an Octane's flash, `gio_timeout_aborts` on an Indy or Indigo2), the window, the monitor and GDB ports, the
+  serial log, CI mode, `[network]`, `[nfs]`, the port forwards, `[vnc]`, `[graphics]`, `[jitv2]`, `[perf]` and
+  `[debug]`. An empty line leaves the key to its default, which the line shows dimmed; emptying a line takes the key
+  out of the file. The port forwards are one line, a TOML list such as
+  `[{ proto = "tcp", host_port = 2323, guest_port = 23 }]`. A long form scrolls with the selected line.
+- `e` edits the whole file as text in `$VISUAL` or `$EDITOR`.
 - `s` saves, `S` saves under another name. A save writes the current spellings and only what differs from the
   machine's defaults; comments are not kept, so the first save over a file keeps the original as `FILE.bak`.
 - `r` runs. Paths in a configuration are relative to the directory iris runs from, so choose it: the current

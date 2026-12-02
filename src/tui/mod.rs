@@ -6,6 +6,7 @@
 //! config back to `load_config`, which starts the machine as it would from a file, and the terminal goes to the monitor.
 
 mod model;
+mod settings;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ use ratatui::{DefaultTerminal, Frame};
 
 use crate::config::{Cli, MachineConfig, MachineProfile, DEFAULT_CONFIG};
 use crate::slot_path::MachineSlotPath;
-use model::{Content, Doc, Form};
+use model::{Content, Doc, Form, FormKind};
 
 /// Run the builder. `Some(config)` to run it, `None` when the user quit.
 pub fn run(cli: &Cli) -> Result<Option<MachineConfig>, String> {
@@ -92,7 +93,8 @@ impl Input {
 /// What the file browser picks: a config to open, or a file whose path goes into a form's field.
 enum Pick {
     Open,
-    Value { form: Form, field: usize },
+    /// `dir`: the field takes a directory, which `.` (the one shown) picks; only directories are listed.
+    Value { form: Form, field: usize, dir: bool },
 }
 
 struct Browser {
@@ -111,14 +113,15 @@ impl Browser {
     }
 
     fn read(&mut self) {
-        let all = matches!(self.pick, Pick::Value { .. });
+        let all = matches!(self.pick, Pick::Value { dir: false, .. });
+        let dirs_only = matches!(self.pick, Pick::Value { dir: true, .. });
         let mut entries: Vec<(String, bool)> = std::fs::read_dir(&self.dir)
             .map(|rd| {
                 rd.filter_map(Result::ok)
                     .filter_map(|e| {
                         let name = e.file_name().to_string_lossy().to_string();
                         let dir = e.path().is_dir();
-                        (dir || all || name.ends_with(".toml")).then_some((name, dir))
+                        (dir || (all && !dirs_only) || (!dirs_only && name.ends_with(".toml"))).then_some((name, dir))
                     })
                     .filter(|(n, _)| !n.starts_with('.'))
                     .collect()
@@ -126,6 +129,9 @@ impl Browser {
             .unwrap_or_default();
         entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
         entries.insert(0, ("..".into(), true));
+        if dirs_only {
+            entries.insert(0, (".".into(), true));
+        }
         self.entries = entries;
         self.sel = self.sel.min(self.entries.len() - 1);
     }
@@ -409,7 +415,10 @@ impl<'a> App<'a> {
             KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h') => self.browser.enter_dir(".."),
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
                 let (name, dir) = self.browser.entries[self.browser.sel].clone();
-                if dir {
+                if name == "." {
+                    let path = relative(&self.browser.dir);
+                    return self.picked(path);
+                } else if dir {
                     self.browser.enter_dir(&name);
                 } else {
                     let path = relative(&self.browser.dir.join(&name));
@@ -443,9 +452,9 @@ impl<'a> App<'a> {
     fn leave_browser(&mut self, value: Option<PathBuf>) {
         let pick = std::mem::replace(&mut self.browser.pick, Pick::Open);
         self.browser.read();
-        if let Pick::Value { mut form, field } = pick {
+        if let Pick::Value { mut form, field, .. } = pick {
             if let Some(v) = value {
-                form.fields[field].value = v.to_string_lossy().to_string();
+                form.fields[field].pick(&v.to_string_lossy());
             }
             self.popup = Some(Popup::Form { form, sel: field, edit: None, error: String::new() });
         }
@@ -517,6 +526,10 @@ impl<'a> App<'a> {
                 self.recheck();
             }
             KeyCode::Char('m') => self.popup = Some(Popup::Form { form: doc.machine_form(), sel: 0, edit: None, error: String::new() }),
+            KeyCode::Char('c') => match doc.settings_form() {
+                Ok(form) => self.popup = Some(Popup::Form { form, sel: 0, edit: None, error: String::new() }),
+                Err(e) => self.status = e,
+            },
             KeyCode::Char('e') => match doc.text() {
                 Ok(text) => return Flow::Editor(text, Target::Doc),
                 Err(e) => self.status = e,
@@ -722,21 +735,23 @@ impl<'a> App<'a> {
             KeyCode::Char('b') if !apply => {
                 let start = self.doc.as_ref().and_then(|d| d.path.parent().map(Path::to_path_buf)).filter(|p| !p.as_os_str().is_empty());
                 let dir = start.unwrap_or_else(|| self.browser.dir.clone());
-                self.browser = Browser::new(std::fs::canonicalize(&dir).unwrap_or(dir), Pick::Value { form, field: sel });
+                self.browser = Browser::new(std::fs::canonicalize(&dir).unwrap_or(dir), Pick::Value { dir: form.fields[sel].is_dir(), form, field: sel });
                 self.screen = Screen::Browse;
                 return Flow::Go;
             }
             KeyCode::Char('a') | KeyCode::Enter if apply || k.code == KeyCode::Char('a') => {
                 let doc = self.doc.as_mut().expect("a doc");
-                let done = match form.machine {
-                    true => doc.apply_machine(&form),
-                    false => doc.apply(&form),
+                let done = match form.kind {
+                    FormKind::Machine => doc.apply_machine(&form),
+                    FormKind::Settings => doc.apply_settings(&form),
+                    FormKind::Device => doc.apply(&form),
                 };
                 match done {
                     Ok(()) => {
-                        self.status = match form.machine {
-                            true => "machine settings written; entries that no longer fit are listed at the end".into(),
-                            false => format!("{} written", form.ty),
+                        self.status = match form.kind {
+                            FormKind::Machine => "machine settings written; entries that no longer fit are listed at the end".into(),
+                            FormKind::Settings => "settings written".into(),
+                            FormKind::Device => format!("{} written", form.ty),
                         };
                         self.sel = self.sel.min(self.doc.as_ref().map_or(0, |d| d.rows().0.len()));
                         self.recheck();
@@ -764,9 +779,9 @@ impl<'a> App<'a> {
     /// `form` after its line `field` changed: a new type or machine brings the lines that one has.
     fn changed(&self, form: Form, field: usize, error: String) -> (Form, String) {
         let doc = self.doc.as_ref().expect("a doc");
-        let redone = match (form.machine, form.fields[field].key.as_str()) {
-            (false, "type") if form.value("type") != form.ty => doc.retype(&form, form.value("type")),
-            (true, "profile" | "cpu") => doc.machine_form_for(&form),
+        let redone = match (form.kind, form.fields[field].key.as_str()) {
+            (FormKind::Device, "type") if form.value("type") != form.ty => doc.retype(&form, form.value("type")),
+            (FormKind::Machine, "profile" | "cpu") => doc.machine_form_for(&form),
             _ => return (form, error),
         };
         match redone {
@@ -836,9 +851,10 @@ impl<'a> App<'a> {
             (Some(Popup::Form { .. }), _) => "Enter: edit or choose · ←/→: next choice · b: browse for a file · a: apply · Esc: cancel",
             (Some(Popup::Choose { .. }), _) => "↑/↓: choose · Enter: take · Esc: back to the form",
             (Some(_), _) => "↑/↓: choose · Enter: take · Esc: back",
+            (None, Screen::Browse) if matches!(self.browser.pick, Pick::Value { dir: true, .. }) => "Enter on .: take this directory · Enter: open · Backspace: up · Esc: back to the form",
             (None, Screen::Browse) if matches!(self.browser.pick, Pick::Value { .. }) => "Enter: take this file · Backspace: up · Esc: back to the form",
             (None, Screen::Browse) => "Enter: open · n: new file · Backspace: up · Tab: back · ?: help · q: quit",
-            (None, Screen::Slots) => "Enter: add/edit · d: remove · m: machine settings · e: edit as text · s: save · S: save as · r: run · o: files · ?: help · q: quit",
+            (None, Screen::Slots) => "Enter: add/edit · d: remove · m: machine · c: settings · e: edit as text · s: save · S: save as · r: run · o: files · ?: help · q: quit",
         }
     }
 
@@ -871,6 +887,7 @@ impl<'a> App<'a> {
             .collect();
         let title = match self.browser.pick {
             Pick::Open => format!(" {} ", self.browser.dir.display()),
+            Pick::Value { dir: true, .. } => format!(" choose a directory · {} ", self.browser.dir.display()),
             Pick::Value { .. } => format!(" choose a file · {} ", self.browser.dir.display()),
         };
         let list = List::new(items).block(Block::bordered().title(title)).highlight_style(Style::new().add_modifier(Modifier::REVERSED));
@@ -927,9 +944,6 @@ impl<'a> App<'a> {
                 f.render_stateful_widget(list, area, &mut ListState::default().with_selected(Some(*sel)));
             }
             Popup::Form { form, sel, edit, error } => {
-                let h = form.fields.len() as u16 + 4 + if error.is_empty() { 0 } else { 3 };
-                let area = centred(f.area(), 80, h);
-                f.render_widget(Clear, area);
                 let kw = form.fields.iter().map(|f| f.key.len()).max().unwrap_or(0);
                 let mut lines: Vec<Line> = Vec::new();
                 for (i, fl) in form.fields.iter().enumerate() {
@@ -953,7 +967,7 @@ impl<'a> App<'a> {
                             } else if fl.choices.len() > 1 {
                                 spans.push(Span::styled(format!("   Enter: choose of {}", fl.choices.len()), dim));
                             }
-                            if fl.is_file() {
+                            if fl.is_file() || fl.is_dir() {
                                 spans.push(Span::styled("   b: browse", dim));
                             }
                             Line::from(spans)
@@ -971,12 +985,27 @@ impl<'a> App<'a> {
                     lines.push(Line::from(""));
                     lines.push(Line::from(error.clone()).red());
                 }
-                let title = match (form.machine, form.index) {
-                    (true, _) => " machine settings ".to_string(),
-                    (false, Some(_)) => format!(" {} ", form.ty),
-                    (false, None) => format!(" new {} ", form.ty),
+                let title = match (form.kind, form.index) {
+                    (FormKind::Machine, _) => " machine settings ".to_string(),
+                    (FormKind::Settings, _) => " settings · empty: the default, shown dim ".to_string(),
+                    (FormKind::Device, Some(_)) => format!(" {} ", form.ty),
+                    (FormKind::Device, None) => format!(" new {} ", form.ty),
                 };
-                f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(Block::bordered().title(title)), area);
+                // Long values wrap, so the box is as tall as the wrapped text, or [ apply ] falls off the bottom; taller
+                // than the screen, it scrolls to keep the selected line in view.
+                let w = 80.min(f.area().width);
+                let inner = w.saturating_sub(2).max(1) as usize;
+                let rows = |l: &Line| l.width().div_ceil(inner).max(1);
+                // On [ apply ] the end is in view, with any error under it.
+                let upto = if *sel == form.fields.len() { *sel + 1 } else { *sel };
+                let above: usize = lines.iter().take(upto).map(rows).sum();
+                let here: usize = lines.iter().skip(upto).take(if *sel == form.fields.len() { usize::MAX } else { 1 }).map(rows).sum();
+                let para = Paragraph::new(lines).wrap(Wrap { trim: false }).block(Block::bordered().title(title));
+                let area = centred(f.area(), w, para.line_count(w) as u16);
+                let view = area.height.saturating_sub(2) as usize;
+                let scroll = (above + here).saturating_sub(view);
+                f.render_widget(Clear, area);
+                f.render_widget(para.scroll((scroll as u16, 0)), area);
             }
             Popup::Choose { form, field, sel, .. } => {
                 let fl = &form.fields[*field];
@@ -1025,10 +1054,13 @@ an entry of the file). d removes an entry, or leaves a default's slot empty. Ent
 in red at the end.
 
 In a form, Enter on a line with a few values (type, model, true/false) lists them, ←/→ steps through them, and \
-b picks a file for a path. Changing a device's type keeps its name, slot and the keys both types take.
+b picks a file for a path, or a directory (. takes the one shown). Changing a device's type keeps its name, slot and the keys both types take.
 
 m opens the machine settings: the machine, processor, processors per board, node boards, cache model, the \
-clock IRIX reports (cpu_mhz, twice the Count rate) and the PRId and FPU id the processor reports. e edits the whole file as text in $VISUAL or $EDITOR. s \
+clock IRIX reports (cpu_mhz, twice the Count rate) and the PRId and FPU id the processor reports. c opens every other key of the file this machine reads: the PROM, \
+NVRAM and Indigo2 EEPROM files, memory banks, the clock offset ([rtc_offset]), the window, ports, logs, networking, \
+NFS, port forwards, VNC, graphics, jitv2, debug and what this machine has beyond the shared keys (flash, L1, ...); an \
+empty line leaves a key to its default, shown dim. e edits the whole file as text in $VISUAL or $EDITOR. s \
 saves (the first save over a file keeps the original as .bak; comments are not kept; a new machine asks for a \
 name), S saves under another name.
 
