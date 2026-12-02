@@ -80,6 +80,7 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
     io.fasttick = Some(fasttick);
     if let Some(vpro) = vpro {
         io.displays.push(vpro.display());
+        io.gpu_faults.push(vpro.gpu_fault());
         io.monitor.push(vpro.clone());
         io.devices.push(vpro.clone());
         let base_reset = std::mem::replace(&mut io.reset, Box::new(|| {}));
@@ -203,6 +204,7 @@ fn build_baseio(
         status: None,
         fasttick: None,
         cpus: None,
+        gpu_faults: Vec::new(),
     }
     .with_cards(&cards))
 }

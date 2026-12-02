@@ -23,15 +23,7 @@ impl Lcg {
     }
 }
 
-fn gpu() -> Option<Arc<Gpu>> {
-    match Gpu::new(&GpuOptions::default()) {
-        Ok(g) => Some(g),
-        Err(e) => {
-            eprintln!("skipped: {e}");
-            None
-        }
-    }
-}
+use crate::wgpu::test_gpu::gpu;
 
 /// Random planes, window ids, XMAP modes, CMAP, RAMDAC, cursor and
 /// scroll, composed by `SwCompositor` and by the kernel: every pixel the

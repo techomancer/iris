@@ -33,16 +33,13 @@ use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 
-pub(super) type GpuFault = Arc<Mutex<Option<String>>>;
+/// The board's GPU fault (`crate::gpu_fault`): shared by the raster unit,
+/// the scan-out and bus access.
+pub(super) type GpuFault = Arc<crate::gpu_fault::GpuFault>;
 
+/// Latch a device failure (`GpuFaultKind::Device`); the first message.
 pub(super) fn fail_gpu(fault: &GpuFault, operation: &str, error: impl std::fmt::Display) -> String {
-    let message = format!("{operation}: {error}");
-    let mut current = fault.lock();
-    if current.is_none() {
-        crate::dlog!(crate::devlog::LogModule::Odyssey, "sgi-odyssey: GPU unit failed: {message}");
-        *current = Some(message.clone());
-    }
-    current.clone().unwrap_or(message)
+    fault.fail(crate::gpu_fault::GpuFaultKind::Device, operation, error)
 }
 
 /// The back end's registers the scanout resolves through: the colour
@@ -498,7 +495,7 @@ impl DisplayShared {
             mode: ModeCell::new(),
             vram: OnceLock::new(),
             gpu_scanout: OnceLock::new(),
-            gpu_fault: Arc::new(Mutex::new(None)),
+            gpu_fault: crate::gpu_fault::GpuFault::new("VPro GPU raster"),
             covered: Arc::new(AtomicU64::new(u64::MAX)),
             front,
             swaps: AtomicU64::new(0),
@@ -655,7 +652,7 @@ impl ScanoutReader {
     pub fn update_on_gpu(&mut self) -> Option<(wgpu::Buffer, u32, u32)> {
         let shared = self.shared();
         let scanout = shared.gpu_scanout.get()?;
-        if shared.gpu_fault.lock().is_some() {
+        if shared.gpu_fault.is_set() {
             return None;
         }
         self.sync(&shared);
@@ -701,7 +698,7 @@ impl ScanoutReader {
     /// readback still lands in `frame`, as 0x00RRGGBB.
     pub fn update_to(&mut self, target: Option<(&mut [u32], usize)>) -> Composed {
         let shared = self.shared();
-        if shared.gpu_fault.lock().is_some() {
+        if shared.gpu_fault.is_set() {
             return Composed::No;
         }
         // Taken before anything is read: a store that lands from here on

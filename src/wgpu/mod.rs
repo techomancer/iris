@@ -38,6 +38,7 @@
 
 pub mod batch;
 pub mod device;
+pub mod gate;
 pub mod host;
 pub mod memory;
 pub mod present;
@@ -47,6 +48,8 @@ pub mod tiles;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub mod test_gpu;
 
 /// Library fragments a board's shaders may `#include`.
 pub mod library {

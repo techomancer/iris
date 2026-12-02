@@ -1268,7 +1268,9 @@ impl Board {
         self.work_reset();
         // The raster unit finishes what it was given before the planes clear.
         self.raster_wait();
-        *self.gpu_fault.lock() = None;
+        // A rejection clears; a device failure stays (`crate::gpu_fault`),
+        // and the GPU paths below refuse work while it does.
+        let _ = self.gpu_fault.power_on();
         self.reset_registers();
         self.front.lock().update_irq();
         // Board::configure() also calls Board::reset_registers(), before
@@ -1335,7 +1337,7 @@ impl Board {
         if self.raster.threaded() {
             return Err("the GPU unit must be chosen before the board's threads start".into());
         }
-        let gpu = crate::wgpu::Gpu::new(opts)?;
+        let gpu = crate::wgpu::gate::open_raster_gpu(crate::wgpu::gate::RasterBoard::Vpro, opts)?;
         let mut unit = GpuRaster::new(&gpu, self.vram.size(), PLANE_SPAN, PLANE_SPAN)?;
         unit.attach_fault(self.gpu_fault.clone());
         self.vram.track_dirty();

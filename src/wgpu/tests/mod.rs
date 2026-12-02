@@ -64,15 +64,7 @@ struct Board {
     stride: u32,
 }
 
-fn gpu() -> Option<Arc<Gpu>> {
-    match Gpu::new(&GpuOptions::default()) {
-        Ok(g) => Some(g),
-        Err(e) => {
-            eprintln!("skipped: {e}");
-            None
-        }
-    }
-}
+use crate::wgpu::test_gpu::gpu;
 
 impl Board {
     fn new(gpu: Arc<Gpu>, width: u32, height: u32) -> Board {

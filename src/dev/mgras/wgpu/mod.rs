@@ -460,6 +460,34 @@ const TABLE_WORDS: usize = 1024 + 256 + 256;
 /// TRAM pages, as the dirty map counts them (`Te1::dirty`).
 const TRAM_PAGES: usize = te1::TRAM_BYTES / (te1::PAGE_NIBBLES / 2);
 
+/// Why bytes went up to the unit (`GpuRaster::upload_counts`), as VPro and
+/// Newport split theirs.
+#[derive(Clone, Copy)]
+pub(crate) enum Upload {
+    /// The whole planes: at power-on and a snapshot restore (`attach`).
+    Planes,
+    /// A batch's staged transfer pixels (the guest's pixel writes).
+    Transfer,
+    /// TRAM pages the texture engine loaded.
+    Tram,
+    /// Framebuffer rows a host GL composite wrote (`upload_rows`).
+    Composite,
+}
+
+impl Upload {
+    const COUNT: usize = 4;
+    const ALL: [Upload; Self::COUNT] = [Self::Planes, Self::Transfer, Self::Tram, Self::Composite];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Planes => "planes",
+            Self::Transfer => "transfer",
+            Self::Tram => "tram",
+            Self::Composite => "composite",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Observation {
     DmaRead,
@@ -537,7 +565,9 @@ pub(crate) struct GpuRaster {
     /// Records whose box missed the framebuffer.
     pub dropped: u64,
     pub records: u64,
+    /// Bytes uploaded, in all and by cause (`Upload`).
     pub uploaded: u64,
+    uploads: [u64; Upload::COUNT],
     pub read_back: u64,
     pub syncs: u64,
     observations: [u64; Observation::COUNT],
@@ -601,6 +631,7 @@ impl GpuRaster {
             dropped: 0,
             records: 0,
             uploaded: 0,
+            uploads: [0; Upload::COUNT],
             read_back: 0,
             syncs: 0,
             observations: [0; Observation::COUNT],
@@ -629,10 +660,11 @@ impl GpuRaster {
     /// up, and the planes become the mirror `sync` keeps current.
     pub fn attach(&mut self, mem: &PixMem, cid: &CidPlanes, te: &mut Te1) {
         self.flush();
-        self.write_pix(0, &mem.words);
+        self.flush();
+        self.pix.write(0, bytemuck::cast_slice(&mem.words));
         self.cid.write(0, &cid[..]);
         self.tram.write(0, te.tram());
-        self.uploaded += cid.len() as u64 + te1::TRAM_BYTES as u64;
+        self.note_upload(Upload::Planes, (mem.words.len() * 8 + cid.len() + te1::TRAM_BYTES) as u64);
         self.tram_dirty = [0; TRAM_PAGES / 64];
         te.dirty = [0; 4];
     }
@@ -641,14 +673,14 @@ impl GpuRaster {
     pub fn write_pix(&mut self, at: usize, words: &[u64]) {
         self.flush();
         self.pix.write(at as u64 * 8, bytemuck::cast_slice(words));
-        self.uploaded += words.len() as u64 * 8;
+        self.note_upload(Upload::Planes, words.len() as u64 * 8);
     }
 
     /// Write clip IDs at byte `at`.
     pub fn write_cid(&mut self, at: usize, bytes: &[u8]) {
         self.flush();
         self.cid.write(at as u64, bytes);
-        self.uploaded += bytes.len() as u64;
+        self.note_upload(Upload::Planes, bytes.len() as u64);
     }
 
     /// Before the texture engine changes TRAM: primitives recorded so far
@@ -679,7 +711,7 @@ impl GpuRaster {
                 let p = i * 64 + bits.trailing_zeros() as usize;
                 bits &= bits - 1;
                 self.tram.write((p * page) as u64, &te.tram()[p * page..(p + 1) * page]);
-                self.uploaded += page as u64;
+                self.note_upload(Upload::Tram, page as u64);
             }
         }
     }
@@ -873,7 +905,7 @@ impl GpuRaster {
                 let p = i * 64 + bits.trailing_zeros() as usize;
                 bits &= bits - 1;
                 self.pix.write((p * PAGE_WORDS * 8) as u64, bytemuck::cast_slice(&mem.words[p * PAGE_WORDS..(p + 1) * PAGE_WORDS]));
-                self.uploaded += (PAGE_WORDS * 8) as u64;
+                self.note_upload(Upload::Composite, (PAGE_WORDS * 8) as u64);
             }
         }
     }
@@ -892,6 +924,7 @@ impl GpuRaster {
         }
         if !self.stage.is_empty() {
             self.sets[k].stage.write(0, bytemuck::cast_slice(&self.stage));
+            self.note_upload(Upload::Transfer, self.stage.len() as u64 * 4);
             self.stage.clear();
         }
         if let Some(sub) = self.batch.flush(&self.pipelines, &[&self.sets[k].group]) {
@@ -1015,6 +1048,16 @@ impl GpuRaster {
     fn observe(&mut self, reason: Observation, bytes: u64) {
         self.observations[reason.index()] += 1;
         self.observation_bytes[reason.index()] += bytes;
+    }
+
+    fn note_upload(&mut self, cause: Upload, bytes: u64) {
+        self.uploaded += bytes;
+        self.uploads[cause as usize] += bytes;
+    }
+
+    /// Bytes uploaded by cause: (cause, bytes).
+    pub fn upload_counts(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
+        Upload::ALL.into_iter().map(|cause| (cause.name(), self.uploads[cause as usize]))
     }
 
     pub fn observation_counts(&self) -> impl Iterator<Item = (&'static str, u64, u64)> + '_ {

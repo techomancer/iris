@@ -230,7 +230,7 @@ impl Machine {
         testdev_override: Option<Arc<crate::dev::testdev::TestDevice>>,
         prom: Prom,
     ) -> Result<Self, String> {
-        cfg.validate_newport_raster_gate()?;
+        cfg.validate_gpu_raster_gate()?;
         // The rig takes any part: `MachineConfig::cpu_part` looks at this.
         if testdev_override.is_some() && !cfg.has_device("test_device") {
             cfg.set_device("test_device", true);
@@ -415,16 +415,7 @@ impl Machine {
                 backend: cfg.graphics.gpu_backend.clone(),
                 ..Default::default()
             };
-            let gpu = crate::wgpu::Gpu::new(&options)
-                .map_err(|error| format!("create Newport resident GPU: {error}"))?;
-            if !matches!(gpu.caps.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12) {
-                return Err(format!(
-                    "Newport resident GPU resolved graphics.gpu_backend = {:?} to unsupported {:?}; \
-                     use Vulkan or D3D12",
-                    cfg.graphics.gpu_backend, gpu.caps.backend
-                ));
-            }
-            gpu.check().map_err(|error| format!("initialize Newport resident GPU: {error}"))?;
+            let gpu = crate::wgpu::gate::open_raster_gpu(crate::wgpu::gate::RasterBoard::Newport, &options)?;
             eprintln!("iris: Newport resident GPU enabled without CPU fallback: {}", gpu.caps);
             Some(gpu)
         } else {
@@ -432,10 +423,10 @@ impl Machine {
         };
 
         #[cfg(feature = "wgpu")]
-        let resident_mode = match cfg.graphics.newport_wgpu_mode() {
-            crate::config::NewportWgpuMode::Direct =>
+        let resident_mode = match cfg.graphics.wgpu_present() {
+            crate::config::WgpuPresent::Direct =>
                 crate::dev::ng1::rex3::ResidentDisplayMode::DirectWgpu,
-            crate::config::NewportWgpuMode::Readback =>
+            crate::config::WgpuPresent::Readback =>
                 crate::dev::ng1::rex3::ResidentDisplayMode::ReadbackCompatibility,
         };
 
@@ -529,23 +520,23 @@ impl Machine {
 
         // IMPACT graphics in the GIO graphics slot, and a second in expansion slot 0 on the same three GIO lines
         // through that slot's pending bits.
-        let impact = |kind, base, irqs| {
-            crate::dev::mgras::Mgras::with_raster_at(kind, base, irqs, status.clone(), cfg.graphics.raster, &cfg.graphics.gpu_backend).unwrap_or_else(|e| {
-                eprintln!("mgras: {e}");
-                std::process::exit(1)
-            })
+        let impact = |kind, base, irqs| -> Result<Arc<crate::dev::mgras::Mgras>, String> {
+            let m = crate::dev::mgras::Mgras::with_raster_at(kind, base, irqs, status.clone(), cfg.graphics.raster, &cfg.graphics.gpu_backend)
+                .map_err(|e| format!("mgras: {e}"))?;
+            m.set_fatal_sender(fatal_tx.clone());
+            Ok(m)
         };
         let mgras: Option<Arc<crate::dev::mgras::Mgras>> = match board {
             Some(kind @ (GraphicsBoard::SolidImpact | GraphicsBoard::HighImpact | GraphicsBoard::MaxImpact)) => {
                 use crate::dev::ioc::IocInterrupt::{GioSgFifo, GioSgGraphics, GioSgRetrace};
-                Some(impact(kind, crate::dev::mgras::MGRAS_SLOT_GFX_BASE, [ioc.irq_line(GioSgFifo), ioc.irq_line(GioSgGraphics), ioc.irq_line(GioSgRetrace)]))
+                Some(impact(kind, crate::dev::mgras::MGRAS_SLOT_GFX_BASE, [ioc.irq_line(GioSgFifo), ioc.irq_line(GioSgGraphics), ioc.irq_line(GioSgRetrace)])?)
             }
             _ => None,
         };
         let mgras_head1: Option<Arc<crate::dev::mgras::Mgras>> = match head {
             Some(kind @ (GraphicsBoard::SolidImpact | GraphicsBoard::HighImpact | GraphicsBoard::MaxImpact)) => {
                 use crate::dev::ioc::IocInterrupt::{GioS0Fifo, GioS0Graphics, GioS0Retrace};
-                Some(impact(kind, crate::dev::mgras::MGRAS_SLOT_EXP0_BASE, [ioc.irq_line(GioS0Fifo), ioc.irq_line(GioS0Graphics), ioc.irq_line(GioS0Retrace)]))
+                Some(impact(kind, crate::dev::mgras::MGRAS_SLOT_EXP0_BASE, [ioc.irq_line(GioS0Fifo), ioc.irq_line(GioS0Graphics), ioc.irq_line(GioS0Retrace)])?)
             }
             _ => None,
         };
@@ -2026,7 +2017,7 @@ mod construction_error_tests {
         let prom = TempPath::file("machine-prom", &[0, 0, 0, 0]);
         let mut cfg = MachineConfig::default();
         cfg.prom = prom.display().to_string();
-        cfg.graphics.newport_mode = Some(crate::config::NewportWgpuMode::Readback);
+        cfg.graphics.gpu_present = Some(crate::config::WgpuPresent::Readback);
 
         let error = big_stack(move || Machine::try_new(cfg).err().expect("invalid Newport mode"));
         assert!(error.contains("applies only"), "{error}");
@@ -2036,7 +2027,7 @@ mod construction_error_tests {
 #[cfg(all(test, feature = "wgpu"))]
 mod production_newport_wgpu_tests {
     use super::*;
-    use crate::config::NewportWgpuMode;
+    use crate::config::WgpuPresent;
     use crate::gfx_display::GfxDisplay;
     use crate::test_temp::{nvram_in, TempPath};
 
@@ -2095,7 +2086,7 @@ mod production_newport_wgpu_tests {
             .stack_size(64 * 1024 * 1024)
             .spawn(move || {
                 let mut cfg = production_config(&nv_dir);
-                cfg.graphics.newport_mode = Some(NewportWgpuMode::Readback);
+                cfg.graphics.gpu_present = Some(WgpuPresent::Readback);
                 let machine = Machine::try_new(cfg).expect("construct production resident machine");
                 let rex = machine.get_rex3().expect("primary Newport");
                 assert_eq!(

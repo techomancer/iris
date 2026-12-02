@@ -684,20 +684,31 @@ board's memory to the screen without passing through main memory; screenshots
 and VNC still read frames back when they ask for them.
 
 Newport can also select the experimental GPU-authoritative raster with
-`[graphics] raster = "wgpu"`. Its default `newport_mode = "direct"` requires a
-visible window to use `renderer = "wgpu"` on the same device; startup fails
-rather than falling back to GL or CPU raster. The initial production backends
-are Vulkan and D3D12. `gpu_backend = "auto"` is allowed only when it resolves
-to one of those, and explicit Metal or GL selection is rejected. Screenshots,
-CI capture and VNC read the composed GPU output when requested, not the raw
-planes.
+`[graphics] raster = "wgpu"`. Screenshots, CI capture and VNC read the
+composed GPU output when requested, not the raw planes.
 
-`newport_mode = "readback"` (or `--newport-mode readback`) is an explicit slow
-compatibility/validation mode for a GL or CPU compositor. It synchronizes both
-complete 2048 x 1024 planes -- 16 MiB -- for each newly composed frame and may
-take up to two seconds on first capture. It is never selected because direct
-presentation failed. Other boards retain their historical
-wgpu-to-OpenGL window fallback; direct resident Newport does not.
+The same rules hold for every board whose raster is on the GPU (Newport,
+IMPACT, VPro):
+
+- Only Vulkan and D3D12, the backends these rasters have been validated on,
+  are accepted. `gpu_backend = "metal"` or `"gl"` is refused, and startup
+  fails if `auto` (or `WGPU_BACKEND`) resolves to another backend. On macOS,
+  where `auto` means Metal, use `raster = "cpu"`.
+- The default `gpu_present = "direct"` needs a visible window to use
+  `renderer = "wgpu"`, so frames go to the screen with no readback.
+  `gpu_present = "readback"` (or `--gpu-present readback`) is the explicit slow
+  path for the GL/CPU compositor and iris-gui: each newly composed frame is
+  read back (for Newport, both complete 2048 x 1024 planes, 16 MiB, and the
+  first capture may take up to two seconds). It is never chosen for you: if
+  the window cannot present on the board's own GPU, startup fails, and
+  iris-gui refuses `direct` because it has no such presenter yet.
+  The earlier Newport-only name `newport_mode` is still read.
+- A GPU failure is terminal. The board answers bus errors and the window
+  keeps its last frame; the machine stops and refuses to start or reset
+  again until IRIS is restarted.
+
+Direct Newport fails startup if the window cannot present on the board's
+device; IMPACT and VPro then still fall back to reading frames back.
 
 iris-gui can run only that explicit Newport readback mode when built with
 `cargo run -p iris-gui --release --features wgpu`; its eframe frontend does not
@@ -883,8 +894,8 @@ cpu     = "r4400"           # unset: the machine's first. Indy, IP22: r4400/r500
                             # O2: threads the rendering engine draws on in all, its own included (default 3; 1 = one thread)
 # tile     = 32             # VPro: screen tile size, a power of two from 8 to 256; O2: bin size, 32 to 128
 # raster   = "cpu"          # VPro, IMPACT, Newport: "wgpu" draws on the host GPU (needs the wgpu feature)
-# newport_mode = "direct"   # Newport wgpu only: "direct" or explicit slow "readback" compatibility
-# gpu_backend = "auto"      # with raster = "wgpu"; Newport initially supports only Vulkan and D3D12; WGPU_BACKEND overrides it
+# gpu_present = "direct"    # with raster = "wgpu": "direct" (needs renderer = "wgpu") or explicit slow "readback"
+# gpu_backend = "auto"      # with raster = "wgpu": Vulkan or D3D12 only (Metal and GL are refused); WGPU_BACKEND overrides it
 
 [clock]
 # fixed_mhz = 33            # Count MHz: default half the part's clock: 75 on the Indy and Indigo2 R4400, 97.5 on IP28

@@ -65,7 +65,7 @@ emulation will be noticeably slow.
 | `hostgl` | Host OpenGL for IRIX programs (implies `hostcall`); IRIX's replacement libGL replays its GL calls on the host GPU. macOS (CGL) and Linux (EGL; needs libGL to build, libEGL and Mesa's EGL/DRI drivers at run time; see CHANGELOG) — builds elsewhere but registers no backend |
 | `premiere` | `iris/lightning` + `iris/idle-pause` for maximum in-process speed |
 | `perfetto` | Perfetto trace recording; the Debug tab gains Start/Stop for a `.pftrace` (see `docs/perfetto.md`) |
-| `wgpu` | Experimental GPU-authoritative raster backends in the embedded core. Newport requires explicit `newport_mode = "readback"` because iris-gui has no same-device direct presenter yet |
+| `wgpu` | Experimental GPU-authoritative raster backends in the embedded core. Newport, IMPACT and VPro with `raster = "wgpu"` require explicit `gpu_present = "readback"` because iris-gui has no same-device direct presenter yet |
 | `bundled` | Distributed build: hides source-checkout tools such as premiere preparation. Machine TOML storage is shared by source, Release, and App Store builds. Set by the Release workflow |
 
 DaynaPort, Ultra64, IP28/R10000, and the graphics board models are built in.
@@ -95,8 +95,9 @@ cargo build -p iris-gui --release --features iris/jitv2
 Packaging iris-gui for a distribution, without network access: see
 [Offline and distribution builds](FEATURES.md#offline-and-distribution-builds).
 
-To exercise resident Newport through iris-gui, build with `--features wgpu`
-and set `[graphics] raster = "wgpu"` plus `newport_mode = "readback"` in the
+To exercise a GPU raster (Newport, IMPACT or VPro) through iris-gui, build
+with `--features wgpu` and set `[graphics] raster = "wgpu"` plus
+`gpu_present = "readback"` in the
 machine TOML. Both the default CPU capture renderer and `IRIS_GUI_GL=1` path
 accept the synchronized compatibility frames. The default resident direct mode
 remains available only in the standalone `iris` frontend.

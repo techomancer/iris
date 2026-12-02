@@ -743,6 +743,9 @@ pub struct BoardIo {
     /// IP35 only: told of the machine's processors once they exist.
     #[allow(clippy::type_complexity)]
     pub cpus: Option<Box<dyn Fn(&[Arc<dyn CpuDevice>]) + Send + Sync>>,
+    /// The graphics boards' GPU faults (`crate::gpu_fault`): the machine
+    /// hears of the first and stops for good.
+    pub gpu_faults: Vec<Arc<crate::gpu_fault::GpuFault>>,
 }
 
 impl BoardIo {
@@ -782,6 +785,10 @@ pub struct Machine<C: Device + Resettable + 'static, F: Device + Resettable + 's
     resets: crate::traits::MachineEvents,
     slot: Option<MachineSlot>,
     lifecycle: GuestState,
+    /// The boards' terminal faults, for the fatal controller, and the one
+    /// it latched: the machine does not start or reset after it.
+    fatal_rx: Option<std::sync::mpsc::Receiver<crate::traits::MachineFatal>>,
+    fatal_fault: Option<crate::traits::MachineFatal>,
 }
 
 impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Machine<C, F> {
@@ -832,6 +839,10 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Machine
             crate::perfetto::set_guest_cycles(Some(first.cycles_ptr()));
             monitor.register_device(Arc::new(crate::perfetto::PerfettoMonitor));
         }
+        let (fatal_tx, fatal_rx) = std::sync::mpsc::channel();
+        for fault in &io.gpu_faults {
+            fault.set_machine_sender(fatal_tx.clone());
+        }
         let mut nat = None;
         let net = GatewayConfig::from_network(&cfg.network());
         if let Some(link) = Link::with_gateway(net.clone())? {
@@ -855,6 +866,8 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Machine
             resets,
             slot: None,
             lifecycle: GuestState::Idle,
+            fatal_rx: Some(fatal_rx),
+            fatal_fault: None,
         })
     }
 
@@ -877,6 +890,10 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Machine
 
 impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Workstation for Machine<C, F> {
     fn start(&mut self) {
+        if let Some(fault) = &self.fatal_fault {
+            eprintln!("iris: refusing to start machine after fatal device failure: {fault}");
+            return;
+        }
         self.lifecycle = GuestState::Starting;
         self.monitor.clone().start_server(format!("127.0.0.1:{}", self.monitor_port));
         self.restart_peripherals();
@@ -913,6 +930,10 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Worksta
     }
     fn reset(&mut self) {
         self.stop();
+        if let Some(fault) = &self.fatal_fault {
+            eprintln!("iris: refusing to reset machine after fatal device failure: {fault}");
+            return;
+        }
         self.resets.powered_on();
         for c in self.cpus() {
             c.power_on();
@@ -928,6 +949,10 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Worksta
         self.restart_peripherals();
     }
     fn restart_peripherals(&mut self) {
+        if let Some(fault) = &self.fatal_fault {
+            eprintln!("iris: refusing to restart peripherals after fatal device failure: {fault}");
+            return;
+        }
         self.timers.clock().start();
         for (n, node) in self.nodes.iter().enumerate() {
             node.flash.start();
@@ -943,6 +968,10 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Worksta
     /// Every processor of every node starts at power-on; each node's PROM waits for the
     /// others' link and discovery.
     fn cpu_start(&self) {
+        if let Some(fault) = &self.fatal_fault {
+            eprintln!("iris: refusing to start CPU after fatal device failure: {fault}");
+            return;
+        }
         for c in self.cpus() {
             c.clone().as_device().start();
         }
@@ -957,7 +986,8 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Worksta
     fn register_system_controller(&mut self) {
         let slot = self.machine_slot();
         let events = self.events.take().expect("the system controller is registered once");
-        register_system_controller(&self.monitor, slot, Some(events));
+        register_system_controller(&self.monitor, slot.clone(), Some(events));
+        crate::workstation::register_fatal_controller(slot, self.fatal_rx.take());
     }
     fn monitor(&self) -> &Arc<Monitor> {
         &self.monitor
@@ -967,6 +997,16 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Worksta
     }
     fn set_lifecycle(&mut self, state: GuestState) {
         self.lifecycle = state;
+    }
+    fn fatal_fault(&self) -> Option<crate::traits::MachineFatal> {
+        self.fatal_fault.clone()
+    }
+    fn latch_fatal_fault(&mut self, fault: crate::traits::MachineFatal) -> bool {
+        if self.fatal_fault.is_some() {
+            return false;
+        }
+        self.fatal_fault = Some(fault);
+        true
     }
     fn display(&self, n: usize) -> Option<Arc<dyn GfxDisplay>> {
         self.io.displays.get(n).cloned()

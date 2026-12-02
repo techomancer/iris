@@ -469,6 +469,7 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
         disc_changer: Some(scsi),
         scratch,
         displays: vpro.iter().map(|(_, v)| v.display()).collect(),
+        gpu_faults: vpro.iter().map(|(_, v)| v.gpu_fault()).collect(),
         status: Some(status),
         fasttick: Some(fasttick),
         // The Ethernet holds a reply until the processor that sent the

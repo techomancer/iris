@@ -221,6 +221,17 @@ impl Odyssey {
         Ok(Arc::new(Self { aperture, state, display, scan, running: Arc::new(AtomicBool::new(false)) }))
     }
 
+    /// The board's GPU fault, for the machine to hear of it
+    /// (`GpuFault::set_machine_sender`).
+    pub fn gpu_fault(&self) -> Arc<crate::gpu_fault::GpuFault> {
+        self.state.shared.gpu_fault.clone()
+    }
+
+    /// Where a GPU raster fault stops the machine (`crate::gpu_fault`).
+    pub fn set_fatal_sender(&self, sender: std::sync::mpsc::Sender<crate::traits::MachineFatal>) {
+        self.state.shared.gpu_fault.set_machine_sender(sender);
+    }
+
     pub fn display(&self) -> Arc<dyn crate::gfx_display::GfxDisplay> {
         // The host's cursor query reads the registers the display reads.
         self.display.attach_registers(self.state.shared.clone());
@@ -237,12 +248,12 @@ impl Odyssey {
     }
 
     fn read(&self, addr: u64, size: u32) -> (u32, u64) {
-        if self.state.gpu_fault().is_some() {
+        if self.state.gpu_failed() {
             return (BUS_ERR, 0);
         }
         match self.offset(addr) {
             Some(off) => match self.state.bus_read(off, size) {
-                Some(v) if self.state.gpu_fault().is_none() => (BUS_OK, v),
+                Some(v) if !self.state.gpu_failed() => (BUS_OK, v),
                 Some(_) => (BUS_ERR, 0),
                 None => (BUS_BUSY, 0),
             },
@@ -251,14 +262,14 @@ impl Odyssey {
     }
 
     fn write(&self, addr: u64, size: u32, val: u64) -> u32 {
-        if self.state.gpu_fault().is_some() {
+        if self.state.gpu_failed() {
             return BUS_ERR;
         }
         match self.offset(addr) {
             Some(off) => {
-                if self.state.bus_write(off, val, size) && self.state.gpu_fault().is_none() {
+                if self.state.bus_write(off, val, size) && !self.state.gpu_failed() {
                     BUS_OK
-                } else if self.state.gpu_fault().is_some() {
+                } else if self.state.gpu_failed() {
                     BUS_ERR
                 } else {
                     BUS_BUSY

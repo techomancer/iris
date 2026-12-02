@@ -80,6 +80,22 @@ pub trait GfxDisplay: Send + Sync {
     fn requires_same_device_wgpu_presenter(&self) -> bool { false }
 }
 
+/// Whether `display` must be presented by a wgpu renderer on its board's
+/// own device: a GPU raster (Newport, IMPACT, VPro) under
+/// `gpu_present = "direct"`. A frontend that cannot do that must refuse to
+/// start rather than read every frame back, which only `gpu_present =
+/// "readback"` asks for (`clanker/plans/gpu-hardening.md`, phase 1).
+pub fn needs_board_presenter(display: &dyn GfxDisplay, present: crate::config::WgpuPresent) -> bool {
+    #[cfg(feature = "wgpu")]
+    return display.requires_same_device_wgpu_presenter()
+        || (present == crate::config::WgpuPresent::Direct && display.gpu().is_some());
+    #[cfg(not(feature = "wgpu"))]
+    {
+        let _ = (display, present);
+        false
+    }
+}
+
 /// Whether the display thread tears its renderer down when it ends.
 ///
 /// Releasing a renderer's GL context has to happen on the thread that made

@@ -92,6 +92,19 @@ hashes are given where a change is easiest to understand by reading the commit.
 - Texture filtering and mipmap level selection now match a real O2 (bilinear weights, level of detail, the blend
   between levels), and the rendering engine works in fixed point throughout. O2.
 - `re texbits` and `re texenv` vary texture filtering arithmetic for comparison with a real O2. O2.
+- IMPACT and VPro with `raster = "wgpu"` now run only on Vulkan or D3D12, as Newport does: `gpu_backend = "metal"`
+  or `"gl"` is refused, and so is `auto` resolving to either. On macOS, use `raster = "cpu"`. Indigo2, Octane, Fuel,
+  Tezro and Onyx 3000.
+- With a visible window, `raster = "wgpu"` on IMPACT and VPro needs `renderer = "wgpu"`, or an explicit
+  `[graphics] gpu_present = "readback"` for the slow path that reads every frame back (iris-gui needs the latter).
+  `gpu_present` replaces `newport_mode`, which is still read. When the window cannot present on the board's own GPU,
+  startup now fails instead of quietly reading every frame back.
+- IMPACT with `raster = "wgpu"`: a program drawing through host GL (`iris-hostgl`) now reads back only the rows of its
+  own frame each time, not the whole framebuffer. Indigo2 and Octane.
+- A GPU failure on IMPACT or VPro now stops the machine, which then refuses to start or reset, as on Newport. Before,
+  the guest kept running against a board that answered only bus errors.
+- IMPACT with `raster = "wgpu"`: a pixel read (`glReadPixels`, `XGetImage`) wider or longer than its block no longer
+  returns stale pixels for the part outside it. Indigo2 and Octane.
 
 ### Machines
 
