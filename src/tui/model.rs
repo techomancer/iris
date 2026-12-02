@@ -8,6 +8,8 @@ use crate::devices::{ConfiguredDevice, DeviceModel, DEVICE_TYPES};
 use crate::slot_path::MachineSlotPath;
 use crate::topology::{DeviceFamily, DevicePlacement, MachineSlotKind};
 
+use super::settings;
+
 /// The file being edited.
 pub struct Doc {
     /// Where it is saved; until it is `named`, only the name a save suggests.
@@ -66,7 +68,18 @@ pub struct Form {
     /// The entry it replaces, `None` for a new one.
     pub index: Option<usize>,
     pub fields: Vec<Field>,
-    pub machine: bool,
+    pub kind: FormKind,
+}
+
+/// What a form writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormKind {
+    /// A `[[devices]]` entry.
+    Device,
+    /// The machine, its processor and clock (`m`).
+    Machine,
+    /// Every other key of the file (`c`): see [`super::settings`].
+    Settings,
 }
 
 impl Form {
@@ -90,7 +103,36 @@ pub struct Field {
 impl Field {
     /// Whether the value names a file, which the file browser can pick.
     pub fn is_file(&self) -> bool {
-        matches!(self.key.as_str(), "path" | "flash" | "discs" | "prom" | "nvram")
+        let key = self.key.rsplit('.').next().unwrap_or("");
+        matches!(
+            key,
+            "path" | "flash" | "discs" | "prom" | "nvram" | "nveeprom" | "load_elf" | "serial_log" | "l1_log" | "controller_store"
+                | "io_prom" | "password_file" | "test_device_dump" | "test_device_run_config"
+        )
+    }
+
+    /// Whether the value names a directory, which the file browser can pick too.
+    pub fn is_dir(&self) -> bool {
+        matches!(self.key.as_str(), "nfs.shared_dir" | "network.tftp_dir" | "network.rsh_dir" | "jitv2.cache_dir")
+    }
+
+    /// Whether the key takes a list of files (a CD changer's `discs`).
+    pub fn is_list(&self) -> bool {
+        self.key == "discs"
+    }
+
+    /// Take a file the browser picked: the value of a single-file key, one more entry of a list.
+    pub fn pick(&mut self, file: &str) {
+        if !self.is_list() {
+            self.value = file.to_string();
+            return;
+        }
+        let mut files = match list(self.value.trim()) {
+            toml::Value::Array(a) => a,
+            _ => Vec::new(),
+        };
+        files.push(file.into());
+        self.value = toml::Value::Array(files).to_string();
     }
 }
 
@@ -205,7 +247,7 @@ impl Doc {
 
     /// A form for a new device of type `ty` at `path`.
     pub fn new_form(&self, ty: &'static str, path: &MachineSlotPath) -> Form {
-        let mut form = Form { ty, index: None, fields: Vec::new(), machine: false };
+        let mut form = Form { ty, index: None, fields: Vec::new(), kind: FormKind::Device };
         form.fields.push(field("type", ty.to_string(), self.type_choices(ty, path)));
         form.fields.push(field("name", String::new(), Vec::new()));
         form.fields.push(field("at", path.to_string(), Vec::new()));
@@ -228,7 +270,7 @@ impl Doc {
         };
         let ty = dev.device.spec().name;
         let table = toml::Table::try_from(&dev).ok()?;
-        let mut form = Form { ty, index, fields: vec![field("type", ty.to_string(), self.type_choices(ty, path))], machine: false };
+        let mut form = Form { ty, index, fields: vec![field("type", ty.to_string(), self.type_choices(ty, path))], kind: FormKind::Device };
         for key in ["name", "at"].into_iter().chain(dev.device.spec().keys().iter().copied()) {
             let value = table.get(key).map(shown).unwrap_or_default();
             form.fields.push(field(key, value, self.choices(ty, key, Some(path))));
@@ -250,7 +292,7 @@ impl Doc {
         let spec = device_type(ty).ok_or_else(|| format!("no device type {ty}"))?;
         let path: MachineSlotPath = form.value("at").parse().unwrap_or_else(|_| MachineSlotPath::root());
         let choices = form.fields.iter().find(|f| f.key == "type").map(|f| f.choices.clone()).unwrap_or_default();
-        let mut new = Form { ty: spec.name, index: form.index, fields: vec![field("type", spec.name.to_string(), choices)], machine: false };
+        let mut new = Form { ty: spec.name, index: form.index, fields: vec![field("type", spec.name.to_string(), choices)], kind: FormKind::Device };
         for key in ["name", "at"] {
             new.fields.push(field(key, form.value(key).to_string(), Vec::new()));
         }
@@ -328,7 +370,7 @@ impl Doc {
         let hex = |v: Option<u32>| v.map(|v| format!("{v:#06x}")).unwrap_or_default();
         fields.push(hinted("prid", kept("prid", &[], hex(cfg.machine.prid)), Vec::new(), &format!("the part's, {:#06x}", part.prid())));
         fields.push(hinted("fpu_prid", kept("fpu_prid", &[], hex(cfg.machine.fpu_prid)), Vec::new(), "the part's"));
-        Form { ty: "machine", index: None, fields, machine: true }
+        Form { ty: "machine", index: None, fields, kind: FormKind::Machine }
     }
 
     /// Write the machine form into the file, as `[machine]` and `[clock]` keys; refused, with the config as it was,
@@ -375,6 +417,39 @@ impl Doc {
         self.set_text(&text)
     }
 
+    /// The form of every key outside the devices and the machine form that this machine reads: empty where the file
+    /// leaves the key to its default, which the line shows instead.
+    pub fn settings_form(&self) -> Result<Form, String> {
+        let profile = self.cfg.machine.profile;
+        let file: toml::Table = toml::from_str(&self.text()?).map_err(|e| e.message().to_string())?;
+        let base = settings::defaults(profile);
+        let fields = settings::SETTINGS
+            .iter()
+            .filter(|s| s.fits(profile))
+            .map(|s| {
+                let value = settings::get(&file, s.key).map(shown).unwrap_or_default();
+                let hint = match (s.hint, settings::get(&base, s.key)) {
+                    ("", Some(v)) => shown(v),
+                    (h, _) => h.to_string(),
+                };
+                Field { key: s.key.to_string(), value, choices: s.choices.iter().map(|c| c.to_string()).collect(), hint }
+            })
+            .collect();
+        Ok(Form { ty: "settings", index: None, fields, kind: FormKind::Settings })
+    }
+
+    /// Write the settings form into the file: a value sets its key, an empty one leaves it to the default. Refused,
+    /// with the config as it was, where the file would not read.
+    pub fn apply_settings(&mut self, form: &Form) -> Result<(), String> {
+        let mut t: toml::Table = toml::from_str(&self.text()?).map_err(|e| e.message().to_string())?;
+        for f in &form.fields {
+            let v = f.value.trim();
+            settings::set(&mut t, &f.key, (!v.is_empty()).then(|| value(v))).map_err(|e| format!("{}: {e}", f.key))?;
+        }
+        let text = toml::to_string(&t).map_err(|e| e.to_string())?;
+        self.set_text(&text)
+    }
+
     fn choices(&self, ty: &str, key: &str, path: Option<&MachineSlotPath>) -> Vec<String> {
         match key {
             "model" => {
@@ -397,7 +472,7 @@ impl Doc {
         for f in form.fields.iter().filter(|f| f.key != "type") {
             let v = f.value.trim();
             if !v.is_empty() {
-                t.insert(f.key.clone(), value(v));
+                t.insert(f.key.clone(), if f.is_list() { list(v) } else { value(v) });
             }
         }
         let dev = ConfiguredDevice::from_table(t)?;
@@ -530,9 +605,29 @@ fn value(v: &str) -> toml::Value {
     toml::from_str::<toml::Table>(&format!("v = {v}")).ok().and_then(|mut t| t.remove("v")).unwrap_or_else(|| v.into())
 }
 
+/// A list as typed: a TOML array, or bare paths separated by commas (empty: none).
+fn list(v: &str) -> toml::Value {
+    match value(v) {
+        a @ toml::Value::Array(_) => a,
+        _ => toml::Value::Array(v.split(',').map(str::trim).filter(|p| !p.is_empty()).map(Into::into).collect()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discs_take_a_list_and_browsing_adds_to_it() {
+        let mut f = field("discs", String::new(), Vec::new());
+        f.pick("a/IRIX 4.0.5H.iso");
+        f.pick("a/IDO_4.1.1.iso");
+        assert_eq!(list(&f.value), toml::Value::Array(vec!["a/IRIX 4.0.5H.iso".into(), "a/IDO_4.1.1.iso".into()]));
+        assert_eq!(list("x.iso, y.iso"), toml::Value::Array(vec!["x.iso".into(), "y.iso".into()]));
+        let mut p = field("path", "old".into(), Vec::new());
+        p.pick("new.iso");
+        assert_eq!(p.value, "new.iso");
+    }
 
     fn indy(devices: &str) -> Doc {
         let cfg = MachineConfig::from_toml_str(&format!("[machine]\nprofile = \"indy_ip24\"\n{devices}")).unwrap();
@@ -659,6 +754,41 @@ mod tests {
         assert!(doc.retype(&form, "nope").is_err());
     }
 
+    /// The settings form offers the keys this machine reads, shows what the file sets, writes what is typed and
+    /// takes out what is emptied.
+    #[test]
+    fn the_settings_form_writes_the_other_keys() {
+        let cfg = MachineConfig::from_toml_str("[machine]\nprofile = \"indigo2_ip22\"\n").unwrap();
+        let mut doc = Doc::settled(Path::new("t.toml"), cfg, false);
+        let set = |form: &mut Form, k: &str, v: &str| form.fields.iter_mut().find(|f| f.key == k).unwrap().value = v.into();
+        let mut form = doc.settings_form().unwrap();
+        assert!(form.fields.iter().all(|f| f.value.is_empty()), "a default file sets none of them");
+        assert_eq!(form.fields.iter().find(|f| f.key == "nvram").unwrap().hint, "nvram.bin", "the default is shown in its place");
+        assert!(!form.fields.iter().any(|f| f.key == "machine.mouse"), "an O2's key");
+        assert!(form.fields.iter().find(|f| f.key == "nveeprom").unwrap().is_file());
+        assert!(form.fields.iter().find(|f| f.key == "nfs.shared_dir").unwrap().is_dir());
+        set(&mut form, "nvram", "ip22_405/nvram.bin");
+        set(&mut form, "nveeprom", "ip22_405/nveeprom.bin");
+        set(&mut form, "rtc_offset.years", "-30");
+        set(&mut form, "machine.gio_timeout_aborts", "false");
+        set(&mut form, "port_forward", "[{ proto = \"tcp\", host_port = 2323, guest_port = 23 }]");
+        set(&mut form, "debug.startup", "[\"help\"]");
+        doc.apply_settings(&form).unwrap();
+        let c = &doc.cfg;
+        assert_eq!((c.nvram.as_str(), c.nveeprom.as_str(), c.rtc_offset.years), ("ip22_405/nvram.bin", "ip22_405/nveeprom.bin", -30));
+        assert_eq!((c.machine.gio_timeout_aborts, c.port_forward.len(), c.debug.startup.len()), (Some(false), 1, 1));
+        // Read back, the form shows what was written; emptied, a key goes back to its default.
+        let mut form = doc.settings_form().unwrap();
+        assert_eq!((form.value("nvram"), form.value("rtc_offset.years")), ("ip22_405/nvram.bin", "-30"));
+        set(&mut form, "rtc_offset.years", "");
+        doc.apply_settings(&form).unwrap();
+        assert_eq!(doc.cfg.rtc_offset.years, 0);
+        assert!(!doc.text().unwrap().contains("rtc_offset"));
+        set(&mut form, "keyboard", "dvorak");
+        assert!(doc.apply_settings(&form).is_err(), "a value the file refuses");
+        assert_eq!(doc.cfg.nvram, "ip22_405/nvram.bin", "refused, as it was");
+    }
+
     /// The machine form sets the processor, the processors per board, the node boards, the cache model, the
     /// Count clock and the reported ids, and refuses what the machine does not take.
     #[test]
@@ -733,3 +863,4 @@ mod tests {
         assert!(doc.text().unwrap().contains("devices = []"), "{}", doc.text().unwrap());
     }
 }
+
