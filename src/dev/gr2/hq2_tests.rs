@@ -316,6 +316,28 @@ fn fin2_handshakes_for_gr2start_and_context_switch() {
     assert!(!fin2(g));
 }
 
+/// IRIX 4.0.5's Gr2Start writes the microcode start argument to FIFO word 0
+/// instead of PUC_DATA, then waits for FIN2 the same way.
+#[test]
+fn irix_405_start_argument_on_fifo_word_zero_raises_fin2() {
+    let g = &live_gr2(Gr2Variant::Xz);
+    start_405(g);
+}
+
+/// Start the microcode the IRIX 4.0.5 way, which also selects its token
+/// numbering, and wait for the FIN2 that answers it.
+fn start_405(g: &Gr2) {
+    w32(g, 0x6a070, 0);
+    w32(g, 0x6a078, 0);
+    w32(g, 0x6a04c, 0);
+    cmd(g, 0, 1);
+    let t = std::time::Instant::now();
+    while r32(g, 0x6a040) & 2 == 0 {
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "FIN2 never set");
+    }
+    w32(g, 0x6a04c, 0);
+}
+
 /// XMAP5 mode table is byte-addressed (addrlo = DID * 4), as the kernel's
 /// retrace buffer swap writes it.
 #[test]
@@ -900,6 +922,23 @@ fn gl_finish_sets_fin3() {
     w32(g, 0x6b000, 0);
     cmd(g, GL_FLUSH, 0);
     cmd(g, GL_FINISH, 0);
+    let t = std::time::Instant::now();
+    while r32(g, 0x6a040) & 1 == 0 {
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "FIN3 never set");
+    }
+    w32(g, 0x6b000, 0);
+    assert_eq!(r32(g, 0x6a040) & 1, 0);
+}
+
+/// IRIX 4.0.5 IRIS GL finish (pandora, the xdm login): FIFO 0xa4 = 0, spin
+/// on version bit 0, ack at the FIN3 port.
+#[test]
+fn irisgl_405_finish_sets_fin3() {
+    use super::hq2::*;
+    let g = &live_gr2(Gr2Variant::Xz);
+    start_405(g);
+    w32(g, 0x6b000, 0);
+    cmd(g, IRISGL_405_FINISH, 0);
     let t = std::time::Instant::now();
     while r32(g, 0x6a040) & 1 == 0 {
         assert!(t.elapsed() < std::time::Duration::from_secs(2), "FIN3 never set");
@@ -1953,6 +1992,23 @@ fn iris_sboxf_fills_box() {
     assert_eq!(gl_px(g, 95, 65), 0, "sboxfi above the box");
 }
 
+/// IRIX 4.0.5's libgl sends DATA to FIFO word 0, with the same modifier
+/// bits as later releases put on word 479: sboxfi is 0x4053 x1, then
+/// 0x4000 y1, x2, y2 (the xdm login window's fill).
+#[test]
+fn iris_405_sboxfi_takes_its_corners_on_word_zero() {
+    let g = &live_gr2(Gr2Variant::Xz);
+    gl_setup_window(g);
+    let fl = |v: f32| v.to_bits();
+    for v in [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.0f32] { cmd(g, 0x037, fl(v)); }
+    cmd(g, 0x6913, 0x00ff_ffff);
+    cmd(g, 0x4053, 100);
+    for v in [50, 90, 60] { cmd(g, 0x4000, v); }
+    g.wait_idle();
+    assert_eq!(gl_px(g, 95, 55), 0xffffff, "inside");
+    assert_eq!(gl_px(g, 95, 65), 0, "above the box");
+}
+
 /// IRIS GL tmesh with swaptmesh (0x04B), the fan idiom from the IRIS GL
 /// manual: bgntmesh; v(c); v(1); swaptmesh; v(2); swaptmesh; v(3); endtmesh
 /// draws (1, c, 2) and (2, c, 3). Backseat Driver's road and terrain are
@@ -2245,6 +2301,25 @@ fn gl_pixel_dma_lrectwrite_ci16() {
     g.wait_idle();
     assert_eq!(gl_px(g, 101, 51) & 0xfff, 0x300, "first pixel covers 2x2");
     assert_eq!(gl_px(g, 102, 50) & 0xfff, 0x301);
+}
+
+/// IRIX 4.0.5's libgl sends the same pixel DMA as 0x0B5 on 0x0B6 (pandora's
+/// login icons, 16-bit colour indices); the kernel waits for FIN2 after it.
+#[test]
+fn gl_pixel_dma_0b6_draws_and_finishes() {
+    let g = &live_gr2(Gr2Variant::Xz);
+    start_405(g);
+    gl_setup_window(g);
+    cmd(g, 0x004, 10);
+    cmd(g, 0x005, 0xfff);
+    w32(g, 0x6a04c, 0);
+    cmd(g, 0x0b6, 4);
+    for v in [10, 4, 2, 2, 0, 0] { w32(g, 0x40000, v); }
+    for v in [0x0204_0205, 0x0206_0207, 0x0210_0211, 0x0212_0213] { w32(g, 0x6a068, v); }
+    assert_eq!(r32(g, 0x6a040) & 2, 2, "FIN2 after the last row");
+    g.wait_idle();
+    assert_eq!(gl_px(g, 4, 11) & 0xfff, 0x204);
+    assert_eq!(gl_px(g, 5, 10) & 0xfff, 0x211);
 }
 
 /// A window partly off the left and bottom of the screen: 0x1E5 carries a
@@ -3188,4 +3263,20 @@ fn iris_rectcopy_reads_the_readsource_bank() {
     g.wait_idle();
     assert_eq!(gl_px(g, 50, 40), 0xfff_fff, "bank 1 copied into bank 0");
     assert_eq!(gl_px(g, 53, 40), 0xfff_000, "outside the copy bank 0 is untouched");
+}
+
+/// IRIX 4.0.5's token numbering: one higher than later releases in
+/// 0x0A0..=0x0DC (zclear, finish, pixel DMA, read done, lighting), unchanged
+/// below, modifier bits kept.
+#[test]
+fn irix_405_tokens_map_down_by_one() {
+    use super::hq2::remap_405;
+    assert_eq!(remap_405(0x0a0), 0x09f);
+    assert_eq!(remap_405(0x0a4), 0x0a3);
+    assert_eq!(remap_405(0x0b6), 0x0b5);
+    assert_eq!(remap_405(0x0dc), 0x0db);
+    assert_eq!(remap_405(0x40dc), 0x40db);
+    for t in [0x000, 0x037, 0x083, 0x09e, 0x0dd, 0x1df, 0x4000, 0x6913] {
+        assert_eq!(remap_405(t), t);
+    }
 }

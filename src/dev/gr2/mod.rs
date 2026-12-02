@@ -24,6 +24,7 @@ pub mod ge7;
 pub mod gr2comp;
 pub mod gr2disp;
 pub mod hq2;
+pub mod microcode;
 pub mod re3;
 #[cfg(feature = "gr2-jit")]
 pub mod re3_jit;
@@ -160,6 +161,10 @@ pub struct Gr2Regs {
     pub pll_count: u32,
     pub pll_last: [u8; 8],
     pub pll_programs: u32,
+    /// The HQ2 microcode as it is downloaded, and both fingerprints latched
+    /// when the microcode is started (0 = never started); see `microcode`.
+    pub ucode_hash: microcode::Running,
+    pub ucode_fp: microcode::Fingerprints,
 }
 
 pub struct Gr2 {
@@ -681,7 +686,11 @@ impl Gr2 {
                 }
                 self.wake_hq();
             }
-            HQUCODE..HQUCODE_END => r.hq.ucode[((off - HQUCODE) >> 2) as usize] = val,
+            HQUCODE..HQUCODE_END => {
+                let i = ((off - HQUCODE) >> 2) as usize;
+                r.hq.ucode[i] = val;
+                r.ucode_hash.word(i, val);
+            }
             GEWIN..GEWIN_END => r.ge.write(((off - GEWIN) >> 10) as usize, ((off >> 2) & 0xff) as usize, val),
             // HQ2_GEDMA: the DMA data port. Words join the command stream, so
             // a command waiting for DMA data (context restore, pixel writes)
@@ -700,6 +709,12 @@ impl Gr2 {
             0x6a078 => {
                 if !self.hq_fifo.try_push(hq2::HQ_TOKEN_UNSTALL, 0) {
                     return BUS_BUSY;
+                }
+                // Both programs are in place by now: name what is starting.
+                let fp = microcode::Fingerprints { hq: r.ucode_hash.get(), ge: r.ge.hash.get() };
+                if fp != r.ucode_fp {
+                    eprintln!("gr2: microcode {fp}");
+                    r.ucode_fp = fp;
                 }
                 r.hq.write(off - HQREGS, val, &mut r.ge);
                 self.wake_hq();
@@ -1370,5 +1385,5 @@ fn fin2_clock() -> u64 {
 }
 
 fn is_fin3_token(idx: u32) -> bool {
-    idx == hq2::GL_FINISH || idx == hq2::HQ_GL_FIN3
+    idx == hq2::GL_FINISH || idx == hq2::IRISGL_405_FINISH || idx == hq2::HQ_GL_FIN3
 }
