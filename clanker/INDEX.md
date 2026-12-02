@@ -184,6 +184,7 @@ Non-graphics devices: MC/MEMCFG and RAM banks, HPC3, VDMA, EEPROMs and NVRAM, PS
 | [ps2-aux-mux-probe-and-status-bit.md](devices/ps2-aux-mux-probe-and-status-bit.md) | rule | PS/2 mouse not detected under Linux 3.2 guests (and keyboard sometimes flaky too) |
 | [vdma-gio-side-is-always-whole-qwords.md](devices/vdma-gio-side-is-always-whole-qwords.md) | rule | The GIO side of a VDMA transfer is always whole qwords — only memory is ragged |
 | [vdma-transfers-are-always-translated.md](devices/vdma-transfers-are-always-translated.md) | rule | VDMA image transfers are always address-translated |
+| [vdma-8-byte-ptes-map-2mb.md](devices/vdma-8-byte-ptes-map-2mb.md) | rule | VDMA 8-byte PTEs (IRIX 4.0.5): the PTE is the first word; one µTLB entry maps 2 MB, tag vaddr[31:21] |
 | [serial-clients-never-hold-the-guest.md](devices/serial-clients-never-hold-the-guest.md) | rule | A slow serial client never holds the guest: per-client 1 MiB queue, oldest dropped in whole telnet units and counted; log and CI first |
 | [machine-slots.md](devices/machine-slots.md) | design | A machine is a list of slots and `[[devices]]` are placed into it: the four types, the placement order, how a machine declares its slots, how `[scsi.N]` is translated, what `--list-slots` prints |
 
@@ -292,6 +293,8 @@ GR2 (XZ/Extreme): HQ2 HLE, GL state, FIN handshakes, the RE3 span JIT. Hardware 
 | [gl-test-suites.md](gr2/gl-test-suites.md) | howto | GR2: the GL test suites (pixtest, blendtest, glstate, vissweep) |
 | [gl-window-clipping.md](gr2/gl-window-clipping.md) | rule | GR2 GL window clipping comes from 0x1E5, per context |
 | [re3-jit.md](gr2/re3-jit.md) | design | The RE3 span JIT (`gr2-jit`) |
+| [irix-405-gl-tokens-are-one-higher.md](gr2/irix-405-gl-tokens-are-one-higher.md) | rule | IRIX 4.0.5's GL tokens 0x0A0-0x0DC are one higher than 5.3/6.5 (zclear, finish, pixel DMA, read done, two-sided, lighting); detected from the microcode start; headless has no keyboard |
+| [microcode-fingerprints.md](gr2/microcode-fingerprints.md) | rule | HQ2/GE7 microcode hashed as written, latched at start, logged and in `gr2 status`; fingerprints of 4.0.5H, 5.3, 6.5 and the PROM textport |
 
 ## mgras/
 
@@ -538,6 +541,7 @@ Running IRIX as a guest: install, network setup, shell quirks, X defaults.
 | Note | Kind | Title |
 |---|---|---|
 | [irix-405h-needs-gio-timeouts-off.md](irix/irix-405h-needs-gio-timeouts-off.md) | rule | IRIX 4.0.5H probes the empty second GR2 slot unprotected and panics on the GIO timeout bus error: `gio_timeout_aborts = false`; the WD33C93 Disconnect-after-timeout fix it also needed |
+| [irix-405h-ido-maint-eoe1-removes-libc-s.md](irix/irix-405h-ido-maint-eoe1-removes-libc-s.md) | rule | IDO 4.1.1's maint_eoe1 replaces 4.0.5H's eoe1.sw.lib and so deletes /lib/libc_s (4Dwm dies): deselect it; the IRIX 4 product descriptor layout |
 | [midi-on-a-serial-port.md](irix/midi-on-a-serial-port.md) | howto | Testing MIDI in a guest: `startmidi -p rs232` on RS-232 ports, a minimal libmd sender, checking the synth with `serial` and `IRIS_MIDI_CAPTURE` |
 | [b9600-is-a-number-not-a-cflag-bit.md](irix/b9600-is-a-number-not-a-cflag-bit.md) | rule | IRIX 6.5's `B9600` is 9600: OR-ing it into `c_cflag` sets PARENB and HUPCL; use `cfsetospeed` |
 | [telnet-lines-are-cut-at-256.md](irix/telnet-lines-are-cut-at-256.md) | rule | A command line sent over telnet is cut at 256 characters (tty canonical mode): keep `irix-sh.py run` commands short or push a script; some images' xdm grabs the server until a console login |
