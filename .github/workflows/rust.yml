@@ -131,15 +131,19 @@ jobs:
         annotate_only: true
 
   # The GPU raster units of Newport, IMPACT and VPro, and the common layer,
-  # on a software adapter (clanker/plans/gpu-hardening.md, phase 2): WARP
-  # (D3D12) on Windows, lavapipe (Vulkan) on Linux, and on main Metal on
-  # macOS. A supplement to the hardware runs, not a replacement for them.
-  # IRIS_GPU_TESTS=require: a test that finds no adapter fails instead of
-  # passing with nothing run (src/wgpu/test_gpu.rs). Metal runs only the
-  # unit tests: the boards refuse Metal until it has passed their gate
-  # (src/wgpu/gate.rs), and its run collects that evidence without gating.
-  # Nothing gates yet: on WARP the IMPACT unit's shader crashes the test
-  # process, and lavapipe has not run here (gpu-hardening.md, phase 2).
+  # on a software adapter (clanker/plans/gpu-hardening.md, phase 2):
+  # lavapipe (Vulkan) on Linux, and on main Metal on macOS. A supplement to
+  # the hardware runs, not a replacement for them. IRIS_GPU_TESTS=require:
+  # a test that finds no adapter fails instead of passing with nothing run
+  # (src/wgpu/test_gpu.rs). Metal runs only the unit tests: the boards
+  # refuse Metal until it has passed their gate (src/wgpu/gate.rs), and its
+  # run collects that evidence without gating. Nothing gates until lavapipe
+  # has passed here.
+  #
+  # No WARP (D3D12 on Windows) leg for now: on WARP most IMPACT unit tests
+  # kill the test process inside the driver, and the VPro unit tests run
+  # for tens of minutes each, past this job's timeout. It comes back when
+  # the crash is understood and the VPro tests have a software-adapter size.
   gpu:
     name: GPU tests (${{ matrix.adapter }})
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
@@ -149,8 +153,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON('{
-          "push":[{"adapter":"WARP","os":"windows-latest","backend":"dx12","gates":false,"boards":true},{"adapter":"lavapipe","os":"ubuntu-24.04","backend":"vulkan","gates":false,"boards":true},{"adapter":"Metal","os":"macos-26","backend":"metal","gates":false,"boards":false}],
-          "ready":[{"adapter":"WARP","os":"windows-latest","backend":"dx12","gates":false,"boards":true},{"adapter":"lavapipe","os":"ubuntu-24.04","backend":"vulkan","gates":false,"boards":true}]
+          "push":[{"adapter":"lavapipe","os":"ubuntu-24.04","backend":"vulkan","gates":false,"boards":true},{"adapter":"Metal","os":"macos-26","backend":"metal","gates":false,"boards":false}],
+          "ready":[{"adapter":"lavapipe","os":"ubuntu-24.04","backend":"vulkan","gates":false,"boards":true}]
           }')[github.event_name != 'pull_request' && 'push' || 'ready'] }}
     env:
       IRIS_GPU_TESTS: require
