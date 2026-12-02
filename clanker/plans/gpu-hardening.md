@@ -152,7 +152,25 @@ into a failure; `software` also asks the unit tests for wgpu's fallback
 adapter. `.github/workflows/rust.yml` job `gpu`: WARP and lavapipe on ready
 pull requests and main, Metal (unit tests only, not gating) on main;
 `cargo check --features wgpu` now runs on Linux too. Not yet run on a
-runner: lavapipe stays non-gating until it has passed there.
+runner: nothing in the job gates. Lavapipe gates once it has passed there.
+
+WARP on this host (`IRIS_GPU_TESTS=software WGPU_BACKEND=dx12`, debug test
+binary, one test per process, 2026-12-01):
+
+- IMPACT unit (`mgras/wgpu/tests.rs`): 10 of 13 kill the process inside
+  WARP (0xC0000005, two 0xC0000374 heap corruption), with DXC and static
+  DXC alike; FXC refuses the uber-shader (D3DCompile 0x80004005). The 3 that
+  pass draw no raster primitives. The same tests pass on the RTX 5070's
+  D3D12. Not yet isolated: a WARP fault, or undefined behaviour in our
+  shader that hardware tolerates. Lavapipe running the same shader would
+  tell the two apart.
+- Newport compose: passes (about 25 s).
+- VPro unit: `blends_logic_ops_masks_and_stencil` fails an assertion
+  (exit 101, message not captured); `blit_runs_store_as_the_cpu_paint_path`
+  ran for many minutes at full CPU with no output and was stopped. As
+  written, the VPro unit set is too slow for a WARP job; it needs a smaller
+  size or a step count for software adapters.
+- Common layer and board tests: not reached.
 `dev::odyssey::golden::vertices::the_vertex_side_gives_the_golden_numbers`
 fails on this Windows checkout with and without `wgpu` and zero numeric
 difference: unrelated, not investigated.
