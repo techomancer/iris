@@ -51,6 +51,10 @@ pub struct MainWindow {
     tab: String,
     /// The last toast shown, so a repeat does not stack up.
     last_toast: Option<adw::Toast>,
+    /// Full screen, as last applied: it hands the whole window to the guest.
+    full: bool,
+    /// Whether the library was in the split before full screen took it out.
+    sidebar_before_full: bool,
 }
 
 impl MainWindow {
@@ -170,6 +174,8 @@ impl MainWindow {
             shown: None,
             tab: summary::TAB_DETAILS.to_string(),
             last_toast: None,
+            full: false,
+            sidebar_before_full: true,
         }
     }
 
@@ -241,6 +247,18 @@ impl MainWindow {
     /// Full screen and the detached window follow the display controller.
     pub fn sync_display(&mut self, app: &AppController) {
         let want = app.display().fullscreen();
+        // Full screen hands the window to the guest and takes the library
+        // out of the split; the toggle puts it back, and leaving full screen
+        // restores what the window had.
+        if want != self.full {
+            self.full = want;
+            if want {
+                self.sidebar_before_full = self.split.shows_sidebar();
+                self.split.set_show_sidebar(false);
+            } else {
+                self.split.set_show_sidebar(self.sidebar_before_full);
+            }
+        }
         if want != self.window.is_fullscreen() {
             if want {
                 self.window.fullscreen();

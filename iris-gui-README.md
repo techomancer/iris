@@ -320,8 +320,13 @@ whose buttons follow what the machine is doing, the library on the left, the
 machine's page or its screen on the right, and a status bar with a light for
 each device. It follows the system's light or dark setting and accent colour.
 A click on the guest's screen captures the mouse and keyboard and Ctrl+Alt
-releases them; Settings can switch the pointer to Follow mode instead. F11 is
-full screen. [docs/gui-shell-win32.md](docs/gui-shell-win32.md) describes how
+releases them; Settings can switch the pointer to Follow mode instead, and
+the status bar says in its quiet colour how to give the mouse back. F11 is
+full screen: it gives the whole screen to the guest, the pointer at the left
+edge slides the library in over it and at the bottom edge brings the status
+bar back, and Show Library (Ctrl+Shift+L, once the guest has let the keyboard
+go) puts the library beside the guest for good, as it sits in a window.
+[docs/gui-shell-win32.md](docs/gui-shell-win32.md) describes how
 it is built and what it does not do yet.
 
 ---
@@ -354,6 +359,10 @@ The machine settings, the New Machine wizard and Preferences are the same
 forms the Mac app draws, in libadwaita's rows. The guest's display is drawn
 at Actual Size, Scale to Fit or Stretch, sharp at whole multiples, and a
 dual-head Newport draws both heads side by side, head 0 taking the input.
+Full screen hands the window to the guest and puts the library away; the
+library button brings it back beside the display, and leaving full screen
+restores what the window had. While the display holds the mouse, the status
+bar says which keys give it back.
 
 The settings also carry what only the egui app used to offer, as the Mac
 app's do: **New disk image** beside a

@@ -439,6 +439,11 @@ const WIZ_BACK: &str = "wizard.back";
 const WIZ_NEXT: &str = "wizard.next";
 const WIZ_CANCEL: &str = "wizard.cancel";
 
+/// The wizard's content width, and the strip the buttons keep at the bottom,
+/// in device-independent pixels.
+const WIZ_W: f32 = 660.0;
+const WIZ_FOOT: f32 = 64.0;
+
 /// What a wizard control's report asks the shell to do.
 pub enum Wizard {
     Nothing,
@@ -469,7 +474,7 @@ impl NewMachineWindow {
                 false,
                 move |hwnd, w, h| {
                     if let Some((body, foot)) = parts.get() {
-                        let bar = px(hwnd, 64.0);
+                        let bar = px(hwnd, WIZ_FOOT);
                         body.place(0, 0, w, h - bar);
                         foot.place(0, h - bar, w, bar);
                     }
@@ -486,12 +491,8 @@ impl NewMachineWindow {
         me
     }
 
-    fn redraw(&self) {
-        let spec = self.spec.borrow();
-        let steps = spec.steps();
-        let step = self.step.get().min(steps.len().saturating_sub(1));
-        self.step.set(step);
-        let last = step + 1 >= steps.len();
+    /// One step's form, as the body shows it.
+    fn page(spec: &NewMachineSpec, steps: &[(String, Vec<Field>)], step: usize) -> Node {
         let (title, fields) = steps.get(step).cloned().unwrap_or_default();
         let mut kids = vec![
             ui::text(Font::Subtitle, Tone::Text, t!("dialog-new-machine-title")),
@@ -502,7 +503,30 @@ impl NewMachineWindow {
             kids.push(ui::col(vec![ui::art(Art::Machine(icon), 96.0, Tone::Dim)]).align(Align::Center).pad4(0.0, 8.0, 0.0, 8.0));
         }
         kids.push(form(&fields));
-        self.body.set(ui::col(kids).gap(14.0).pad4(28.0, 22.0, 28.0, 22.0));
+        ui::col(kids).gap(14.0).pad4(28.0, 22.0, 28.0, 22.0)
+    }
+
+    /// Give the window the smallest height that holds every step, so it
+    /// keeps its size (and the buttons stay put) as the wizard goes on.
+    fn fit(&self) {
+        let spec = self.spec.borrow();
+        let steps = spec.steps();
+        let mut tall: f32 = 0.0;
+        for step in 0..steps.len() {
+            tall = tall.max(self.body.measure(&Self::page(&spec, &steps, step), WIZ_W).1);
+        }
+        drop(spec);
+        let h = (tall + WIZ_FOOT).clamp(320.0, 720.0);
+        crate::win::resize_client(self.hwnd, WIZ_W as i32, h.ceil() as i32);
+    }
+
+    fn redraw(&self) {
+        let spec = self.spec.borrow();
+        let steps = spec.steps();
+        let step = self.step.get().min(steps.len().saturating_sub(1));
+        self.step.set(step);
+        let last = step + 1 >= steps.len();
+        self.body.set(Self::page(&spec, &steps, step));
         let can = if last { spec.can_create() } else { spec.can_continue(step) };
         let mut buttons = vec![ui::button(WIZ_CANCEL, t!("common-cancel")).w(96.0), ui::spring()];
         if step > 0 {
@@ -510,7 +534,9 @@ impl NewMachineWindow {
         }
         let next = if last { t!("dialog-new-machine-create") } else { t!("wizard-continue") };
         buttons.push(ui::accent_button(WIZ_NEXT, next).w(120.0).enabled(&can).tip(can.reason().unwrap_or_default()));
-        self.foot.set(ui::row(buttons).gap(8.0).pad4(20.0, 0.0, 20.0, 0.0).h(64.0));
+        self.foot.set(ui::row(buttons).gap(8.0).pad4(20.0, 0.0, 20.0, 0.0).h(WIZ_FOOT));
+        drop(spec);
+        self.fit();
     }
 
     pub fn event(&self, id: &str, v: Val) -> Wizard {

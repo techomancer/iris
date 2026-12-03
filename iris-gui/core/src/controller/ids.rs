@@ -51,6 +51,8 @@ pub mod status {
     pub const AUDIO: &str = "status.audio";
     pub const CAMERA: &str = "status.camera";
     pub const CAPTURE: &str = "status.capture";
+    /// The "press these to release" note, shown while the display holds the mouse.
+    pub const CAPTURE_HINT: &str = "status.capture-hint";
     pub const SCALE: &str = "status.scale";
     pub const MIPS: &str = "status.mips";
     pub const HZ: &str = "status.hz";

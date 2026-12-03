@@ -18,6 +18,18 @@ hashes are given where a change is easiest to understand by reading the commit.
 - `iris --tui`: `c` opens the file's other settings, every key this machine reads outside its devices and the
   machine form: the PROM, NVRAM and Indigo2 EEPROM files, memory banks, `[rtc_offset]`, ports, logs, networking, NFS,
   port forwards, VNC, graphics, jitv2, debug and each machine's own keys. Long forms scroll. All machines.
+- The New Machine wizard is as big as its tallest step and no bigger, and
+  Cancel, Back and Continue keep their places from the first step to the last.
+  They used to follow the form down the window, and the window left most of
+  itself empty. Mac, Linux and Windows.
+- Full screen on Windows: the library button and menu item now put the real
+  library beside the guest, as they do on the Mac, instead of leaving only the
+  one that slides in at the left edge. Full screen still starts without it.
+- Full screen on Linux now starts with the library hidden, and puts it back as
+  it was on leaving.
+- The "press these to release" note is in the status bar's quiet colour on
+  Windows, as it is on the Mac, and the Linux app shows it in the status bar
+  for as long as the guest holds the mouse, not only as a toast.
 
 ### Graphics
 
