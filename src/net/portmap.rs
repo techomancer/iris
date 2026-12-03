@@ -49,6 +49,10 @@ pub(crate) fn lookup(call: &[u8]) -> u32 {
 
 /// The reply to a GETPORT call.
 pub(crate) fn reply(call: &[u8]) -> Vec<u8> {
+    if super::nfsudp::trace_on() {
+        let w: Vec<String> = call.chunks(4).map(|c| c.iter().map(|x| format!("{x:02x}")).collect()).collect();
+        eprintln!("portmap: call {} -> port {}", w.join(" "), lookup(call));
+    }
     let xid = word(call, 0).unwrap_or(0);
     let mut r = Vec::with_capacity(28);
     for w in [xid, 1, 0, 0, 0, 0, lookup(call)] {

@@ -1047,7 +1047,7 @@ impl Hq2Engine {
         if self.cmd == HQ2_2D_POLYLINE || self.cmd == HQ2_2D_POLYLINE_ALT {
             self.line_have_prev = 0;
         }
-        let leftover = if self.cmd == HQ2_2D_DRAW_IMAGE || self.cmd == HQ2_2D_DRAW_IMAGE_SMALL {
+        let leftover = if self.cmd == HQ2_2D_DRAW_IMAGE || self.cmd == HQ2_2D_DRAW_IMAGE_SMALL || is_pixel_dma(self.cmd) {
             self.img_rows_done < self.img_hdr[3]
         } else { self.stream_words != 0 };
         if leftover {

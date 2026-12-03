@@ -186,9 +186,13 @@ impl Ds1x86 {
         let centiseconds = Self::from_bcd(regs[base + 0x00]) as u64;
         let seconds = Self::from_bcd(regs[base + 0x01]) as u64;
         let minutes = Self::from_bcd(regs[base + 0x02]) as u64;
-        let hours = Self::from_bcd(regs[base + 0x04]) as u64;
-        let day = Self::from_bcd(regs[base + 0x08]) as u64;
-        let month = Self::from_bcd(regs[base + 0x09]) as u64;
+        // Only each register's own field: the month register also holds the
+        // oscillator and square-wave enables (bits 7, 6), the hours register
+        // the 12/24-hour mode. The guest writes one register at a time, so
+        // the registers can hold any mix on the way; clamp rather than trust.
+        let hours = (Self::from_bcd(regs[base + 0x04] & 0x3f) as u64).min(23);
+        let day = (Self::from_bcd(regs[base + 0x08] & 0x3f) as u64).clamp(1, 31);
+        let month = (Self::from_bcd(regs[base + 0x09] & 0x1f) as u64).clamp(1, 12);
         let year = Self::from_bcd(regs[base + 0x0A]) as u64 + 1940;
 
         //if crate::devlog::devlog_is_active(LogModule::Rtc) {
@@ -601,6 +605,26 @@ mod tests {
             rtc.write(r, v);
         }
         rtc.write(CMD_REG_OFFSET as u32, TE_BIT);
+    }
+
+    /// Any guest byte in a time register is survivable: IRIX 4.0.5 crashed
+    /// iris here (month 13 indexing the month table) while setting the clock.
+    /// The month register's oscillator / square-wave bits are not the month.
+    #[test]
+    fn odd_time_register_values_do_not_panic() {
+        let path = std::env::temp_dir().join(format!("ds1x86-odd-{}", std::process::id()));
+        let rtc = Ds1x86::new(8192, path.to_str().unwrap().to_string(), RtcOffset::default(), Clock::new());
+        rtc.write(CMD_REG_OFFSET as u32, 0x00);
+        for (r, v) in [(9u32, 0x00u8), (9, 0x13), (9, 0xff), (8, 0x00), (8, 0x99), (4, 0xff)] {
+            rtc.write(r, v);
+        }
+        set_2004(&rtc);
+        rtc.write(9, 0x46); // June with the square-wave enable set
+        let d = rtc.data.lock();
+        let got = rtc.regs_to_centiseconds(&d.regs, 0) as i64 / 100;
+        drop(d);
+        assert_eq!(format_unix_utc(got).get(..10), Some("2004-06-01"));
+        let _ = std::fs::remove_file(&path);
     }
 
     /// The time registers as seconds since 1970.
