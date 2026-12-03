@@ -18,6 +18,25 @@ hashes are given where a change is easiest to understand by reading the commit.
 - `iris --tui`: `c` opens the file's other settings, every key this machine reads outside its devices and the
   machine form: the PROM, NVRAM and Indigo2 EEPROM files, memory banks, `[rtc_offset]`, ports, logs, networking, NFS,
   port forwards, VNC, graphics, jitv2, debug and each machine's own keys. Long forms scroll. All machines.
+- The New Machine wizard is as big as its tallest step and no bigger, and
+  Cancel, Back and Continue keep their places from the first step to the last.
+  They used to follow the form down the window, and the window left most of
+  itself empty. Mac, Linux and Windows.
+- Full screen on Windows: the library button and menu item now put the real
+  library beside the guest, as they do on the Mac, instead of leaving only the
+  one that slides in at the left edge. Full screen still starts without it.
+- Full screen on Linux now starts with the library hidden, and puts it back as
+  it was on leaving.
+- The guest's clock is set by picking the moment it starts at, not by typing
+  six signed numbers, and it is a row on the Machine page rather than a tab of
+  its own. The Mac uses its own date-and-time control, Linux a calendar and a
+  clock in a popover, Windows a box in the format the preview used; "Use the
+  host clock" beside it clears the offset. The `[rtc_offset]` section is
+  unchanged: what is picked is still kept as a shift from host time, so a date
+  eighteen years back stays eighteen years back. All machines.
+- The "press these to release" note is in the status bar's quiet colour on
+  Windows, as it is on the Mac, and the Linux app shows it in the status bar
+  for as long as the guest holds the mouse, not only as a toast.
 
 ### Graphics
 
@@ -39,10 +58,26 @@ hashes are given where a change is easiest to understand by reading the commit.
 - SCSI: a Disconnect after a selection timeout no longer raises a second timeout interrupt; IRIX 4.0.5H reset the
   bus and panicked on it. All machines with the WD33C93 (Indy, Indigo2).
 
+### Testing and builds
+
+- The real-time clocks' calendar arithmetic is a crate of its own,
+  `iris-time`, which `iris::config` re-exports; `cargo test -p iris-time`
+  runs it without building the emulator. No behaviour change.
+
 ## November 2026
 
 ### Front ends
 
+- The Linux app captures the mouse. A click on the display gives the guest the
+  whole pointer and Ctrl+Alt gives it back, as on the Mac and Windows apps;
+  before, the Linux app could only steer the guest's pointer after the host's,
+  and because Capture is the default pointer mode a fresh install had no working
+  mouse in the guest at all. GTK 4 has no pointer lock, so the capture is made
+  below it: the `pointer-constraints` and `relative-pointer` protocols on
+  Wayland, a confining `XGrabPointer` on X11. A desktop that allows neither
+  falls back to Follow mode and says so. All machines.
+- Preferences > Mouse no longer describes itself in macOS terms on Linux and
+  Windows.
 - `iris --tui` builds a configuration in the terminal: open, convert and save `iris.toml` files, pick the machine,
   add and edit devices at its slots, then run it straight into the monitor console. All machines.
 - `iris --tui`: a device form lists the types that fit its slot and the values of keys that have few; `m` sets the

@@ -1,0 +1,16 @@
+[package]
+name = "iris-time"
+version = "0.1.0"
+edition = "2021"
+description = "Calendar arithmetic for the emulated real-time clocks: the guest clock's offset from the host's, and the UTC date format the configuration and the monitor use"
+license = "BSD-3-Clause"
+publish = false
+
+# Nothing but serde, so `cargo test -p iris-time` is a second rather than a
+# build of the whole emulator. Every RTC device model and the front ends use
+# this through `iris::config`, which re-exports it.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+toml = "1.0.3"

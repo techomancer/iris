@@ -7,7 +7,7 @@ use iris_gui_core::controller::app::{AppController, GroupKey, LibraryGroup, RowD
 use iris_gui_core::controller::commands::{self, menu as m};
 use iris_gui_core::controller::icons::Icon;
 use iris_gui_core::controller::ids::{self, item, toolbar as tb};
-use iris_gui_core::controller::keys::{CaptureChords, KeyMap};
+use iris_gui_core::controller::keys::KeyMap;
 use iris_gui_core::controller::overview::{HardwareRow, Overview};
 use iris_gui_core::controller::session::{LightState, LightTarget, Picture as StatePicture, RunState, SavedState};
 use iris_gui_core::controller::{Enabled, Severity};
@@ -332,7 +332,8 @@ pub fn status(app: &AppController, toast: Option<&str>) -> Node {
         kids.push(ui::text(Font::Caption, Tone::Dim, "•").tip(t!("welcome-unsaved")));
     }
     if app.display().captured() {
-        kids.push(ui::text(Font::Caption, Tone::Accent, t!("main-capture-release", keys = CaptureChords::release_text(false))));
+        // Advice, not state: the status bar's quiet tone, as the Mac's.
+        kids.push(ui::text(Font::Caption, Tone::Dim, app.display().release_hint()));
     }
     if let Some(job) = app.conversion() {
         kids.push(ui::dim(format!("{} {}", job.label, job.phase)));

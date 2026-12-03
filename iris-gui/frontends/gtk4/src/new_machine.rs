@@ -35,13 +35,23 @@ impl NewMachineDialog {
         next.add_css_class("suggested-action");
         header.pack_end(&next);
 
+        // Every step is in the stack at once and the stack is homogeneous,
+        // so it asks for the tallest step's height: one size for the whole
+        // wizard, and nothing moves as it goes on.
         let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::SlideLeftRight).build();
-        let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&stack).build();
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .propagate_natural_height(true)
+            .max_content_height(720)
+            .child(&stack)
+            .build();
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         view.set_content(Some(&scroll));
 
-        let dialog = adw::Dialog::builder().title(t!("dialog-new-machine-title")).content_width(620).content_height(560).build();
+        // -1 is the content's own height: as tall as the steps need, no more.
+        let dialog = adw::Dialog::builder().title(t!("dialog-new-machine-title")).content_width(620).content_height(-1).build();
         dialog.set_child(Some(&view));
 
         let me = std::rc::Rc::new(Self {
@@ -77,11 +87,21 @@ impl NewMachineDialog {
             self.stack.remove(&child);
         }
         let steps = self.spec.borrow().steps();
-        for (i, (title, fields)) in steps.iter().enumerate() {
-            let page = adw::PreferencesPage::builder().title(title).build();
+        for (i, (_title, fields)) in steps.iter().enumerate() {
+            // A clamp, not an `AdwPreferencesPage`: the page holds a scroller
+            // of its own, whose natural height says nothing about the fields
+            // in it, and the dialog is sized from that height.
             let group = adw::PreferencesGroup::new();
             self.form.fill(&group, fields);
-            page.add(&group);
+            let page = adw::Clamp::builder()
+                .maximum_size(600)
+                .tightening_threshold(400)
+                .margin_top(18)
+                .margin_bottom(18)
+                .margin_start(12)
+                .margin_end(12)
+                .child(&group)
+                .build();
             self.stack.add_named(&page, Some(&i.to_string()));
         }
         self.go(self.step.get().min(steps.len().saturating_sub(1)));

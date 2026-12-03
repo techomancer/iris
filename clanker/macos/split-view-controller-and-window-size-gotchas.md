@@ -116,3 +116,24 @@ has its own clip view (`display::DisplayClip`) that refits the display from
 `setFrameSize:`, whatever changed it (a resize, the sidebar sliding, a
 scroller showing). Set the clip view before the scroll view's background
 colour: the colour lives on the clip view.
+
+## A dialog sized to its tallest step
+
+bluu, 2026-11-29: the New Machine window was 640 by 520 whatever step it
+showed, so four fields sat in a mostly empty window, and Cancel/Back/Continue
+followed the form down it instead of staying put.
+
+The window now holds two stacks, not one: the form pinned to the top and the
+buttons pinned to the bottom, with `content.bottom <= footer.top` so the form
+hugs its own height and the buttons do not move between steps. Pinning one
+stack to all four edges (what it did) hands the slack to whichever arranged
+subview hugs least, which is why the buttons ended up under the fields.
+
+The size comes from measuring, not from a constant: every step is built into
+a scratch `NSView`, pinned on four edges, and `fittingSize` read from it; the
+window takes the largest, clamped to 520-900 by 300-720 so a long translation
+or a long path cannot make it a sliver or fill the screen
+(`NewMachineWindow::fitting`). The scratch view needs
+`setTranslatesAutoresizingMaskIntoConstraints(false)`: with the mask on, its
+zero frame becomes a `width == 0` constraint that fights the content.
+Written on Linux, not yet checked on a Mac.

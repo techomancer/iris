@@ -15,7 +15,7 @@ use iris_gui_core::controller::icons::Icon;
 use iris_gui_core::controller::new_machine::{field as wizard_field, NewMachineSpec};
 use iris_gui_core::controller::preferences;
 use iris_gui_core::controller::settings::{
-    self, control_id, field as fid, part, DiskRow, Field, FieldKind, ForwardRow, Section, SettingsAction, Value,
+    self, control_id, part, DiskRow, Field, FieldKind, ForwardRow, Section, SettingsAction, Value,
 };
 use iris_gui_core::controller::{Answer, Effect, Severity};
 use windows::Win32::Foundation::HWND;
@@ -66,6 +66,17 @@ fn field(f: &Field) -> Node {
             let shown = if *step < 1.0 { format!("{value}") } else { format!("{}", value.round() as i64) };
             labelled(ui::row(vec![ui::edit(f.id, shown).w(110.0), ui::text(Font::Body, Tone::Dim, unit.clone())]).gap(8.0))
         }
+        FieldKind::DateTime { value, .. } => labelled(
+            // The shell draws its own controls, so this is a box to type in,
+            // in the format the core writes; it is refused if it is not a date.
+            ui::row(vec![
+                ui::edit(f.id, settings::format_datetime(*value)).w(190.0),
+                ui::text(Font::Body, Tone::Dim, t!("config-rtc-utc")),
+            ])
+            .gap(8.0),
+        ),
+        // The button carries its own label, so the label column stays empty.
+        FieldKind::Action => ui::row(vec![ui::space(LABEL_W + 12.0, 0.0), ui::button(f.id, f.label.clone()).tip(tip.clone()).off(off)]),
         FieldKind::Path { value, .. } => labelled(
             ui::row(vec![ui::edit(f.id, value.clone()).grow(), ui::button(control_id(f.id, None, Some(part::BROWSE)), t!("common-browse"))]).gap(8.0).grow(),
         ),
@@ -226,6 +237,7 @@ pub fn resolve(surface: Surface, fields: &[Field], id: &str, v: Val) -> Option<(
             // The editor's text goes with its Apply button, not as typed.
             Some(FieldKind::Toml { .. }) => return None,
             Some(FieldKind::Number { .. }) => (id.to_string(), Value::Number(text.trim().replace(',', ".").parse().ok()?)),
+            Some(FieldKind::DateTime { .. }) => (id.to_string(), Value::Number(settings::parse_datetime(&text)? as f64)),
             _ if last == part::SCRATCH_MB => (id.to_string(), Value::Number(text.trim().parse().ok()?)),
             _ => (id.to_string(), Value::Text(text.trim().to_string())),
         },
@@ -332,10 +344,7 @@ impl SettingsWindow {
         self.nav.set(ui::col(rows).pad(6.0).gap(2.0));
         let page = match sections.iter().find(|s| s.id == *current) {
             Some(s) => {
-                let mut kids = vec![ui::text(Font::Subtitle, Tone::Text, s.title.clone()), form(&s.fields)];
-                if s.id == iris_gui_core::controller::ids::settings::CLOCK {
-                    kids.push(ui::row(vec![ui::button(fid::RTC_RESET, t!("config-rtc-reset"))]));
-                }
+                let kids = vec![ui::text(Font::Subtitle, Tone::Text, s.title.clone()), form(&s.fields)];
                 ui::col(kids).gap(16.0).pad4(24.0, 18.0, 24.0, 24.0)
             }
             None => ui::col(vec![]),
@@ -439,6 +448,11 @@ const WIZ_BACK: &str = "wizard.back";
 const WIZ_NEXT: &str = "wizard.next";
 const WIZ_CANCEL: &str = "wizard.cancel";
 
+/// The wizard's content width, and the strip the buttons keep at the bottom,
+/// in device-independent pixels.
+const WIZ_W: f32 = 660.0;
+const WIZ_FOOT: f32 = 64.0;
+
 /// What a wizard control's report asks the shell to do.
 pub enum Wizard {
     Nothing,
@@ -469,7 +483,7 @@ impl NewMachineWindow {
                 false,
                 move |hwnd, w, h| {
                     if let Some((body, foot)) = parts.get() {
-                        let bar = px(hwnd, 64.0);
+                        let bar = px(hwnd, WIZ_FOOT);
                         body.place(0, 0, w, h - bar);
                         foot.place(0, h - bar, w, bar);
                     }
@@ -486,12 +500,8 @@ impl NewMachineWindow {
         me
     }
 
-    fn redraw(&self) {
-        let spec = self.spec.borrow();
-        let steps = spec.steps();
-        let step = self.step.get().min(steps.len().saturating_sub(1));
-        self.step.set(step);
-        let last = step + 1 >= steps.len();
+    /// One step's form, as the body shows it.
+    fn page(spec: &NewMachineSpec, steps: &[(String, Vec<Field>)], step: usize) -> Node {
         let (title, fields) = steps.get(step).cloned().unwrap_or_default();
         let mut kids = vec![
             ui::text(Font::Subtitle, Tone::Text, t!("dialog-new-machine-title")),
@@ -502,7 +512,30 @@ impl NewMachineWindow {
             kids.push(ui::col(vec![ui::art(Art::Machine(icon), 96.0, Tone::Dim)]).align(Align::Center).pad4(0.0, 8.0, 0.0, 8.0));
         }
         kids.push(form(&fields));
-        self.body.set(ui::col(kids).gap(14.0).pad4(28.0, 22.0, 28.0, 22.0));
+        ui::col(kids).gap(14.0).pad4(28.0, 22.0, 28.0, 22.0)
+    }
+
+    /// Give the window the smallest height that holds every step, so it
+    /// keeps its size (and the buttons stay put) as the wizard goes on.
+    fn fit(&self) {
+        let spec = self.spec.borrow();
+        let steps = spec.steps();
+        let mut tall: f32 = 0.0;
+        for step in 0..steps.len() {
+            tall = tall.max(self.body.measure(&Self::page(&spec, &steps, step), WIZ_W).1);
+        }
+        drop(spec);
+        let h = (tall + WIZ_FOOT).clamp(320.0, 720.0);
+        crate::win::resize_client(self.hwnd, WIZ_W as i32, h.ceil() as i32);
+    }
+
+    fn redraw(&self) {
+        let spec = self.spec.borrow();
+        let steps = spec.steps();
+        let step = self.step.get().min(steps.len().saturating_sub(1));
+        self.step.set(step);
+        let last = step + 1 >= steps.len();
+        self.body.set(Self::page(&spec, &steps, step));
         let can = if last { spec.can_create() } else { spec.can_continue(step) };
         let mut buttons = vec![ui::button(WIZ_CANCEL, t!("common-cancel")).w(96.0), ui::spring()];
         if step > 0 {
@@ -510,7 +543,9 @@ impl NewMachineWindow {
         }
         let next = if last { t!("dialog-new-machine-create") } else { t!("wizard-continue") };
         buttons.push(ui::accent_button(WIZ_NEXT, next).w(120.0).enabled(&can).tip(can.reason().unwrap_or_default()));
-        self.foot.set(ui::row(buttons).gap(8.0).pad4(20.0, 0.0, 20.0, 0.0).h(64.0));
+        self.foot.set(ui::row(buttons).gap(8.0).pad4(20.0, 0.0, 20.0, 0.0).h(WIZ_FOOT));
+        drop(spec);
+        self.fit();
     }
 
     pub fn event(&self, id: &str, v: Val) -> Wizard {

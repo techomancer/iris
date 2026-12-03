@@ -12,6 +12,7 @@ use adw::prelude::*;
 use gtk::glib;
 use gtk4 as gtk;
 use iris_gui_core::controller::app::AppController;
+use iris_gui_core::controller::display::{DisplayAction, PointerMode};
 use iris_gui_core::controller::icons::Icon;
 use iris_gui_core::controller::ids;
 use libadwaita as adw;
@@ -22,6 +23,11 @@ use crate::library::Library;
 use crate::status::StatusBar;
 use crate::summary;
 use crate::toolbar::Toolbar;
+
+thread_local! {
+    /// Whether the release hint has been shown in this run.
+    static SAID_RELEASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 pub struct MainWindow {
     pub window: adw::ApplicationWindow,
@@ -51,6 +57,10 @@ pub struct MainWindow {
     tab: String,
     /// The last toast shown, so a repeat does not stack up.
     last_toast: Option<adw::Toast>,
+    /// Full screen, as last applied: it hands the whole window to the guest.
+    full: bool,
+    /// Whether the library was in the split before full screen took it out.
+    sidebar_before_full: bool,
 }
 
 impl MainWindow {
@@ -170,11 +180,16 @@ impl MainWindow {
             shown: None,
             tab: summary::TAB_DETAILS.to_string(),
             last_toast: None,
+            full: false,
+            sidebar_before_full: true,
         }
     }
 
     /// Draw what the controller holds now.
     pub fn refresh(&mut self, app: &AppController) {
+        // Before anything else: a machine that stopped, or a window that lost
+        // the focus for good, must not leave the pointer held.
+        self.sync_capture(app);
         self.library.refresh(app.library());
         self.toolbar.refresh(app);
         self.status.refresh(app);
@@ -238,9 +253,49 @@ impl MainWindow {
         popover.popup();
     }
 
+    /// Follow the display controller's capture: hold the pointer for the
+    /// guest while it says so, and only while a machine is running.
+    ///
+    /// A display server that cannot lock a pointer is not a failure to hide:
+    /// the capture is given up, the preference goes to Follow so the mouse
+    /// still reaches the guest, and the user is told which it is.
+    fn sync_capture(&mut self, app: &AppController) {
+        let want = app.display().captured() && app.session().is_running();
+        if self.screen.view.captured() == want {
+            return;
+        }
+        // Ask the desktop once whether it can hold a pointer at all, rather
+        // than attempting a lock on every click and failing the same way.
+        let can = !want || crate::capture::available(&gtk::prelude::WidgetExt::display(&self.window));
+        if can && self.screen.view.set_captured(want) {
+            // Say how to get the mouse back, once per run: the Mac shows the
+            // hint beside the display and Windows inside it, and a toast on
+            // every click would be noise.
+            if want && !SAID_RELEASE.replace(true) {
+                crate::app::toast(&app.display().release_hint());
+            }
+            return;
+        }
+        crate::app::display(DisplayAction::SetPointerMode(PointerMode::Follow));
+        crate::app::toast(&t!("prefs-pointer-no-lock"));
+    }
+
     /// Full screen and the detached window follow the display controller.
     pub fn sync_display(&mut self, app: &AppController) {
+        self.sync_capture(app);
         let want = app.display().fullscreen();
+        // Full screen hands the window to the guest and takes the library
+        // out of the split; the toggle puts it back, and leaving full screen
+        // restores what the window had.
+        if want != self.full {
+            self.full = want;
+            if want {
+                self.sidebar_before_full = self.split.shows_sidebar();
+                self.split.set_show_sidebar(false);
+            } else {
+                self.split.set_show_sidebar(self.sidebar_before_full);
+            }
+        }
         if want != self.window.is_fullscreen() {
             if want {
                 self.window.fullscreen();

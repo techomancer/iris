@@ -143,6 +143,19 @@ pub fn panel(owner: Option<HWND>, title: &str, w: i32, h: i32, resizable: bool, 
     }
 }
 
+/// Give a panel this content size, in the same device-independent pixels
+/// [`panel`] takes, keeping it where it is.
+pub fn resize_client(hwnd: HWND, w: i32, h: i32) {
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let mut rc = RECT { left: 0, top: 0, right: w * dpi / 96, bottom: h * dpi / 96 };
+        let _ = windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi(&mut rc, WINDOW_STYLE(style), false, WINDOW_EX_STYLE(0), dpi as u32);
+        let _ = SetWindowPos(hwnd, None, 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    relayout(hwnd);
+}
+
 /// The smallest content size the user can drag it to.
 pub fn set_min(hwnd: HWND, w: i32, h: i32) {
     if let Some(s) = state(hwnd) {

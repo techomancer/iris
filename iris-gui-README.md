@@ -320,8 +320,13 @@ whose buttons follow what the machine is doing, the library on the left, the
 machine's page or its screen on the right, and a status bar with a light for
 each device. It follows the system's light or dark setting and accent colour.
 A click on the guest's screen captures the mouse and keyboard and Ctrl+Alt
-releases them; Settings can switch the pointer to Follow mode instead. F11 is
-full screen. [docs/gui-shell-win32.md](docs/gui-shell-win32.md) describes how
+releases them; Settings can switch the pointer to Follow mode instead, and
+the status bar says in its quiet colour how to give the mouse back. F11 is
+full screen: it gives the whole screen to the guest, the pointer at the left
+edge slides the library in over it and at the bottom edge brings the status
+bar back, and Show Library (Ctrl+Shift+L, once the guest has let the keyboard
+go) puts the library beside the guest for good, as it sits in a window.
+[docs/gui-shell-win32.md](docs/gui-shell-win32.md) describes how
 it is built and what it does not do yet.
 
 ---
@@ -354,6 +359,10 @@ The machine settings, the New Machine wizard and Preferences are the same
 forms the Mac app draws, in libadwaita's rows. The guest's display is drawn
 at Actual Size, Scale to Fit or Stretch, sharp at whole multiples, and a
 dual-head Newport draws both heads side by side, head 0 taking the input.
+Full screen hands the window to the guest and puts the library away; the
+library button brings it back beside the display, and leaving full screen
+restores what the window had. While the display holds the mouse, the status
+bar says which keys give it back.
 
 The settings also carry what only the egui app used to offer, as the Mac
 app's do: **New disk image** beside a
@@ -361,19 +370,26 @@ SCSI target makes a blank raw or CHD image in the background, with progress
 and cancel, and never replaces a file; a disk can be a **scratch volume**
 with a size, or have its **write cache** turned off; a CD-ROM keeps a
 **changer** of further discs; a DaynaPort has its own **Ethernet address and
-subnet**; the **Real-time clock** page shifts the guest's clock and shows
-what it would start at; the Network page serves a folder over **TFTP** or
+subnet**; **Guest clock starts at**, on the Machine page, sets the moment
+the guest's clock begins (in UTC, with the host's own clock a button away);
+the Network page serves a folder over **TFTP** or
 **rsh** beside the NFS share; and **Tools > Set MAC Address** writes the
 address the PROM reports into the machine's NVRAM or EEPROM. The benchmark
 window shows DMIPS, guest MIPS and accuracy as figures, each category's rate
 against the reference, and the machine the run was made on.
 
-**The mouse follows the pointer** rather than being captured: GTK 4 has no
-pointer lock of its own, and Wayland offers one only through protocols it
-does not expose, so IRIS steers the guest's pointer to wherever yours is over
-the display — the same mode the Mac app offers for remote desktops. The
-keyboard reaches the guest while the display is focused, and the keys are
-sent by position, so the guest's own keyboard layout applies.
+**The mouse** is captured by a click on the display, as on the other apps, and
+Ctrl+Alt gives it back; the hint appears the first time. GTK 4 has no pointer
+lock of its own, so the capture is made below it: on Wayland through the
+`pointer-constraints` and `relative-pointer` protocols, bound on GDK's own
+connection, and on X11 through a confining `XGrabPointer` with the pointer
+warped back to the middle of the display. A desktop that will not allow either
+is not left without a mouse — the pointer mode falls back to Follow, which
+steers the guest's pointer to wherever yours is, and a message says so.
+Preferences > Mouse chooses between the two deliberately; Follow also suits
+remote desktops such as RustDesk, which move the pointer without reporting
+motion. The keyboard reaches the guest while the display is focused, and the
+keys are sent by position, so the guest's own keyboard layout applies.
 
 ### The macOS app
 
@@ -390,7 +406,7 @@ the camera test and Preferences, with SF Symbols and the system's light and
 dark appearance. The machine settings include Video In (the Indy's camera)
 and Performance (thread pinning, the JIT, the VNC server), and the rows the
 Linux app's section lists: blank disk images, scratch volumes, the write
-cache, CD changers, DaynaPort addresses, the Real-time clock page, TFTP and
+cache, CD changers, DaynaPort addresses, the guest clock, TFTP and
 rsh, and **Tools > Set MAC Address**. A dual-head Newport draws both heads
 side by side, head 0 taking the input, and the benchmark shows its figures
 rather than a text report.

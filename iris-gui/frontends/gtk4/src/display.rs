@@ -34,6 +34,9 @@ mod imp {
         /// Where the picture was last drawn, so a pointer position can be
         /// turned back into a guest pixel.
         pub rect: Cell<(f32, f32, f32, f32)>,
+        /// Whether the pointer is really held (`capture::set_captured` took).
+        /// Motion is a delta while it is, and a position while it is not.
+        pub captured: Cell<bool>,
     }
 
     impl Default for GuestView {
@@ -44,6 +47,7 @@ mod imp {
                 sizing: Cell::new(Sizing::Fit { integer_only: false }),
                 filter: Cell::new(DisplayFilter::Auto),
                 rect: Cell::new((0.0, 0.0, 0.0, 0.0)),
+                captured: Cell::new(false),
             }
         }
     }
@@ -167,13 +171,13 @@ impl GuestView {
         ));
         self.add_controller(keys);
 
-        // Follow mode: wherever the host pointer is over the picture, the
-        // guest's goes too.
+        // Captured, motion is a delta from the server below GTK. Following,
+        // wherever the host pointer is over the picture the guest's goes too.
         let motion = gtk::EventControllerMotion::new();
         motion.connect_motion(glib::clone!(
             #[weak(rename_to = view)]
             self,
-            move |c, x, y| view.pointer(x, y, buttons_of(c.current_event_state()), 0.0)
+            move |c, x, y| view.moved(x, y, buttons_of(c.current_event_state()))
         ));
         self.add_controller(motion);
 
@@ -184,7 +188,12 @@ impl GuestView {
             self,
             move |g, _, x, y| {
                 view.grab_focus();
-                view.pointer(x, y, buttons_of(g.current_event_state()) | button_bit(g.current_button()), 0.0);
+                // A click on an uncaptured display is what asks for the
+                // mouse; the controller decides whether that is the mode.
+                if !view.imp().captured.get() {
+                    crate::app::display(DisplayAction::Capture);
+                }
+                view.pressed(x, y, buttons_of(g.current_event_state()) | button_bit(g.current_button()));
             }
         ));
         click.connect_released(glib::clone!(
@@ -192,7 +201,7 @@ impl GuestView {
             self,
             move |g, _, x, y| {
                 let held = buttons_of(g.current_event_state()) & !button_bit(g.current_button());
-                view.pointer(x, y, held, 0.0);
+                view.pressed(x, y, held);
             }
         ));
         self.add_controller(click);
@@ -228,6 +237,47 @@ impl GuestView {
         }
     }
 
+    /// Hold the pointer for the guest, or give it back, and remember whether
+    /// it took. A capture that the display server refused leaves the view
+    /// uncaptured, so motion keeps its old meaning instead of vanishing.
+    pub fn set_captured(&self, on: bool) -> bool {
+        let imp = self.imp();
+        if imp.captured.get() == on {
+            return on;
+        }
+        let took = crate::capture::set_captured(self, on);
+        imp.captured.set(on && took);
+        took
+    }
+
+    pub fn captured(&self) -> bool {
+        self.imp().captured.get()
+    }
+
+    /// The pointer moved over the display.
+    fn moved(&self, x: f64, y: f64, buttons: u8) {
+        if !self.imp().captured.get() {
+            return self.pointer(x, y, buttons, 0.0);
+        }
+        crate::capture::set_buttons(buttons);
+        // Wayland reports no position under a lock and answers `None` here;
+        // its deltas arrive from the compositor instead.
+        if let Some((dx, dy)) = crate::capture::motion(self, x, y) {
+            crate::app::display(DisplayAction::Pointer { dx, dy, buttons, wheel_lines: 0.0, wheel_points: 0.0 });
+        }
+    }
+
+    /// A button went down or up. Both servers keep delivering buttons to the
+    /// surface while the pointer is held, so this is the same either way;
+    /// only where the guest is told the pointer is differs.
+    fn pressed(&self, x: f64, y: f64, buttons: u8) {
+        if !self.imp().captured.get() {
+            return self.pointer(x, y, buttons, 0.0);
+        }
+        crate::capture::set_buttons(buttons);
+        crate::app::display(DisplayAction::Pointer { dx: 0.0, dy: 0.0, buttons, wheel_lines: 0.0, wheel_points: 0.0 });
+    }
+
     fn pointer(&self, x: f64, y: f64, buttons: u8, wheel: f32) {
         let Some((gx, gy)) = self.guest_pixel(x, y) else { return };
         crate::app::display(DisplayAction::PointerAt {
@@ -242,6 +292,15 @@ impl GuestView {
     /// The wheel turned: the pointer stays where the guest has it, so only
     /// the wheel moves.
     fn wheel(&self, lines: f32, buttons: u8) {
+        if self.imp().captured.get() {
+            return crate::app::display(DisplayAction::Pointer {
+                dx: 0.0,
+                dy: 0.0,
+                buttons,
+                wheel_lines: lines,
+                wheel_points: lines * 16.0,
+            });
+        }
         let (px, py) = self.imp().px.get();
         let (gx, gy) = ((px / 2.0) as i32, (py / 2.0) as i32);
         crate::app::display(DisplayAction::PointerAt {

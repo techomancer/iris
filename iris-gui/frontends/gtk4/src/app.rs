@@ -431,9 +431,12 @@ pub fn display(action: iris_gui_core::controller::display::DisplayAction) {
     }
     let lost_focus = matches!(action, iris_gui_core::controller::display::DisplayAction::Focus(false));
     let fx = with(|s| {
-        let before = (s.app.display().fullscreen(), s.app.display().detached());
+        // `captured` is in here too: a click that takes the mouse changes
+        // nothing else, and the pointer must still be held.
+        let state = |s: &Shell| (s.app.display().fullscreen(), s.app.display().detached(), s.app.display().captured());
+        let before = state(s);
         let fx = s.app.apply(AppAction::Display(action));
-        let after = (s.app.display().fullscreen(), s.app.display().detached());
+        let after = state(s);
         if before != after {
             s.win.sync_display(&s.app);
         }
