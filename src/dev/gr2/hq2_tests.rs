@@ -1889,6 +1889,61 @@ fn iris_move_draw_and_getcpos() {
     assert_eq!((sh(0), sh(1), sh(2)), (64 + 33, 660 + 44, 1));
 }
 
+/// IRIX 4.0.5's curve evaluation (the curve demo): after the move, the
+/// points go on the bare 0x05D, four words each (x, y, z, w), divided by w.
+#[test]
+fn iris_draw4_on_the_bare_token() {
+    let g = &live_gr2(Gr2Variant::Xz);
+    start_405(g);
+    gl_setup_window(g);
+    let fl = |v: f32| v.to_bits();
+    for v in [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.0f32] { cmd(g, 0x037, fl(v)); }
+    cmd(g, 0x6913, 0x0000_ff00);
+    cmd(g, 0x05b, 0);
+    for x in [20.0f32, 20.5, 0.] { cmd(g, 0x85d, fl(x)); }
+    for x in [240.0f32, 41.0, 0., 2.0] { cmd(g, 0x05d, fl(x)); } // (120, 20.5)
+    for x in [120.0f32, 80.5, 0., 1.0] { cmd(g, 0x05d, fl(x)); }
+    g.wait_idle();
+    assert_eq!(gl_px(g, 60, 20), 0xff00, "first segment, w = 2 divided out");
+    assert_eq!(gl_px(g, 120, 50), 0xff00, "second segment");
+    assert_eq!(gl_px(g, 60, 50), 0, "lines only");
+}
+
+/// IRIX 4.0.5's library reads GL answers at shram 0x3C00, not 0x4022
+/// (gr_osview's getcpos, jot's colour reads); zeros there gave gr_osview
+/// NaN matrices and an empty window.
+#[test]
+fn irix_405_getcpos_answers_at_3c00() {
+    let g = &live_gr2(Gr2Variant::Xz);
+    start_405(g);
+    gl_setup_window(g);
+    let fl = |v: f32| v.to_bits();
+    for v in [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.0f32] { cmd(g, 0x037, fl(v)); }
+    for x in [33.0f32, 44.0, 0.0] { cmd(g, 0x866, fl(x)); }
+    cmd(g, 0x068, 0);
+    g.wait_idle();
+    let sh = |i: u32| r32(g, (0x3c00 + i) * 4);
+    assert_eq!((sh(0), sh(1), sh(2)), (64 + 33, 660 + 44, 1));
+}
+
+/// getgpos (later numbering 0x0CE; 4.0.5 sends 0x0CF): the current
+/// graphics position, the last move / draw point in clip coordinates.
+#[test]
+fn iris_getgpos_returns_the_clip_position_of_the_pen() {
+    let g = &live_gr2(Gr2Variant::Xz);
+    start_405(g);
+    gl_setup_window(g);
+    let fl = |v: f32| v.to_bits();
+    let m = [0.5, 0., 0., 0., 0., 0.25, 0., 0., 0., 0., 1., 0., 0.1, 0.2, 0.3, 1.0f32];
+    for v in m { cmd(g, 0x036, fl(v)); } // single-mode matrix, as 4.0.5 sends it
+    cmd(g, 0x05b, 0);
+    for x in [2.0f32, 4.0, 1.0] { cmd(g, 0x85d, fl(x)); }
+    cmd(g, 0x0cf, 0); // 4.0.5 numbering
+    g.wait_idle();
+    let sh = |i: u32| f32::from_bits(r32(g, (0x3c00 + i) * 4));
+    assert_eq!((sh(0), sh(1), sh(2), sh(3)), (1.1, 1.2, 1.3, 1.0));
+}
+
 /// gr_osview text: cmov, then 0x069 glyphs (w << 16 | h, orig, move, flags,
 /// 9 words of 16-bit rows, low half first, top row first; flags bit 0 clear
 /// = one padding slot first). The position advances by xmove.

@@ -1458,6 +1458,19 @@ impl NfsServer {
     /// Process one RPC call datagram, returning the reply datagram (or `None` if
     /// it isn't a parseable RPC call to ignore).
     pub fn handle(&mut self, msg: &[u8]) -> Option<Vec<u8>> {
+        let out = self.handle_inner(msg);
+        if trace_on() {
+            let hex = |b: &[u8]| b.chunks(4).map(|w| w.iter().map(|x| format!("{x:02x}")).collect::<String>()).collect::<Vec<_>>().join(" ");
+            eprintln!("nfs: call {}", hex(msg));
+            match &out {
+                Some(r) => eprintln!("nfs: reply {}", hex(r)),
+                None => eprintln!("nfs: no reply (not a parseable call)"),
+            }
+        }
+        out
+    }
+
+    fn handle_inner(&mut self, msg: &[u8]) -> Option<Vec<u8>> {
         let (call, mut args) = parse_call(msg)?;
         let idem = is_idempotent(&call);
         if !idem {
@@ -1489,6 +1502,12 @@ impl NfsServer {
         }
         reply(call.xid, accept::PROG_UNAVAIL).into_bytes()
     }
+}
+
+/// `IRIS_NFS_TRACE` set: every call and reply goes to stderr in hex.
+pub(crate) fn trace_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("IRIS_NFS_TRACE").is_some())
 }
 
 /// Whether a procedure is safe to re-run (so it skips the dedup cache). Version-

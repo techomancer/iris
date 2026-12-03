@@ -892,6 +892,9 @@ cpu     = "r4400"           # unset: the machine's first. Indy, IP22: r4400/r500
 # years   = -18             # years/months step the calendar (Mar 31 -1 month = Feb 28/29)
 # days    = -2              # days/hours/minutes/seconds add as plain time
 # hours   = +3
+#                           # IRIX 4.0.5 on the Indigo2 counts the clock's year from 1970, later
+#                           # releases from 1940: give 4.0.5 years = -30, or it sees 2056, its
+#                           # 32-bit time wraps to 1920, and NFS attribute caches never expire.
 
 # ── Disks, CD-ROMs and cards ─────────────────────────────────────────────────
 

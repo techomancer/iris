@@ -294,6 +294,7 @@ GR2 (XZ/Extreme): HQ2 HLE, GL state, FIN handshakes, the RE3 span JIT. Hardware 
 | [gl-window-clipping.md](gr2/gl-window-clipping.md) | rule | GR2 GL window clipping comes from 0x1E5, per context |
 | [re3-jit.md](gr2/re3-jit.md) | design | The RE3 span JIT (`gr2-jit`) |
 | [irix-405-gl-tokens-are-one-higher.md](gr2/irix-405-gl-tokens-are-one-higher.md) | rule | IRIX 4.0.5's GL tokens 0x0A0-0x0DC are one higher than 5.3/6.5 (zclear, finish, pixel DMA, read done, two-sided, lighting); detected from the microcode start; headless has no keyboard |
+| [irix-405-gl-readbacks-at-shram-3c00.md](gr2/irix-405-gl-readbacks-at-shram-3c00.md) | rule | IRIX 4.0.5's libgl reads getcpos / getgpos / getcolor / readpixels answers at shram 0x3C00 (5.3+: 0x4022); zeros gave gr_osview NaN matrices; getgpos is 4.0.5 0x0CF; irisstep markers |
 | [microcode-fingerprints.md](gr2/microcode-fingerprints.md) | rule | HQ2/GE7 microcode hashed as written, latched at start, logged and in `gr2 status`; fingerprints of 4.0.5H, 5.3, 6.5 and the PROM textport |
 
 ## mgras/
@@ -542,6 +543,7 @@ Running IRIX as a guest: install, network setup, shell quirks, X defaults.
 |---|---|---|
 | [irix-405h-needs-gio-timeouts-off.md](irix/irix-405h-needs-gio-timeouts-off.md) | rule | IRIX 4.0.5H probes the empty second GR2 slot unprotected and panics on the GIO timeout bus error: `gio_timeout_aborts = false`; the WD33C93 Disconnect-after-timeout fix it also needed |
 | [irix-405h-ido-maint-eoe1-removes-libc-s.md](irix/irix-405h-ido-maint-eoe1-removes-libc-s.md) | rule | IDO 4.1.1's maint_eoe1 replaces 4.0.5H's eoe1.sw.lib and so deletes /lib/libc_s (4Dwm dies): deselect it; the IRIX 4 product descriptor layout |
+| [irix-405-rtc-year-from-1970.md](irix/irix-405-rtc-year-from-1970.md) | rule | IRIX 4.0.5 reads the DS1286 year from 1970 (later: 1940): `[rtc_offset] years = -30`, or time wraps to 1920 and NFS attributes of a new mount are never fetched |
 | [midi-on-a-serial-port.md](irix/midi-on-a-serial-port.md) | howto | Testing MIDI in a guest: `startmidi -p rs232` on RS-232 ports, a minimal libmd sender, checking the synth with `serial` and `IRIS_MIDI_CAPTURE` |
 | [b9600-is-a-number-not-a-cflag-bit.md](irix/b9600-is-a-number-not-a-cflag-bit.md) | rule | IRIX 6.5's `B9600` is 9600: OR-ing it into `c_cflag` sets PARENB and HUPCL; use `cfsetospeed` |
 | [telnet-lines-are-cut-at-256.md](irix/telnet-lines-are-cut-at-256.md) | rule | A command line sent over telnet is cut at 256 characters (tty canonical mode): keep `irix-sh.py run` commands short or push a script; some images' xdm grabs the server until a console login |
