@@ -15,7 +15,7 @@ use iris_gui_core::controller::icons::Icon;
 use iris_gui_core::controller::new_machine::{field as wizard_field, NewMachineSpec};
 use iris_gui_core::controller::preferences;
 use iris_gui_core::controller::settings::{
-    self, control_id, field as fid, part, DiskRow, Field, FieldKind, ForwardRow, Section, SettingsAction, Value,
+    self, control_id, part, DiskRow, Field, FieldKind, ForwardRow, Section, SettingsAction, Value,
 };
 use iris_gui_core::controller::{Answer, Effect, Severity};
 use windows::Win32::Foundation::HWND;
@@ -66,6 +66,17 @@ fn field(f: &Field) -> Node {
             let shown = if *step < 1.0 { format!("{value}") } else { format!("{}", value.round() as i64) };
             labelled(ui::row(vec![ui::edit(f.id, shown).w(110.0), ui::text(Font::Body, Tone::Dim, unit.clone())]).gap(8.0))
         }
+        FieldKind::DateTime { value, .. } => labelled(
+            // The shell draws its own controls, so this is a box to type in,
+            // in the format the core writes; it is refused if it is not a date.
+            ui::row(vec![
+                ui::edit(f.id, settings::format_datetime(*value)).w(190.0),
+                ui::text(Font::Body, Tone::Dim, t!("config-rtc-utc")),
+            ])
+            .gap(8.0),
+        ),
+        // The button carries its own label, so the label column stays empty.
+        FieldKind::Action => ui::row(vec![ui::space(LABEL_W + 12.0, 0.0), ui::button(f.id, f.label.clone()).tip(tip.clone()).off(off)]),
         FieldKind::Path { value, .. } => labelled(
             ui::row(vec![ui::edit(f.id, value.clone()).grow(), ui::button(control_id(f.id, None, Some(part::BROWSE)), t!("common-browse"))]).gap(8.0).grow(),
         ),
@@ -226,6 +237,7 @@ pub fn resolve(surface: Surface, fields: &[Field], id: &str, v: Val) -> Option<(
             // The editor's text goes with its Apply button, not as typed.
             Some(FieldKind::Toml { .. }) => return None,
             Some(FieldKind::Number { .. }) => (id.to_string(), Value::Number(text.trim().replace(',', ".").parse().ok()?)),
+            Some(FieldKind::DateTime { .. }) => (id.to_string(), Value::Number(settings::parse_datetime(&text)? as f64)),
             _ if last == part::SCRATCH_MB => (id.to_string(), Value::Number(text.trim().parse().ok()?)),
             _ => (id.to_string(), Value::Text(text.trim().to_string())),
         },
@@ -332,10 +344,7 @@ impl SettingsWindow {
         self.nav.set(ui::col(rows).pad(6.0).gap(2.0));
         let page = match sections.iter().find(|s| s.id == *current) {
             Some(s) => {
-                let mut kids = vec![ui::text(Font::Subtitle, Tone::Text, s.title.clone()), form(&s.fields)];
-                if s.id == iris_gui_core::controller::ids::settings::CLOCK {
-                    kids.push(ui::row(vec![ui::button(fid::RTC_RESET, t!("config-rtc-reset"))]));
-                }
+                let kids = vec![ui::text(Font::Subtitle, Tone::Text, s.title.clone()), form(&s.fields)];
                 ui::col(kids).gap(16.0).pad4(24.0, 18.0, 24.0, 24.0)
             }
             None => ui::col(vec![]),

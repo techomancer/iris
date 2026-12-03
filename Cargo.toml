@@ -1,5 +1,5 @@
 [workspace]
-members = ["iris-gui", "iris-hostcall", "iris-checks", "iris-prom", "iris-gui/frontends/appkit", "iris-gui/frontends/gtk4", "iris-gui/frontends/win32"]
+members = ["iris-gui", "iris-time", "iris-hostcall", "iris-checks", "iris-prom", "iris-gui/frontends/appkit", "iris-gui/frontends/gtk4", "iris-gui/frontends/win32"]
 # iris-hostgl is built only through `--features hostgl`, never by a plain or
 # `--workspace` build: it links the host's OpenGL (OpenGL.framework, libGL), which hosts
 # such as RISC-V boards do not have.
@@ -313,6 +313,7 @@ crossbeam-queue = "0.3"
 bitfield = "0.19"
 # Host sound: our own crate, in this tree with a workspace of its own.
 iris-audio = { path = "iris-audio" }
+iris-time = { path = "iris-time" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0"
 toml = "1.0.3"

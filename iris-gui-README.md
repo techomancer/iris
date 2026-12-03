@@ -370,8 +370,9 @@ SCSI target makes a blank raw or CHD image in the background, with progress
 and cancel, and never replaces a file; a disk can be a **scratch volume**
 with a size, or have its **write cache** turned off; a CD-ROM keeps a
 **changer** of further discs; a DaynaPort has its own **Ethernet address and
-subnet**; the **Real-time clock** page shifts the guest's clock and shows
-what it would start at; the Network page serves a folder over **TFTP** or
+subnet**; **Guest clock starts at**, on the Machine page, sets the moment
+the guest's clock begins (in UTC, with the host's own clock a button away);
+the Network page serves a folder over **TFTP** or
 **rsh** beside the NFS share; and **Tools > Set MAC Address** writes the
 address the PROM reports into the machine's NVRAM or EEPROM. The benchmark
 window shows DMIPS, guest MIPS and accuracy as figures, each category's rate
@@ -399,7 +400,7 @@ the camera test and Preferences, with SF Symbols and the system's light and
 dark appearance. The machine settings include Video In (the Indy's camera)
 and Performance (thread pinning, the JIT, the VNC server), and the rows the
 Linux app's section lists: blank disk images, scratch volumes, the write
-cache, CD changers, DaynaPort addresses, the Real-time clock page, TFTP and
+cache, CD changers, DaynaPort addresses, the guest clock, TFTP and
 rsh, and **Tools > Set MAC Address**. A dual-head Newport draws both heads
 side by side, head 0 taking the input, and the benchmark shows its figures
 rather than a text report.

@@ -105,6 +105,9 @@ config-host-ports-subtitle =
 
 config-rtc = Real-time clock
 config-rtc-subtitle =
+# The six signed offsets and the preview below them are the egui app's form,
+# which edits [rtc_offset] unit by unit. The other shells set the moment the
+# clock starts at instead (config-rtc-at).
 config-rtc-years = Years
 config-rtc-months = Months
 config-rtc-days = Days
@@ -113,7 +116,14 @@ config-rtc-minutes = Minutes
 config-rtc-seconds = Seconds
 # $time is a date and time such as "2001-05-17 09:30:00".
 config-rtc-preview = Guest clock starts at { $time } UTC
-config-rtc-reset = Reset
+config-rtc-at = Guest clock starts at
+config-rtc-at-help =
+    In UTC, as the machine's clock chip keeps it. It is held as a shift from the host clock rather than a
+    fixed moment, so a date eighteen years back stays eighteen years back tomorrow. IRIX setting the time
+    itself still works, and a machine that has set its own clock keeps that instead.
+config-rtc-utc = UTC
+config-rtc-reset = Use the host clock
+config-rtc-already-host = The guest clock already starts at the host's time.
 config-rtc-clamped = The clock chip only holds 1970 to 2039, so the time will be clamped.
 config-rtc-running-subtitle =
 config-rtc-applies-subtitle =

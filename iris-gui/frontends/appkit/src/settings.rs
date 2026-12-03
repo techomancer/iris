@@ -200,6 +200,8 @@ pub fn value_of(sender: &AnyObject) -> Option<(String, Value)> {
         Value::Number(s.doubleValue())
     } else if let Some(t) = sender.downcast_ref::<NSTextField>().filter(|t| t.formatter().is_some()) {
         Value::Number(t.doubleValue())
+    } else if let Some(d) = sender.downcast_ref::<objc2_app_kit::NSDatePicker>() {
+        Value::Number(d.dateValue().timeIntervalSince1970())
     } else if let Some(s) = sender.downcast_ref::<objc2_app_kit::NSSegmentedControl>() {
         Value::Index(s.selectedSegment().max(0) as usize)
     } else if let Some(p) = sender.downcast_ref::<NSPopUpButton>() {
@@ -438,6 +440,32 @@ pub fn field_view(mtm: MainThreadMarker, f: &Field, toml: &mut Option<Retained<N
             }
             view(&stack(mtm, &parts, false, 6.0))
         }
+        FieldKind::DateTime { value, min, max } => {
+            // The Mac's own date and time control, in UTC: that is what the
+            // machine's clock chip keeps, so no host time zone comes into it.
+            // No stepper: it would send its action on every click, and a
+            // changed field rebuilds the page under it (see `refresh`). The
+            // text style still edits field by field, with the arrow keys.
+            let d = objc2_app_kit::NSDatePicker::new(mtm);
+            d.setDatePickerStyle(objc2_app_kit::NSDatePickerStyle::TextField);
+            d.setDatePickerElements(
+                objc2_app_kit::NSDatePickerElementFlags::YearMonthDay | objc2_app_kit::NSDatePickerElementFlags::HourMinuteSecond,
+            );
+            let utc = objc2_foundation::NSTimeZone::timeZoneWithAbbreviation(&ns("UTC"));
+            d.setTimeZone(utc.as_deref());
+            let date = |secs: i64| objc2_foundation::NSDate::dateWithTimeIntervalSince1970(secs as f64);
+            d.setDateValue(&date(*value));
+            d.setMinDate(Some(&date(*min)));
+            d.setMaxDate(Some(&date(*max)));
+            // Commit when the box is left or Return is pressed, as the text
+            // fields do: the page is drawn again on every change.
+            if let Some(cell) = d.cell() {
+                cell.setSendsActionOnEndEditing(true);
+            }
+            wire(&d, id);
+            view(&stack(mtm, &[view(&d), view(&secondary(mtm, &t!("config-rtc-utc")))], false, 6.0))
+        }
+        FieldKind::Action => view(&push(mtm, id, &f.label)),
         FieldKind::Memory { mb, totals, stops } => {
             // A slider with a notch at each stop (powers of two; its value is
             // the stop's index), and a box to type any amount the machine
@@ -553,7 +581,8 @@ pub fn field_view(mtm: MainThreadMarker, f: &Field, toml: &mut Option<Retained<N
         right.insert(0, view(&heading(mtm, &f.label, 13.0)));
         return view(&stack(mtm, &right, true, 8.0));
     }
-    let name = label(mtm, if matches!(f.kind, FieldKind::Toggle(_)) { "" } else { &f.label });
+    // A checkbox and a button carry their own label; the column stays empty.
+    let name = label(mtm, if matches!(f.kind, FieldKind::Toggle(_) | FieldKind::Action) { "" } else { &f.label });
     if let Some(h) = &f.help {
         name.setToolTip(Some(&ns(h)));
     }

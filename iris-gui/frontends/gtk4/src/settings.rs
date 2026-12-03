@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 
 use adw::prelude::*;
-use gtk::gio;
+use gtk::{gio, glib};
 use gtk4 as gtk;
 use iris_gui_core::controller::app::AppController;
 use iris_gui_core::controller::settings::{
@@ -55,6 +55,78 @@ impl Form {
 
     pub fn forget_toml(&self) {
         *self.toml.borrow_mut() = None;
+    }
+
+    /// A calendar and a clock for one `DateTime` field, in UTC as the
+    /// machine's clock chip keeps it. GTK has no date-and-time control, so
+    /// the popover is a `GtkCalendar` with three spin buttons under it.
+    ///
+    /// Apply reports the whole moment, once. Reporting each spin as it
+    /// happened would take the popover with it: a changed field makes the
+    /// section list differ, and `SettingsDialog::refresh` then builds every
+    /// page again, popover and all.
+    fn date_popover(self: &std::rc::Rc<Self>, id: &'static str, value: i64, min: i64, max: i64) -> gtk::Popover {
+        let at = glib::DateTime::from_unix_utc(value).unwrap_or_else(|_| glib::DateTime::from_unix_utc(0).expect("the epoch is a time"));
+        let calendar = gtk::Calendar::new();
+        calendar.select_day(&at);
+        let spin = |upper: f64, value: i32| {
+            let s = gtk::SpinButton::with_range(0.0, upper, 1.0);
+            s.set_orientation(gtk::Orientation::Vertical);
+            s.set_wrap(true);
+            s.set_value(value as f64);
+            s
+        };
+        let (hours, minutes, seconds) = (spin(23.0, at.hour()), spin(59.0, at.minute()), spin(59.0, at.second()));
+        let clock = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        for (i, s) in [&hours, &minutes, &seconds].into_iter().enumerate() {
+            if i > 0 {
+                clock.append(&gtk::Label::new(Some(":")));
+            }
+            clock.append(s);
+        }
+        clock.set_halign(gtk::Align::Center);
+        let utc = gtk::Label::builder().label(t!("config-rtc-utc")).css_classes(["dim-label", "caption"]).build();
+        let apply = gtk::Button::builder().label(t!("common-apply")).css_classes(["suggested-action"]).build();
+        let foot = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        utc.set_hexpand(true);
+        utc.set_halign(gtk::Align::Start);
+        foot.append(&utc);
+        foot.append(&apply);
+        let holder = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        holder.append(&calendar);
+        holder.append(&clock);
+        holder.append(&foot);
+
+        let popover = gtk::Popover::builder().child(&holder).build();
+        let me = self.clone();
+        apply.connect_clicked(glib::clone!(
+            #[weak]
+            popover,
+            #[weak]
+            calendar,
+            #[weak]
+            hours,
+            #[weak]
+            minutes,
+            #[weak]
+            seconds,
+            move |_| {
+                popover.popdown();
+                let picked = glib::DateTime::new(
+                    &glib::TimeZone::utc(),
+                    calendar.year(),
+                    calendar.month() + 1,
+                    calendar.day(),
+                    hours.value() as i32,
+                    minutes.value() as i32,
+                    seconds.value(),
+                );
+                if let Ok(picked) = picked {
+                    me.report(id.to_string(), Value::Number(picked.to_unix().clamp(min, max) as f64));
+                }
+            }
+        ));
+        popover
     }
 
     fn add_field(self: &std::rc::Rc<Self>, group: &adw::PreferencesGroup, f: &settings::Field) {
@@ -111,6 +183,23 @@ impl Form {
                 let me = self.clone();
                 let id = f.id;
                 row.connect_value_notify(move |r| me.report(id.to_string(), Value::Number(r.value())));
+                finish(group, &row, enabled, tip.as_deref());
+            }
+            FieldKind::DateTime { value, min, max } => {
+                let row = adw::ActionRow::builder().title(&f.label).subtitle(settings::format_datetime(*value)).build();
+                let button = gtk::MenuButton::builder().icon_name("x-office-calendar-symbolic").valign(gtk::Align::Center).build();
+                button.set_popover(Some(&self.date_popover(f.id, *value, *min, *max)));
+                row.add_suffix(&button);
+                row.set_activatable_widget(Some(&button));
+                finish(group, &row, enabled, tip.as_deref());
+            }
+            FieldKind::Action => {
+                let button = gtk::Button::builder().label(&f.label).halign(gtk::Align::Center).build();
+                let me = self.clone();
+                let id = f.id;
+                button.connect_clicked(move |_| me.report(id.to_string(), Value::Bool(true)));
+                let row = adw::ActionRow::new();
+                row.set_child(Some(&button));
                 finish(group, &row, enabled, tip.as_deref());
             }
             FieldKind::Path { value, pick } => {
@@ -456,11 +545,6 @@ impl Form {
         expander
     }
 
-    /// Report a control from outside the form (a section's own button).
-    pub fn report_public(&self, id: String, value: Value) {
-        self.report(id, value);
-    }
-
     /// A control changed: tell the shell, unless it was the shell filling it in.
     fn report(&self, id: String, value: Value) {
         if self.syncing.get() {
@@ -593,19 +677,6 @@ impl SettingsDialog {
         let group = adw::PreferencesGroup::new();
         self.form.fill(&group, &section.fields);
         page.add(&group);
-        // The guest clock's Reset: an action on the section, which the core
-        // takes as a plain set on the reset field (the schema has no button
-        // kind, and adding one would break the AppKit shell's match).
-        if section.id == iris_gui_core::controller::ids::settings::CLOCK {
-            let button = gtk::Button::builder().label(t!("config-rtc-reset")).halign(gtk::Align::Center).build();
-            let form = self.form.clone();
-            button.connect_clicked(move |_| form.report_public(fid::RTC_RESET.to_string(), Value::Bool(true)));
-            let holder = adw::PreferencesGroup::new();
-            let row = adw::ActionRow::new();
-            row.set_child(Some(&button));
-            holder.add(&row);
-            page.add(&holder);
-        }
         page
     }
 }

@@ -27,6 +27,13 @@ hashes are given where a change is easiest to understand by reading the commit.
   one that slides in at the left edge. Full screen still starts without it.
 - Full screen on Linux now starts with the library hidden, and puts it back as
   it was on leaving.
+- The guest's clock is set by picking the moment it starts at, not by typing
+  six signed numbers, and it is a row on the Machine page rather than a tab of
+  its own. The Mac uses its own date-and-time control, Linux a calendar and a
+  clock in a popover, Windows a box in the format the preview used; "Use the
+  host clock" beside it clears the offset. The `[rtc_offset]` section is
+  unchanged: what is picked is still kept as a shift from host time, so a date
+  eighteen years back stays eighteen years back. All machines.
 - The "press these to release" note is in the status bar's quiet colour on
   Windows, as it is on the Mac, and the Linux app shows it in the status bar
   for as long as the guest holds the mouse, not only as a toast.
@@ -50,6 +57,12 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 - SCSI: a Disconnect after a selection timeout no longer raises a second timeout interrupt; IRIX 4.0.5H reset the
   bus and panicked on it. All machines with the WD33C93 (Indy, Indigo2).
+
+### Testing and builds
+
+- The real-time clocks' calendar arithmetic is a crate of its own,
+  `iris-time`, which `iris::config` re-exports; `cargo test -p iris-time`
+  runs it without building the emulator. No behaviour change.
 
 ## November 2026
 
