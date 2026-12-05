@@ -210,6 +210,7 @@ The NAT stack and its built-in services: DNS, TCP, NFS, rsh, BOOTP/TFTP.
 
 | Note | Kind | Title |
 |---|---|---|
+| [live-network-settings-must-survive-restarts.md](net/live-network-settings-must-survive-restarts.md) | rule | Retain explicit subnet, forward and capture-interface choices after one-shot notifications are consumed; apply them when a renewed link builds its backend |
 | [release-forward-listeners-before-rebind.md](net/release-forward-listeners-before-rebind.md) | rule | Release old static forwarding sockets before rebinding their ports |
 | [nat-readopts-the-gateway-when-the-guest-moves-subnet.md](net/nat-readopts-the-gateway-when-the-guest-moves-subnet.md) | rule | A guest re-addressed after boot gets its new gateway; the boot-time adoption no longer locks it out ~20 min later |
 | [nat-dns-host-resolver.md](net/nat-dns-host-resolver.md) | rule | NAT DNS follows the host's DNS server |
