@@ -44,6 +44,11 @@ hashes are given where a change is easiest to understand by reading the commit.
 - SCSI: a Disconnect after a selection timeout no longer raises a second timeout interrupt; IRIX 4.0.5H reset the
   bus and panicked on it. All machines with the WD33C93 (Indy, Indigo2).
 
+### Networking
+
+- Live subnet, port-forward and capture-interface changes survive network-backend restarts, including
+  guest resets. All machines using the shared network link.
+
 ## November 2026
 
 ### Front ends
