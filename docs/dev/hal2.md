@@ -321,7 +321,9 @@ avoid advancing into descriptors the guest has not prepared.
   quad consumes all four samples but discards the rear pair.
 - Codec B is an input DMA silence writer, not a second host output stream.
 - AES TX drains DMA into an internal queue; AES RX writes that loopback data
-  (or silence) to DMA. This is not host digital audio I/O.
+  (or silence) to DMA. The queue holds at most 96,000 words and drops the
+  oldest words when full, so TX with RX stopped cannot grow host memory
+  indefinitely. This is not host digital audio I/O.
 
 ### Remaining fidelity and validation
 
