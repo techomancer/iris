@@ -13,6 +13,11 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ## December 2026
 
+### Audio
+
+- HAL2 digital loopback no longer grows host memory indefinitely when transmission runs with reception
+  stopped. Indy and Indigo2.
+
 ### Front ends
 
 - `iris --tui`: `c` opens the file's other settings, every key this machine reads outside its devices and the
