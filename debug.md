@@ -725,10 +725,15 @@ its SCSI controllers answer to `scsi`/`cow` and `scsi1`/`cow1` as described unde
 | Command | Description |
 |---|---|
 | `crime status` / `crime regs` / `crime touched` | CRIME interrupts, mask and memory banks / registers / registers the guest used (not kept in a `lightning` build). `crime trace FILE irq` records the interrupt-register accesses (needs `gputrace`, on with `developer`) |
-| `re status` / `re notes` | CRIME rendering engine state / notes on unusual commands |
+| `re status` / `re notes` | CRIME rendering engine state (primitives drawn, busy or idle, interface buffer level, render-state versions started, the threads it draws on and the bin size) / notes on unusual commands |
+| `re regs <offset> [count]` | Dump the engine's register file as it stands, `count` doublewords from `offset` (hex, from `0x15000000`): TLBs at `1000`, pixel state at `2000`, MTE at `3000` |
 | `re trace <file> [re,cpu,gbe,crime,irq\|all]` / `re trace off\|flush` | Annotated trace (`gputrace` builds). One trace shared by the O2's graphics blocks, also as `gbe trace` and `crime trace`: interface buffer entries with each primitive decoded (`re`), RE register reads (`cpu`), GBE accesses, shadow latches and timing interrupts (`gbe`), CRIME registers (`crime`). `irq` adds CRIME's interrupt registers, which `all` leaves out because IRIX writes the mask on every spl change |
 | `re rec <file>` / `re rec off` | Record the engine's writes, after every register as it stands, in the form the offline replay reads (`gputrace` builds). Memory the CPU wrote is not in it |
 | `re dither [on\|off]` | Show or set whether the engine dithers, to compare renderings; on by default |
+| `re texbits [1-16] [frac\|trunc\|level]` | Show or set how many bits a bilinear texture weight keeps (default 4, as the real O2), and whether a filtered texel keeps its fraction into the texture env or is cut to 8 bits (`trunc`, the default: after the mip blend; `level`: at each level too), to compare filtering with a real O2 |
+| `re jit [on\|off\|sync]` | The fragment kernels: their mode, kernels built in, compiled, queued and failed, and primitives (triangles, lines, points and fills) drawn by a kernel, by the interpreter while theirs compiled, and by the interpreter because no kernel covers them; or set the mode (`on` compiles in the background) |
+| `re jit keys <file>` | Add the key of every kernel in use, built in or compiled, to `<file>` (one per line, merged with what is there), for `tools/gen_crm_kernels.py` to build into the binary |
+| `re texenv [round\|trunc]` | Show or set whether the texture env's products divide to nearest or truncated, to compare with a real O2 |
 | `gbe status` | GBE display engine: timing, the four timing-interrupt lines and what runs the frame, frame buffer, tiles |
 | `isa status` | MACE ISA interrupts |
 | `pci status` / `pci config <slot>` | The PCI bus (on the O2 with MACE's registers; the Octane has it too) / a function's configuration space |

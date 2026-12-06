@@ -89,7 +89,7 @@ fn sse4_2(level: Level) -> Option<Level> {
 /// A Cranelift target for the host with `flags`, its x86 instruction-set
 /// flags no higher than [`level()`]: below AVX2 the AVX, AVX-512, FMA, BMI
 /// and LZCNT flags are off, as for a CPU without AVX2.
-#[cfg(any(feature = "jitv2", feature = "rex-jit", feature = "gr4-jit", feature = "gr2-jit"))]
+#[cfg(any(feature = "jitv2", feature = "rex-jit", feature = "gr4-jit", feature = "gr2-jit", feature = "crm-jit"))]
 pub fn jit_isa(flags: cranelift_codegen::settings::Builder) -> cranelift_codegen::isa::OwnedTargetIsa {
     #[allow(unused_mut)]
     let mut isa = cranelift_native::builder().expect("host ISA not supported");

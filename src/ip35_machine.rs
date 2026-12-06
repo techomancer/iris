@@ -501,7 +501,7 @@ fn attach_ir3(
     status: &Arc<crate::status::MachineStatus>,
     widget: u8,
 ) -> Result<Arc<Kona>, String> {
-    let kona = kona.with_host_widget(HOST_WIDGET)?.with_widget(widget)?.with_pool(cfg.graphics.threads, cfg.graphics.tile);
+    let kona = kona.with_host_widget(HOST_WIDGET)?.with_widget(widget)?.with_pool(cfg.graphics.threads(crate::config::VPRO_GRAPHICS_THREADS), cfg.graphics.tile);
     let flash = board.flash.as_deref().map(|p| crate::dev::kona::flash_file(Path::new(p))).transpose()?;
     // Its interrupt packets are the chip's inbound writes from that widget, to
     // the address the driver programmed.

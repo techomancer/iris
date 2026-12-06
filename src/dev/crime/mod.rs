@@ -1,5 +1,14 @@
 //! CRIME's CPU interface on the O2: its interrupt controller and memory
-//! bank control (the rendering engine is `o2gfx`).
+//! bank control. The rest of CRIME and the display back end are the
+//! submodules: `mem` (the memory banks and the engine's view of them), `re`
+//! (the rendering engine), `gbe` (the display back end), `gfx` (both, under
+//! the path the rest of iris uses) and `trace` (their shared trace).
+
+pub mod gbe;
+pub mod gfx;
+pub mod mem;
+pub mod re;
+pub mod trace;
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

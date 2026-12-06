@@ -134,7 +134,7 @@ measure before choosing:
 3. IOMMU dirty tracking (iommufd, needs hardware support; not on Zen 1).
 
 The interpreter with no tcache needs nothing. The O2's `dirty` page list
-(`crime_mem.rs`) needs the same look.
+(`crime/mem.rs`) needs the same look.
 
 ### 3.5 Interrupts without KVM
 

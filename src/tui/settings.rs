@@ -82,7 +82,7 @@ pub const SETTINGS: &[Setting] = &[
     s("vnc.listen", "\"5900\"", &[], "no VNC server"),
     s("vnc.max_fps", "30", &[], "30"),
     s("vnc.password_file", "\"vnc.pass\"", &[], "no password"),
-    s("graphics.threads", "2", &[], ""),
+    s("graphics.threads", "3", &[], "VPro 2 workers, O2 3 threads in all"),
     s("graphics.tile", "32", &[], ""),
     s("graphics.raster", "\"cpu\"", &["cpu", "wgpu"], ""),
     s("graphics.newport_mode", "\"direct\"", &["direct", "readback"], "direct"),

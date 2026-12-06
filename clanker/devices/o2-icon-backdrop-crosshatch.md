@@ -2,7 +2,10 @@
 
 Status: open on one point only, whether real CRIME does the same. Needs a
 lossless capture of a real O2 running 6.5.22 or later. Seen 2026-11-01 on
-6.5.22 at 1280x1024.
+6.5.22 at 1280x1024. 2026-12-03: a real O2 is on the LAN (`scrsave` over
+telnet, `clanker/testing/o2-image-sweep-against-the-real-o2.md`), and the
+engine's dither was replaced by the measured one
+(`o2-dither-matrix-measured.md`), so the pattern below predates that.
 
 ## Symptom
 

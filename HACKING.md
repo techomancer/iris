@@ -243,7 +243,7 @@ where its hardware decodes it. For the Indy and Indigo2 that is
 `src/ip22_bus.rs` (`Ip22Bus`): the address map, the MC's error reporting, and
 the MEMCFG remap that places the banks in the table and the window. For the
 O2 it is `src/ip32.rs` (`Ip32Bus`) with CRIME's bank logic in
-`src/dev/crime_mem.rs` (`O2Memory`), whose remap points the table at bank
+`src/dev/crime/mem.rs` (`O2Memory`), whose remap points the table at bank
 views (a bank counted from where CRIME placed it) and maps the window to
 match. The Octane is built the same way: `src/ip30.rs` (`Ip30Bus`) maps
 HEART, the Crossbow and the widget windows (switched as links come and go),
@@ -377,7 +377,7 @@ Every device that has real work to do runs on its own thread:
 | `VNC-Grab`, `VNC-Pointer`, `VNC-Client`/`VNC-Read` | with `--vnc`: frame diffing, pointer steering, one pair per viewer |
 | `machine-events`, `machine-fatal` | power-off and reset requests from devices; a device's fatal error |
 | `iris-audio <backend>` | host audio output (`pulse`, `wasapi`, `coreaudio`, `file`, `null`), in the `iris-audio` crate; the sound cards write frames to it through `src/host_audio.rs` |
-| `CRIME-RE`, `O2-Service` | O2: the rendering engine; the service loop (device polls, saving the PROM's flash after a `setenv`) |
+| `CRIME-RE`, `CRIME-RE-N`, `crm-jit`, `O2-Service` | O2: the rendering engine's raster thread takes the interface buffer's register writes in order, sets each primitive up from the live registers and walks it into 8x8 blocks with the clipping folded into their masks; the blocks go into a ring of block records made at start-up, grouped by bin (`[graphics] tile`, 32 to 128 pixels), and the primitive into the next of 1024 slots (`src/dev/crime/re/bins.rs`). `CRIME-RE-N` workers (`[graphics] threads` - 1) each take a ready bin and own it until its queue is empty, so every pixel sees its primitives in order; slots retire in order. Workers read the render state through the primitive's version in a copy-on-write ring (`state.rs`): a register write that changes a render-state word makes the next primitive start a new version, and a version is reused only once the last primitive that took it has retired, so a run of primitives that change only their geometry shares one page. The tile TLBs are decoded into one table, rebuilt only with nothing queued; the MTE, copies and transfers drain the slots first and run on the raster thread. Fragment kernels are built into every binary for the common keys (`jit/shapes.rs`); `crm-jit` builds compile the others on the `crm-jit` thread; a compiled primitive's context sits in its slot and its render state's in its version. Nothing is allocated per primitive. `O2-Service` is the service loop (device polls, saving the PROM's flash after a `setenv`) |
 | `NVMe` | the NVMe card's queues and disk I/O (O2 and Octane, when fitted) |
 | `virtio` | the virtio devices' queues (virtio-9p, virtio-serial) |
 | `ISP1040-0`, `ISP1040-1` | Octane SCSI request rings and disk transfers |

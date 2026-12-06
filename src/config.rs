@@ -1274,13 +1274,15 @@ pub struct GraphicsSection {
     pub resolution: Option<crate::dev::ng1::vc2_timings::NewportResolution>,
     #[serde(default, skip_serializing)]
     pub flash: Option<String>,
-    /// Worker threads the board's fragment pipeline draws on, at least 1.
-    /// VPro: the screen tiles' owners, besides its front-end and raster
-    /// threads.
-    #[serde(default = "default_graphics_threads")]
-    pub threads: usize,
-    /// VPro: the fragment pipeline's screen tile size in pixels, a power of
-    /// two from 8 to 256.
+    /// Threads the board's fragment pipeline draws on, at least 1; unset,
+    /// the board's default ([`Self::threads`]). VPro: the screen tiles'
+    /// owners, besides its front-end and raster threads (default 2). O2
+    /// (CRIME): the threads the engine draws on in all, its own included
+    /// (default 3); 1 draws everything on the engine's thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads: Option<usize>,
+    /// The fragment pipeline's screen tile size in pixels, a power of two:
+    /// VPro 8 to 256, O2 (CRIME's bins) 32 to 128.
     #[serde(default = "default_graphics_tile")]
     pub tile: u32,
     /// Where the raster unit runs: `cpu` (the threads above; IMPACT's raster
@@ -1327,12 +1329,20 @@ pub enum NewportWgpuMode {
 }
 
 impl GraphicsSection {
+    /// `threads`, or the board's `default` when unset.
+    pub fn threads(&self, default: usize) -> usize {
+        self.threads.unwrap_or(default).max(1)
+    }
+
     pub fn newport_wgpu_mode(&self) -> NewportWgpuMode {
         self.newport_mode.unwrap_or_default()
     }
 }
 
-fn default_graphics_threads() -> usize { 2 }
+/// VPro's worker threads unless `[graphics] threads` says otherwise.
+pub const VPRO_GRAPHICS_THREADS: usize = 2;
+/// The O2 engine's threads in all unless `[graphics] threads` says otherwise.
+pub const O2_GRAPHICS_THREADS: usize = 3;
 fn default_graphics_tile() -> u32 { 32 }
 fn default_gpu_backend() -> String { "auto".into() }
 
@@ -1343,7 +1353,7 @@ impl Default for GraphicsSection {
             heads: None,
             resolution: None,
             flash: None,
-            threads: default_graphics_threads(),
+            threads: None,
             tile: default_graphics_tile(),
             raster: RasterUnit::Cpu,
             newport_mode: None,
@@ -3204,6 +3214,12 @@ impl MachineConfig {
         }
     }
 
+    /// `[graphics] threads` for this machine's board: the O2's engine draws
+    /// on 3 in all unless told otherwise, VPro on 2 workers.
+    pub fn graphics_threads(&self) -> usize {
+        self.graphics.threads(if self.machine.profile == MachineProfile::O2Ip32 { O2_GRAPHICS_THREADS } else { VPRO_GRAPHICS_THREADS })
+    }
+
     pub fn graphics_board(&self) -> Option<GraphicsBoard> {
         self.graphics_entry().map(|b| b.model)
     }
@@ -3693,7 +3709,7 @@ impl MachineConfig {
                 return Err(format!("clock.fixed_mhz {} is invalid (must be a positive number)", mhz));
             }
         }
-        if self.graphics.threads == 0 {
+        if self.graphics.threads == Some(0) {
             return Err("graphics.threads must be at least 1".into());
         }
         if self.renderer == UiRenderer::Wgpu && !cfg!(feature = "wgpu") {

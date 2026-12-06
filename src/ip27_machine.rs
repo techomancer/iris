@@ -396,7 +396,7 @@ fn onyx2(
             let kona_cfg = KonaConfig::new(product, board.raster_managers.into())?
                 .with_host_widget(owner_widget)?
                 .with_widget(GRAPHICS_WIDGET)?
-                .with_pool(cfg.graphics.threads, cfg.graphics.tile);
+                .with_pool(cfg.graphics.threads(crate::config::VPRO_GRAPHICS_THREADS), cfg.graphics.tile);
             let flash = board.flash.as_deref().map(|p| crate::dev::kona::flash_file(Path::new(p))).transpose()?;
             let pipe = Kona::new(kona_cfg, pipe_hosts.clone(), pipe_hosts.clone(), status.clone(), flash)?;
             let _ = pipe_hosts.widget.set(pipe.dma_widget_handle());

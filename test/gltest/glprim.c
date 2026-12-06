@@ -56,6 +56,7 @@ static int line_smooth = 0, point_smooth = 0;  /* --linesmooth, --pointsmooth */
 static int dither = 1;                /* --nodither */
 static int no_clear = 0;              /* --noclear */
 static int hold_ms = 2000;            /* --hold MS */
+static int delay_ms = 0;              /* --delay MS */
 /* Generic raster state, applied after the clear, just before drawing (the
    clear colour is the destination for blend / logic op / mask tests). */
 static float vtx_alpha = -1.0f;       /* --alpha A: vertex alpha (glColor4f) */
@@ -885,6 +886,7 @@ static void usage(void) {
            "                       only the leftmost pixel of each 32; half = checker\n"
            "  --size WxH           window size (default 400x300)\n"
            "  --hold MS            keep the window up this long before exit (default 2000)\n"
+           "  --delay MS           wait this long after the window maps before drawing\n"
            "  --nofinish           no glFinish between clear and draw\n");
     printf("  --scene NAME         depth | stencil | alphatest | blend | blendsmooth |\n"
            "                       lit | litlocal | litrgb | dlist | twoside | fog | litcmat | litnorm |\n"
@@ -1068,6 +1070,7 @@ static void parse_args(int argc, char **argv) {
             NEED();
             if (sscanf(next, "%dx%d", &win_w, &win_h) != 2) { fprintf(stderr, "bad --size\n"); exit(2); }
         } else if (!strcmp(a, "--hold")) { NEED(); hold_ms = atoi(next); }
+        else if (!strcmp(a, "--delay")) { NEED(); delay_ms = atoi(next); }
         else if (!strcmp(a, "--nofinish")) finish_first = 0;
         else if (!strcmp(a, "--texfilter")) {
             GLenum f[2];
@@ -1733,6 +1736,15 @@ int main(int argc, char **argv) {
             Window child;
             XTranslateCoordinates(dpy, win, root, 0, 0, &ox, &oy, &child);
             printf("glprim: window origin %d,%d size %dx%d\n", ox, oy, win_w, win_h);
+            fflush(stdout);
+        }
+        /* --delay: let something else cover the window before drawing. */
+        {
+            int left = delay_ms;
+            while (left > 0) {
+                usleep((left > 100 ? 100 : left) * 1000);
+                left -= 100;
+            }
         }
     }
     got_rgba[0] = got.r; got_rgba[1] = got.g; got_rgba[2] = got.b; got_rgba[3] = got.a;

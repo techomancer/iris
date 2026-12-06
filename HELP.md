@@ -880,7 +880,8 @@ cpu     = "r4400"           # unset: the machine's first. Indy, IP22: r4400/r500
 # The graphics board is a [[devices]] entry (below). [graphics] holds how the host draws it.
 [graphics]
 # threads  = 2              # VPro, InfiniteReality: fragment pipeline workers (more on a host with cores to spare)
-# tile     = 32             # VPro: screen tile size, a power of two from 8 to 256
+                            # O2: threads the rendering engine draws on in all, its own included (default 3; 1 = one thread)
+# tile     = 32             # VPro: screen tile size, a power of two from 8 to 256; O2: bin size, 32 to 128
 # raster   = "cpu"          # VPro, IMPACT, Newport: "wgpu" draws on the host GPU (needs the wgpu feature)
 # newport_mode = "direct"   # Newport wgpu only: "direct" or explicit slow "readback" compatibility
 # gpu_backend = "auto"      # with raster = "wgpu"; Newport initially supports only Vulkan and D3D12; WGPU_BACKEND overrides it

@@ -449,7 +449,7 @@ time. A processor sets another's inter-processor bit with a set-ISR write.
 
 ## O2 (IP32)
 
-Sources: `src/dev/crime.rs`, `src/dev/mace_isa.rs`, `src/dev/mace.rs`,
+Sources: `src/dev/crime/mod.rs`, `src/dev/mace_isa.rs`, `src/dev/mace.rs`,
 `src/ip32.rs` (MACE's PCI routing), and the CRIME specification (rev 1.5,
 table 5-5) and MACE specification (table 90).
 

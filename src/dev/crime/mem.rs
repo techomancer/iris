@@ -356,7 +356,7 @@ impl O2Memory {
             shared: self.shared.clone(),
             mapped: 0,
             decode_gen: 0,
-            dirty: Vec::new(),
+            dirty: Vec::with_capacity(DIRTY_PAGES),
             tile: std::cell::Cell::new((u64::MAX, 0)),
         }
     }
@@ -582,6 +582,10 @@ pub struct RamWindow {
 // as long as the memory; one thread draws through a window at a time.
 unsafe impl Send for RamWindow {}
 
+/// Pages a window lists as written before it bumps their generations:
+/// sized once, never grown.
+const DIRTY_PAGES: usize = 8192;
+
 impl RamWindow {
     /// Start a run of accesses: take the decode as it stands now.
     pub fn begin(&mut self) {
@@ -602,6 +606,22 @@ impl RamWindow {
 
     pub fn decode_gen(&self) -> u64 {
         self.decode_gen
+    }
+
+    /// The window's base, for compiled kernels: guest physical `p`'s word is
+    /// the host u32 at `base + p` (as [`Self::get_be`] reads it). The caller
+    /// checks `p` with [`Self::holds`] and reports its writes with
+    /// [`Self::wrote`].
+    pub fn base_ptr(&self) -> *mut u8 {
+        self.base
+    }
+
+    /// Pages `p .. p + n` were written through [`Self::base_ptr`].
+    #[inline]
+    pub fn wrote(&mut self, p: usize, n: usize) {
+        for page in p / PAGE..=(p + n.max(1) - 1) / PAGE {
+            self.touch(page);
+        }
     }
 
     /// Whether `n` bytes from guest physical `p` are all in mapped slots.
@@ -631,8 +651,19 @@ impl RamWindow {
     #[inline]
     fn touch(&mut self, page: usize) {
         if self.dirty.last() != Some(&page) {
+            if self.dirty.len() == DIRTY_PAGES {
+                self.dirty_full();
+            }
             self.dirty.push(page);
         }
+    }
+
+    /// The list is full: bump what is there now rather than grow it (a bump
+    /// early only makes compiled code over those pages stale sooner).
+    #[cold]
+    #[inline(never)]
+    fn dirty_full(&mut self) {
+        self.end();
     }
 
     /// The big-endian value of the `n`-byte item (1, 2 or 4) at `p`,
@@ -746,10 +777,10 @@ impl std::ops::Index<usize> for RamWindow {
 
 /// A [`RamWindow`] for one primitive: the decode taken when it starts, the
 /// pages it wrote bumped when it ends.
-pub struct Draw<'a>(std::sync::MutexGuard<'a, RamWindow>);
+pub struct Draw<'a>(&'a mut RamWindow);
 
 impl<'a> Draw<'a> {
-    pub fn new(mut w: std::sync::MutexGuard<'a, RamWindow>) -> Self {
+    pub fn new(w: &'a mut RamWindow) -> Self {
         w.begin();
         Draw(w)
     }
@@ -758,13 +789,13 @@ impl<'a> Draw<'a> {
 impl std::ops::Deref for Draw<'_> {
     type Target = RamWindow;
     fn deref(&self) -> &RamWindow {
-        &self.0
+        self.0
     }
 }
 
 impl std::ops::DerefMut for Draw<'_> {
     fn deref_mut(&mut self) -> &mut RamWindow {
-        &mut self.0
+        self.0
     }
 }
 
