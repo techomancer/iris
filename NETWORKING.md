@@ -6,6 +6,13 @@ DNS, NFS, and port-forward setup, see [HELP.md](HELP.md) and
 is in [FEATURES.md](FEATURES.md). This guide covers PCAP bridging, the stream
 segment and the DaynaPort.
 
+Live subnet, port-forward and PCAP-interface changes made through a frontend
+remain in effect when a peripheral stops and restarts its network backend,
+including during a guest reset. Removing all forwards or returning the
+capture interface to automatic selection also survives a backend restart.
+These are runtime choices; saving the configuration for a later emulator
+launch remains the frontend's responsibility.
+
 ## PCAP bridged networking (`--features pcap`)
 
 By default IRIS gives the guest networking through a built-in software NAT

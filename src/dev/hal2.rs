@@ -271,6 +271,18 @@ struct AesRxState {
     loopback: std::collections::VecDeque<u32>,
 }
 
+// About one second of 48 kHz stereo. TX may run while RX is stopped.
+const AES_LOOPBACK_WORDS: usize = 96_000;
+
+impl AesRxState {
+    fn push_loopback(&mut self, sample: u32) {
+        if self.loopback.len() >= AES_LOOPBACK_WORDS {
+            self.loopback.pop_front();
+        }
+        self.loopback.push_back(sample);
+    }
+}
+
 /// Indexes of an engine's timer in `Hal2::timers`.
 const CODEC_A: usize = 0;
 const CODEC_B: usize = 1;
@@ -681,7 +693,7 @@ impl Hal2 {
             for _ in 0..pacer.due() {
                 if let Some((val, st)) = dma_client.read() {
                     if !st.refused() {
-                        ar_state.lock().loopback.push_back(val);
+                        ar_state.lock().push_loopback(val);
                     }
                 }
             }
@@ -1510,5 +1522,21 @@ mod clkid_tests {
         let (gl, gr) = hal2.state.lock().output_gains();
         assert_eq!((gl, gr), (0, 0));
         assert_eq!(scale_sample(32767, gl), 0);
+    }
+}
+
+#[cfg(test)]
+mod loopback_tests {
+    use super::*;
+
+    #[test]
+    fn idle_receiver_drops_oldest_samples_instead_of_growing_forever() {
+        let mut state = AesRxState { loopback: std::collections::VecDeque::new() };
+        for sample in 0..AES_LOOPBACK_WORDS + 10 {
+            state.push_loopback(sample as u32);
+        }
+        assert_eq!(state.loopback.len(), AES_LOOPBACK_WORDS);
+        assert_eq!(state.loopback.pop_front(), Some(10));
+        assert_eq!(state.loopback.back().copied(), Some((AES_LOOPBACK_WORDS + 9) as u32));
     }
 }

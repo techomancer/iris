@@ -119,6 +119,7 @@ Non-graphics devices: MC/MEMCFG and RAM banks, HPC3, VDMA, EEPROMs and NVRAM, PS
 
 | Note | Kind | Title |
 |---|---|---|
+| [hal2-loopback-must-be-bounded.md](devices/hal2-loopback-must-be-bounded.md) | rule | AES TX may run with RX stopped; cap the internal loopback queue and discard oldest words on overflow |
 | [pic-flush-packets-go-to-memory-with-any-vector.md](devices/pic-flush-packets-go-to-memory-with-any-vector.md) | rule | IRIX flushes PIO reads by forcing a PIC input aimed at a memory word (vector 0xed) and spinning for 0x1ed; a level check meant for the PI dropped it and hung Tezro audio programs. `envy` + CPU PC sampling found it |
 | [refreshing-the-generated-register-files.md](devices/refreshing-the-generated-register-files.md) | rule | The Hub and Bedrock register files are byte-for-byte copies of the chips repository's generated files; how to refresh them and what the contract test then catches |
 | [ip35-board-eeprom-cpu-config.md](devices/ip35-board-eeprom-cpu-config.md) | rule | The IP35 PROM checks its flash CPU record against the node board EEPROM's format-3 extended data (`CpuContext`); the field layout and how it was read out of the PROM |
@@ -210,6 +211,7 @@ The NAT stack and its built-in services: DNS, TCP, NFS, rsh, BOOTP/TFTP.
 
 | Note | Kind | Title |
 |---|---|---|
+| [live-network-settings-must-survive-restarts.md](net/live-network-settings-must-survive-restarts.md) | rule | Retain explicit subnet, forward and capture-interface choices after one-shot notifications are consumed; apply them when a renewed link builds its backend |
 | [release-forward-listeners-before-rebind.md](net/release-forward-listeners-before-rebind.md) | rule | Release old static forwarding sockets before rebinding their ports |
 | [nat-readopts-the-gateway-when-the-guest-moves-subnet.md](net/nat-readopts-the-gateway-when-the-guest-moves-subnet.md) | rule | A guest re-addressed after boot gets its new gateway; the boot-time adoption no longer locks it out ~20 min later |
 | [nat-dns-host-resolver.md](net/nat-dns-host-resolver.md) | rule | NAT DNS follows the host's DNS server |

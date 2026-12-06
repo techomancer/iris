@@ -13,6 +13,11 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ## December 2026
 
+### Audio
+
+- HAL2 digital loopback no longer grows host memory indefinitely when transmission runs with reception
+  stopped. Indy and Indigo2.
+
 ### Front ends
 
 - `iris --tui`: `c` opens the file's other settings, every key this machine reads outside its devices and the
@@ -63,6 +68,10 @@ hashes are given where a change is easiest to understand by reading the commit.
 - The real-time clocks' calendar arithmetic is a crate of its own,
   `iris-time`, which `iris::config` re-exports; `cargo test -p iris-time`
   runs it without building the emulator. No behaviour change.
+### Networking
+
+- Live subnet, port-forward and capture-interface changes survive network-backend restarts, including
+  guest resets. All machines using the shared network link.
 
 ## November 2026
 
