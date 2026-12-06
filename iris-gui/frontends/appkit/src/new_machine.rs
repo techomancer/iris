@@ -102,14 +102,10 @@ impl NewMachineWindow {
             let scratch = NSView::new(mtm);
             scratch.setTranslatesAutoresizingMaskIntoConstraints(false);
             scratch.addSubview(&whole);
-            for (a, b) in [
-                (whole.topAnchor(), scratch.topAnchor()),
-                (whole.bottomAnchor(), scratch.bottomAnchor()),
-                (whole.leadingAnchor(), scratch.leadingAnchor()),
-                (whole.trailingAnchor(), scratch.trailingAnchor()),
-            ] {
-                a.constraintEqualToAnchor(&b).setActive(true);
-            }
+            whole.topAnchor().constraintEqualToAnchor(&scratch.topAnchor()).setActive(true);
+            whole.bottomAnchor().constraintEqualToAnchor(&scratch.bottomAnchor()).setActive(true);
+            whole.leadingAnchor().constraintEqualToAnchor(&scratch.leadingAnchor()).setActive(true);
+            whole.trailingAnchor().constraintEqualToAnchor(&scratch.trailingAnchor()).setActive(true);
             let fit = scratch.fittingSize();
             size.width = size.width.max(fit.width);
             size.height = size.height.max(fit.height);
