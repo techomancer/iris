@@ -30,7 +30,7 @@ shutdown), `debug.md` (every monitor command) and the board's notes in
 | Newport (REX3) | `newport` entry (Indy, Indigo2 IP22) | `rex`, plus `vc2`, `xmap`, `cmap`, `bt445`, `disp` | register-level REX3 (`src/dev/ng1/`), optional `rex-jit` |
 | GR2 XZ / Extreme | `express` entry, `model = "xz"` or `"extreme"` (Extreme on IP22 only) | `gr2`, `re3` | HQ2 command HLE + RE3 raster (`src/dev/gr2/`), optional `gr2-jit` |
 | IMPACT (MGRAS) | `impact` entry, `model = "solid"`, `"high"` or `"max"` (IP28) | `mgras`, `rss` | HQ3/GE HLE + RSS raster (`src/dev/mgras/`), optional `gr4-jit` |
-| O2 (CRIME RE, GBE) | `[machine] profile = "o2_ip32"` (the board is built in) | `re`, `gbe`, `crime`, `o2` | register-level engine on its own thread, memory through the tile TLBs (`src/dev/o2gfx.rs`) |
+| O2 (CRIME RE, GBE) | `[machine] profile = "o2_ip32"` (the board is built in) | `re`, `gbe`, `crime`, `o2` | register-level engine on its own thread, memory through the tile TLBs (`src/dev/crime/`) |
 | VPro V6/V8/V10/V12 (Odyssey) | `vpro` entry, `model = "v12"` and so on (Octane, IRIX 6.5.10+ with the VPro driver) | `vpro` | command-FIFO interpreter + software rasteriser on a front-end and a raster thread (`src/dev/odyssey/`); `vpro pix`, `raw`, `fbdump`, `hash` for pixels, `vpro state|tex|win|mem` for state |
 
 On IMPACT, `[machine] profile = "indigo2_ip28"` and `cpu = "r10000"` (see
@@ -61,7 +61,13 @@ run, `--help` lists every option), `gltest` (scenes and `--bench`),
 `--fill`/`--dump` and `dettexsweep.sh` to measure a board), `rdist` (the
 raster distance query), plus helpers `xgetpix` (read root-window pixels
 through XGetImage), `xclick`, `xresize`, `gepeek` (IMPACT GE words and user
-registers) and `bdinfo` (the board-info record gfxinfo reads). `irix.sh`
+registers), `bdinfo` (the board-info record gfxinfo reads), `lodtest` (which
+mip level or blend a board picks per texel-to-pixel ratio), `aatest` (the
+coverage a board gives antialiased lines, by slope and sub-pixel offset;
+`aasweep.sh`) and `xcover` (a grid of small windows over a GL window, for
+many-rectangle clipping; `cidtest.sh`). `imgsweep.sh` saves one GL readback per glprim case for
+comparing two machines (`imgsweep-compare.sh`; the O2 against the real one:
+`clanker/testing/o2-image-sweep-against-the-real-o2.md`). `irix.sh`
 builds them with MIPSpro. A real IMPACT to compare with:
 `clanker/mgras/real-high-impact.md`.
 

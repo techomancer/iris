@@ -125,7 +125,7 @@ pub(crate) fn attach_vpro(
         packets,
         bedrock.inbound(widget),
         status.clone(),
-        (cfg.graphics.threads, cfg.graphics.tile),
+        (cfg.graphics.threads(crate::config::VPRO_GRAPHICS_THREADS), cfg.graphics.tile),
         (cfg.graphics.raster, cfg.graphics.gpu_backend.as_str()),
     )?;
     bedrock.io.connect_widget(widget, attach(vpro.clone())?);

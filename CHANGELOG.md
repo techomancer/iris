@@ -50,6 +50,33 @@ hashes are given where a change is easiest to understand by reading the commit.
 - IRIX 4.0.5H on the Indigo2 XZ: gr_osview shows its bars and `getcpos`, `getgpos` and `getcolor` answer, and
   the GL `curve` demo draws its curves. GR2.
 - `gr2 status` and the log name the microcode the kernel loaded (IRIX 4.0.5H, 5.3 or 6.5) by its fingerprint. GR2.
+- Textures that are not subtiled, such as a DM pbuffer used as a texture, no longer come out scrambled in blocks
+  (issue 951). O2.
+- The X server's clip-ID plane is drawn and the clip-ID test applies, so `re notes` no longer reports
+  `mte buffers src 0 dst 6`. O2.
+- OpenGL now matches a real O2 for the stencil ops and test, `GL_BLEND` texturing, fog on textured triangles,
+  smooth-shaded lines, `glScissor`, `glCopyPixels`, mipmap level selection and blending, and the 5,5,5 and 3,3,2
+  visuals. O2.
+- `re regs <offset> [count]` dumps the rendering engine's registers. O2.
+- The rendering engine draws on several threads: `[graphics] threads` (default 3; 1 for one thread) and
+  `[graphics] tile` (bin size, 32 to 128). Textured GL draws about 2.5 times faster, the desktop about twice as
+  fast. O2.
+- `crm-jit` (part of `gpujit`) compiles the rendering engine's triangles, textured ones included, GL lines and
+  points, and X fills and lines; Quake replays more than twice as fast, flat fills draw about 8 times faster per
+  pixel and Gouraud-shaded ones 4 to 5 times. `re jit` shows and switches it. O2.
+- The O2's most common fragment kernels (those Quake 1 and 3 use) are built into the binary: no compile wait, and
+  Quake replays 1.65 to 1.75 times as fast as with compiled ones. `re jit keys` saves other workloads' keys for
+  `tools/gen_crm_kernels.py`. O2.
+- The built-in fragment kernels (260 now, X lines and fills among them) run in builds without `crm-jit` and
+  where `IRIS_NO_JIT` is set, such as the Mac App Store build. O2.
+- IRIS GL's `lrectwrite` and OpenGL's `glDrawPixels` draw: mandel and ipaint showed empty windows. O2.
+- A GL window covered by many small windows is clipped correctly instead of drawing only its first few pieces.
+  O2.
+- Antialiased lines, line stipple factors, textured lines, GL points, fog and dithering in the 5,5,5 and 3,3,2
+  visuals now match a real O2. O2.
+- Texture filtering and mipmap level selection now match a real O2 (bilinear weights, level of detail, the blend
+  between levels), and the rendering engine works in fixed point throughout. O2.
+- `re texbits` and `re texenv` vary texture filtering arithmetic for comparison with a real O2. O2.
 
 ### Machines
 

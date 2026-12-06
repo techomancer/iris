@@ -291,7 +291,8 @@ impl O2Machine {
         bus.connect_cpu_irq(crate::irq::IrqLine::new(Arc::new(CpuIrq(cpu.clone().as_device())), 2));
 
         // CRIME's rendering engine draws on its own thread, fed through
-        // its interface buffer.
+        // its interface buffer, with workers drawing the blocks it walks.
+        bus.crime.re.set_threads(cfg.graphics_threads(), cfg.graphics.tile);
         bus.crime.re.start(bus.clone(), |b: &Ip32Bus| &b.crime.re);
         let running = Arc::new(AtomicBool::new(false));
         let status = crate::status::MachineStatus::new(bus.mace.id.heartbeat.clone(), cpu.fasttick_count());

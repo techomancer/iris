@@ -137,7 +137,10 @@ pub fn show(ui: &mut Ui, cfg: &mut MachineConfig, running: bool) {
             });
             ui.horizontal(|ui| {
                 ui.label(t!("extra-raster-threads"));
-                ui.add(DragValue::new(&mut cfg.graphics.threads).range(1..=256));
+                let mut n = cfg.graphics_threads();
+                if ui.add(DragValue::new(&mut n).range(1..=256)).changed() {
+                    cfg.graphics.threads = Some(n);
+                }
             });
             ui.horizontal(|ui| {
                 ui.label(t!("extra-tile"));

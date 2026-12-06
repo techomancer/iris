@@ -45,7 +45,8 @@ Select with `cargo build --release --features <comma-separated-list>`; add
 | `wgpu` | Host-GPU rasterisation through the common wgpu layer (VPro, IMPACT and experimental GPU-authoritative Newport), plus wgpu window composition. Newport production activation is initially validated on Vulkan and D3D12 and fails closed without CPU fallback. Work in progress; see `clanker/plans/GPUTodo.md`. | `dep:bytemuck`, `dep:pollster`, `dep:wgpu`, `dep:ash` |
 | `gr4-jit` | Cranelift compiler for IMPACT (GR4) raster pipelines (RSS/TE1 shaders). | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` |
 | `gr2-jit` | Cranelift compiler for GR2 (XZ / Extreme) RE3 span pipelines (SHADED / FLAT shaders). | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` |
-| `gpujit` | Every graphics JIT; the recommended build. Hosts that forbid JIT code (the Mac App Store sandbox) set `IRIS_NO_JIT` at run time. | `rex-jit`, `gr4-jit`, `gr2-jit` |
+| `crm-jit` | Cranelift compiler for the O2's (CRIME) fragment kernels not built into the binary: triangles (textured too), GL lines and points, X fills and lines, one 8x8-block kernel per pipeline. The built-in kernels need no feature. | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` |
+| `gpujit` | Every graphics JIT; the recommended build. Hosts that forbid JIT code (the Mac App Store sandbox) set `IRIS_NO_JIT` at run time. | `rex-jit`, `gr4-jit`, `gr2-jit`, `crm-jit` |
 | `jitv2` | Experimental whole-page MIPS compiler; implies transparent caching. | `tcache`, `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native`, `target-lexicon`, `region`, `wasmtime-jit-icache-coherence` |
 | `jitv2_opcodefusion` | Optional JIT fusion, off by default after live delay-slot failures. | `jitv2` |
 | `j2wp` | Compatibility alias for `jitv2`; no separate compiler mode. | `jitv2` |
@@ -393,8 +394,8 @@ How the host draws the graphics board. The board itself is a `[[devices]]` entry
 
 | Key | Default | Values and behavior |
 |---|---|---|
-| `graphics.threads` | `2` | Worker threads the board's fragment pipeline draws on, at least 1. VPro and InfiniteReality: the screen tiles' owners, besides its front-end and raster threads; more help on a host with cores to spare. |
-| `graphics.tile` | `32` | VPro and InfiniteReality: the fragment pipeline's screen tile size in pixels, a power of two from 8 to 256. Each tile's work runs in order on one worker at a time; with many threads, 64 can be faster. |
+| `graphics.threads` | `2` (O2: `3`) | Threads the board's fragment pipeline draws on, at least 1. VPro and InfiniteReality: the screen tiles' owners, besides its front-end and raster threads; more help on a host with cores to spare. O2: the threads CRIME's rendering engine draws on in all: its own thread sets primitives up and walks them in 8x8 blocks, the others draw the blocks; 1 does everything on the engine's thread. |
+| `graphics.tile` | `32` | The fragment pipeline's screen tile size in pixels. VPro and InfiniteReality: a power of two from 8 to 256; with many threads, 64 can be faster. O2: the bin size, 32 to 128. Each tile's or bin's work runs in order on one worker at a time. |
 | `graphics.raster` | `cpu` | VPro, IMPACT and Newport: where the raster unit runs. `cpu` keeps the existing board path; `wgpu` draws on the host GPU through wgpu compute (needs a build with the `wgpu` feature). Newport's experimental production mode makes its complete RGB and auxiliary planes GPU-authoritative and has no unsupported-operation CPU fallback. An IMPACT board then has one raster engine, whatever `IRIS_MGRAS_ENGINES` says. |
 | `graphics.newport_mode` | `direct` when Newport uses wgpu | `direct` shares the resident GPU with the wgpu window presenter and fails startup rather than falling back to GL/CPU; `readback` explicitly selects the slow compatibility/validation compositor, synchronizing both complete planes for each newly composed frame. It applies only to Newport with `raster = "wgpu"`. |
 | `graphics.gpu_backend` | `auto` | The wgpu backend for `raster = "wgpu"`: auto, vulkan, metal, dx12 or gl. `WGPU_BACKEND` overrides it. Experimental production Newport initially accepts only Vulkan or D3D12; `auto` must resolve to one of them. |
@@ -766,6 +767,9 @@ mistaken for GUI settings.
 | Variable | Effect / accepted value | Reader |
 |---|---|---|
 | `GR2_JIT_DISASM` | Any presence prints each GR2 span shader's machine code as it compiles. | [src/dev/gr2/re3_jit/compiler.rs](src/dev/gr2/re3_jit/compiler.rs) |
+| `CRM_JIT_DISASM` | Any presence prints each O2 fragment kernel's machine code as it compiles. | [src/dev/crime/re/jit/compiler.rs](src/dev/crime/re/jit/compiler.rs) |
+| `CRM_JIT_KEYS` | Any presence prints each O2 fragment kernel's number, code size and key as it compiles. | [src/dev/crime/re/jit/compiler.rs](src/dev/crime/re/jit/compiler.rs) |
+| `CRM_JIT_CASES` | Random primitive states each of the O2 fragment JIT's equivalence tests draws (default 3000; 2000 for register colours). | [src/dev/crime/re/jit/tests.rs](src/dev/crime/re/jit/tests.rs) |
 | `GR4_JIT_DISASM` | Any presence prints each IMPACT raster shader's machine code as it compiles. | [src/dev/mgras/rss_jit/compiler.rs](src/dev/mgras/rss_jit/compiler.rs) |
 | `IRIS_BAKE_HOOKS` | Any presence bakes callout hook addresses into JIT code (experimental). | [src/cpu/jitv2/codegen.rs](src/cpu/jitv2/codegen.rs) |
 | `IRIS_AUDIO_DUMP` | File to record what every sound card plays (HAL2, MACE audio, RAD1, ICE1724) at the card's own rate, before conversion. RAD1 and ICE1724 record only with audio enabled. The layout is in the module. | [src/dev/audio_dump.rs](src/dev/audio_dump.rs) |
@@ -778,6 +782,8 @@ mistaken for GUI settings.
 | `IRIS_GPRCACHE` | Guest registers a JIT v2 function with a loop keeps in host registers, 0 to 31 (`j2 gprcache`; default 6, 10 on AArch64). | [src/cpu/jitv2/codegen.rs](src/cpu/jitv2/codegen.rs) |
 | `IRIS_GPRCACHE_EVERYWHERE` | Presence caches registers in functions without a loop too. For test runs: slower to compile, no faster to run. | [src/cpu/jitv2/codegen.rs](src/cpu/jitv2/codegen.rs) |
 | `IRIS_GR2_JIT` | Starting mode of the GR2 span JIT (`gr2-jit` builds): `off` or `0`, `sync` (compile on first use and wait), `async`, `on` or `1` (the default). `gr2 jit` changes it later. | [src/dev/gr2/re3_jit/mod.rs](src/dev/gr2/re3_jit/mod.rs) |
+| `IRIS_CRM_NATIVE` | `off` or `0`: the O2 fragment JIT ignores its built-in kernels and compiles every key with Cranelift. | [src/dev/crime/re/jit/mod.rs](src/dev/crime/re/jit/mod.rs) |
+| `IRIS_CRM_JIT` | Starting mode of the O2 fragment kernels: `off` or `0` (interpreter only), `sync`, `async`, `on` or `1` (the default; off in unit tests). `re jit` changes it later. | [src/dev/crime/re/jit/mod.rs](src/dev/crime/re/jit/mod.rs) |
 | `IRIS_GR4_JIT` | Starting mode of the IMPACT raster JIT (`gr4-jit` builds): `off` or `0`, `sync`, `async`, `on` or `1` (the default). `mgras jit` changes it later. | [src/dev/mgras/rss_jit/mod.rs](src/dev/mgras/rss_jit/mod.rs) |
 | `IRIS_GUI_GL` | 1 selects the GUI GL capture path. | [iris-gui/core/src/model/framebuffer.rs](iris-gui/core/src/model/framebuffer.rs) |
 | `IRIS_GUI_DATA_DIR` | A folder to use for the GUI's library and preferences instead of the user's own (testing a front end on a scratch library). | [iris-gui/core/src/model/settings.rs](iris-gui/core/src/model/settings.rs) |
@@ -813,7 +819,7 @@ mistaken for GUI settings.
 | `IRIS_NO_FETCH_VERIFY` | 1 suppresses fetchverify checks in a fetchverify build. | [src/cpu/mips_exec.rs](src/cpu/mips_exec.rs) |
 | `IRIS_NO_IDLE` | Any presence disables idle parking at startup (`idle-pause` builds); `idle on` re-enables it. | [src/cpu/idle_park.rs](src/cpu/idle_park.rs) |
 | `IRIS_NO_INLINE_MEM` | Any presence disables JIT inline memory emission. | [src/cpu/jitv2/codegen.rs](src/cpu/jitv2/codegen.rs) |
-| `IRIS_NO_JIT` | Any presence disables the REX3 shader JIT, the IMPACT raster JIT and the GR2 span JIT; does not select the MIPS engine. | [src/dev/ng1/rex3.rs](src/dev/ng1/rex3.rs), [src/dev/mgras/rss_jit/mod.rs](src/dev/mgras/rss_jit/mod.rs), [src/dev/gr2/re3_jit/mod.rs](src/dev/gr2/re3_jit/mod.rs) |
+| `IRIS_NO_JIT` | Any presence disables the REX3 shader JIT, the IMPACT raster JIT, the GR2 span JIT and the O2 fragment JIT's compiler (the O2's built-in kernels still run); does not select the MIPS engine. | [src/dev/ng1/rex3.rs](src/dev/ng1/rex3.rs), [src/dev/mgras/rss_jit/mod.rs](src/dev/mgras/rss_jit/mod.rs), [src/dev/gr2/re3_jit/mod.rs](src/dev/gr2/re3_jit/mod.rs), [src/dev/crime/re/jit/mod.rs](src/dev/crime/re/jit/mod.rs) |
 | `IRIS_O2_AUDIO_CAPTURE` | O2 host audio capture: a WAV of what the host device is given, at the device's rate. | [src/dev/mace_audio.rs](src/dev/mace_audio.rs) |
 | `IRIS_OCTANE_AUDIO_CAPTURE` | Octane and Onyx2 (RAD1) host audio capture: a WAV of what the host device is given, at the device's rate. | [src/dev/rad1.rs](src/dev/rad1.rs) |
 | `IRIS_ODSY_BACKEND` | `inline` keeps the VPro fragment pipeline's shading and back end (depth, stencil, blend and stores) on the raster thread, with no worker pool. | [src/dev/odyssey/raster_unit.rs](src/dev/odyssey/raster_unit.rs) |
@@ -887,7 +893,7 @@ tests, and subprocesses the tests start. A normal run never needs them.
 | `REX3_CORPUS_OUT` | Existing directory, relative to the repository, the ignored REX3 shader-corpus generator writes into. | [src/dev/ng1/rex3_corpus.rs](src/dev/ng1/rex3_corpus.rs) |
 | `REX3_REPLAY` | Recording for the ignored one-file REX3 replay test. `REX3_REPLAY_ENGINE` is `jit` (default), `interp`, or `resident` (the GPU raster, `wgpu`, with `REX3_GPU_BACKEND`); `REX3_REPLAY_LIMIT=<n>` replays the first n records; `REX3_REPLAY_NOCHECK` skips the checkpoints; `REX3_REPLAY_TRACE=<file>` traces the replay; `REX3_REPLAY_STATE=<file>` writes the final register state as TOML; `REX3_REPLAY_OUT=<png>` saves the screen. | [src/dev/ng1/rex3_rec.rs](src/dev/ng1/rex3_rec.rs) |
 | `REX3_RESIDENT_BACKEND` | Test-only resident GPU adapter backend: `auto`, `vulkan`, `dx12`, `metal` or `gl`. The ignored hardware tests require the selected backend and a hardware adapter; this variable does not enable a live renderer. See [TESTING.md](TESTING.md). | [src/dev/ng1/wgpu/resident_tests.rs](src/dev/ng1/wgpu/resident_tests.rs) |
-| `RE_REPLAY`, `RE_SPEED` | O2 rendering-engine traces (`re rec`) for the ignored replay and replay-speed tests. `RE_REPLAY_PNG` names the replay's image (default `replay.png`); `RE_REPLAY_BUF`, `RE_REPLAY_LOW`, `RE_REPLAY_HALF`, `RE_REPLAY_PX`, `RE_REPLAY_PRELOAD`, `RE_REPLAY_PRELOAD_EVERY` and `RE_GOURAUD` select what it shows and preloads; `RE_SPEED_PASSES` (default 5) the timed passes. | [src/dev/o2gfx.rs](src/dev/o2gfx.rs) |
+| `RE_REPLAY`, `RE_SPEED` | O2 rendering-engine traces (`re rec`) for the ignored replay and replay-speed tests. `RE_REPLAY_PNG` names the replay's image (default `replay.png`); `RE_REPLAY_BUF`, `RE_REPLAY_LOW`, `RE_REPLAY_HALF`, `RE_REPLAY_PX`, `RE_REPLAY_PRELOAD`, `RE_REPLAY_PRELOAD_EVERY` and `RE_GOURAUD` select what it shows and preloads; `RE_SPEED_PASSES` (default 5) the timed passes; `RE_SPEED_KEYS` names a file for the replay's kernel keys (`tools/gen_crm_kernels.py`). `RE_THREADS` and `RE_BIN` set the engine's threads and bin size for every CRIME test engine (default 3 and 32). | [src/dev/crime/re/tests.rs](src/dev/crime/re/tests.rs) |
 | `VPRO_GOLDEN` | `tolerance` lets a VPro golden frame whose hash changed pass inside its stored limits. | [src/dev/odyssey/golden/mod.rs](src/dev/odyssey/golden/mod.rs) |
 | `VPRO_GOLDEN_BLESS`, `VPRO_GOLDEN_SCENE` | The ignored `bless` test requires `VPRO_GOLDEN_BLESS` before replacing reference hashes/images; `VPRO_GOLDEN_SCENE` restricts it to one scene. | [src/dev/odyssey/golden/mod.rs](src/dev/odyssey/golden/mod.rs) |
 | `VPRO_GOLDEN_OUT` | Directory for images of failing golden frames; does not replace the references. | [src/dev/odyssey/golden/mod.rs](src/dev/odyssey/golden/mod.rs) |
@@ -919,7 +925,7 @@ Build variants:
 ```
 cargo run --release --features lightning,gpujit      # recommended for best speed
 cargo run --release --features lightning             # disable emulator breakpoints for a little bit more speed
-cargo run --release --features gpujit                # enable the graphics JITs (rex-jit + gr4-jit + gr2-jit)
+cargo run --release --features gpujit                # enable the graphics JITs (rex-jit + gr4-jit + gr2-jit + crm-jit)
 cargo run --release --features jitv2,gpujit          # MIPS JIT v2 (experimental; see "JIT compilers")
 cargo run --release --features idle-pause            # park the CPU thread while the guest idles instead of spinning a host core
 cargo run --release --features ci_clock              # synthetic deterministic CP0 Count clock (CI/snapshot validator only; loses realtime desktop timing)
@@ -1226,6 +1232,58 @@ to 115), smooth shading 2-3x. Small triangles gain nothing: the HQ2 side
 - `gr2 jit [on|off|sync|list]` in the monitor shows and changes it.
 - `GR2_JIT_DISASM=1` prints each shader's machine code as it compiles.
 
+### O2 fragment kernels (built in; `--features crm-jit` compiles the rest)
+
+The O2 rendering engine draws with fragment kernels
+(`src/dev/crime/re/jit`). The engine walks each primitive in 8x8 blocks;
+a kernel draws one block. Triangles, GL lines and shaded points, and the
+register-colour primitives the X server draws (points, lines, rectangle
+fills) each have a kernel per key. The key is the state that shapes the
+pipeline:
+- the destination's pixel size and type, and where a narrow pixel sits in
+  its word;
+- flat or Gouraud shading, dithering and fog;
+- the texture's format, wrap, filters and texture function;
+- the alpha, stencil and depth tests and their operations;
+- the blend function, the logic op, the plane mask and the byte lanes.
+
+Planes, reference colours, test references, masks, the texture's size and
+where its mip levels are reach a kernel as data, once per primitive.
+Triangle kernels step their planes from pixel to pixel instead of
+evaluating each one at every pixel. Copies still run in the interpreter, as
+do blocks whose memory tiles are not mapped.
+
+With `crm-jit`, kernels compile on a background thread, and the
+interpreter draws a primitive until its kernel is ready. They write the same memory as the
+interpreter: `src/dev/crime/re/jit/tests.rs` draws random states, textures,
+blocks and masks with both and compares them byte for byte.
+
+The keys seen most often have kernels built into every binary, with or
+without `crm-jit` and also where `IRIS_NO_JIT` forbids compiling (the Mac
+App Store build), so they need no compiling and are ready from the first
+primitive; without a compiler, other keys draw in the interpreter. The kernels are
+written once in Rust (`native.rs`); `shapes.rs`, which
+`tools/gen_crm_kernels.py` generates from lists of keys, instantiates them
+with each key as a constant for rustc to optimise. They are faster than the
+Cranelift kernels for the same keys (Quake 1 and 3 replays 1.65 to 1.75
+times as fast), draw the same memory, and are checked against the interpreter by
+the same tests. To add the keys a workload uses:
+
 ```
-cargo run --release --features lightning,gpujit   # = lightning,rex-jit,gr4-jit,gr2-jit
+re jit keys /tmp/keys.txt                       # in the monitor, after running it
+tools/gen_crm_kernels.py --keep /tmp/keys.txt   # then rebuild
+```
+
+- `IRIS_CRM_JIT=off|async|sync` sets the starting mode (`on` is `async`,
+  the default). `off` draws everything in the interpreter; `sync` compiles
+  on first use and waits.
+- `IRIS_CRM_NATIVE=off` leaves the built-in kernels out, so every key is
+  compiled, for comparing the two.
+- `re jit [on|off|sync]` in the monitor shows and changes it; `re jit keys
+  FILE` adds the keys of every kernel in use to FILE.
+- `CRM_JIT_DISASM=1` prints each kernel's machine code as it compiles, and
+  `CRM_JIT_KEYS=1` its number, size and key.
+
+```
+cargo run --release --features lightning,gpujit   # = lightning,rex-jit,gr4-jit,gr2-jit,crm-jit
 ```

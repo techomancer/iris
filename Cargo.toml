@@ -201,8 +201,11 @@ gr4-jit = ["cranelift-codegen", "cranelift-frontend", "cranelift-jit", "cranelif
 # Cranelift-based JIT for GR2 (XZ / Extreme) RE3 spans: SHADED / FLAT
 # span pipelines monomorphised on a packed key (src/dev/gr2/re3_jit).
 gr2-jit = ["cranelift-codegen", "cranelift-frontend", "cranelift-jit", "cranelift-module", "cranelift-native"]
-# Every graphics JIT: `--features gpujit` for `rex-jit,gr4-jit,gr2-jit`.
-gpujit = ["rex-jit", "gr4-jit", "gr2-jit"]
+# Cranelift-based JIT for the O2's (CRIME) fragment kernels: one 8x8-block
+# kernel per pipeline key (src/dev/crime/re/jit).
+crm-jit = ["cranelift-codegen", "cranelift-frontend", "cranelift-jit", "cranelift-module", "cranelift-native"]
+# Every graphics JIT: `--features gpujit` for `rex-jit,gr4-jit,gr2-jit,crm-jit`.
+gpujit = ["rex-jit", "gr4-jit", "gr2-jit", "crm-jit"]
 # JIT v2: physical-page PIC region compiler (see clanker/jitv2/jit-v2-design.md).
 # Unconditionally-correct-at-publish redesign, replacing the speculative v1
 # tiered JIT (removed). Whole-page compilation implies transparent caching.

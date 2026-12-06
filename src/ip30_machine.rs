@@ -481,7 +481,7 @@ impl OctaneMachine {
         let vpro = vpros
             .iter()
             .map(|&&(kind, ref at, widget)| {
-                let board = Odyssey::new(widget, kind.as_str(), heart.clone(), mem.clone(), status.clone(), (cfg.graphics.threads, cfg.graphics.tile), (cfg.graphics.raster, cfg.graphics.gpu_backend.as_str()))?;
+                let board = Odyssey::new(widget, kind.as_str(), heart.clone(), mem.clone(), status.clone(), (cfg.graphics.threads(crate::config::VPRO_GRAPHICS_THREADS), cfg.graphics.tile), (cfg.graphics.raster, cfg.graphics.gpu_backend.as_str()))?;
                 Ok((at.clone(), board))
             })
             .collect::<Result<Vec<_>, String>>()?;
