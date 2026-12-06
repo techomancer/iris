@@ -24,6 +24,8 @@ pub struct StatusBar {
     executor: gtk::Label,
     pending: gtk::Label,
     unsaved: gtk::Label,
+    /// How to give the mouse back, while the display holds it.
+    hint: gtk::Label,
     speed: gtk::Label,
     lights_box: gtk::Box,
     /// What the lights showed last, so they are rebuilt only on a change.
@@ -42,6 +44,9 @@ impl StatusBar {
         pending.add_css_class("warning");
         let unsaved = chip("status.unsaved");
         unsaved.add_css_class("dim-label");
+        // Advice, not state: the bar's quiet tone, as the Mac's.
+        let hint = chip(ids::status::CAPTURE_HINT);
+        hint.add_css_class("dim-label");
         let speed = chip(ids::status::MIPS);
         speed.add_css_class("dim-label");
         speed.add_css_class("numeric");
@@ -59,7 +64,7 @@ impl StatusBar {
         root.set_margin_end(10);
         root.set_margin_top(4);
         root.set_margin_bottom(4);
-        for w in [&run, &executor, &pending, &unsaved] {
+        for w in [&run, &executor, &pending, &unsaved, &hint] {
             root.append(w);
         }
         root.append(&sync);
@@ -69,7 +74,7 @@ impl StatusBar {
         root.append(&lights_box);
         root.append(&speed);
 
-        Self { root: root.upcast(), run, executor, pending, unsaved, speed, lights_box, shown: RefCell::default(), sync }
+        Self { root: root.upcast(), run, executor, pending, unsaved, hint, speed, lights_box, shown: RefCell::default(), sync }
     }
 
     pub fn refresh(&self, app: &AppController) {
@@ -78,6 +83,7 @@ impl StatusBar {
         self.executor.set_label(&bar.executor);
         set_or_hide(&self.pending, bar.cpu_pending.as_deref());
         set_or_hide(&self.unsaved, bar.unsaved.then(|| t!("welcome-unsaved")).as_deref());
+        set_or_hide(&self.hint, app.display().captured().then(|| app.display().release_hint()).as_deref());
         let speed = match (&bar.mips, &bar.hz) {
             (Some(m), Some(h)) => format!("{m} · {h}"),
             (Some(m), None) => m.clone(),

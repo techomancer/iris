@@ -72,10 +72,65 @@ impl NewMachineWindow {
         let steps = self.spec.steps();
         let last = steps.len().saturating_sub(1);
         self.step = self.step.min(last);
-        let (title, fields) = &steps[self.step];
+        // One size for every step, so the window never changes as the wizard
+        // goes on and the buttons stay where they were put.
+        self.window.setContentSize(self.fitting(mtm, &steps));
+        let (content, footer) = self.page(mtm, &steps, self.step);
+        for v in [&content, &footer] {
+            v.setTranslatesAutoresizingMaskIntoConstraints(false);
+            self.holder.addSubview(v);
+            v.leadingAnchor().constraintEqualToAnchor(&self.holder.leadingAnchor()).setActive(true);
+            v.trailingAnchor().constraintEqualToAnchor(&self.holder.trailingAnchor()).setActive(true);
+        }
+        // The form hugs the top; the buttons are pinned to the bottom edge,
+        // one step's worth of room or four.
+        content.topAnchor().constraintEqualToAnchor(&self.holder.topAnchor()).setActive(true);
+        content.bottomAnchor().constraintLessThanOrEqualToAnchor(&footer.topAnchor()).setActive(true);
+        footer.bottomAnchor().constraintEqualToAnchor(&self.holder.bottomAnchor()).setActive(true);
+    }
+
+    /// The smallest content size that holds every step: what the window is
+    /// set to, whichever step it shows.
+    fn fitting(&self, mtm: MainThreadMarker, steps: &[(String, Vec<iris_gui_core::controller::settings::Field>)]) -> NSSize {
+        let mut size = NSSize::new(0.0, 0.0);
+        for i in 0..steps.len() {
+            let (content, footer) = self.page(mtm, steps, i);
+            let whole = stack(mtm, &[view(&content), view(&footer)], true, 0.0);
+            whole.setTranslatesAutoresizingMaskIntoConstraints(false);
+            // Its own size is not pinned by an autoresizing mask, so the
+            // constraints alone say how small it can be.
+            let scratch = NSView::new(mtm);
+            scratch.setTranslatesAutoresizingMaskIntoConstraints(false);
+            scratch.addSubview(&whole);
+            for (a, b) in [
+                (whole.topAnchor(), scratch.topAnchor()),
+                (whole.bottomAnchor(), scratch.bottomAnchor()),
+                (whole.leadingAnchor(), scratch.leadingAnchor()),
+                (whole.trailingAnchor(), scratch.trailingAnchor()),
+            ] {
+                a.constraintEqualToAnchor(&b).setActive(true);
+            }
+            let fit = scratch.fittingSize();
+            size.width = size.width.max(fit.width);
+            size.height = size.height.max(fit.height);
+        }
+        // Never a sliver, never taller than a small screen, whatever a
+        // translation or a long path asks for.
+        NSSize::new(size.width.clamp(520.0, 900.0), size.height.clamp(300.0, 720.0))
+    }
+
+    /// One step as two stacks: the form, and the buttons under it.
+    fn page(
+        &self,
+        mtm: MainThreadMarker,
+        steps: &[(String, Vec<iris_gui_core::controller::settings::Field>)],
+        step: usize,
+    ) -> (Retained<objc2_app_kit::NSStackView>, Retained<objc2_app_kit::NSStackView>) {
+        let last = steps.len().saturating_sub(1);
+        let (title, fields) = &steps[step];
         let mut rows: Vec<Retained<NSView>> = vec![view(&heading(mtm, &t!("dialog-new-machine-title"), 20.0))];
-        rows.push(view(&secondary(mtm, &format!("{} \u{2014} {}", t!("wizard-step-of", n = self.step + 1, total = steps.len()), title))));
-        if self.step == 0 {
+        rows.push(view(&secondary(mtm, &format!("{} \u{2014} {}", t!("wizard-step-of", n = step + 1, total = steps.len()), title))));
+        if step == 0 {
             // The machine as it looks, for the type chosen.
             let icon = iris_gui_core::controller::profile::traits(self.spec.profile).icon;
             let pic = objc2_app_kit::NSImageView::new(mtm);
@@ -85,7 +140,7 @@ impl NewMachineWindow {
             pic.setContentTintColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
             rows.push(view(&pic));
         }
-        if self.step == last {
+        if step == last {
             // What will be made, line by line.
             for (label, value) in self.spec.summary() {
                 let l = secondary(mtm, &label);
@@ -101,18 +156,21 @@ impl NewMachineWindow {
                 rows.push(field_view(mtm, f, &mut toml));
             }
         }
+        let content = stack(mtm, &rows, true, 14.0);
+        content.setEdgeInsets(objc2_foundation::NSEdgeInsets { top: 20.0, left: 24.0, bottom: 0.0, right: 24.0 });
+
         let cancel = push(mtm, CANCEL, &t!("common-cancel"));
         cancel.setKeyEquivalent(&ns("\u{1b}"));
         let spacer = NSView::new(mtm);
         spacer.widthAnchor().constraintGreaterThanOrEqualToConstant(200.0).setActive(true);
         let mut buttons = vec![spacer, view(&cancel)];
-        if self.step > 0 {
+        if step > 0 {
             buttons.push(view(&push(mtm, BACK, &t!("wizard-back"))));
         }
-        let (next, allowed) = if self.step == last {
+        let (next, allowed) = if step == last {
             (push(mtm, field::CREATE, &t!("dialog-new-machine-create")), self.spec.can_create())
         } else {
-            (push(mtm, NEXT, &t!("wizard-continue")), self.spec.can_continue(self.step))
+            (push(mtm, NEXT, &t!("wizard-continue")), self.spec.can_continue(step))
         };
         next.setKeyEquivalent(&ns("\r"));
         if let Enabled::No(why) = allowed {
@@ -120,15 +178,9 @@ impl NewMachineWindow {
             next.setToolTip(Some(&ns(&why)));
         }
         buttons.push(view(&next));
-        rows.push(view(&stack(mtm, &buttons, false, 8.0)));
-        let page = stack(mtm, &rows, true, 14.0);
-        page.setEdgeInsets(objc2_foundation::NSEdgeInsets { top: 20.0, left: 24.0, bottom: 20.0, right: 24.0 });
-        page.setTranslatesAutoresizingMaskIntoConstraints(false);
-        self.holder.addSubview(&page);
-        page.topAnchor().constraintEqualToAnchor(&self.holder.topAnchor()).setActive(true);
-        page.leadingAnchor().constraintEqualToAnchor(&self.holder.leadingAnchor()).setActive(true);
-        page.trailingAnchor().constraintEqualToAnchor(&self.holder.trailingAnchor()).setActive(true);
-        page.bottomAnchor().constraintEqualToAnchor(&self.holder.bottomAnchor()).setActive(true);
+        let footer = stack(mtm, &buttons, false, 8.0);
+        footer.setEdgeInsets(objc2_foundation::NSEdgeInsets { top: 14.0, left: 24.0, bottom: 20.0, right: 24.0 });
+        (content, footer)
     }
 
     /// A control in the window reported `value`.

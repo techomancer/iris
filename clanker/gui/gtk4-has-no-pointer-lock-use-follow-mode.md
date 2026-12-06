@@ -1,37 +1,23 @@
-# GTK 4 has no pointer lock, so the Linux shell steers the guest's pointer
+# Superseded: GTK 4 has no pointer lock, so the Linux shell steers the guest's pointer
 
-Status: rule (2026-11-28), `iris-gui/frontends/gtk4`.
+Status: history (superseded 2026-12-01). The premise still holds — GDK 4
+exposes no grab, lock, confine or warp — but the conclusion does not: the
+Linux shell now captures the mouse for real, below GTK, on both backends.
 
-**What is missing.** A captured mouse needs two things a toolkit has to
-offer: the pointer confined to the window (or hidden and warped back to the
-middle), and motion reported as deltas rather than positions. GTK 4 exposes
-neither:
+See [[gtk4-has-no-pointer-lock-capture-goes-below-it]] for what it does and
+the gotchas in each path.
 
-- There is no `gdk_device_warp` for applications and no pointer-grab call;
-  GTK 3's `gdk_seat_grab` is gone.
-- Wayland can do it through `pointer-constraints-unstable-v1` and
-  `relative-pointer-unstable-v1`, but GDK keeps both to itself — nothing in
-  the public API locks or confines a pointer. On X11 (and XWayland) the
-  underlying calls exist, but only through the X11 backend's own headers,
-  which would make capture work on one backend and not the other.
+**Why this note was wrong in practice.** It read as a design decision, so the
+shell was left sending only `DisplayAction::PointerAt` while
+`PointerMode::Capture` stayed the default that the core branches on — and the
+core drops `PointerAt` outside Follow mode. A fresh Linux install therefore
+had no working mouse in the guest. The note's own closing rule anticipated the
+fix ("if pointer lock is wanted later, it needs the Wayland protocols through
+a backend-specific crate"); what it did not say is that Follow being the only
+mode the shell could drive made Capture, the default, silently dead.
 
-**What the shell does instead.** The core's Follow mode
-(`PointerMode::Follow`, `model::pointer_follow`), which the plan already
-names for hosts that cannot report motion: the guest's pointer is steered to
-wherever the host's is over the picture. `GuestView` turns a motion event
-into the guest pixel under it (inverting the draw rectangle the same
-`display::picture_size` rule produced) and sends
-`DisplayAction::PointerAt`. Nothing is captured, so nothing has to be
-released; the keyboard reaches the guest while the display has the focus.
-
-**Rules.**
-- Do not add a capture path to the GTK shell that only works on X11. If
-  pointer lock is wanted later, it needs the Wayland protocols through a
-  backend-specific crate, and Follow has to stay for the other backend.
-- The pointer steering is the core's: a shell sends `PointerAt` with guest
-  pixels and buttons, and never computes where the guest's pointer should
-  go. It trails a fast move a little; that is the mode, not a bug.
-- `gtk::GestureClick` with `set_button(0)` reports every button; the held
-  mask comes from the event state (`BUTTON1_MASK` and friends), and the
-  pressed or released button has to be added to or removed from it by hand,
-  because the state describes the moment *before* the event.
+The one rule here that is still true has moved to the new note: a
+`gtk::GestureClick` with `set_button(0)` reports every button, the held mask
+comes from the event state, and the pressed or released button has to be added
+to or removed from it by hand, because the state describes the moment *before*
+the event.

@@ -42,6 +42,10 @@ struct Parts {
     status: Surface,
     display: HWND,
     library_shown: bool,
+    /// Full screen shows the library beside the guest, asked for by the
+    /// toggle. Full screen starts without it; the left edge still slides
+    /// the floating one in.
+    full_library: bool,
     /// The display is in the pane (running, and not in a window of its own).
     display_shown: bool,
     fullscreen: bool,
@@ -88,6 +92,10 @@ pub struct MainWindow {
     pub display: HWND,
     menu: HMENU,
     library_shown: bool,
+    /// The library docked beside the guest in full screen.
+    full_library: bool,
+    /// The guest's display is in the pane, as last laid out.
+    display_in_pane: bool,
     tab: String,
     toast: Option<(String, Instant)>,
     fullscreen: bool,
@@ -159,6 +167,8 @@ impl MainWindow {
             display,
             menu,
             library_shown: true,
+            full_library: false,
+            display_in_pane: false,
             tab: views::TAB_DETAILS.to_string(),
             toast: None,
             fullscreen: false,
@@ -179,6 +189,7 @@ impl MainWindow {
                 status: self.status,
                 display: self.display,
                 library_shown: self.library_shown,
+                full_library: self.full_library && self.fullscreen && self.detached.is_none(),
                 display_shown,
                 // Full screen in a window of its own leaves this one as it is.
                 fullscreen: self.fullscreen && self.detached.is_none(),
@@ -187,7 +198,18 @@ impl MainWindow {
         layout(self.hwnd);
     }
 
+    /// Show or hide the library. In full screen it docks beside the guest,
+    /// as the real sidebar does in a window, and the floating one steps
+    /// aside; in a window it is the pane on the left.
     pub fn toggle_library(&mut self) {
+        if self.fullscreen && self.detached.is_none() {
+            self.full_library = !self.full_library;
+            if self.full_library {
+                CHROME.with(|c| c.set(Chrome { library: false, left_at: None, ..c.get() }));
+            }
+            self.publish(self.display_in_pane);
+            return;
+        }
         self.library_shown = !self.library_shown;
     }
 
@@ -239,7 +261,8 @@ impl MainWindow {
             app.session().head1_live(),
             follows_pointer(app.prefs()),
         );
-        self.publish(running && self.detached.is_none());
+        self.display_in_pane = running && self.detached.is_none();
+        self.publish(self.display_in_pane);
         unsafe {
             let show = |h: HWND, on: bool| {
                 if IsWindowVisible(h).as_bool() != on {
@@ -297,6 +320,9 @@ impl MainWindow {
         let want = d.fullscreen() && running;
         if want != self.fullscreen {
             self.fullscreen = want;
+            // Full screen starts with the whole screen to the guest; the
+            // toggle docks the library again, as on the Mac.
+            self.full_library = false;
             match self.detached {
                 Some(panel) => set_fullscreen(panel, want, None),
                 None => {
@@ -402,8 +428,10 @@ pub fn fake_pointer(at: Option<(f32, f32)>) {
 /// What floats over the full-screen display now, for the test script.
 pub fn describe_chrome() -> String {
     let c = CHROME.with(|c| c.get());
-    let full = PARTS.with(|p| p.get()).is_some_and(|p| p.fullscreen);
-    format!("fullscreen={full} status={} library={}", c.status, c.library)
+    let p = PARTS.with(|p| p.get());
+    let full = p.is_some_and(|p| p.fullscreen);
+    let docked = p.is_some_and(|p| p.full_library);
+    format!("fullscreen={full} status={} library={} docked={docked}", c.status, c.library)
 }
 
 /// The pointer moved, or time passed, in full screen: show or hide what
@@ -438,7 +466,11 @@ fn chrome_tick(hwnd: HWND) {
             c.show_until = None;
         }
         let lib_w = px(hwnd, LIBRARY_W).min(w / 2);
-        if inside && at.x <= px(hwnd, LIBRARY_EDGE) && !near_bottom {
+        if p.full_library {
+            // It is already there, in the room the guest gave it.
+            c.library = false;
+            c.left_at = None;
+        } else if inside && at.x <= px(hwnd, LIBRARY_EDGE) && !near_bottom {
             c.library = true;
             c.left_at = None;
         } else if c.library {
@@ -470,12 +502,6 @@ fn layout(hwnd: HWND) {
         for s in [p.toolbar, p.page] {
             s.show(false);
         }
-        if in_main(p.display) {
-            unsafe {
-                let _ = SetWindowPos(p.display, None, 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-            }
-        }
-        let bar = px(hwnd, STATUS_H);
         let float = |s: Surface, x: i32, y: i32, cw: i32, ch: i32, on: bool| {
             if on {
                 unsafe {
@@ -485,9 +511,23 @@ fn layout(hwnd: HWND) {
                 s.show(false);
             }
         };
+        let bar = px(hwnd, STATUS_H);
+        // The library asked for by the toggle is docked beside the guest, as
+        // the pane holds it in a window; the guest's screen gives it the room.
+        let docked = if p.full_library { px(hwnd, LIBRARY_W).min(w / 2) } else { 0 };
+        if in_main(p.display) {
+            unsafe {
+                let _ = SetWindowPos(p.display, None, docked, 0, (w - docked).max(0), h, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
         float(p.status, 0, h - bar, w, bar, c.status);
-        let lib_h = if c.status { h - bar } else { h };
-        float(p.library, 0, 0, px(hwnd, LIBRARY_W).min(w / 2), lib_h, c.library);
+        if p.full_library {
+            p.library.place(0, 0, docked, h);
+            p.library.show(true);
+        } else {
+            let lib_h = if c.status { h - bar } else { h };
+            float(p.library, 0, 0, px(hwnd, LIBRARY_W).min(w / 2), lib_h, c.library);
+        }
         return;
     }
     let (top, bottom) = (px(hwnd, TOOLBAR_H), px(hwnd, STATUS_H));

@@ -150,6 +150,23 @@ is not in the repository; use any `NetBSD-*-sgimips.iso`.
 tools/netbsd-cd-boot.py NetBSD-11.1-sgimips.iso --cpu r5000   # and --cpu r4400
 ```
 
+## The guest clock's date arithmetic
+
+The real-time clocks' calendar arithmetic is its own crate, `iris-time`:
+`RtcOffset` (how far the guest's clock starts from the host's, the
+configuration's `[rtc_offset]`), `format_unix_utc`, `parse_unix_utc` and the
+proleptic-Gregorian day helpers every RTC device model uses. It depends on
+nothing but serde, so its tests run on their own:
+
+```sh
+cargo test -p iris-time
+```
+
+That is a second, where anything testing it through `iris::config` builds
+the whole emulator as a test binary. `src/config.rs` re-exports the crate
+and keeps one test of its own, for the `[rtc_offset]` section inside a
+complete configuration.
+
 ## Real PROM images
 
 `real_prom_files_load_to_their_payload` (in `src/dev/prom_image.rs`) loads the

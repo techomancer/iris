@@ -1026,10 +1026,7 @@ impl MainWindow {
         if let Some(m) = &bar.mips {
             parts.push(m.clone());
         }
-        let hint = app.display().captured().then(|| {
-            let keys = iris_gui_core::controller::keys::CaptureChords::release_text(true);
-            t!("main-capture-release", keys = keys)
-        });
+        let hint = app.display().captured().then(|| app.display().release_hint());
         if let Some(h) = &hint {
             parts.push(h.clone());
         }

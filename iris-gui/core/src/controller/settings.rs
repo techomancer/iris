@@ -60,13 +60,11 @@ pub mod field {
     pub const VNC_LISTEN: &str = "settings.performance.vnc-listen";
     pub const VNC_FPS: &str = "settings.performance.vnc-fps";
     pub const VNC_PASSWORD: &str = "settings.performance.vnc-password";
-    /// The guest clock's offset from the host's, one field per unit.
-    pub const RTC_YEARS: &str = "settings.clock.years";
-    pub const RTC_MONTHS: &str = "settings.clock.months";
-    pub const RTC_DAYS: &str = "settings.clock.days";
-    pub const RTC_HOURS: &str = "settings.clock.hours";
-    pub const RTC_MINUTES: &str = "settings.clock.minutes";
-    pub const RTC_SECONDS: &str = "settings.clock.seconds";
+    /// The moment the guest's clock starts at, Unix seconds UTC. It is kept
+    /// as a shift from host time (`[rtc_offset]`), so what is picked here is
+    /// turned into one against the host clock as it is now.
+    pub const RTC_AT: &str = "settings.clock.at";
+    /// Back to the host's own clock: it empties `[rtc_offset]`.
     pub const RTC_RESET: &str = "settings.clock.reset";
     /// The gateway's TFTP and rsh servers.
     pub const TFTP_DIR: &str = "settings.network.tftp-dir";
@@ -229,6 +227,12 @@ pub enum FieldKind {
     Toggle(bool),
     Text { value: String, placeholder: String, error: Option<String> },
     Number { value: f64, min: f64, max: f64, step: f64, unit: String },
+    /// A moment in time: Unix seconds UTC, and the range the control offers.
+    /// Reported back as [`Value::Number`], the same way.
+    DateTime { value: i64, min: i64, max: i64 },
+    /// A button that does something to the setting beside it, named by
+    /// `label`; it reports `Value::Bool(true)`.
+    Action,
     Path { value: String, pick: PickKind },
     /// An amount of memory: `mb` now, the totals the machine can hold (a
     /// typed amount snaps to one), and the slider's stops ([`memory_stops`]).
@@ -397,8 +401,7 @@ pub fn action_for(id: &str, value: Value, disk_keys: &[u8], forwards: &[ForwardR
         field::VINO_CAMERA, field::AFFINITY, field::CPU_CORE, field::REX3_CORE, field::REFRESH_CORE,
         field::JIT_THREADS_AUTO, field::JIT_THREADS, field::JIT_CACHE, field::JIT_CACHE_DIR, field::VNC_LISTEN,
         field::VNC_FPS, field::VNC_PASSWORD, field::NFS_ENABLE, field::NFS_DIR, field::NFS_VERSION, field::NFS_PCAP_IP,
-        field::RTC_YEARS, field::RTC_MONTHS, field::RTC_DAYS, field::RTC_HOURS, field::RTC_MINUTES,
-        field::RTC_SECONDS, field::RTC_RESET, field::TFTP_DIR, field::RSH_DIR,
+        field::RTC_AT, field::RTC_RESET, field::TFTP_DIR, field::RSH_DIR,
     ]
     .into_iter()
     .find(|x| *x == f)?;
@@ -578,6 +581,33 @@ impl SettingsController {
                 enabled: at_power_on(),
             });
         }
+        // The guest clock. It is kept as a shift from host time, so this
+        // shows where the machine would start now, and picking a moment
+        // turns it back into a shift (`RtcOffset::between`).
+        {
+            let host = host_now();
+            let (guest, clamped) = cfg.rtc_offset.apply_clamped(host);
+            f.push(Field {
+                id: field::RTC_AT,
+                label: t!("config-rtc-at"),
+                help: Some(t!("config-rtc-at-help")),
+                kind: FieldKind::DateTime { value: guest, min: iris::config::RTC_MIN_UNIX, max: iris::config::RTC_MAX_UNIX },
+                enabled: at_power_on(),
+            });
+            f.push(Field {
+                id: field::RTC_RESET,
+                label: t!("config-rtc-reset"),
+                help: None,
+                kind: FieldKind::Action,
+                enabled: match at_power_on() {
+                    Enabled::Yes if cfg.rtc_offset.is_zero() => Enabled::No(t!("config-rtc-already-host")),
+                    e => e,
+                },
+            });
+            if clamped {
+                f.push(note(Severity::Warning, t!("config-rtc-clamped")));
+            }
+        }
         out.push(Section {
             id: super::ids::settings::GENERAL,
             title: t!("settings-section-machine"),
@@ -634,58 +664,6 @@ impl SettingsController {
             icon: Icon::DisplayScale,
             fields: f,
         });
-
-        // The guest clock: a signed amount per unit, and what the machine
-        // would start at now.
-        {
-            let o = &cfg.rtc_offset;
-            let units: [(&'static str, String, i64); 6] = [
-                (field::RTC_YEARS, t!("config-rtc-years"), o.years),
-                (field::RTC_MONTHS, t!("config-rtc-months"), o.months),
-                (field::RTC_DAYS, t!("config-rtc-days"), o.days),
-                (field::RTC_HOURS, t!("config-rtc-hours"), o.hours),
-                (field::RTC_MINUTES, t!("config-rtc-minutes"), o.minutes),
-                (field::RTC_SECONDS, t!("config-rtc-seconds"), o.seconds),
-            ];
-            let mut clock: Vec<Field> = units
-                .into_iter()
-                .map(|(id, label, value)| Field {
-                    id,
-                    label,
-                    help: None,
-                    kind: FieldKind::Number {
-                        value: value as f64,
-                        min: -9999.0,
-                        max: 9999.0,
-                        step: 1.0,
-                        unit: String::new(),
-                    },
-                    enabled: at_power_on(),
-                })
-                .collect();
-            let host = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            let (guest, clamped) = o.apply_clamped(host);
-            clock.push(Field {
-                id: field::NOTE,
-                label: t!("config-rtc"),
-                help: None,
-                kind: FieldKind::Note(
-                    if clamped { Severity::Warning } else { Severity::Info },
-                    if clamped { t!("config-rtc-clamped") } else { t!("config-rtc-preview", time = iris::config::format_unix_utc(guest)) },
-                ),
-                enabled: Enabled::Yes,
-            });
-            out.push(Section {
-                id: super::ids::settings::CLOCK,
-                title: t!("config-rtc"),
-                summary: if o.is_zero() { t!("common-default") } else { iris::config::format_unix_utc(guest) },
-                icon: Icon::Info,
-                fields: clock,
-            });
-        }
 
         // Disks.
         if !p.is_ip35_bricks() {
@@ -1287,6 +1265,26 @@ impl SettingsController {
     }
 }
 
+/// `YYYY-MM-DD HH:MM:SS` for a Unix time in seconds, UTC: how a shell shows
+/// a [`FieldKind::DateTime`], and what the machine's clock chip keeps.
+pub fn format_datetime(unix_secs: i64) -> String {
+    iris::config::format_unix_utc(unix_secs)
+}
+
+/// The inverse, for a shell whose control takes the moment as text. `None`
+/// when it is not a date, or not a real one.
+pub fn parse_datetime(text: &str) -> Option<i64> {
+    iris::config::parse_unix_utc(text)
+}
+
+/// The host clock now, in Unix seconds UTC; 0 if the host's is before 1970.
+fn host_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 fn note(severity: Severity, text: String) -> Field {
     Field { id: field::NOTE, label: String::new(), help: None, kind: FieldKind::Note(severity, text), enabled: Enabled::Yes }
 }
@@ -1333,36 +1331,19 @@ fn edit_vino(cfg: &mut MachineConfig, edit: impl FnOnce(&mut iris::config::VinoC
 
 fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
     let p = cfg.machine.profile;
-    // The guest clock's offset: one signed amount per unit, and a reset.
-    if let Some(unit) = [
-        (field::RTC_YEARS, 0usize),
-        (field::RTC_MONTHS, 1),
-        (field::RTC_DAYS, 2),
-        (field::RTC_HOURS, 3),
-        (field::RTC_MINUTES, 4),
-        (field::RTC_SECONDS, 5),
-    ]
-    .into_iter()
-    .find_map(|(f, u)| (f == field).then_some(u))
-    {
-        let Value::Number(n) = value else { return false };
-        let o = &mut cfg.rtc_offset;
-        let slot = match unit {
-            0 => &mut o.years,
-            1 => &mut o.months,
-            2 => &mut o.days,
-            3 => &mut o.hours,
-            4 => &mut o.minutes,
-            _ => &mut o.seconds,
-        };
-        let n = n as i64;
-        if *slot == n {
-            return false;
-        }
-        *slot = n;
-        return true;
-    }
     match (field, value) {
+        // The moment picked is kept as a shift from host time, so a date a
+        // whole number of years back stays that many years back as the host
+        // clock runs on.
+        (field::RTC_AT, Value::Number(at)) => {
+            let at = (at as i64).clamp(iris::config::RTC_MIN_UNIX, iris::config::RTC_MAX_UNIX);
+            let want = iris::config::RtcOffset::between(host_now(), at);
+            if cfg.rtc_offset == want {
+                return false;
+            }
+            cfg.rtc_offset = want;
+            true
+        }
         (field::RTC_RESET, _) => {
             if cfg.rtc_offset.is_zero() {
                 return false;
