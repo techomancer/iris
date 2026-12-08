@@ -1840,9 +1840,14 @@ impl Codegen {
 
         // Dispatch: a `Switch` over every entry this compile covers, jumping
         // to that entry's own body block (bypassing its preamble, when
-        // skip_entry_preamble) or its ordinary block otherwise — Cranelift
-        // lowers this to a `br_table` when the case count/density justify
-        // it, or a compare chain otherwise (no separate policy needed here).
+        // skip_entry_preamble) or its ordinary block otherwise. Cranelift's
+        // `Switch` has no density heuristic: it splits the keys into runs of
+        // consecutive offsets, gives each run of two or more a `br_table`,
+        // tests single keys with `icmp eq`, and binary-searches over the runs.
+        // Entries are rarely adjacent words, so in practice this is a compare
+        // tree (median page: 28 entries, about 5 compares to reach one).
+        // The key is switched as an I32: with an I64 key every `br_table`
+        // first checks the key against u32::MAX, a constant-pool load on x64.
         // Any offset none of `entry_words` recognizes (including "some
         // other compile's coverage was clobbered when this compile's
         // publish overwrote the page's shared `func` slot" — a page-level
@@ -1932,7 +1937,9 @@ impl Codegen {
             let target = real_target;
             switch.set_entry(w as u128, target);
         }
-        switch.emit(&mut builder, live_entry_offset, dispatch_miss_block);
+        // Masked to 10 bits above, so the narrowing loses nothing.
+        let switch_key = builder.ins().ireduce(ir::types::I32, live_entry_offset);
+        switch.emit(&mut builder, switch_key, dispatch_miss_block);
         builder.seal_block(entry_block); // entry_block's only predecessor is the caller — always sealable immediately
 
         // Now that `entry_block` is terminated and sealed, fill the per-entry
