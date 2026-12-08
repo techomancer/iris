@@ -439,6 +439,35 @@ macro_rules! dlog_unconditional {
 static NOTICES: Mutex<HashMap<(&'static str, u32, u64), u64, BuildHasherDefault<DefaultHasher>>> =
     Mutex::new(HashMap::with_hasher(BuildHasherDefault::new()));
 
+#[cfg(test)]
+thread_local! {
+    /// Makes every notice due on this thread. `NOTICES` is process-wide, so
+    /// a test that asserts on what a notice computes (a `describe_fault`
+    /// call, say) would otherwise depend on how many notices other tests
+    /// raised first at the same site and key. Set it with
+    /// [`NoticeAlwaysDue`].
+    static NOTICE_ALWAYS_DUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While alive, every notice on this thread is due. Test-only.
+#[cfg(test)]
+pub struct NoticeAlwaysDue(());
+
+#[cfg(test)]
+impl NoticeAlwaysDue {
+    pub fn new() -> Self {
+        NOTICE_ALWAYS_DUE.with(|c| c.set(true));
+        Self(())
+    }
+}
+
+#[cfg(test)]
+impl Drop for NoticeAlwaysDue {
+    fn drop(&mut self) {
+        NOTICE_ALWAYS_DUE.with(|c| c.set(false));
+    }
+}
+
 /// The count of this notice at `site` and `key`, if it is due: the first four, then each power of two.
 pub fn notice_due(site: (&'static str, u32), key: impl std::hash::Hash) -> Option<u64> {
     let key = BuildHasherDefault::<DefaultHasher>::default().hash_one(key);
@@ -446,6 +475,8 @@ pub fn notice_due(site: (&'static str, u32), key: impl std::hash::Hash) -> Optio
     if seen.len() >= 4096 { seen.clear(); }
     let n = seen.entry((site.0, site.1, key)).or_insert(0);
     *n += 1;
+    #[cfg(test)]
+    if NOTICE_ALWAYS_DUE.with(|c| c.get()) { return Some(*n); }
     (*n <= 4 || n.is_power_of_two()).then_some(*n)
 }
 
