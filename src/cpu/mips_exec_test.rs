@@ -8498,6 +8498,9 @@ mod tests {
     /// and BadVAddr, and the bus is asked only after a read has failed.
     #[test]
     fn test_described_uncached_read_fault_still_raises_the_bus_error() {
+        // `describe_fault` is asked only when the notice prints; keep other
+        // tests' notices at the same site and key from suppressing it.
+        let _due = crate::devlog::NoticeAlwaysDue::new();
         let mut outcome = Vec::new();
         for explains in [false, true] {
             let bus = Arc::new(FailingProbe { explains, asked: Mutex::new(Vec::new()) });
@@ -8525,6 +8528,9 @@ mod tests {
     /// and BadVAddr, and the bus is asked once, after the fetch failed.
     #[test]
     fn test_described_uncached_fetch_fault_still_raises_the_bus_error() {
+        // `describe_fault` is asked only when the notice prints; keep other
+        // tests' notices at the same site and key from suppressing it.
+        let _due = crate::devlog::NoticeAlwaysDue::new();
         let mut outcome = Vec::new();
         for explains in [false, true] {
             let bus = Arc::new(FailingProbe { explains, asked: Mutex::new(Vec::new()) });
