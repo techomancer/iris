@@ -278,6 +278,30 @@ fn branch_category_gate(raw: u32, already_classified: Classify) -> Classify {
     }
 }
 
+/// Whether a conditional branch's condition holds whatever the registers
+/// contain, so it has no not-taken edge. Assemblers write `b` as
+/// `beq zero, zero` and `bal` as `bgezal zero`; about 2.6% of the words on
+/// IRIX code pages are `b`. Covers BEQ/BEQL with `rs == rt` (a register
+/// equals itself), BLEZ/BLEZL with `rs == 0`, and BGEZ/BGEZL/BGEZAL/BGEZALL
+/// with `rs == 0`.
+///
+/// The walker follows no not-taken edge for these, and codegen emits them
+/// as unconditional, so both must ask this one function: a walk without
+/// the edge and an emitter that still wanted it would leave codegen jumping
+/// to a word the region does not contain. A Likely form's slot is never
+/// annulled here, because the not-taken path it is annulled on never runs.
+pub fn branch_always_taken(raw: u32) -> bool {
+    let op = (raw >> 26) & 0x3F;
+    let rs = (raw >> 21) & 0x1F;
+    let rt = (raw >> 16) & 0x1F;
+    match op {
+        OP_BEQ | OP_BEQL => rs == rt,
+        OP_BLEZ | OP_BLEZL => rs == 0,
+        OP_REGIMM => rs == 0 && matches!(rt, RT_BGEZ | RT_BGEZL | RT_BGEZAL | RT_BGEZALL),
+        _ => false,
+    }
+}
+
 /// Compute a conditional branch's target word offset, `None` if it leaves
 /// the page. `imm16` is sign-extended and measured in words from the delay
 /// slot's own address (`offset_word + 1`), matching MIPS's
@@ -1197,8 +1221,11 @@ fn finish_visit(instrs: &mut [CompiledInstr; ENTRIES_PER_PAGE], page: &[u32; ENT
             // visit_slot elsewhere, that's fine, both paths agree on
             // whether it's excluded. Both edges are independent — a branch
             // can have one continue and the other exit, or both exit, or
-            // neither.
-            if !visit(instrs, page, page_base, offset + 2, budget) {
+            // neither. A branch whose condition always holds (`b`, `bal`)
+            // has no not-taken edge at all: see `branch_always_taken`.
+            if branch_always_taken(instrs[offset as usize].raw) {
+                // Neither fallthrough field is set: the edge does not exist.
+            } else if !visit(instrs, page, page_base, offset + 2, budget) {
                 let reason = if budget.remaining == 0 { StopReason::Truncated } else { StopReason::Excluded };
                 instrs[offset as usize].fallthrough_exit = Some(reason);
             } else {
@@ -1676,6 +1703,50 @@ mod tests {
         for expect in [0u16, 1, 2, 3] {
             assert!(visited.contains(&expect), "expected offset {} reached", expect);
         }
+    }
+
+    #[test]
+    fn walk_always_taken_branch_has_no_not_taken_edge() {
+        // `b` (BEQ zero,zero), BEQ r1,r1 and `bal` (BGEZAL zero): the word
+        // after the slot is not part of the region.
+        for branch in [
+            i_type(OP_BEQ, 0, 0, 2),
+            i_type(OP_BEQ, 1, 1, 2),
+            i_type(OP_BEQL, 0, 0, 2),
+            i_type(OP_BLEZ, 0, 0, 2),
+            i_type(OP_REGIMM, 0, RT_BGEZ, 2),
+            i_type(OP_REGIMM, 0, RT_BGEZAL, 2),
+        ] {
+            let mut page = [0u32; ENTRIES_PER_PAGE];
+            page[0] = branch;
+            page[1] = 0; // delay slot
+            page[2] = r_type(OP_SPECIAL, 31, 0, 0, 0, FUNCT_JR); // unreachable
+            page[3] = r_type(OP_SPECIAL, 31, 0, 0, 0, FUNCT_JR); // the target
+            let mut a = Analyzer::new();
+            let (result, _) = a.walk(&page, 0, 0);
+            assert!(!result[2].visited, "{branch:#010x}: word 2 is reachable only by the not-taken edge");
+            assert_eq!(result[0].continues_to_fallthrough, None, "{branch:#010x}");
+            assert_eq!(result[0].fallthrough_exit, None, "{branch:#010x}");
+            assert_eq!(result[0].continues_to_taken, Some(3), "{branch:#010x}");
+        }
+    }
+
+    #[test]
+    fn branch_always_taken_only_for_conditions_that_always_hold() {
+        assert!(branch_always_taken(i_type(OP_BEQ, 0, 0, 5)));
+        assert!(branch_always_taken(i_type(OP_BEQ, 7, 7, 5)));
+        assert!(branch_always_taken(i_type(OP_BEQL, 0, 0, 5)));
+        assert!(branch_always_taken(i_type(OP_BLEZ, 0, 0, 5)));
+        assert!(branch_always_taken(i_type(OP_BLEZL, 0, 0, 5)));
+        for rt in [RT_BGEZ, RT_BGEZL, RT_BGEZAL, RT_BGEZALL] {
+            assert!(branch_always_taken(i_type(OP_REGIMM, 0, rt, 5)));
+            assert!(!branch_always_taken(i_type(OP_REGIMM, 1, rt, 5)));
+        }
+        assert!(!branch_always_taken(i_type(OP_BEQ, 1, 2, 5)));
+        assert!(!branch_always_taken(i_type(OP_BNE, 0, 0, 5)), "never taken, not always");
+        assert!(!branch_always_taken(i_type(OP_BGTZ, 0, 0, 5)));
+        assert!(!branch_always_taken(i_type(OP_BLEZ, 1, 0, 5)));
+        assert!(!branch_always_taken(i_type(OP_REGIMM, 0, RT_BLTZ, 5)));
     }
 
     #[test]

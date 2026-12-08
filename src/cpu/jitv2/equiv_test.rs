@@ -3060,6 +3060,49 @@ mod tests {
         assert_branch_matches_interpreter(regimm_branch_layout(crate::cpu::mips_isa::RT_BGEZAL, 1), gpr);
     }
 
+    /// Branches whose condition always holds (`analyzer::branch_always_taken`)
+    /// are emitted with no not-taken arm: the slot runs, Likely or not, and
+    /// the link is written for `bal`. Registers hold values a real compare
+    /// would see as unequal or negative, so a JIT that still tested them
+    /// would diverge.
+    #[test]
+    fn always_taken_branches_match_interpreter() {
+        use crate::cpu::mips_isa::{OP_BEQ, OP_BEQL, OP_BLEZ, OP_BLEZL, RT_BGEZ, RT_BGEZAL, RT_BGEZALL, RT_BGEZL};
+        let mut gpr = [0u64; 32];
+        gpr[1] = 0xFFFF_FFFF_FFFF_FFFF;
+        gpr[2] = 5;
+        assert_branch_matches_interpreter(cond_branch_layout(OP_BEQ, 0, 0), gpr);
+        assert_branch_matches_interpreter(cond_branch_layout(OP_BEQ, 1, 1), gpr);
+        assert_branch_matches_interpreter(cond_branch_layout(OP_BLEZ, 0, 2), gpr);
+        assert_branch_matches_interpreter(regimm_branch_layout(RT_BGEZ, 0), gpr);
+        assert_branch_matches_interpreter(regimm_branch_layout(RT_BGEZAL, 0), gpr);
+        assert_likely_taken_matches_interpreter(cond_branch_layout(OP_BEQL, 0, 0), gpr);
+        assert_likely_taken_matches_interpreter(cond_branch_layout(OP_BLEZL, 0, 0), gpr);
+        assert_likely_taken_matches_interpreter(regimm_likely_layout(RT_BGEZL, 0), gpr);
+        assert_likely_taken_matches_interpreter(regimm_likely_layout(RT_BGEZALL, 0), gpr);
+    }
+
+    /// An always-taken branch whose target is in the region, with a word
+    /// after the slot that only the (absent) not-taken edge reaches. The
+    /// region is the branch, its slot, the target and a `jr`; word 2 is
+    /// `break`, so running it would raise an exception.
+    #[test]
+    fn always_taken_branch_continues_to_in_region_target() {
+        use crate::cpu::mips_isa::{OP_ADDIU, OP_BEQ, OP_SPECIAL};
+        let page = vec![
+            (0, make_i(OP_BEQ, 0, 0, 2)),          // b word 3
+            (1, make_i(OP_ADDIU, 0, 5, 1)),        // slot: r5 = 1
+            (2, 0x0000_000D),                      // break: never runs
+            (3, make_i(OP_ADDIU, 5, 6, 2)),        // r6 = r5 + 2
+            (4, (OP_SPECIAL << 26) | (31 << 21) | 0x08), // jr ra
+            (5, make_i(OP_ADDIU, 6, 7, 3)),        // slot: r7 = r6 + 3
+        ];
+        let mut gpr = [0u64; 32];
+        gpr[31] = 0xFFFF_FFFF_8000_0400;
+        let pc = 0xFFFF_FFFF_8000_0000u64;
+        assert_jit_matches_interpreter_page(&page, gpr, pc, 0, 5, 16);
+    }
+
     #[test]
     fn bltzal_bgezal_not_taken_match_interpreter() {
         let mut gpr = [0u64; 32];

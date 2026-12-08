@@ -7265,6 +7265,21 @@ fn emit_branch_or_jump(
         terminated
     };
 
+    // `b`/`bal` and the like: the condition always holds, and the walker
+    // followed no not-taken edge (`analyzer::branch_always_taken`), so there
+    // is no `word + 2` block to fall to. The slot always runs, Likely or
+    // not, then the taken edge. At 0xFFC (`foreign_page_slot`) the walker
+    // gave both edges `ForeignPageSlot` exits instead, which the ordinary
+    // arms below handle.
+    if !foreign_page_slot && crate::cpu::jitv2::analyzer::branch_always_taken(raw) {
+        let taken_addr = emit_branch_target_addr(ctx, word, raw);
+        if emit_slot(ctx, taken_addr) {
+            return;
+        }
+        emit_branch_taken_edge(ctx, exit_block, block_for_word, instrs[word as usize].taken_exit, word, raw);
+        return;
+    }
+
     match branch.cond {
         BranchCond::Always => {
             // J/JAL are never annulling (Always has no not-taken arm at all).

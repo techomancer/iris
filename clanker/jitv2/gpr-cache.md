@@ -27,10 +27,10 @@ two downstream implementations it started from:
   covers the stubs, the reload-all after an interpreter fallback and the
   reload after the shared load helper. On a 204-page sample, stub loads
   went from 23,233 to 3,295.
-- **A load that survives can still be unreachable in practice.** `b` is
-  `beq zero, zero`, and the analyzer gives it a not-taken edge to the word
-  after its slot. A cached register read on that impossible edge keeps its
-  stub load alive.
+- **A surviving load is only as exact as the region's edges.** Until
+  2026-12-07 `b` (`beq zero, zero`) had a not-taken edge, and a register read
+  on that impossible edge kept its stub load alive. It no longer has one:
+  see [[always-taken-branches-have-no-not-taken-edge]].
 - **A callout that writes a GPR itself must redefine the variable.** There
   are two: `emit_interp_fallback_head` (the interpreter ran an arbitrary
   instruction: reload all, `emit_reload_gpr_cache`), and the shared load
