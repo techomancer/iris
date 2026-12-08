@@ -81,6 +81,10 @@ pub struct Codegen {
     /// one `u32` written once per compile off the hot path, so gating it
     /// bought nothing to begin with.
     last_code_size: u32,
+    /// Scratch for `remove_dead_gpr_reloads`: one flag per IR value, reused
+    /// across compiles so the pass allocates only when a function is larger
+    /// than any before it.
+    value_used: Vec<bool>,
     /// Machine code and alignment of the most recent successful compile, for
     /// the persistent cache (`pcache`). Captured only while the cache is on,
     /// and only when the code is relocation-free, so it can be loaded
@@ -528,6 +532,60 @@ fn emit_reload_gpr_cache(builder: &mut FunctionBuilder, core_ptr: Value, vars: &
     }
 }
 
+/// Delete GPR-slot loads whose value nothing uses, and return how many.
+///
+/// `emit_reload_gpr_cache` loads every cached register (at each entry stub
+/// and after an interpreter fallback), and `emit_load` reloads `rt` after the
+/// shared load helper. SSA construction drops the *uses* of a reload that no
+/// path reads before overwriting, but not the load: Cranelift keeps every
+/// load whose result is unused (the egraph only removes loads marked
+/// `readonly`, and lowering emits any load whatever its uses). Most stub
+/// loads were dead this way. Ours cannot be marked `readonly`, since the same
+/// function stores to those slots, so they are removed here instead.
+///
+/// Only plain `notrap` loads straight off `core_ptr` within `MipsCore::gpr`
+/// are touched: reading `MipsCore` has no side effect, so dropping an unread
+/// one is exact. A value counts as used if any instruction in the layout
+/// names it (or an alias of it) as an argument or a branch argument.
+fn remove_dead_gpr_reloads(func: &mut ir::Function, core_ptr: Value, used: &mut Vec<bool>) -> u32 {
+    use cranelift_codegen::entity::EntityRef;
+    used.clear();
+    used.resize(func.dfg.num_values(), false);
+    let mut block = func.layout.entry_block();
+    while let Some(b) = block {
+        let mut inst = func.layout.first_inst(b);
+        while let Some(i) = inst {
+            for v in func.dfg.inst_values(i) {
+                used[func.dfg.resolve_aliases(v).index()] = true;
+            }
+            inst = func.layout.next_inst(i);
+        }
+        block = func.layout.next_block(b);
+    }
+    let core_ptr = func.dfg.resolve_aliases(core_ptr);
+    let gpr_slots = core_offset_of_gpr(0)..core_offset_of_gpr(32);
+    let mut removed = 0;
+    let mut block = func.layout.entry_block();
+    while let Some(b) = block {
+        let mut inst = func.layout.first_inst(b);
+        while let Some(i) = inst {
+            inst = func.layout.next_inst(i);
+            let ir::InstructionData::Load { opcode: ir::Opcode::Load, arg, flags, offset } = func.dfg.insts[i] else { continue };
+            if func.dfg.resolve_aliases(arg) != core_ptr
+                || !gpr_slots.contains(&i32::from(offset))
+                || !func.dfg.mem_flags[flags].notrap()
+                || used[func.dfg.first_result(i).index()]
+            {
+                continue;
+            }
+            func.layout.remove_inst(i);
+            removed += 1;
+        }
+        block = func.layout.next_block(b);
+    }
+    removed
+}
+
 /// Hard ceiling on `CODEGEN_INTERRUPT_RUN`. 32 guest instructions is
 /// already well past the point of diminishing returns (runs of 32+ are 0.2%
 /// of the corpus; the mean run is 4.33), and it keeps worst-case interrupt
@@ -776,6 +834,7 @@ impl Codegen {
             // constructing here would always no-op).
             mem_helpers: [None; MEM_HELPER_COUNT],
             last_code_size: 0,
+            value_used: Vec::new(),
             last_blob: None,
             last_compile_ran_out_of_memory: false,
             #[cfg(feature = "developer")]
@@ -2498,6 +2557,9 @@ impl Codegen {
         builder.seal_block(exception_call_block);
         builder.seal_block(abs_exit_block);
         builder.finalize(self.module.target_config());
+        if gpr_cache.is_some() {
+            remove_dead_gpr_reloads(&mut self.ctx.func, core_ptr, &mut self.value_used);
+        }
 
         // Anonymous, not named: this module never looks a compiled region
         // up by name again (get_finalized_function(func_id) is always
