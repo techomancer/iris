@@ -104,6 +104,9 @@ enum I2cState {
     SubaddrWrite,
     SubaddrRead,
     DataWrite,
+    // VINO also accepts a repeated address in the data register. A STOP
+    // immediately after an address-shaped payload makes it ordinary data.
+    DataOrRestart(u8),
     DataRead,
 }
 
@@ -164,7 +167,29 @@ impl Cdmc {
     // ── I2C interface ─────────────────────────────────────────────────────
 
     pub fn i2c_write(&self, data: u8) {
+        self.write_bus_byte(data, false);
+    }
+
+    pub(super) fn write_bus_byte(&self, data: u8, held: bool) {
         let mut st = self.state.lock();
+        // A held multi-byte write can contain either address as payload. In
+        // the legacy byte-at-a-time protocol, a repeated write address
+        // selects a new subaddress. A following read identifies a repeated
+        // read address, and STOP commits a pending payload.
+        if let I2cState::DataOrRestart(previous) = st.i2c_state {
+            if previous == st.i2c_write_addr && !held {
+                st.i2c_state = I2cState::SubaddrWrite;
+            } else {
+                Self::write_data(&mut st, previous);
+                st.i2c_state = I2cState::DataWrite;
+            }
+        }
+        if st.i2c_state == I2cState::DataWrite
+            && (data == st.i2c_write_addr || data == st.i2c_read_addr)
+        {
+            st.i2c_state = I2cState::DataOrRestart(data);
+            return;
+        }
         // REPEATED START: a slave-address byte arriving in any non-Idle
         // state means the master issued repeated-start and is re-addressing
         // the bus. Recognise our own write/read addresses and transition
@@ -206,10 +231,8 @@ impl Cdmc {
                 st.i2c_subaddr = data;
                 st.i2c_state   = I2cState::DataRead;
             }
-            I2cState::DataWrite => {
-                Self::reg_w(&mut st, data);
-                st.i2c_subaddr = st.i2c_subaddr.wrapping_add(1) % reg::COUNT as u8;
-            }
+            I2cState::DataWrite => Self::write_data(&mut st, data),
+            I2cState::DataOrRestart(_) => unreachable!(),
             I2cState::DataRead => {
                 dlog_dev!(LogModule::Vino, "CDMC: I2C expected read but got write, returning to idle");
                 st.i2c_state = I2cState::Idle;
@@ -219,6 +242,9 @@ impl Cdmc {
 
     pub fn i2c_read(&self) -> u8 {
         let mut st = self.state.lock();
+        if st.i2c_state == I2cState::DataOrRestart(st.i2c_read_addr) {
+            st.i2c_state = I2cState::DataRead;
+        }
         if st.i2c_state != I2cState::DataRead {
             dlog_dev!(LogModule::Vino, "CDMC: i2c_read called in state {:?}, returning to idle", st.i2c_state);
             st.i2c_state = I2cState::Idle;
@@ -231,7 +257,16 @@ impl Cdmc {
     }
 
     pub fn i2c_stop(&self) {
-        self.state.lock().i2c_state = I2cState::Idle;
+        let mut st = self.state.lock();
+        if let I2cState::DataOrRestart(data) = st.i2c_state {
+            Self::write_data(&mut st, data);
+        }
+        st.i2c_state = I2cState::Idle;
+    }
+
+    fn write_data(st: &mut CdmcState, data: u8) {
+        Self::reg_w(st, data);
+        st.i2c_subaddr = st.i2c_subaddr.wrapping_add(1) % reg::COUNT as u8;
     }
 
     /// Snapshot of image-control registers for the video pixel pipeline.

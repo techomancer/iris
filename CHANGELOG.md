@@ -13,6 +13,10 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ## December 2026
 
+### Video capture
+
+- On the Indy, camera detection follows the digital input connection. IRIX capture clients can share one IndyCam field and record at multiple frame sizes.
+
 ### Audio
 
 - HAL2 digital loopback no longer grows host memory indefinitely when transmission runs with reception

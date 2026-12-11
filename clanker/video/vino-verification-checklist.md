@@ -39,3 +39,17 @@ Consolidates guidance from `clanker/irix/vino-*.md`.
 - `CdmcAdjustedSource` applies gain, colour balance, saturation, and shutter exposure
   to UYVY fields from `source_d1` (`cdmc.rs` → `video_source.rs`)
 - Manual IRIX capture still required to close the checklist end-to-end
+
+## Capture regressions
+
+With an empty D1, the on-board SAA7191 responds on I2C and the camera’s
+CDMC address NACKs. After attaching a D1 source, read version register
+0x0e and write gain values 0x56 and 0x57. When both DMA channels select
+the camera, each field advances both channels with one read from the source.
+Acknowledge one channel’s EOF and check that the IOC line stays asserted
+until the other channel’s EOF is acknowledged.
+
+Check the descriptor-table register at both field boundaries. The second
+field of an IRIX capture uses the end of the last prefetched image group.
+A separate terminal STOP table must leave that cursor intact. Exercise a
+shorter chain as well as the 0x780-byte span used for 640×480.
