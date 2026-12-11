@@ -502,6 +502,42 @@ Build and run it from a checkout with `cargo run -p iris-gui-appkit`, or
 make the app with `iris-gui/frontends/appkit/scripts/bundle.sh` (see the
 script's `--help`).
 
+### The iPad app
+
+An early iPad app is in `iris-gui/frontends/uikit` (UIKit, over the same
+controllers). It has a **Machines** menu (the library, **New Indy**, and
+**Where Files Go**), **Power**, and the guest's screen fitted to the window.
+There are no machine settings, file pickers, saved states or disk browser
+yet: set a machine up on a Mac, or edit its TOML file.
+
+- **Machines and disks** live in the app's Documents folder, which the Files
+  app shows as *On My iPad › IRIS* and Finder shows under the iPad's Files
+  tab. Copy a whole machine folder from a Mac into `machines/`, or make a new
+  Indy and put its disk at `machines/<name>/disks/scsi1.raw`. Disk paths
+  inside the machine's folder work; absolute paths from the Mac do not.
+- **Pointer.** The guest's pointer follows the finger, as Follow mode does on
+  the Mac. A tap clicks, a drag holds the left button, a two-finger tap is
+  the right button and a three-finger tap the middle one. A trackpad or
+  mouse moves the pointer and clicks with its own buttons.
+- **Keyboard.** A hardware keyboard's keys go to the guest by position. The
+  keyboard button brings up the on-screen keyboard, which types US keys.
+- **No JIT.** iPadOS allows none, so the CPU always runs interpreted.
+- **Keep copies of your disks.** iPadOS suspends an app in the background
+  and may end it while IRIX is running, so a disk can be left as a crash
+  would leave it.
+
+Build and install with `iris-gui/frontends/uikit/scripts/bundle.sh` (it needs
+`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`). `--sim
+--install` puts it on the booted simulator. For an iPad, sign in to Xcode
+with your Apple ID, let Xcode make a development provisioning profile for
+the bundle id (`io.techomancer.iris.ipad`, or your own with `--bundle-id`),
+turn on Developer Mode on the iPad, and run
+
+```sh
+iris-gui/frontends/uikit/scripts/bundle.sh --sign "Apple Development: ..." \
+    --provisioning-profile PROFILE.mobileprovision --install "iPad name"
+```
+
 ## 4. Storage model
 
 ### Where things live
@@ -511,6 +547,7 @@ on macOS, `$XDG_CONFIG_HOME/iris` (default `~/.config/iris`) on Linux, including
 AppImage builds, and `%APPDATA%/iris` on Windows. Mac App Store builds use
 Foundation's container home, so the root is inside
 `~/Library/Containers/<bundle id>/Data/Library/Application Support/iris`.
+The iPad app's root is its Documents folder.
 
 ```text
 iris/
@@ -734,7 +771,7 @@ reclaims them at exit). The same bound is applied on **Quit**.
 
 ```
 iris/
-├── Cargo.toml         [workspace] iris, iris-gui, iris-hostcall, iris-checks, iris-prom, iris-gui/frontends/{appkit,gtk4,win32}; iris-hostgl and iris-audio excluded
+├── Cargo.toml         [workspace] iris, iris-gui, iris-hostcall, iris-checks, iris-prom, iris-gui/frontends/{appkit,uikit,gtk4,win32}; iris-hostgl and iris-audio excluded
 ├── src/               iris library + CLI
 └── iris-gui/
     ├── Cargo.toml     the egui app; depends on iris with gpujit and on iris-gui-core

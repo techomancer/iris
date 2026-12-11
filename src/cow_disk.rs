@@ -104,7 +104,7 @@ fn mark_sparse(f: &File) {
 #[cfg(not(windows))]
 fn mark_sparse(_f: &File) {}
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 fn try_reflink(src: &Path, dst: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -133,7 +133,7 @@ fn try_reflink(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
 fn try_reflink(_src: &Path, _dst: &Path) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "reflink not supported on this OS"))
 }

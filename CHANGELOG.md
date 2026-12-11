@@ -13,6 +13,11 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ## December 2026
 
+### Builds
+
+- An early iPad app (`iris-gui/frontends/uikit`): pick and make machines, power them, and use the guest with touch,
+  a trackpad or a keyboard. Interpreter only. Built and run in the iOS simulator; not yet run on an iPad.
+
 ### Audio
 
 - HAL2 digital loopback no longer grows host memory indefinitely when transmission runs with reception

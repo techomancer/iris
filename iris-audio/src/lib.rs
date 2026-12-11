@@ -32,7 +32,7 @@
 //! [`backend`] for what a host audio system has to provide.
 //!
 //! Backends so far: PulseAudio's native protocol (which PipeWire also
-//! serves), WASAPI on Windows, CoreAudio on macOS, a WAV file played in
+//! serves), WASAPI on Windows, CoreAudio on macOS and iOS, a WAV file played in
 //! real time, and one that plays to nothing. Input has its interface
 //! ([`Capture`], [`Backend::open_input`], [`Input`]) but no implementation.
 
@@ -54,6 +54,8 @@ pub use backend::file::FileBackend;
 pub use backend::null::NullBackend;
 #[cfg(all(unix, feature = "pulse"))]
 pub use backend::pulse::PulseBackend;
+#[cfg(all(target_os = "ios", feature = "coreaudio"))]
+pub use backend::remoteio::RemoteIoBackend;
 #[cfg(all(windows, feature = "wasapi"))]
 pub use backend::wasapi::WasapiBackend;
 pub use backend::{Backend, Capture, CaptureInfo, InputRequest, OutputRequest, Render, RenderInfo, StreamHandle};
@@ -108,7 +110,7 @@ pub enum BackendChoice {
     Pulse,
     /// WASAPI, on Windows.
     Wasapi,
-    /// CoreAudio, on macOS.
+    /// CoreAudio, on macOS and iOS.
     CoreAudio,
     /// Nothing: frames are taken in real time and discarded; see
     /// [`NullBackend`].
@@ -149,18 +151,20 @@ impl Audio {
             BackendChoice::Wasapi | BackendChoice::Default => Arc::new(WasapiBackend::new()),
             #[cfg(not(all(windows, feature = "wasapi")))]
             BackendChoice::Wasapi => return Err(Error::Unsupported("the WASAPI backend")),
-            // Every Unix but macOS: Linux, and the BSDs until they have a
+            // Every Unix but Apple's: Linux, and the BSDs until they have a
             // backend for their own sound.
-            #[cfg(all(unix, not(target_os = "macos"), feature = "pulse"))]
+            #[cfg(all(unix, not(target_vendor = "apple"), feature = "pulse"))]
             BackendChoice::Default => Arc::new(PulseBackend::new(app.clone())),
             #[cfg(all(target_os = "macos", feature = "coreaudio"))]
             BackendChoice::CoreAudio | BackendChoice::Default => Arc::new(CoreAudioBackend::new()),
-            #[cfg(not(all(target_os = "macos", feature = "coreaudio")))]
+            #[cfg(all(target_os = "ios", feature = "coreaudio"))]
+            BackendChoice::CoreAudio | BackendChoice::Default => Arc::new(RemoteIoBackend::new()),
+            #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "coreaudio")))]
             BackendChoice::CoreAudio => return Err(Error::Unsupported("the CoreAudio backend")),
             #[cfg(not(any(
-                all(unix, not(target_os = "macos"), feature = "pulse"),
+                all(unix, not(target_vendor = "apple"), feature = "pulse"),
                 all(windows, feature = "wasapi"),
-                all(target_os = "macos", feature = "coreaudio")
+                all(any(target_os = "macos", target_os = "ios"), feature = "coreaudio")
             )))]
             BackendChoice::Default => return Err(Error::Unsupported("audio on this platform (no backend yet)")),
         };

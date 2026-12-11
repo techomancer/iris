@@ -23,7 +23,7 @@ pub(super) struct NatIcmpEntry {
 
 /// Linux: unprivileged SOCK_DGRAM+ICMPV4 works (kernel ≥3.11) but Time Exceeded
 ///   replies are not delivered, so traceroute sees * * * for intermediate hops.
-/// macOS: unprivileged SOCK_DGRAM works for any user and, unlike Linux, recv
+/// macOS and iOS: unprivileged SOCK_DGRAM works for any user and, unlike Linux, recv
 ///   yields the full IP header and delivers Time Exceeded; SOCK_RAW (root) is
 ///   the fallback.
 /// Windows: SOCK_RAW+ICMPV4 needs admin; Time Exceeded is delivered on recv.
@@ -31,9 +31,9 @@ fn icmp_socket() -> std::io::Result<Socket> {
     let new = |t| Socket::new(Domain::IPV4, t, Some(Protocol::ICMPV4));
     #[cfg(target_os = "linux")]
     { new(Type::DGRAM) }
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     { new(Type::DGRAM).or_else(|_| new(Type::RAW)) }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
     { new(Type::RAW) }
 }
 

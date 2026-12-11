@@ -1,3 +1,6 @@
+// The window's settings have nothing to set on iOS.
+#![cfg_attr(target_os = "ios", allow(unused_variables))]
+
 use iris::config::load_config;
 use iris::machine::Machine;
 
@@ -38,7 +41,8 @@ fn main() {
     let lock_aspect_ratio = cfg.lock_aspect_ratio;
     let ui_renderer = cfg.renderer;
     iris::display::set_host_vsync(cfg.vsync);
-    let headless = cfg.headless;
+    // An iOS simulator runs this program for tests; it has no window to open.
+    let headless = cfg.headless || cfg!(target_os = "ios");
     let gdb_port = cfg.gdb_port;
     let ci_enabled = cfg.ci;
     let ci_display = cfg.ci_display;
@@ -71,8 +75,9 @@ fn main() {
     // loop per process, failed attempts included, so this one is kept for
     // the window below.
     let wants_window = !headless && !(ci_enabled && !ci_display);
+    #[cfg(not(target_os = "ios"))]
     let mut early_loop = (wants_window && gpu_raster).then(winit::event_loop::EventLoop::new);
-    #[cfg(feature = "wgpu")]
+    #[cfg(all(feature = "wgpu", not(target_os = "ios")))]
     if let Some(Ok(event_loop)) = &early_loop {
         iris::wgpu::set_display(event_loop.owned_display_handle());
     }
@@ -189,35 +194,38 @@ fn main() {
         // std::process::exit.
         std::thread::park();
     } else {
-        use iris::ui::Ui;
-        use winit::event_loop::EventLoop;
-        let event_loop = early_loop.take().unwrap_or_else(EventLoop::new).unwrap();
-        // The UI's own wgpu device (the wgpu renderer without a board
-        // device) is opened on the window's display too.
-        #[cfg(feature = "wgpu")]
-        iris::wgpu::set_display(event_loop.owned_display_handle());
-        let display = machine.get_display().expect("a graphics board must be present in non-headless mode");
-        let mut ui = match Ui::new(machine.get_ps2(), display, machine.disc_changer(), machine.get_timer_manager(), &event_loop, scale, scroll_pixels_per_line, lock_aspect_ratio, ui_renderer) {
-            Ok(ui) => ui,
-            Err(error) => {
-                eprintln!("iris: cannot initialize the graphics window: {error}");
-                iris::workstation::exit_process("graphics initialization failure", 1, || {
-                    iris::workstation::stop_and_flush(&mut *machine, "graphics initialization failure")
-                });
-                return;
+        #[cfg(not(target_os = "ios"))]
+        {
+            use iris::ui::Ui;
+            use winit::event_loop::EventLoop;
+            let event_loop = early_loop.take().unwrap_or_else(EventLoop::new).unwrap();
+            // The UI's own wgpu device (the wgpu renderer without a board
+            // device) is opened on the window's display too.
+            #[cfg(feature = "wgpu")]
+            iris::wgpu::set_display(event_loop.owned_display_handle());
+            let display = machine.get_display().expect("a graphics board must be present in non-headless mode");
+            let mut ui = match Ui::new(machine.get_ps2(), display, machine.disc_changer(), machine.get_timer_manager(), &event_loop, scale, scroll_pixels_per_line, lock_aspect_ratio, ui_renderer) {
+                Ok(ui) => ui,
+                Err(error) => {
+                    eprintln!("iris: cannot initialize the graphics window: {error}");
+                    iris::workstation::exit_process("graphics initialization failure", 1, || {
+                        iris::workstation::stop_and_flush(&mut *machine, "graphics initialization failure")
+                    });
+                    return;
+                }
+            };
+            let more_heads: Vec<_> = (1..).map_while(|n| machine.display(n)).collect();
+            for head in more_heads {
+                if let Err(error) = ui.add_head(head, &event_loop) {
+                    eprintln!("iris: cannot initialize the secondary graphics window: {error}");
+                    iris::workstation::exit_process("secondary graphics initialization failure", 1, || {
+                        iris::workstation::stop_and_flush(&mut *machine, "secondary graphics initialization failure")
+                    });
+                    return;
+                }
             }
-        };
-        let more_heads: Vec<_> = (1..).map_while(|n| machine.display(n)).collect();
-        for head in more_heads {
-            if let Err(error) = ui.add_head(head, &event_loop) {
-                eprintln!("iris: cannot initialize the secondary graphics window: {error}");
-                iris::workstation::exit_process("secondary graphics initialization failure", 1, || {
-                    iris::workstation::stop_and_flush(&mut *machine, "secondary graphics initialization failure")
-                });
-                return;
-            }
+            ui.run(event_loop);
         }
-        ui.run(event_loop);
     }
 
     let _ = iris::workstation::stop_and_flush(&mut *machine, "exit");

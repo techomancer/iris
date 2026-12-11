@@ -26,6 +26,8 @@ pub mod file;
 pub mod null;
 #[cfg(all(unix, feature = "pulse"))]
 pub mod pulse;
+#[cfg(all(target_os = "ios", feature = "coreaudio"))]
+pub mod remoteio;
 #[cfg(all(windows, feature = "wasapi"))]
 pub mod wasapi;
 

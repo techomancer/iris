@@ -1,5 +1,5 @@
 [workspace]
-members = ["iris-gui", "iris-time", "iris-hostcall", "iris-checks", "iris-prom", "iris-gui/frontends/appkit", "iris-gui/frontends/gtk4", "iris-gui/frontends/win32"]
+members = ["iris-gui", "iris-time", "iris-hostcall", "iris-checks", "iris-prom", "iris-gui/frontends/appkit", "iris-gui/frontends/uikit", "iris-gui/frontends/gtk4", "iris-gui/frontends/win32"]
 # iris-hostgl is built only through `--features hostgl`, never by a plain or
 # `--workspace` build: it links the host's OpenGL (OpenGL.framework, libGL), which hosts
 # such as RISC-V boards do not have.
@@ -300,8 +300,6 @@ supports-unicode = "3"
 log = "0.4"
 env_logger = "0.11"
 winit = "0.30"
-glutin = "0.32"
-glutin-winit = "0.5"
 glow = "0.17"
 raw-window-handle = "0.6"
 rtrb = "0.4"
@@ -336,9 +334,6 @@ parking_lot = "0.12"
 spin = "0.9"
 # The VPro fragment pipeline's four-pixel lanes (src/dev/odyssey/pipe/lanes.rs).
 fearless_simd = "0.4.1"
-# rfd >= 0.16 dropped the async-std/tokio runtime features: `xdg-portal` now
-# pulls its own `pollster` executor to block on the portal's async D-Bus calls.
-rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 gdbstub = { version = "0.7", features = ["std"] }
 gdbstub_arch = "0.3"
 cranelift-codegen    = { version = "0.134", optional = true }
@@ -357,8 +352,6 @@ wgpu = { version = "30", optional = true }
 ash = { version = "0.38", optional = true }
 libchdman-rs = { version = "0.289.2", features = ["prebuilt"] }
 pcap = { version = "2", optional = true }
-shared_memory = { package = "shared_memory_extended", version = "0.13" }
-raw_sync      = { version = "0.1" }
 iris-hostcall = { path = "iris-hostcall", optional = true }
 iris-hostgl = { path = "iris-hostgl", optional = true }
 # JUnit reports from `iris-bench run --junit` and the bare-metal suite tests,
@@ -370,6 +363,19 @@ rustyline = { version = "19", optional = true, default-features = false }
 ratatui = { version = "0.30", optional = true, features = ["unstable-rendered-line-info"] }
 # `http-media`'s client: ring-backed rustls with the bundled Mozilla roots, no gzip.
 ureq = { version = "3.5", optional = true, default-features = false, features = ["rustls"] }
+
+# What iOS has no version of: OpenGL windows and contexts (src/ui.rs,
+# src/headless_gl.rs), file dialogs (src/ui.rs), and the shared memory and
+# cross-process events of the Ultra64 bridge (src/dev/ultra64.rs).
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+glutin = "0.32"
+glutin-winit = "0.5"
+# rfd >= 0.16 dropped the async-std/tokio runtime features: `xdg-portal` now
+# pulls its own `pollster` executor to block on the portal's async D-Bus calls.
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+shared_memory = { package = "shared_memory_extended", version = "0.13" }
+raw_sync      = { version = "0.1" }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 nokhwa = { version = "0.10", features = ["input-avfoundation"] }
 

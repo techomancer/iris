@@ -190,8 +190,9 @@ impl AppController {
     pub fn launch(notify: Arc<dyn Notify>) -> Self {
         // The core must not exit the process when a guest powers off.
         std::env::set_var("IRIS_NO_EXIT_ON_POWEROFF", "1");
-        // The App Sandbox only allows MAP_JIT pages; the JITs would be killed.
-        #[cfg(feature = "appstore")]
+        // The App Sandbox only allows MAP_JIT pages, and iOS none at all; the
+        // JITs would be killed.
+        #[cfg(any(feature = "appstore", target_os = "ios"))]
         std::env::set_var("IRIS_NO_JIT", "1");
         crate::model::single_instance::acquire();
         let prefs = GuiSettings::load();

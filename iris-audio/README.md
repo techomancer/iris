@@ -36,9 +36,10 @@ println!("{:?}", out.stats());
 | Null backend (frames taken in real time and discarded) | working |
 | Tee (`OutputConfig::tee`: record what the device was given) | working |
 | Mixer (`Audio::open_outputs`: several outputs, each at its own rate, in one host stream) | working, unit-tested in simulated time |
-| PulseAudio protocol backend (PulseAudio and PipeWire's pipewire-pulse) | working on Linux; built on every Unix and the default on all but macOS, not yet run on a BSD; discards like the null backend while there is no server |
+| PulseAudio protocol backend (PulseAudio and PipeWire's pipewire-pulse) | working on Linux; built on every Unix and the default on all but macOS and iOS, not yet run on a BSD; discards like the null backend while there is no server |
 | WASAPI backend (Windows 10 and later) | working, follows a switch of the default output device; discards like the null backend while there is no device |
 | CoreAudio backend (macOS) | working; written to follow the default output device, which has not been watched yet; discards like the null backend while there is no device |
+| CoreAudio backend (iOS, RemoteIO) | run silently in a simulator, not yet on a device; discards like the null backend while the system has taken the output away. The app sets up the audio session |
 | ALSA, native PipeWire backends | not started |
 | Input | interface only (`Capture`, `Backend::open_input`, `Input`) |
 

@@ -1,0 +1,35 @@
+[package]
+name = "iris-gui-uikit"
+version = "0.1.0"
+edition = "2021"
+description = "IRIS for iPad: UIKit over iris-gui-core's controllers"
+license = "BSD-3-Clause"
+publish = false
+
+# A pure view over iris_gui_core::controller, as the AppKit shell is. Gated on
+# iOS (D19): elsewhere `cargo build --workspace` builds a binary that only
+# says so. Bundle and install with scripts/bundle.sh.
+
+[[bin]]
+name = "iris-uikit"
+path = "src/main.rs"
+
+[features]
+# The interpreter's speed features. iOS allows no JIT, so never jitv2.
+lightning = ["iris/lightning"]
+
+[dependencies]
+iris-gui-core = { path = "../../core" }
+# Only so the features above reach the emulator. The shell's code never
+# names it (iris-gui/scripts/check-boundaries.sh).
+iris = { path = "../../..", features = ["gpujit"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-core-foundation = "0.3"
+objc2-ui-kit = "0.3"
+objc2-quartz-core = { version = "0.3", features = ["objc2-metal"] }
+objc2-metal = "0.3"
+block2 = "0.6"
+dispatch2 = "0.3"

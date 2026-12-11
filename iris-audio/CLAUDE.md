@@ -66,7 +66,7 @@ it. `PulseBackend::new` no longer fails when there is no server: the first
 and `.server(path)` names a socket.
 
 `pulse` is built on every Unix and is `BackendChoice::Default` on all of
-them except macOS, so FreeBSD has it. It has never been compiled or run
+them except macOS and iOS, so FreeBSD has it. It has never been compiled or run
 there: this host has no cross toolchain.
 
 Done on macOS: the `coreaudio` backend (`src/backend/coreaudio.rs`).
@@ -74,6 +74,8 @@ Checklist steps 1 to 5 and 8 were run silently; see the README's
 measurements. Steps 6 and 7 have not been done with a real device: closing,
 discarding and reopening have only run with the loss of the device
 simulated in the code.
+
+On iOS: the `remoteio` backend, run only in a simulator (see the notes).
 
 Not started: `pipewire`, `alsa`. Input is interface only.
 
@@ -240,6 +242,13 @@ Run each with `examples/tone` and record the numbers in the README's
 - Commit only when asked. Do not push anywhere unless asked.
 
 ## Notes between sessions
+
+- 2026-12-11, macOS: the `remoteio` backend (`src/backend/remoteio.rs`)
+  written for iOS, where it is `BackendChoice::Default`. Run silently in an
+  iOS 27.1 simulator: no underruns at `--burst 4`, `--burst 1024` or
+  `--rate 11025`. Not run on a device, and nobody has watched an
+  interruption (a phone call) take the output away and give it back. The
+  program above must set up the AVAudioSession.
 
 - 2026-11-13, Linux: `Audio::open_outputs` and `src/mix.rs` (`Mixer`) added
   for IRIS's O2 audio, which has two DACs at different rates. The voice set
