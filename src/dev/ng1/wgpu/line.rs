@@ -8,7 +8,7 @@ use crate::dev::ng1::rex3::{
 };
 use crate::dev::ng1::rex3_flat_fill::FillPlane;
 use crate::dev::ng1::rex3_generic::{
-    calculate_fb_address, ls_pattern_state_after, DynMode, Mode,
+    calculate_fb_address, framebuffer_write_mask, ls_pattern_state_after, DynMode, Mode,
 };
 use crate::dev::ng1::rex3_shape;
 
@@ -545,6 +545,7 @@ fn prepare_line_for(
     context: &Rex3Context,
     operation: LineOperation,
 ) -> Result<PreparedLine, &'static str> {
+    let mode = rex3_shape::unpack(context.drawmode0.0, context.drawmode1.0, context.clipmode);
     let dm0 = context.drawmode0;
     let dm1 = context.drawmode1;
     let kind = match dm0.adrmode() {
@@ -716,7 +717,7 @@ fn prepare_line_for(
             y_major,
             major_decreasing: geometry.major_decreasing(),
             color: raw_color,
-            write_mask: context.wrmask,
+            write_mask: framebuffer_write_mask(context, &mode),
             payload_words: pixel_count,
             shaded: operation == LineOperation::Draw && final_shade.is_some(),
             shade_linear: final_shade.is_some()

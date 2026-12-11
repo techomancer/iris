@@ -173,7 +173,10 @@ There is no video memory apart from the frame buffers. With CPU raster,
 `fb_rgb` and `fb_aux` are two `Box<[u32]>` allocations of 2048 x 1024 words.
 Resident mode instead makes equally sized wgpu buffers authoritative; the CPU
 allocations remain stale compatibility/snapshot storage until an explicit
-observation. Each bit of a pixel is one plane. The auxiliary plane carries the
+observation. RGB24 words use packed BGR storage. Physical COLORVRAM and WRMASK plane
+values are decoded at the raster boundary, including resident GPU state slots;
+register and snapshot values retain the hardware encoding.
+Each bit of a pixel is one plane. The auxiliary plane carries the
 overlay, popup and CID planes (`CompositorSource`, `src/compositor.rs`).
 
 `rex-dirty-upload`, off by default, tracks damage in tiles (`rex3_dirty.rs`), so a
