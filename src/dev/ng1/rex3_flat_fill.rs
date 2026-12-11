@@ -11,7 +11,7 @@ use super::rex3::{
     DRAWMODE1_PLANES_OLAY, DRAWMODE1_PLANES_PUP, DRAWMODE1_PLANES_RGB, DRAWMODE1_PLANES_RGBA,
     OCTANT_XDEC, OCTANT_YDEC, REX3_COORD_BIAS, REX3_SCREEN_HEIGHT, REX3_SCREEN_WIDTH,
 };
-use super::rex3_generic::{fastclear_color, ls_pattern_state_after, Mode};
+use super::rex3_generic::{framebuffer_write_mask, fastclear_color, ls_pattern_state_after, Mode};
 use super::rex3_shape;
 #[cfg(feature = "wgpu")]
 use super::wgpu::{
@@ -41,7 +41,8 @@ pub(crate) enum FillKind {
 /// Although the planes have 2048 columns, CPU/JIT writes stop at column
 /// 1344. Ordinary commands retain the raw source in `color`; clears retain
 /// their replicated `COLORVRAM` word. Walker endpoints remain unwindowed so
-/// clipped lanes can recover pattern phase. `write_mask` remains a full word.
+/// clipped lanes can recover pattern phase. `write_mask` uses framebuffer storage
+/// order; RGB24 physical planes are decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FlatFill {
     pub(crate) kind: FillKind,
@@ -243,7 +244,7 @@ pub(crate) fn prepare_resident_flat_fill(
             rows: walk.rows,
             first_row_complete: walk.first_row_complete,
             color,
-            write_mask: context.wrmask,
+            write_mask: framebuffer_write_mask(context, &mode),
         })
     } else {
         None
@@ -417,7 +418,10 @@ fn prepare(context: &Rex3Context) -> Result<PreparedFlatFill, &'static str> {
     let max_y = y0.max(y1).min(REX3_SCREEN_HEIGHT - 1);
     let pixel_width = i64::from(walker_x1).abs_diff(i64::from(walker_x0)) + 1;
     let pixel_height = i64::from(walker_y1).abs_diff(i64::from(walker_y0)) + 1;
-    let fill = if min_x > max_x || min_y > max_y || context.wrmask == 0 {
+    // RGB24 WRMASK names physical VRAM planes, while this fill writes the
+    // packed BGR framebuffer, just like the CPU and JIT write stages.
+    let write_mask = framebuffer_write_mask(context, &mode);
+    let fill = if min_x > max_x || min_y > max_y || write_mask == 0 {
         None
     } else {
         let color = (context.get_colori() & 0x00FF_FFFF)
@@ -444,7 +448,7 @@ fn prepare(context: &Rex3Context) -> Result<PreparedFlatFill, &'static str> {
             rows: pixel_height as u32,
             first_row_complete: true,
             color,
-            write_mask: context.wrmask,
+            write_mask,
         })
     };
     let advance = if block {
@@ -699,7 +703,7 @@ mod tests {
                     rows: 6,
                     first_row_complete: true,
                     color: 0x7A33_2211,
-                    write_mask: 0xAA00_00FF,
+                    write_mask: 0x00C0_E0E0,
                 })
             );
             assert_eq!(
@@ -772,7 +776,8 @@ mod tests {
                     (3, 2, 7, 7)
                 );
                 if fast_clear {
-                    assert_eq!(fill.color, 0x00ab_cdef);
+                    // Physical COLORVRAM planes 0xabcdef decode to packed BGR.
+                    assert_eq!(fill.color, 0x00fd_e5b6);
                 }
 
                 let seed: Vec<u32> = (0..PIXELS as u32)

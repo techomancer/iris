@@ -694,6 +694,35 @@ fn read_plane<M: Mode>(fb: &Framebuffers, m: &M, addr: u32) -> u32 {
     (raw >> shift) & mask
 }
 
+/// Decode physical RGB24 VRAM planes into our packed 0xBBGGRR framebuffer.
+/// REX3 table 22 / RB2 table 4.4 lay out bits 23..0 as B0 R0 G0 ... B7 R7 G7.
+/// COLORVRAM fast clears bypass RB2's normal write formatter; WRMASK is also
+/// already in physical-plane order. Register storage/readback stays unchanged.
+#[inline(always)]
+fn rgb24_planes_to_bgr(v: u32) -> u32 {
+    #[inline(always)]
+    fn component(mut v: u32) -> u32 {
+        v &= 0x249249;
+        v = (v | (v >> 2)) & 0x0c30c3;
+        v = (v | (v >> 4)) & 0x00f00f;
+        v = (v | (v >> 8)) & 0x0000ff;
+        v.reverse_bits() >> 24
+    }
+    component(v >> 1) | (component(v) << 8) | (component(v >> 2) << 16)
+}
+
+#[inline(always)]
+fn uses_rgb24_planes<M: Mode>(m: &M) -> bool {
+    m.planes() == DRAWMODE1_PLANES_RGB && m.rgbmode() != 0
+        && m.drawdepth() == DRAWMODE1_DRAWDEPTH_24
+}
+
+/// Decode WRMASK for the framebuffer representation without changing register state.
+#[inline(always)]
+pub(crate) fn framebuffer_write_mask<M: Mode>(ctx: &Rex3Context, m: &M) -> u32 {
+    if uses_rgb24_planes(m) { rgb24_planes_to_bgr(ctx.wrmask) } else { ctx.wrmask }
+}
+
 /// Masked write to the plane this mode selects.
 #[inline(always)]
 fn write_plane<M: Mode>(fb: &Framebuffers, m: &M, ctx: &Rex3Context, addr: u32, val: u32) {
@@ -702,7 +731,7 @@ fn write_plane<M: Mode>(fb: &Framebuffers, m: &M, ctx: &Rex3Context, addr: u32, 
     }
     let plane = if plane_is_aux(m) { fb.aux } else { fb.rgb };
     let slot = unsafe { &mut *plane.add(addr as usize) };
-    let mask = ctx.wrmask;
+    let mask = framebuffer_write_mask(ctx, m);
     *slot = (*slot & !mask) | (val & mask);
 }
 
@@ -1351,6 +1380,9 @@ fn combine_host_dda<M: Mode>(ctx: &Rex3Context, m: &M, host_pixel: u32) -> u32 {
 #[inline(always)]
 pub fn fastclear_color<M: Mode>(ctx: &Rex3Context, m: &M) -> u32 {
     let v = ctx.colorvram;
+    if uses_rgb24_planes(m) {
+        return rgb24_planes_to_bgr(v);
+    }
     // RGB mode: COLORVRAM holds a 24-bit BGR colour, packed to the plane
     // depth without dither (the spec loads it after RGBMODE and DRAWDEPTH).
     // CI mode: it already holds a plane-depth index.

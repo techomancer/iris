@@ -56,7 +56,7 @@ REX3 handles colors as multi-part values to enable highly precise, drift-free Go
     *   `0x0210` **SLOPERED**, `0x0214` **SLOPEALPHA**, `0x0218` **SLOPEGRN**, `0x021C` **SLOPEBLUE**: Color delta per pixel for shading. Written format is `s(7)12.11` (sign bit, 7 unused, 12 integer, 11 fraction). Can be written as signed magnitude and the hardware converts it to two's complement.
 *   **Special Colors:**
     *   `0x0018` **COLORBACK**: Background color used for opaque stippling (drawing "off" bits as solid) or as a constant destination blend color.
-    *   `0x001C` **COLORVRAM**: Fastclear color. Injected into VRAM during hardware blockfill passes. Write it after DRAWMODE1's RGBMODE and DRAWDEPTH: in RGB mode it is a 24-bit BGR colour, packed to the plane depth like any other RGB write (1:2:1 at 4 bits, 2:3:3 at 8, 4:4:4 at 12, without dither); in CI mode it is the index itself.
+    *   `0x001C` **COLORVRAM**: Fastclear color. Injected into VRAM during hardware blockfill passes. Write it after DRAWMODE1's RGBMODE and DRAWDEPTH: at 4, 8 and 12 bits RGB fast clears pack a BGR colour to the plane depth without dither. On the 24-bit RGB planes it supplies the physical plane bits. CI mode uses the index.
 
 ### 6. Stipple, Pattern, & Host Data Registers
 *   `0x0008` **LSMODE**: Line stipple mode register. Sets length (`LSLENGTH`) and repeat factor (`LSREPEAT`).
@@ -298,6 +298,16 @@ not a cycle-accurate chip model, and the emulated command FIFO is much larger
 than the silicon's. The differences below are deliberate. They are also pinned
 by tests, so a change to any of them fails the suite rather than silently
 altering what a guest sees.
+
+### RGB24 plane masks and fast clears
+
+In RGB mode at a 24-bit draw depth, WRMASK and fast-clear COLORVRAM select
+physical VRAM planes. From bit 23 to bit 0 the order is B0, R0, G0 through
+B7, R7, G7 (REX3 table 22 and RB2 table 4.4). NetBSD’s Newport Xorg driver
+uses that order for accelerated fills and copies. IRIS decodes the planes
+when drawing into its packed BGR framebuffer. Register reads return the
+original bits, and COLORI and host pixel uploads keep their packed format.
+See the [REX3](../datasheets/indy/rex3.pdf) and [RB2](../datasheets/indy/rb2.pdf) specifications.
 
 ### RGB mode is a separate field from plane selection
 

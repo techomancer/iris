@@ -13,8 +13,8 @@ draws a block. The spec says COLORVRAM is loaded after RGBMODE and DRAWDEPTH,
 that is, its meaning depends on them.
 
 Rule: in RGB mode a fastclear packs COLORVRAM like any other RGB write,
-without dither: `rgb24_to_rgb4/8/12`. CI mode uses it as the index. 24bpp is
-unchanged. `fastclear_color` (interpreter, precompiled shaders, and the GPU
+without dither: `rgb24_to_rgb4/8/12`. CI mode uses it as the index. On 24-bit RGB planes,
+COLORVRAM and WRMASK use the physical plane layout from RB2 table 4.4. `fastclear_color` (interpreter, precompiled shaders, and the GPU
 raster, which takes its fastclear colour from it on the host) and the JIT's
 inline copy in `rex3_jit/compiler.rs` agree. 12bpp already did this; 4 and 8
 took the low bits.

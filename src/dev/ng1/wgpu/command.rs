@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::dev::ng1::rex3::{Rex3Context, HOSTRW_BUF_QWORDS};
 use crate::dev::ng1::rex3_flat_fill::{FillKind, FillPlane, FlatFill};
-use crate::dev::ng1::rex3_generic::{fastclear_color, Mode};
+use crate::dev::ng1::rex3_generic::{framebuffer_write_mask, fastclear_color, Mode};
 use crate::dev::ng1::rex3_shape;
 use crate::wgpu::Full;
 
@@ -495,7 +495,8 @@ impl RexStateSlot {
             | context.lsmode.lsrcntsave() << 16
             | context.lsmode.lslength() << 24;
         words[STATE_CLIP_MODE] = context.clipmode;
-        words[STATE_WRITE_MASK] = context.wrmask;
+        let mode = rex3_shape::unpack(context.drawmode0.0, context.drawmode1.0, context.clipmode);
+        words[STATE_WRITE_MASK] = framebuffer_write_mask(context, &mode);
         words[STATE_XYWIN] = context.xywin;
         words[6] = context.topscan;
         words[STATE_LINE_PATTERN] = context.lspattern;
@@ -684,6 +685,24 @@ mod tests {
             color: 0x1234_5678,
             write_mask: 0xa5a5_5a5a,
         }
+    }
+
+    #[test]
+    fn rgb24_state_masks_preserve_physical_plane_selection() {
+        on_large_stack(|| {
+            use crate::dev::ng1::rex3::{DrawMode1, DRAWMODE1_PLANES_RGB, DRAWMODE1_DRAWDEPTH_24};
+            let mut context = Rex3Context::power_on_default();
+            context.drawmode1 = DrawMode1(DRAWMODE1_PLANES_RGB | (DRAWMODE1_DRAWDEPTH_24 << 3) | (1 << 15));
+            // Physical RGB24 WRMASK bit triplets select individual BGR channels.
+            for (planes, pixels) in [(0x492492, 0x0000ff), (0x249249, 0x00ff00), (0x924924, 0xff0000)] {
+                context.wrmask = planes;
+                assert_eq!(RexStateSlot::for_host_fill(&context).words[STATE_WRITE_MASK], pixels);
+                assert_eq!(RexStateSlot::for_copy(&context).words[STATE_WRITE_MASK], pixels);
+                assert_eq!(context.wrmask, planes, "register readback stays physical");
+            }
+            context.drawmode1.0 &= !(1 << 15);
+            assert_eq!(RexStateSlot::for_copy(&context).words[STATE_WRITE_MASK], context.wrmask);
+        });
     }
 
     #[test]
