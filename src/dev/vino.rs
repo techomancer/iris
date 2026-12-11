@@ -156,7 +156,7 @@ pub mod i2c_ctrl {
     pub const NACK: u32        = 1 << 5; // r: 1=no acknowledge received
     // bit 6 reserved
     pub const BUS_ERR: u32     = 1 << 7; // r: 1=bus error (arbitration lost)
-    pub const MASK: u32        = 0xB7;   // writable bits
+    pub const WRITABLE: u32    = NOT_IDLE | READ | HOLD_BUS;
 }
 
 // ─── I2C data register (offset 0x0020) ───────────────────────────────────────
@@ -268,6 +268,8 @@ struct ChannelState {
     page_index:     u32, // byte offset within current 4 K page (bits [11:3])
     next_desc_ptr:  u32, // pointer to next group-of-four descriptors in memory
     start_desc_ptr: u32, // pointer to start of descriptor table (for interleaved rewind)
+    data_group_end: u32, // end of the last prefetched group that supplied image pages
+    field_group_end: u32, // cursor at the most recently completed field
     descriptors:    [u64; 4], // cached descriptor entries (VALID_BIT in bit 32)
     fifo_threshold: u32,
     fifo_gio_ptr:   u32, // GIO (DMA-read) FIFO pointer
@@ -293,6 +295,8 @@ impl Default for ChannelState {
             page_index:     0,
             next_desc_ptr:  0,
             start_desc_ptr: 0,
+            data_group_end: 0,
+            field_group_end: 0,
             descriptors:    [0u64; 4],
             fifo_threshold: 0,
             fifo_gio_ptr:   0,
@@ -312,6 +316,7 @@ struct VinoState {
     int_status: u32,
     i2c_ctrl:   u32,
     i2c_data:   u32,
+    i2c_data_pending: bool, // data staged before START
     channels:   [ChannelState; 2],
     dmsd:       Saa7191,  // Philips SAA7191B on the VINO I2C bus (addr 0x8A/0x8B)
     cdmc:       Cdmc,     // SGI IndyCam controller on the same bus (addr 0x56/0x57)
@@ -325,9 +330,33 @@ impl Default for VinoState {
             int_status: 0,
             i2c_ctrl:   0,
             i2c_data:   0,
+            i2c_data_pending: false,
             channels:   [ChannelState::default(), ChannelState::default()],
             dmsd:       Saa7191::new(),
             cdmc:       Cdmc::new(),
+        }
+    }
+}
+
+impl VinoState {
+    fn i2c_send(&mut self, camera_attached: bool) {
+        let data = self.i2c_data as u8;
+        if self.dmsd.is_active() {
+            self.dmsd.i2c_write(data);
+        } else if camera_attached && self.cdmc.is_active() {
+            self.cdmc.write_bus_byte(data, self.i2c_ctrl & i2c_ctrl::HOLD_BUS != 0);
+        } else {
+            // Address phase. The analog decoder is on the board, the CDMC
+            // lives in the detachable camera on D1.
+            self.dmsd.i2c_write(data);
+            if camera_attached {
+                self.cdmc.i2c_write(data);
+            }
+        }
+        if self.dmsd.is_active() || (camera_attached && self.cdmc.is_active()) {
+            self.i2c_ctrl &= !i2c_ctrl::NACK;
+        } else {
+            self.i2c_ctrl |= i2c_ctrl::NACK;
         }
     }
 }
@@ -389,6 +418,27 @@ impl Vino {
         }
     }
 
+    fn source_status(&self) -> String {
+        let source = self.source_d1.lock().clone();
+        source.map_or_else(|| "none".into(), |s| s.status())
+    }
+
+    fn has_camera(&self) -> bool { self.source_d1.lock().is_some() }
+
+    pub(crate) fn start_if_camera_attached(&self) {
+        if self.has_camera() { self.start(); }
+    }
+
+    /// Release host capture and break source/physical-memory back references.
+    /// Drop sources outside their locks: camera destruction joins a worker.
+    pub(crate) fn shutdown(&self) {
+        self.stop();
+        let d0 = self.source_d0.lock().take();
+        let d1 = self.source_d1.lock().take();
+        self.sys_mem.lock().take();
+        drop((d0, d1));
+    }
+
     /// Set the interrupt callback (called from machine setup after IOC is ready).
     /// Wire the interrupt to `irq` (the IOC's video line on an Indy). Keeps
     /// vino.rs free of IOC details.
@@ -436,14 +486,10 @@ impl Vino {
         let old = st.int_status;
         st.int_status = (new_status & enable_mask) & isr::MASK;
 
-        let newly_raised = !old & st.int_status;
-        if newly_raised != 0 {
+        // The IOC sees the aggregate level across both channels.
+        if (old == 0) != (st.int_status == 0) {
             if let Some(irq) = irq {
-                irq.set(true);
-            }
-        } else if st.int_status == 0 && old != 0 {
-            if let Some(irq) = irq {
-                irq.set(false);
+                irq.set(st.int_status != 0);
             }
         }
     }
@@ -505,13 +551,9 @@ impl Vino {
 
     fn intr_status_w(st: &mut VinoState, irq: &Option<IrqLine>, val: u32) {
         // A 0-bit in the written value clears the corresponding status bit.
-        for bit in 0..6u32 {
-            if val & (1 << bit) == 0 {
-                st.int_status &= !(1 << bit);
-            }
-        }
-        let cur = st.int_status;
-        Self::raise_interrupt(st, irq, cur);
+        // Leave the old status intact until raise_interrupt compares the levels.
+        let remaining = st.int_status & val;
+        Self::raise_interrupt(st, irq, remaining);
     }
 
     // ── Descriptor operations ─────────────────────────────────────────────
@@ -534,6 +576,9 @@ impl Vino {
                 }
             };
             chan.descriptors[i] = (word as u64 & desc::DATA_MASK) | desc::VALID_BIT;
+        }
+        if chan.descriptors[0] & (desc::JUMP_BIT | desc::STOP_BIT) == 0 {
+            chan.data_group_end = addr.wrapping_add(16);
         }
     }
 
@@ -806,6 +851,7 @@ impl Vino {
         }
 
         let mut st = self.state.lock();
+        st.channels[ch].field_group_end = st.channels[ch].data_group_end;
         st.channels[ch].field_counter = st.channels[ch].field_counter.wrapping_add(1);
         let isr_eof    = if ch == 0 { isr::CHA_EOF } else { isr::CHB_EOF };
         let new_status = st.int_status | isr_eof;
@@ -946,38 +992,30 @@ impl Vino {
                 None    => { thread::sleep(Duration::from_millis(10)); continue; }
             };
 
-            let (control, a_en, b_en) = {
-                let st = self.state.lock();
-                (
-                    st.control,
-                    st.control & ctrl::CHA_DMA_EN != 0,
-                    st.control & ctrl::CHB_DMA_EN != 0,
-                )
-            };
-
-            let field_for = |ch: usize| -> Option<Field> {
-                let select_d1 = if ch == 0 { ctrl::CHA_SELECT_D1 } else { ctrl::CHB_SELECT_D1 };
-                let src = if control & select_d1 != 0 {
-                    self.source_d1.lock().clone()?
-                } else {
-                    self.source_d0.lock().clone()?
-                };
-                Some(src.next_field())
-            };
-
-            if a_en {
-                match field_for(0) {
-                    Some(field) => self.pump_field(0, &field, &mem),
-                    None => { thread::sleep(Duration::from_millis(10)); continue; }
-                }
-            }
-            if b_en {
-                match field_for(1) {
-                    Some(field) => self.pump_field(1, &field, &mem),
-                    None => { thread::sleep(Duration::from_millis(10)); continue; }
-                }
+            let control = self.state.lock().control;
+            if !self.pump_inputs(control, &mem) {
+                thread::sleep(Duration::from_millis(10));
             }
         }
+    }
+
+    /// Each selected physical input supplies one field per iteration. A second
+    /// channel on that input sees the same pixels and parity.
+    fn pump_inputs(&self, control: u32, mem: &Arc<dyn BusDevice>) -> bool {
+        let mut pumped = false;
+        for (digital, input) in [(false, &self.source_d0), (true, &self.source_d1)] {
+            let a = control & ctrl::CHA_DMA_EN != 0 && (control & ctrl::CHA_SELECT_D1 != 0) == digital;
+            let b = control & ctrl::CHB_DMA_EN != 0 && (control & ctrl::CHB_SELECT_D1 != 0) == digital;
+            if !a && !b { continue; }
+            let source = input.lock().clone();
+            if let Some(source) = source {
+                let field = source.next_field();
+                if a { self.pump_field(0, &field, mem); }
+                if b { self.pump_field(1, &field, mem); }
+                pumped = true;
+            }
+        }
+        pumped
     }
 
     // ── Channel register decode ───────────────────────────────────────────
@@ -1035,26 +1073,12 @@ impl Vino {
             reg::CH_LINE_COUNT     => chan.line_counter,
             reg::CH_PAGE_INDEX     => chan.page_index,
             reg::CH_NEXT_4_DESC    => chan.next_desc_ptr,
-            // Descriptor-table-pointer readback. The 6.5 kernel's buffer-completion
-            // check (vino.o `0x77c0`) compares this against the buffer's recorded
-            // field-boundary descriptor `*(bufentry+0x10)` = `base + FIELD_DESC_SPAN`
-            // and the EOF/parity path (`0x7640` @ 0x7710) ABORTS the capture (so the
-            // delivery fn `0x60b4` is skipped and no frame is ever handed to videod)
-            // UNLESS, on the SECOND interlaced field, `0x77c0` returns 1 — which it
-            // does only when this readback equals that boundary (or +0x10). On the
-            // FIRST field it must read the base (so `0x77c0` returns 0 and the even
-            // field doesn't abort either). `field_counter` is reset to 0 per
-            // DMA-enable in start_channel and reaches 2 at the 2nd field's interrupt.
-            // With this, vidtomem delivers a 640x480 frame on 6.5 (verified live,
-            // cont. 15). FIELD_DESC_SPAN is the kernel's field-boundary offset for the
-            // standard IndyCam capture (= rows-per-field 240 * 8); generalizing it for
-            // other geometries is follow-up. 5.3 GATE: 5.3 capture is EOF-driven /
-            // page-steps NEXT_4_DESC and uses neither this completion check nor a 2nd
-            // interlaced field, so its readback stays at the base.
+            // IRIX checks the completed field's descriptor boundary at EOF.
+            // A jump can lead to a separate table of STOP entries. Those
+            // entries supply no pixels and do not advance the image cursor.
             reg::CH_DESC_TABLE_PTR => {
-                const FIELD_DESC_SPAN: u32 = 0x780;
-                if chan.field_counter >= 2 {
-                    chan.start_desc_ptr.wrapping_add(FIELD_DESC_SPAN)
+                if chan.field_counter >= 2 && chan.field_group_end != 0 {
+                    chan.field_group_end
                 } else {
                     chan.start_desc_ptr
                 }
@@ -1099,78 +1123,32 @@ impl Vino {
             reg::INTR_STATUS => Self::intr_status_w(&mut st, &irq, val),
             reg::I2C_CONTROL => {
                 let prev = st.i2c_ctrl;
-                st.i2c_ctrl = val & i2c_ctrl::MASK;
-
-                if prev & i2c_ctrl::NOT_IDLE != 0 && val & i2c_ctrl::NOT_IDLE == 0 {
-                    // NOT_IDLE cleared → STOP condition.  Reset both devices
-                    // since either (or neither) could have been the target.
+                st.i2c_ctrl = (val & i2c_ctrl::WRITABLE) | (prev & i2c_ctrl::NACK);
+                if val & i2c_ctrl::NOT_IDLE == 0 {
                     st.dmsd.i2c_stop();
                     st.cdmc.i2c_stop();
-                } else if val & i2c_ctrl::NOT_IDLE != 0
-                    && (val & i2c_ctrl::READ != 0
-                        || prev & i2c_ctrl::NOT_IDLE == 0)
-                {
-                    // Transfer request. Two cases:
-                    //   (a) NOT_IDLE just transitioned clear→set (start of
-                    //       transaction). Send the current I2C_DATA byte as
-                    //       the slave-address byte.
-                    //   (b) READ direction. The READ bit being set means the
-                    //       caller wants to read the next byte from the slave
-                    //       (driver writes NOT_IDLE|READ for every byte it
-                    //       wants to receive). Always re-fire even if
-                    //       NOT_IDLE was already set.
-                    //
-                    // Mid-write streaming is handled by the I2C_DATA write
-                    // path below; we must not re-fire here when NOT_IDLE was
-                    // already set in write direction, otherwise every kernel
-                    // I2C_DATA write would be sent twice (once by I2C_DATA,
-                    // once by the I2C_CONTROL poll/re-arm that follows).
-                    if val & i2c_ctrl::READ != 0 {
-                        let byte = if st.dmsd.is_active() {
-                            st.dmsd.i2c_read()
-                        } else if st.cdmc.is_active() {
-                            st.cdmc.i2c_read()
-                        } else {
-                            0
-                        };
-                        st.i2c_data = byte as u32;
+                    st.i2c_ctrl &= !i2c_ctrl::NACK;
+                    st.i2c_data_pending = false;
+                } else if val & i2c_ctrl::READ != 0 {
+                    st.i2c_data = if st.dmsd.is_active() {
+                        st.dmsd.i2c_read() as u32
+                    } else if self.has_camera() && st.cdmc.is_active() {
+                        st.cdmc.i2c_read() as u32
                     } else {
-                        let data = st.i2c_data as u8;
-                        let saa_active  = st.dmsd.is_active();
-                        let cdmc_active = st.cdmc.is_active();
-                        if saa_active  { st.dmsd.i2c_write(data); }
-                        if cdmc_active { st.cdmc.i2c_write(data); }
-                        if !saa_active && !cdmc_active {
-                            st.dmsd.i2c_write(data);
-                            st.cdmc.i2c_write(data);
-                        }
-                    }
-                    // Transfer completes instantly (no real I2C bus timing)
-                    st.i2c_ctrl &= !i2c_ctrl::XFER_BUSY;
+                        st.i2c_ctrl |= i2c_ctrl::NACK;
+                        0xff // no slave drives SDA
+                    };
+                } else if prev & i2c_ctrl::NOT_IDLE == 0 && st.i2c_data_pending {
+                    st.i2c_send(self.has_camera());
+                    st.i2c_data_pending = false;
                 }
             }
-            reg::I2C_DATA    => {
+            reg::I2C_DATA => {
                 st.i2c_data = val & i2c_data::MASK;
-                // If the bus is currently active (NOT_IDLE set), each
-                // I2C_DATA write triggers a byte transfer. IRIX 5.3 vino
-                // driver writes I2C_CONTROL once at start (NOT_IDLE |
-                // HOLD_BUS) and then streams bytes via I2C_DATA, polling
-                // I2C_CONTROL.XFER_BUSY between writes. Without this, only
-                // the very first byte (the one written immediately before
-                // the I2C_CONTROL.NOT_IDLE write) ever reaches the slave.
-                if st.i2c_ctrl & i2c_ctrl::NOT_IDLE != 0
-                    && st.i2c_ctrl & i2c_ctrl::READ == 0
-                {
-                    let data = st.i2c_data as u8;
-                    let saa_active  = st.dmsd.is_active();
-                    let cdmc_active = st.cdmc.is_active();
-                    if saa_active  { st.dmsd.i2c_write(data); }
-                    if cdmc_active { st.cdmc.i2c_write(data); }
-                    if !saa_active && !cdmc_active {
-                        st.dmsd.i2c_write(data);
-                        st.cdmc.i2c_write(data);
-                    }
-                    st.i2c_ctrl &= !i2c_ctrl::XFER_BUSY;
+                if st.i2c_ctrl & i2c_ctrl::NOT_IDLE == 0 {
+                    st.i2c_data_pending = true;
+                } else if st.i2c_ctrl & i2c_ctrl::READ == 0 {
+                    st.i2c_send(self.has_camera());
                 }
             }
             _ => {
@@ -1202,7 +1180,10 @@ impl Vino {
                     Self::next_desc_w(chan, ptr);
                 }
             }
-            reg::CH_DESC_TABLE_PTR => chan.start_desc_ptr = val & desc::PTR_MASK,
+            reg::CH_DESC_TABLE_PTR => {
+                chan.start_desc_ptr = val & desc::PTR_MASK;
+                chan.field_group_end = 0;
+            }
             reg::CH_DESC_0         => {
                 chan.descriptors[0] = (val as u64 & desc::DATA_MASK) | desc::VALID_BIT;
             }
@@ -1419,20 +1400,16 @@ impl Device for Vino {
 
         match arg0 {
             "status" => {
-                let st = self.state.lock();
                 let log = devlog_is_active(LogModule::Vino);
 
                 writeln!(writer, "VINO Status  (log {})", if log { "on" } else { "off" })
                     .map_err(|e| e.to_string())?;
-
-                let d0_status = self.source_d0.lock()
-                    .as_ref()
-                    .map(|s| s.status())
-                    .unwrap_or_else(|| "none".to_string());
-                let d1_status = self.source_d1.lock()
-                    .as_ref()
-                    .map(|s| s.status())
-                    .unwrap_or_else(|| "none".to_string());
+                // Source status may consult CDMC registers on this VINO.
+                // Do not call it under the device or source lock.
+                let source_d0 = self.source_d0.lock().clone();
+                let d0_status = source_d0.map_or_else(|| "none".into(), |s| s.status());
+                let d1_status = self.source_status();
+                let st = self.state.lock();
                 writeln!(writer, "  source D0 (composite): {}", d0_status).map_err(|e| e.to_string())?;
                 writeln!(writer, "  source D1 (IndyCam):   {}", d1_status).map_err(|e| e.to_string())?;
                 writeln!(writer, "  REV_ID      = {:#010x}  (chip_id={:#x} rev={})",
@@ -1728,24 +1705,32 @@ mod tests {
         assert_eq!(st.control & ctrl::CHA_DMA_EN, 0, "non-interleaved STOP disables DMA");
     }
 
-    /// CH_DESC_TABLE_PTR readback: the 6.5 kernel's buffer-completion check needs
-    /// this to equal the field-boundary descriptor (base + 0x780) on the SECOND
-    /// interlaced field (field_counter >= 2) so it doesn't abort and delivery
-    /// proceeds; on the first field it stays at the base. (reg 0x70 is the
-    /// A_DESC_TABLE_PTR slot; read_reg masks bit 2 to collapse the 64-bit pair.)
     #[test]
-    fn desc_table_ptr_advances_on_second_interlaced_field() {
-        let vino = Vino::new();
-        {
-            let mut st = vino.state.lock();
-            st.channels[0].start_desc_ptr = 0x0861_e000;
-            st.channels[0].field_counter  = 1; // first field's interrupt
+    fn completed_field_reports_the_end_of_its_image_descriptor_group() {
+        struct Table;
+        impl BusDevice for Table {
+            fn read32(&self, addr: u64) -> crate::traits::BusRead32 {
+                let value = if addr >= 0x9000 { desc::STOP_BIT as u32 } else { 0x4000 };
+                crate::traits::BusRead32::ok(value)
+            }
         }
-        assert_eq!(vino.read_reg(reg::CHA_BASE + reg::CH_DESC_TABLE_PTR), 0x0861_e000,
-            "first interlaced field reads the descriptor-table base");
-        vino.state.lock().channels[0].field_counter = 2; // second field's interrupt
-        assert_eq!(vino.read_reg(reg::CHA_BASE + reg::CH_DESC_TABLE_PTR), 0x0861_e780,
-            "second interlaced field reads base + field-boundary span (0x780)");
+        let mem: Arc<dyn BusDevice> = Arc::new(Table);
+        let vino = Vino::new();
+        vino.set_phys(mem.clone());
+        let field = make_field(4, 1);
+        for (ch, base, span) in [(0, reg::CHA_BASE, 0x1e0), (1, reg::CHB_BASE, 0xf0),
+                                 (0, reg::CHA_BASE, 0x780)] {
+            vino.write_reg(reg::CONTROL, 0);
+            vino.write_reg(reg::CONTROL, [ctrl::CHA_DMA_EN, ctrl::CHB_DMA_EN][ch]);
+            vino.write_reg(base + reg::CH_DESC_TABLE_PTR, 0x1000);
+            vino.write_reg(base + reg::CH_NEXT_4_DESC, 0x1000 + span - 16);
+            vino.pump_field(ch, &field, &mem);
+            assert_eq!(vino.read_reg(base + reg::CH_DESC_TABLE_PTR), 0x1000);
+            // Prefetching the terminal STOP table must leave the image boundary intact.
+            vino.write_reg(base + reg::CH_NEXT_4_DESC, 0x9000);
+            vino.pump_field(ch, &field, &mem);
+            assert_eq!(vino.read_reg(base + reg::CH_DESC_TABLE_PTR), 0x1000 + span);
+        }
     }
 
     /// Descriptor-pointer registers carry the kernel's bit-30 control flag: the
@@ -1808,25 +1793,108 @@ mod tests {
         i2c_stop(vino);
     }
 
+    fn test_camera() -> Arc<dyn VideoSource> {
+        use crate::video_source::{TestPatternSource, VideoStandard};
+        Arc::new(TestPatternSource::new(VideoStandard::Ntsc))
+    }
+
+    #[test]
+    fn only_d1_supplies_the_camera_controller() {
+        let vino = Vino::new();
+        vino.set_source_d0(test_camera());
+        i2c_byte_write(&vino, i2c_addr::CDMC);
+        assert_ne!(vino.read_reg(reg::I2C_CONTROL) & i2c_ctrl::NACK, 0);
+        assert_eq!(i2c_byte_read(&vino), 0xff);
+        i2c_stop(&vino);
+
+        i2c_byte_write(&vino, i2c_addr::DMSD);
+        assert_eq!(vino.read_reg(reg::I2C_CONTROL) & i2c_ctrl::NACK, 0);
+        i2c_stop(&vino);
+
+        // A control-first driver starts the bus before writing the address.
+        vino.set_source(test_camera());
+        vino.write_reg(reg::I2C_CONTROL, i2c_ctrl::NOT_IDLE | i2c_ctrl::HOLD_BUS);
+        vino.write_reg(reg::I2C_DATA, i2c_addr::CDMC as u32);
+        assert_eq!(vino.read_reg(reg::I2C_CONTROL) & i2c_ctrl::NACK, 0);
+        vino.write_reg(reg::I2C_DATA, crate::dev::cdmc::reg::VERSION as u32);
+        i2c_stop(&vino);
+        i2c_byte_write(&vino, i2c_addr::CDMC | 1);
+        assert_eq!(i2c_byte_read(&vino), crate::dev::cdmc::reg::VERSION_VAL);
+        i2c_stop(&vino);
+    }
+
+    #[test]
+    fn channels_on_one_input_share_a_field_and_an_empty_input_does_not_block_its_peer() {
+        use std::sync::atomic::AtomicUsize;
+        use crate::video_source::VideoStandard;
+
+        struct Source(AtomicUsize);
+        impl VideoSource for Source {
+            fn standard(&self) -> VideoStandard { VideoStandard::Ntsc }
+            fn next_field(&self) -> Field {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                make_field(4, 1)
+            }
+        }
+
+        let vino = Vino::new();
+        let mem: Arc<dyn BusDevice> = MockMem::new();
+        let source = Arc::new(Source(AtomicUsize::new(0)));
+        vino.set_source_d0(source.clone());
+        let both = ctrl::CHA_DMA_EN | ctrl::CHB_DMA_EN;
+        for (inputs, a_fields, b_fields, sampled) in [
+            (0, 1, 1, true),
+            (ctrl::CHA_SELECT_D1, 1, 2, true),
+            (ctrl::CHB_SELECT_D1, 2, 2, true),
+            (ctrl::CHA_SELECT_D1 | ctrl::CHB_SELECT_D1, 2, 2, false),
+        ] {
+            vino.write_reg(reg::CONTROL, both | inputs);
+            assert_eq!(vino.pump_inputs(both | inputs, &mem), sampled);
+            assert_eq!(vino.read_reg(reg::CHA_BASE + reg::CH_FIELD_COUNTER), a_fields);
+            assert_eq!(vino.read_reg(reg::CHB_BASE + reg::CH_FIELD_COUNTER), b_fields);
+        }
+        assert_eq!(source.0.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn held_camera_writes_preserve_address_bytes_in_a_register_burst() {
+        use crate::dev::cdmc::reg::{RED_BAL, BLUE_BAL, RED_SAT};
+        let vino = Vino::new();
+        vino.set_source(test_camera());
+        vino.write_reg(reg::I2C_CONTROL, i2c_ctrl::NOT_IDLE | i2c_ctrl::HOLD_BUS);
+        for byte in [i2c_addr::CDMC, RED_BAL, 0x56, 0x57, 0x08] {
+            vino.write_reg(reg::I2C_DATA, u32::from(byte));
+        }
+        i2c_stop(&vino);
+        for (register, value) in [(RED_BAL, 0x56), (BLUE_BAL, 0x57), (RED_SAT, 0x08)] {
+            assert_eq!(i2c_read_reg(&vino, i2c_addr::CDMC | 1, register), value);
+        }
+    }
+
     #[test]
     fn cdmc_version_register_reads_as_identification_value() {
         let vino = Vino::new();
+        vino.set_source(test_camera());
         let v = i2c_read_reg(&vino, 0x57, crate::dev::cdmc::reg::VERSION);
         assert_eq!(v, crate::dev::cdmc::reg::VERSION_VAL,
-            "CDMC subaddress 0x00 should return the identification byte");
+            "CDMC subaddress 0x0e should return the identification byte");
     }
 
     #[test]
     fn cdmc_register_write_then_read_round_trips() {
         let vino = Vino::new();
-        i2c_write_reg(&vino, 0x56, crate::dev::cdmc::reg::GAIN, 0x42);
-        let v = i2c_read_reg(&vino, 0x57, crate::dev::cdmc::reg::GAIN);
-        assert_eq!(v, 0x42, "CDMC GAIN register write should round-trip");
+        vino.set_source(test_camera());
+        for gain in 0..=u8::MAX {
+            i2c_write_reg(&vino, i2c_addr::CDMC, crate::dev::cdmc::reg::GAIN, gain);
+            let actual = i2c_read_reg(&vino, i2c_addr::CDMC | 1, crate::dev::cdmc::reg::GAIN);
+            assert_eq!(actual, gain);
+        }
     }
 
     #[test]
     fn saa7191_and_cdmc_dont_corrupt_each_other() {
         let vino = Vino::new();
+        vino.set_source(test_camera());
 
         // Write CDMC GAIN = 0x77
         i2c_write_reg(&vino, 0x56, crate::dev::cdmc::reg::GAIN, 0x77);
@@ -1888,5 +1956,57 @@ mod tests {
             drop(guard);
             assert!(woken, "stop notified the DMA thread before it waited: the wakeup was lost");
         });
+    }
+}
+
+#[cfg(test)]
+mod host_lifetime_tests {
+    use super::*;
+    use crate::video_source::{BlackSource, CdmcAdjustedSource, VideoStandard};
+    #[test]
+    fn shutdown_releases_source_back_reference_and_can_be_repeated() {
+        let vino = Vino::new();
+        let source = Arc::new(CdmcAdjustedSource::new(Arc::new(BlackSource::new(VideoStandard::Ntsc)), vino.clone()));
+        let weak = Arc::downgrade(&source);
+        vino.set_source(source);
+        vino.execute_command("vino", &["status"], Box::new(std::io::sink())).unwrap();
+        for _ in 0..32 { vino.start(); vino.stop(); }
+        assert!(vino.has_camera());
+        vino.shutdown(); vino.shutdown();
+        assert!(!vino.has_camera());
+        assert!(weak.upgrade().is_none());
+    }
+}
+
+#[cfg(test)]
+mod irq_level_tests {
+    use super::*;
+    use crate::irq::{InterruptController, IrqLine};
+
+    struct Level(AtomicBool);
+    impl InterruptController for Level {
+        fn set_line(&self, _line: u32, level: bool) {
+            self.0.store(level, Ordering::SeqCst);
+        }
+    }
+
+    /// Acknowledging one channel must leave the IOC asserted until both clear.
+    #[test]
+    fn acknowledging_the_last_pending_bit_drops_the_line() {
+        let line = Arc::new(Level(AtomicBool::new(false)));
+        let vino = Vino::new();
+        vino.set_irq(IrqLine::new(line.clone(), 0));
+        vino.write_reg(reg::CONTROL, ctrl::CHA_FIELD_INT_EN | ctrl::CHB_FIELD_INT_EN);
+        {
+            let mut st = vino.state.lock();
+            let irq = vino.irq.lock().clone();
+            Vino::raise_interrupt(&mut st, &irq, isr::CHA_EOF | isr::CHB_EOF);
+        }
+        assert!(line.0.load(Ordering::SeqCst), "end of field raises the line");
+        vino.write_reg(reg::INTR_STATUS, !isr::CHA_EOF);
+        assert_eq!(vino.read_reg(reg::INTR_STATUS), isr::CHB_EOF);
+        assert!(line.0.load(Ordering::SeqCst));
+        vino.write_reg(reg::INTR_STATUS, !isr::CHB_EOF);
+        assert!(!line.0.load(Ordering::SeqCst), "acknowledging it lowers the line");
     }
 }

@@ -656,7 +656,7 @@ impl Machine {
         // Connect HPC3 to System Memory (via Physical)
         hpc3.set_phys(phys.clone());
 
-        // Connect VINO to System Memory, install a video source, start DMA.
+        // Connect VINO to System Memory, install the configured video source.
         // Source kind + broadcast standard come from the `camera` entry at `video`.
         board.vino.set_phys(phys.clone());
         if let Some(mgras) = &board.mgras { mgras.set_phys(phys.clone()); }
@@ -699,7 +699,6 @@ impl Machine {
             let adjusted: Arc<dyn crate::video_source::VideoSource> =
                 Arc::new(crate::video_source::CdmcAdjustedSource::new(source, board.vino.clone()));
             board.vino.set_source(adjusted);
-            board.vino.start();
         }
 
         // 5. CPU config + TLB + Executor. The model is a runtime choice, but each
@@ -975,6 +974,7 @@ impl Machine {
         }
         // Start peripherals
         self.timer_manager.clock().start();
+        self.board.vino.start_if_camera_attached();
         self.mc.start();
         self.hpc3.start();
         // Program VC2 before the refresh thread runs so the first frame has size.
@@ -1038,6 +1038,7 @@ impl Machine {
         // Graphics last: a board's stop joins its display thread, which can
         // fail to end, and the disks must be stopped by then.
         self.hpc3.stop();
+        self.board.vino.stop();
         self.mc.stop();
         if let Some(u64) = &self.board.ultra64 { u64.stop(); }
         if let Some(v) = &self.board.virtio { v.stop(); }
@@ -1402,6 +1403,7 @@ impl Machine {
             return;
         }
         self.timer_manager.clock().start();
+        self.board.vino.start_if_camera_attached();
         self.mc.start();
         self.hpc3.start();
         // A board whose resident raster has faulted panics in `start`; a failed save restarts too.
@@ -1474,6 +1476,7 @@ impl Machine {
         let kept = crate::snapshot::read(self, std::path::Path::new("saves"), name)?;
         crate::snapshot::restore(self, &kept, false)?;
         self.hpc3.stop();
+        self.board.vino.stop();
         self.mc.stop();
         if let Some(rex3) = &self.board.rex3 { rex3.stop(); }
         if let Some(rex3) = &self.board.rex3_head1 { rex3.stop(); }
@@ -1559,6 +1562,7 @@ impl Drop for Machine {
         #[cfg(feature = "jitv2")]
         crate::cpu::jitv2::Jitv2::stop_for_drop(&self.cpu.jitv2(), || self.cpu.clone().as_device().stop());
         crate::workstation::flush_on_drop(self);
+        self.board.vino.shutdown();
         // Release the monitor port and this Machine's device handles, so the next
         // Machine in the same process (iris-gui Stop -> Start) gets the monitor.
         self.monitor.shutdown();
