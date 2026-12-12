@@ -25,6 +25,9 @@ pub const RESUME: &str = "shell.resume";
 
 thread_local! {
     static TASK: std::cell::Cell<UIBackgroundTaskIdentifier> = const { std::cell::Cell::new(0) };
+    // The resume question is up or queued. A launch both connects the scene
+    // and brings it to the foreground, and each would ask it.
+    static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The note naming the suspended machine, in the app's Documents folder.
@@ -86,7 +89,7 @@ pub fn entering_foreground() {
     let Some(path) = note() else { return };
     let Ok(name) = std::fs::read_to_string(&path) else { return };
     let busy = crate::app::with_app(|app| app.session().is_running()).unwrap_or(true);
-    if busy || name.trim().is_empty() {
+    if busy || name.trim().is_empty() || ASKING.with(|a| a.replace(true)) {
         return;
     }
     crate::app::run_effects(vec![Effect::Choose(ChoiceSpec {
@@ -102,6 +105,7 @@ pub fn entering_foreground() {
 
 /// The resume question's answer.
 pub fn answered(a: &Answer) {
+    ASKING.with(|q| q.set(false));
     let Some(path) = note() else { return };
     let name = std::fs::read_to_string(&path).unwrap_or_default();
     let _ = std::fs::remove_file(&path);
