@@ -4,6 +4,7 @@
 //!   Linux   — `camera_v4l`   (V4L2 via the `v4l` crate; requires libv4l-dev)
 //!   macOS   — `camera_nokhwa` (AVFoundation via nokhwa)
 //!   Windows — `camera_nokhwa` (MediaFoundation via nokhwa)
+//!   others  — `camera_none` (no camera: the black field)
 //!
 //! A worker thread opens the camera in the mode `format::choose_mode` picks
 //! from the ones it offers, and on every frame: converts it from the format
@@ -31,8 +32,11 @@ pub(crate) mod format;
 #[cfg(target_os = "linux")]
 #[path = "camera_v4l.rs"]
 mod backend;
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "camera_nokhwa.rs"]
+mod backend;
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[path = "camera_none.rs"]
 mod backend;
 
 // ─── Shared frame slot ───────────────────────────────────────────────────────

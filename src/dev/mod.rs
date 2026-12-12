@@ -81,6 +81,7 @@ pub mod saa7191;
 pub mod seeq8003;
 pub mod sgi_nvram;
 pub mod testdev;
+#[cfg_attr(target_os = "ios", path = "ultra64_none.rs")]
 pub mod ultra64;
 pub mod vino;
 pub mod virtio;

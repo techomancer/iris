@@ -406,6 +406,11 @@ impl GuiSettings {
             if let Some(dir) = std::env::var_os("IRIS_GUI_DATA_DIR").filter(|d| !d.is_empty()) {
                 return Some(PathBuf::from(dir));
             }
+            // iOS: the app's Documents folder, which the Files app shows as
+            // On My iPad > IRIS, so machines and disks can be copied in.
+            if cfg!(target_os = "ios") {
+                return dirs::home_dir().map(|d| d.join("Documents"));
+            }
             dirs::config_dir().map(|d| d.join("iris"))
         }
     }

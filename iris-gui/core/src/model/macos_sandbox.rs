@@ -16,7 +16,10 @@
 //! until the process exits. The number of held resources equals the number of
 //! attached files (a handful), so the kernel-resource cost is negligible.
 //!
-//! Everything here is a no-op off macOS and off the `appstore` feature — the
+//! iPadOS works the same way: a file picked in the Files app outside the
+//! app's own folder is reachable only through such a bookmark.
+//!
+//! Everything here is a no-op off the App Store Mac build and off iOS — the
 //! regular notarized builds are not sandboxed and open paths directly.
 
 use iris::config::MachineConfig;
@@ -62,11 +65,22 @@ pub fn restore(bookmarks: &BTreeMap<String, Vec<u8>>) {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "appstore"))]
+#[cfg(any(all(target_os = "macos", feature = "appstore"), target_os = "ios"))]
 mod imp {
     use objc2_foundation::{
         NSData, NSString, NSURL, NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions,
     };
+
+    /// A security-scoped bookmark on macOS. iOS has no such option: a
+    /// bookmark made while the app holds access to a file carries it.
+    #[cfg(target_os = "macos")]
+    const CREATE: NSURLBookmarkCreationOptions = NSURLBookmarkCreationOptions::WithSecurityScope;
+    #[cfg(target_os = "ios")]
+    const CREATE: NSURLBookmarkCreationOptions = NSURLBookmarkCreationOptions::empty();
+    #[cfg(target_os = "macos")]
+    const RESOLVE: NSURLBookmarkResolutionOptions = NSURLBookmarkResolutionOptions::WithSecurityScope;
+    #[cfg(target_os = "ios")]
+    const RESOLVE: NSURLBookmarkResolutionOptions = NSURLBookmarkResolutionOptions::empty();
 
     /// Mint a security-scoped bookmark for `path`, or `None` if we don't
     /// currently have access to it (so the caller keeps any prior bookmark).
@@ -74,7 +88,7 @@ mod imp {
         let ns_path = NSString::from_str(path);
         let url = NSURL::fileURLWithPath(&ns_path);
         match url.bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
-            NSURLBookmarkCreationOptions::WithSecurityScope,
+            CREATE,
             None,
             None,
         ) {
@@ -92,7 +106,7 @@ mod imp {
         let url = unsafe {
             NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
                 &data,
-                NSURLBookmarkResolutionOptions::WithSecurityScope,
+                RESOLVE,
                 None,
                 std::ptr::null_mut(),
             )
@@ -120,7 +134,7 @@ mod imp {
     }
 }
 
-#[cfg(not(all(target_os = "macos", feature = "appstore")))]
+#[cfg(not(any(all(target_os = "macos", feature = "appstore"), target_os = "ios")))]
 mod imp {
     pub fn make_bookmark(_path: &str) -> Option<Vec<u8>> {
         None

@@ -46,10 +46,14 @@
 //! [`mirror_band`]). That is the difference between a frame that costs nothing
 //! and one that costs a multi-megabyte copy.
 
-use iris::compositor::{Compositor, SwCompositor};
+#[cfg(not(target_os = "ios"))]
+use iris::compositor::Compositor;
+use iris::compositor::SwCompositor;
 use iris::debug_overlay::DebugOverlay;
 use iris::disp::{Rex3Screen, FB_STRIDE};
+#[cfg(not(target_os = "ios"))]
 use iris::gl_compositor::GlCompositor;
+#[cfg(not(target_os = "ios"))]
 use iris::headless_gl::HeadlessGl;
 use iris::dev::ng1::rex3::Renderer;
 use crate::model::job::Notify;
@@ -305,6 +309,8 @@ impl Renderer for CaptureRenderer {
 }
 
 /// GPU compositor path: `GlCompositor` on a hidden GL context (REX3-Refresh thread).
+/// iOS has no OpenGL contexts of this kind, and no such path.
+#[cfg(not(target_os = "ios"))]
 pub struct GlCaptureRenderer {
     sink:       FrameSink,
     seq:        u64,
@@ -314,6 +320,7 @@ pub struct GlCaptureRenderer {
     damage:     RowDamage,
 }
 
+#[cfg(not(target_os = "ios"))]
 impl GlCaptureRenderer {
     pub fn new(sink: FrameSink) -> Option<Self> {
         let headless = HeadlessGl::new()?;
@@ -329,6 +336,7 @@ impl GlCaptureRenderer {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 impl Renderer for GlCaptureRenderer {
     fn present(
         &mut self,
@@ -388,6 +396,7 @@ impl Renderer for GlCaptureRenderer {
     fn resize(&mut self, _width: usize, _height: usize) {}
 }
 
+#[cfg(not(target_os = "ios"))]
 impl Drop for GlCaptureRenderer {
     fn drop(&mut self) {
         self.compositor.destroy(&self.headless.gl);
@@ -870,6 +879,7 @@ mod tests {
 
 /// Pick CPU or GL capture renderer based on `IRIS_GUI_GL=1`.
 pub fn new_capture_renderer(sink: FrameSink) -> Box<dyn Renderer> {
+    #[cfg(not(target_os = "ios"))]
     if std::env::var("IRIS_GUI_GL").map(|v| v == "1").unwrap_or(false) {
         if let Some(r) = GlCaptureRenderer::new(sink.clone()) {
             return Box::new(r);

@@ -31,6 +31,11 @@ pub enum Cmd {
     /// without rebooting the guest. Ignored if not running / not in PCAP mode.
     SetPcapInterface(Option<String>),
     SaveState(String),
+    /// Save the state under this name and stop, without the guest running
+    /// in between: the state then matches the disks exactly, so it can be
+    /// restored however long the app is away (an iPad app sent to the
+    /// background may be ended at any time).
+    Suspend(String),
     RestoreState(String),
     Screenshot(PathBuf),
     /// Stop the machine and fold any pending CHD `.diff.chd` sidecars back into
@@ -861,7 +866,12 @@ fn worker_loop(
                     Err(e) => { let _ = evt_tx.send(Evt::Error(t!("emu-rollback-failed", error = e.to_string()))); }
                 }
             }
-            Ok(Cmd::SaveState(name)) => {
+            Ok(cmd @ (Cmd::SaveState(_) | Cmd::Suspend(_))) => {
+                let (name, suspend) = match cmd {
+                    Cmd::Suspend(n) => (n, true),
+                    Cmd::SaveState(n) => (n, false),
+                    _ => unreachable!(),
+                };
                 let Some(m) = machine.as_mut() else {
                     let _ = evt_tx.send(Evt::Error(t!("emu-not-running")));
                     continue;
@@ -876,7 +886,7 @@ fn worker_loop(
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let was_running = m.cpu_is_running();
                     let r = m.save_snapshot(&name);
-                    if was_running {
+                    if was_running && !suspend {
                         if let Err(e) = m.start_guest() {
                             eprintln!("iris-gui: resume after save: {e}");
                         }
@@ -898,6 +908,21 @@ fn worker_loop(
                 }
                 // The picture was copied into the state (or is not wanted).
                 let _ = std::fs::remove_file(&shot);
+                // Suspending: stop as a Stop does, with the guest still
+                // stopped from the save.
+                if suspend {
+                    if let Some(m) = machine.take() {
+                        save_picture(&frame_sink, std::path::Path::new(LAST_SCREEN));
+                        *ps2_slot.lock() = None;
+                        *host_slot.lock() = None;
+                        meter = None;
+                        drop(vnc_server.take());
+                        if let Err(msg) = stop_machine_timed(m, &abandoned_machine) {
+                            let _ = evt_tx.send(Evt::Error(msg));
+                        }
+                        let _ = evt_tx.send(Evt::Stopped);
+                    }
+                }
             }
             Ok(Cmd::RestoreState(name)) => {
                 let Some(m) = machine.as_mut() else {

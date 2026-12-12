@@ -73,7 +73,7 @@ filetime = ">=0.2, <=0.2.29"
 
 # Security-scoped bookmarks (Foundation, not a UI toolkit) for the App Store
 # build; see model/macos_sandbox.rs.
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = [
     "NSURL", "NSData", "NSError", "NSString", "NSArray", "NSPathUtilities",

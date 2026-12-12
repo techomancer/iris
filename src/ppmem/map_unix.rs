@@ -49,7 +49,7 @@ enum Backing {
     /// An unlinked POSIX shm object.
     Fd(libc::c_int),
     /// A named Mach memory entry (macOS, where `shm_open` is refused).
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     Mach(mach::Port),
 }
 
@@ -67,9 +67,10 @@ impl SharedMem {
             super::is_aligned(len),
             "ppmem: SharedMem length {len:#x} is not granularity-aligned"
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         {
-            if mach::forced() {
+            // iOS refuses POSIX shm to every app, so it is not even tried.
+            if cfg!(target_os = "ios") || mach::forced() {
                 return Self::new_mach(len);
             }
             match Self::new_shm(len) {
@@ -82,12 +83,12 @@ impl SharedMem {
                 Err(e) => Err(e),
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         Self::new_shm(len)
     }
 
     /// A Mach memory entry of `len` bytes, zero-filled.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub fn new_mach(len: usize) -> io::Result<Self> {
         Ok(Self { backing: Backing::Mach(mach::create(len)?), len })
     }
@@ -163,7 +164,7 @@ impl Drop for SharedMem {
             Backing::Fd(fd) => unsafe {
                 libc::close(fd);
             },
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             Backing::Mach(port) => mach::release(port),
         }
     }
@@ -287,7 +288,7 @@ impl AddrSpace {
                 got
             }
             // VM_FLAGS_OVERWRITE is MAP_FIXED's atomic replacement.
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             Backing::Mach(port) => mach::map(want, len, port, offset, prot_bits)? as *mut libc::c_void,
         };
         // MAP_FIXED guarantees placement, but assert rather than trust: the
@@ -384,7 +385,7 @@ impl Drop for AddrSpace {
 }
 
 /// Mach memory entries: the macOS backing where POSIX shm is refused.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod mach {
     use std::io;
 
@@ -412,6 +413,9 @@ mod mach {
             object_handle: *mut Port,
             parent_entry: Port,
         ) -> KernReturn;
+        // The iOS SDK leaves the mach_vm calls out. Its vm_map is the same
+        // call: addresses and sizes are 64-bit on every host we run on.
+        #[cfg_attr(target_os = "ios", link_name = "vm_map")]
         fn mach_vm_map(
             target_task: Port,
             address: *mut u64,
@@ -576,7 +580,7 @@ mod tests {
     /// The Mach backing (the App Sandbox's) keeps the shm backing's
     /// contract: zero-filled, every mapping the same pages, objects
     /// independent, and a scrub or an unmap over it holds the claim.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     #[test]
     fn mach_backing_behaves_like_shm() {
         let g = super::super::granularity();

@@ -17,8 +17,8 @@ pulse = ["dep:pulseaudio"]
 # The WASAPI backend. Uses only libraries that are part of Windows; only
 # built there.
 wasapi = ["dep:windows", "dep:windows-core"]
-# The CoreAudio backend. Uses only frameworks that are part of macOS and
-# needs no crate; only built there.
+# The CoreAudio backends, one for macOS and one for iOS. They use only
+# frameworks that are part of the system and need no crate; only built there.
 coreaudio = []
 
 [dependencies]

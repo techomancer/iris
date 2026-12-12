@@ -1985,7 +1985,7 @@ impl Default for PerfConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum AudioHost {
-    /// The platform's usual one: CoreAudio on macOS, WASAPI on Windows, a
+    /// The platform's usual one: CoreAudio on macOS and iOS, WASAPI on Windows, a
     /// PulseAudio server (or PipeWire's pipewire-pulse) on Linux and the
     /// other Unixes. `alsa` in an older configuration means this.
     #[default]
@@ -1998,7 +1998,7 @@ pub enum AudioHost {
     Pulse,
     /// WASAPI (Windows).
     Wasapi,
-    /// CoreAudio (macOS).
+    /// CoreAudio (macOS, iOS).
     Coreaudio,
     /// Nothing: the devices run and their sound is discarded in real time.
     Null,

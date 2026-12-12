@@ -1,5 +1,8 @@
-# Mac App Store build and submission pipeline for IRIS: the native AppKit app
-# (iris-gui/frontends/appkit), sandboxed. The egui app is not built here.
+# App Store build and submission pipeline for IRIS: the native AppKit app
+# (iris-gui/frontends/appkit), sandboxed, and the iPad app
+# (iris-gui/frontends/uikit). The `platform` input picks macos (the default),
+# ipad or both. The egui app is not built here. The iPad's notes follow the
+# Mac's below.
 #
 # Manual trigger only — run this when you're ready to submit a new build,
 # not on every commit.
@@ -38,6 +41,48 @@
 #   3. Create a Mac App Distribution certificate + Mac Installer Distribution certificate
 #   4. Create an app record in App Store Connect (name: IRIS, bundle ID: io.github.danifunker.iris)
 #   5. Generate an App Store Connect API key (Users and Access → Integrations → App Store Connect API)
+#
+# ── The iPad app (platform ipad or both) ──
+#
+# The same App Store app as the Mac one: one bundle id, so one listing that
+# is bought once for both ("universal purchase"), with iOS added as a second
+# platform. Each platform has its own versions, builds, TestFlight and review.
+#
+# Version: scripts/dist/appstore-ipad-version (1.0), or the `ipad_version`
+# input; it only has to grow from one iPad release to the next, and App Store
+# Connect's iOS version must match it when a build is submitted for review.
+# Build: the same 20261129.<run number> as the Mac's, which App Store Connect
+# allows across platforms.
+#
+# TestFlight: an upload appears under the iPad version once App Store Connect
+# has processed it (usually 10–30 minutes). Export compliance is answered by
+# the app's Info.plist (ITSAppUsesNonExemptEncryption = false), so builds do
+# not wait on it.
+#
+# Required repository secrets (the App Store Connect API key above is shared):
+#   APP_STORE_IOS_CERT                  base64-encoded .p12: the Apple Distribution
+#                                       certificate AND its private key
+#   APP_STORE_IOS_CERT_PWD              password for the above
+#   APP_STORE_IOS_PROVISIONING_PROFILE  base64-encoded iOS App Store .mobileprovision
+#
+# One-time setup:
+#   1. On the App ID io.github.danifunker.iris, turn on Increased Memory Limit
+#      and Extended Virtual Addressing (an emulated machine needs the memory
+#      and address space). Changing an App ID's capabilities marks its
+#      existing profiles Invalid, the Mac one too: open the Mac App Store
+#      profile, Edit, Save, download it again and re-encode it into
+#      APP_STORE_PROVISIONING_PROFILE, or the next Mac run fails.
+#   2. An Apple Distribution certificate (Certificates → + → Apple
+#      Distribution), exported from Keychain Access as a .p12 with its key.
+#      The Mac App Distribution and Developer ID certificates cannot sign an
+#      iPad app. Building a .p12 with OpenSSL 3, pass -legacy: its default
+#      encryption does not import into a macOS keychain.
+#   3. A profile: Profiles → + → Distribution → App Store Connect (not "Mac
+#      App Store Connect"), the App ID above, the certificate from step 2.
+#   4. App Store Connect → IRIS → Add Platform → iOS, version as in
+#      scripts/dist/appstore-ipad-version.
+#   5. TestFlight → Internal Testing: a group with automatic distribution on,
+#      so every processed build reaches its testers without a click.
 
 name: App Store
 
@@ -48,8 +93,18 @@ on:
         description: Branch to build from (leave empty for workflow branch)
         required: false
         default: ''
+      platform:
+        description: What to build and upload — the Mac app, the iPad app, or both
+        required: false
+        type: choice
+        options: [macos, ipad, both]
+        default: macos
       version:
-        description: Version X.Y or X.Y.Z (leave empty for scripts/dist/appstore-version)
+        description: Mac version X.Y or X.Y.Z (leave empty for scripts/dist/appstore-version)
+        required: false
+        default: ''
+      ipad_version:
+        description: iPad version X.Y or X.Y.Z (leave empty for scripts/dist/appstore-ipad-version)
         required: false
         default: ''
       validate_only:
@@ -88,6 +143,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       bundle_version: ${{ steps.version.outputs.bundle_version }}
       name: ${{ steps.version.outputs.name }}
+      ipad_version: ${{ steps.version.outputs.ipad_version }}
     steps:
       # Stamp the version here, in the first job, so the arm64/x64 build jobs can
       # bake the release's name and build into the binary (RELEASE_VERSION →
@@ -104,16 +160,30 @@ jobs:
         id: version
         env:
           VERSION_INPUT: ${{ github.event.inputs.version }}
+          IPAD_VERSION_INPUT: ${{ github.event.inputs.ipad_version }}
+          PLATFORM: ${{ github.event.inputs.platform || 'macos' }}
         run: |
           # The release's version, and a build number from this run's number
           # (scripts/dist/version.sh says why it starts with 20261129).
           BUNDLE_VERSION=$(scripts/dist/version.sh appstore-build "${{ github.run_number }}")
           VERSION=$(scripts/dist/version.sh appstore "$VERSION_INPUT")
           NAME=$(scripts/dist/version.sh appstore-name)
+          # The iPad's own version (its platform has its own history); the
+          # build number is shared, which App Store Connect allows.
+          IPAD_VERSION=""
+          if [ "$PLATFORM" != macos ]; then
+            IPAD_VERSION=$(scripts/dist/version.sh appstore-ipad "$IPAD_VERSION_INPUT")
+          fi
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "bundle_version=$BUNDLE_VERSION" >> $GITHUB_OUTPUT
           echo "name=$NAME" >> $GITHUB_OUTPUT
-          echo "App Store build $NAME: version $VERSION, build $BUNDLE_VERSION" >> $GITHUB_STEP_SUMMARY
+          echo "ipad_version=$IPAD_VERSION" >> $GITHUB_OUTPUT
+          if [ "$PLATFORM" != ipad ]; then
+            echo "Mac App Store build $NAME: version $VERSION, build $BUNDLE_VERSION" >> $GITHUB_STEP_SUMMARY
+          fi
+          if [ "$PLATFORM" != macos ]; then
+            echo "iPad App Store build: version $IPAD_VERSION, build $BUNDLE_VERSION" >> $GITHUB_STEP_SUMMARY
+          fi
       - name: Verify certificates, provisioning profile, and API key
         env:
           APP_STORE_APP_CERT: ${{ secrets.APP_STORE_APP_CERT }}
@@ -124,8 +194,12 @@ jobs:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          PLATFORM: ${{ github.event.inputs.platform || 'macos' }}
         run: |
           fail=0
+          # The Mac certificates and profile, unless only the iPad is built
+          # (its own step below checks its certificate and profile).
+          if [ "$PLATFORM" != ipad ]; then
           K="$RUNNER_TEMP/preflight.keychain-db"
           KP=$(openssl rand -base64 24)
           security create-keychain -p "$KP" "$K"
@@ -209,6 +283,7 @@ jobs:
             fi
           fi
           rm -f "$PP"
+          fi  # the Mac certificates and profile
 
           [ -n "$APP_STORE_CONNECT_KEY_ID" ]    && echo "✅ APP_STORE_CONNECT_KEY_ID set"    || { echo "::error::APP_STORE_CONNECT_KEY_ID is empty"; fail=1; }
           [ -n "$APP_STORE_CONNECT_ISSUER_ID" ] && echo "✅ APP_STORE_CONNECT_ISSUER_ID set" || { echo "::error::APP_STORE_CONNECT_ISSUER_ID is empty"; fail=1; }
@@ -264,6 +339,86 @@ jobs:
           fi
           echo ""; echo "Preflight passed ✅ — certs, provisioning profile, and API key all look good."
 
+      # The iPad's certificate and profile, checked the way the Mac's are: the
+      # .p12 must hold an Apple Distribution identity (certificate + key), and
+      # the profile must be an App Store one for this App ID that contains it.
+      - name: Verify the iPad certificate and provisioning profile
+        if: ${{ (github.event.inputs.platform || 'macos') != 'macos' }}
+        env:
+          APP_STORE_IOS_CERT: ${{ secrets.APP_STORE_IOS_CERT }}
+          APP_STORE_IOS_CERT_PWD: ${{ secrets.APP_STORE_IOS_CERT_PWD }}
+          APP_STORE_IOS_PROVISIONING_PROFILE: ${{ secrets.APP_STORE_IOS_PROVISIONING_PROFILE }}
+        run: |
+          fail=0
+          K="$RUNNER_TEMP/preflight-ipad.keychain-db"
+          KP=$(openssl rand -base64 24)
+          security create-keychain -p "$KP" "$K"
+          security set-keychain-settings -lut 3600 "$K"
+          security unlock-keychain -p "$KP" "$K"
+          f="$RUNNER_TEMP/pf_ipad.p12"
+          if [ -z "$APP_STORE_IOS_CERT" ]; then
+            echo "::error::APP_STORE_IOS_CERT is empty."; fail=1
+          elif ! echo "$APP_STORE_IOS_CERT" | base64 --decode > "$f" 2>/dev/null || [ ! -s "$f" ]; then
+            echo "::error::APP_STORE_IOS_CERT is not valid base64."; fail=1
+          elif ! security import "$f" -P "$APP_STORE_IOS_CERT_PWD" -A -t cert -f pkcs12 -k "$K" >/dev/null 2>&1; then
+            echo "::error::APP_STORE_IOS_CERT did not import: APP_STORE_IOS_CERT_PWD is wrong, or the secret is not a .p12."; fail=1
+          fi
+          rm -f "$f"
+          SHA=$(security find-identity -v -p codesigning "$K" | grep '"Apple Distribution' | head -1 | awk '{print $2}')
+          if [ -n "$SHA" ]; then
+            echo "✅ Apple Distribution identity ($SHA): certificate and private key present."
+          elif [ "$fail" = 0 ]; then
+            echo "::error::APP_STORE_IOS_CERT holds no Apple Distribution identity. It must be a .p12 with the Apple Distribution certificate AND its private key (Mac App Distribution and Developer ID certificates cannot sign an iPad app)."
+            fail=1
+          fi
+          security delete-keychain "$K" >/dev/null 2>&1 || true
+
+          PP="$RUNNER_TEMP/pf.mobileprovision"
+          echo "$APP_STORE_IOS_PROVISIONING_PROFILE" | base64 --decode > "$PP" 2>/dev/null || true
+          if [ ! -s "$PP" ] || ! security cms -D -i "$PP" > "$RUNNER_TEMP/pf_ipad.plist" 2>/dev/null; then
+            echo "::error::APP_STORE_IOS_PROVISIONING_PROFILE is empty or not a provisioning profile. Encode the downloaded .mobileprovision with: base64 -i profile.mobileprovision | gh secret set APP_STORE_IOS_PROVISIONING_PROFILE"
+            fail=1
+          elif ! python3 - "$RUNNER_TEMP/pf_ipad.plist" "$SHA" "$BUNDLE_ID" <<'PY'
+          import datetime, hashlib, plistlib, sys
+          d = plistlib.load(open(sys.argv[1], 'rb'))
+          sha, bundle_id = sys.argv[2].upper(), sys.argv[3]
+          e = d.get('Entitlements', {})
+          team = (d.get('TeamIdentifier') or ['?'])[0]
+          errors = []
+          print(f"Profile: {d.get('Name')} (team {team}, expires {d.get('ExpirationDate')})")
+          if e.get('application-identifier') != f'{team}.{bundle_id}':
+              errors.append(f"it is for {e.get('application-identifier')}, not {team}.{bundle_id}")
+          if 'iOS' not in d.get('Platform', []):
+              errors.append(f"it is not an iOS profile (platforms {d.get('Platform')}); make an 'App Store Connect' one, not 'Mac App Store Connect'")
+          if e.get('get-task-allow'):
+              errors.append("it is a development profile; make a Distribution > App Store Connect one")
+          if d.get('ProvisionedDevices'):
+              errors.append("it lists devices, so it is Ad Hoc; make a Distribution > App Store Connect one")
+          certs = [hashlib.sha1(bytes(c)).hexdigest().upper() for c in d.get('DeveloperCertificates', [])]
+          if sha and sha not in certs:
+              errors.append("it does not contain the certificate in APP_STORE_IOS_CERT; edit the profile, pick that Distribution certificate, and re-encode it")
+          for key, what in (('com.apple.developer.kernel.increased-memory-limit', 'Increased Memory Limit'),
+                            ('com.apple.developer.kernel.extended-virtual-addressing', 'Extended Virtual Addressing')):
+              if not e.get(key):
+                  print(f"::warning::The profile lacks {what}; large machines may be stopped by iPadOS. Turn it on for the App ID, then edit and save the profile.")
+          left = (d['ExpirationDate'] - datetime.datetime.now()).days if 'ExpirationDate' in d else 999
+          if left < 30:
+              print(f"::warning::The iPad profile expires in {left} days.")
+          for err in errors:
+              print(f"::error::APP_STORE_IOS_PROVISIONING_PROFILE: {err}.")
+          if not errors:
+              print("✅ iPad provisioning profile matches the App ID and the certificate.")
+          sys.exit(1 if errors else 0)
+          PY
+          then
+            fail=1
+          fi
+          rm -f "$PP" "$RUNNER_TEMP/pf_ipad.plist"
+          if [ "$fail" != "0" ]; then
+            echo ""; echo "iPad preflight FAILED — fix the secrets above."; exit 1
+          fi
+          echo "iPad preflight passed ✅"
+
   # ── Build (both arches on ONE arm64 runner; x86_64 cross-compiled) ───────────
   # macOS ships a universal SDK, so an Apple-Silicon runner builds
   # x86_64-apple-darwin natively — no separate Intel runner (which was flaky on
@@ -273,7 +428,7 @@ jobs:
   build:
     name: Build (arm64 + x86_64 cross)
     needs: preflight
-    if: ${{ github.event.inputs.preflight_only != 'true' }}
+    if: ${{ github.event.inputs.preflight_only != 'true' && (github.event.inputs.platform || 'macos') != 'ipad' }}
     runs-on: ${{ github.event.inputs.runner_image || 'macos-26' }}
     timeout-minutes: 45   # a hung actions/cache step can't sit for the 6h default
     steps:
@@ -418,7 +573,7 @@ jobs:
   package-and-submit:
     name: Package and Submit
     needs: [preflight, build]
-    if: ${{ github.event.inputs.preflight_only != 'true' }}
+    if: ${{ github.event.inputs.preflight_only != 'true' && (github.event.inputs.platform || 'macos') != 'ipad' }}
     runs-on: ${{ github.event.inputs.runner_image || 'macos-26' }}
     env:
       HAS_CERTS: ${{ secrets.APP_STORE_APP_CERT != '' }}
@@ -616,4 +771,132 @@ jobs:
         if: always()
         run: |
           KEYCHAIN_PATH=$RUNNER_TEMP/appstore.keychain-db
+          [ -f "$KEYCHAIN_PATH" ] && security delete-keychain "$KEYCHAIN_PATH" || true
+
+  # ── iPad: build, sign and upload to TestFlight ──────────────────────────────
+  # The iPad app (iris-gui/frontends/uikit) is the same App Store app as the
+  # Mac one (one bundle id), with its own platform, version and builds. Its
+  # bundle script builds the device binary (release profile, lightning),
+  # assembles IRIS.app, signs it with the Apple Distribution identity and the
+  # profile's entitlements, and zips IRIS.ipa. Once App Store Connect has
+  # processed an upload (10–30 minutes) it is in TestFlight under the iPad
+  # version; an internal group with automatic distribution gets every build.
+
+  ipad:
+    name: iPad (build, sign, upload)
+    needs: preflight
+    if: ${{ github.event.inputs.preflight_only != 'true' && (github.event.inputs.platform || 'macos') != 'macos' }}
+    runs-on: ${{ github.event.inputs.runner_image || 'macos-26' }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.inputs.build_branch || 'main' }}
+
+      - name: Add the iOS target to the pinned (nightly) toolchain
+        run: |
+          rustup show
+          rustup target add aarch64-apple-ios
+
+      - name: Cache cargo
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ipad-appstore-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Import the Apple Distribution certificate
+        id: identity
+        env:
+          APP_STORE_IOS_CERT: ${{ secrets.APP_STORE_IOS_CERT }}
+          APP_STORE_IOS_CERT_PWD: ${{ secrets.APP_STORE_IOS_CERT_PWD }}
+        run: |
+          KEYCHAIN_PATH=$RUNNER_TEMP/ipad.keychain-db
+          KEYCHAIN_PWD=$(openssl rand -base64 32)
+          security create-keychain -p "$KEYCHAIN_PWD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PWD" "$KEYCHAIN_PATH"
+          echo "$APP_STORE_IOS_CERT" | base64 --decode > "$RUNNER_TEMP/ipad.p12"
+          security import "$RUNNER_TEMP/ipad.p12" -P "$APP_STORE_IOS_CERT_PWD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          rm -f "$RUNNER_TEMP/ipad.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PWD" "$KEYCHAIN_PATH" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          # Sign by the certificate's SHA-1: unambiguous whatever else the
+          # runner's keychains hold.
+          SHA=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep '"Apple Distribution' | head -1 | awk '{print $2}')
+          if [ -z "$SHA" ]; then
+            echo "::error::No Apple Distribution identity in APP_STORE_IOS_CERT (the preflight should have caught this)."
+            exit 1
+          fi
+          echo "sha=$SHA" >> $GITHUB_OUTPUT
+          echo "Signing identity: $SHA"
+
+      - name: Build, sign and package IRIS.ipa
+        env:
+          APP_STORE_IOS_PROVISIONING_PROFILE: ${{ secrets.APP_STORE_IOS_PROVISIONING_PROFILE }}
+          IDENTITY: ${{ steps.identity.outputs.sha }}
+          IPAD_VER: ${{ needs.preflight.outputs.ipad_version }}
+          BUNDLE_VER: ${{ needs.preflight.outputs.bundle_version }}
+          # Shown in About, e.g. "1.0 (20261129.7)".
+          RELEASE_VERSION: ${{ needs.preflight.outputs.ipad_version }} (${{ needs.preflight.outputs.bundle_version }})
+        run: |
+          echo "$APP_STORE_IOS_PROVISIONING_PROFILE" | base64 --decode > "$RUNNER_TEMP/ipad.mobileprovision"
+          iris-gui/frontends/uikit/scripts/bundle.sh \
+            --bundle-id "${{ env.BUNDLE_ID }}" \
+            --version "$IPAD_VER" --build-version "$BUNDLE_VER" \
+            --sign "$IDENTITY" --provisioning-profile "$RUNNER_TEMP/ipad.mobileprovision" \
+            --ipa --out "$PWD/dist/ios"
+          rm -f "$RUNNER_TEMP/ipad.mobileprovision"
+          codesign --verify --strict --verbose=2 dist/ios/IRIS.app
+          echo "── Entitlements ──"; codesign -d --entitlements - --xml dist/ios/IRIS.app | plutil -p - || true
+          echo "── Info.plist ──";   plutil -p dist/ios/IRIS.app/Info.plist
+
+      - name: Validate with App Store Connect
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          KEYF="$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          echo "$APP_STORE_CONNECT_PRIVATE_KEY" | base64 --decode > "$KEYF"
+          xcrun altool --validate-app \
+            --type ios \
+            --file dist/ios/IRIS.ipa \
+            --apiKey    "$APP_STORE_CONNECT_KEY_ID" \
+            --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
+          rm -f "$KEYF"
+
+      - name: Upload to App Store Connect (TestFlight)
+        if: ${{ github.event.inputs.validate_only != 'true' }}
+        env:
+          IPAD_VER: ${{ needs.preflight.outputs.ipad_version }}
+          BUNDLE_VER: ${{ needs.preflight.outputs.bundle_version }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          KEYF="$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          echo "$APP_STORE_CONNECT_PRIVATE_KEY" | base64 --decode > "$KEYF"
+          xcrun altool --upload-app \
+            --type ios \
+            --file dist/ios/IRIS.ipa \
+            --apiKey    "$APP_STORE_CONNECT_KEY_ID" \
+            --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
+          rm -f "$KEYF"
+          echo "Uploaded iPad $IPAD_VER build $BUNDLE_VER. It appears in TestFlight once App Store Connect has processed it (usually 10–30 minutes)." >> $GITHUB_STEP_SUMMARY
+
+      - name: Upload .ipa as artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: IRIS-ipad-${{ needs.preflight.outputs.ipad_version }}-${{ needs.preflight.outputs.bundle_version }}
+          path: dist/ios/IRIS.ipa
+
+      - name: Cleanup keychain
+        if: always()
+        run: |
+          KEYCHAIN_PATH=$RUNNER_TEMP/ipad.keychain-db
           [ -f "$KEYCHAIN_PATH" ] && security delete-keychain "$KEYCHAIN_PATH" || true

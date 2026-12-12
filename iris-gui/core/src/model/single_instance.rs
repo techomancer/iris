@@ -22,6 +22,9 @@ fn pidfile_path() -> Option<PathBuf> {
 /// Reclaim resources from a previous instance (if any), then claim the lock
 /// for this process. Call once at startup, before launching the emulator.
 pub fn acquire() {
+    if cfg!(target_os = "ios") {
+        return; // iOS runs one copy of an app, and starts no other programs.
+    }
     let Some(path) = pidfile_path() else { return };
 
     if let Ok(contents) = std::fs::read_to_string(&path) {
@@ -45,6 +48,9 @@ pub fn acquire() {
 /// by its PID, from the pidfile. A shell that must stay single calls this
 /// before `acquire` and hands over to that instance instead of starting.
 pub fn running_other() -> Option<i32> {
+    if cfg!(target_os = "ios") {
+        return None;
+    }
     let pid: i32 = std::fs::read_to_string(pidfile_path()?).ok()?.trim().parse().ok()?;
     let me = std::process::id() as i32;
     if pid <= 1 || pid == me {
