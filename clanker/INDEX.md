@@ -610,6 +610,14 @@ Toolchain, dependency upgrades, platform build issues.
 | [windows-0.34-binds-waitonaddress-to-vertdll.md](build/windows-0.34-binds-waitonaddress-to-vertdll.md) | rule | windows 0.34's import library binds WaitOnAddress to vertdll.dll; keep it out of the Windows tree |
 | [mmap-rs-fixed-address-aliasing.md](build/mmap-rs-fixed-address-aliasing.md) | design | Host memory aliasing: what mmap-rs actually supports (and where it doesn't) |
 
+## writing/
+
+How the user-facing documents are written.
+
+| Note | Kind | Title |
+|---|---|---|
+| [changelog-entries.md](writing/changelog-entries.md) | rule | Changelog entries are one or two lines of what a user sees; a machine has one entry describing it as it is now; May to July are the shape to copy |
+
 ## plans/
 
 Plans, task briefs and reviews written for agents. Each states its own status; most are done and kept for their reasoning.
