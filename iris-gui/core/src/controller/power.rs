@@ -99,6 +99,13 @@ impl AppController {
                 Some(name) => self.session_mut().send(Cmd::SaveState(name)),
                 None => fx.push(Effect::Toast(t!("session-state-name-invalid"))),
             },
+            SessionAction::Suspend(name) => match plain_state_name(&name) {
+                Some(name) => {
+                    self.session_mut().send(Cmd::Suspend(name));
+                    self.session_mut().mark_stopping();
+                }
+                None => fx.push(Effect::Toast(t!("session-state-name-invalid"))),
+            },
             SessionAction::RestoreState(name) => {
                 if self.session().is_running() {
                     self.session_mut().send(Cmd::RestoreState(name));

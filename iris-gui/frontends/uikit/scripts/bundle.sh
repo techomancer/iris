@@ -15,6 +15,18 @@
 #                           or with devicectl on the iPad named (see
 #                           `xcrun devicectl list devices`)
 #   --out DIR               where IRIS.app goes (default: dist/ios or dist/ios-sim)
+#   --iphone                also run on iPhones (the layout is the iPad's; for the
+#                           phone-shaped simulators some Xcode installs bring)
+#   --ipa                   also make IRIS.ipa beside it, for App Store Connect
+#                           (sign with an Apple Distribution identity and an App
+#                           Store profile; upload with Transporter or
+#                           `xcrun altool --upload-app`)
+#   --version V             CFBundleShortVersionString (default: 0.1.0)
+#   --build-version N       CFBundleVersion (default: the commit count); every
+#                           upload to App Store Connect needs a higher one
+#
+# The App ID needs the Increased Memory Limit and Extended Virtual Addressing
+# capabilities for large machines; their entitlements come from the profile.
 #
 # Needs the iOS Rust targets: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 set -euo pipefail
@@ -29,6 +41,10 @@ INSTALL=0
 DEVICE=""
 OUT=""
 FEATURES=lightning
+IPHONE=0
+IPA=0
+VERSION="0.1.0"
+BUILD=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -41,6 +57,10 @@ while [ $# -gt 0 ]; do
             INSTALL=1; shift
             if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then DEVICE="$1"; shift; fi ;;
         --out) OUT="$2"; shift 2 ;;
+        --iphone) IPHONE=1; shift ;;
+        --ipa) IPA=1; shift ;;
+        --version) VERSION="$2"; shift 2 ;;
+        --build-version) BUILD="$2"; shift 2 ;;
         *) echo "bundle.sh: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -68,8 +88,7 @@ export IPHONEOS_DEPLOYMENT_TARGET=17.0
 
 DIR="$PROFILE"; [ "$PROFILE" = dev ] && DIR=debug
 BIN="${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/$DIR/iris-uikit"
-VERSION="0.1.0"
-BUILD=$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)
+BUILD="${BUILD:-$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)}"
 SDK_VERSION=$(xcrun --sdk "$SDK" --show-sdk-version)
 
 APP="$OUT/IRIS.app"
@@ -77,8 +96,10 @@ rm -rf "$APP"
 mkdir -p "$APP"
 cp "$BIN" "$APP/iris-uikit"
 
-# Family 1 (iPhone) too, so the app also runs on the simulators that come
-# with Xcode; the layout is made for an iPad.
+FAMILY="<integer>2</integer>"
+[ "$IPHONE" = 1 ] && FAMILY="<integer>1</integer><integer>2</integer>"
+cp "$ROOT/iris-gui/frontends/uikit/PrivacyInfo.xcprivacy" "$APP/"
+
 cat > "$APP/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -96,7 +117,10 @@ cat > "$APP/Info.plist" <<PLIST
     <key>DTPlatformName</key><string>$SDK</string>
     <key>DTSDKName</key><string>$SDK$SDK_VERSION</string>
     <key>MinimumOSVersion</key><string>$IPHONEOS_DEPLOYMENT_TARGET</string>
-    <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+    <key>UIDeviceFamily</key><array>$FAMILY</array>
+    <key>ITSAppUsesNonExemptEncryption</key><false/>
+    <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+    <key>UIRequiresFullScreen</key><false/>
     <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string><string>metal</string></array>
     <key>UILaunchScreen</key><dict/>
     <key>UIApplicationSupportsIndirectInputEvents</key><true/>
@@ -128,6 +152,32 @@ cat > "$APP/Info.plist" <<PLIST
 PLIST
 plutil -lint "$APP/Info.plist" >/dev/null
 
+# The icon: the Mac's artwork without its frame, opaque (App Store Connect
+# refuses an iOS icon with transparency; iPadOS draws the rounded corners),
+# compiled into the app's asset catalog.
+WORK=$(mktemp -d -t iris-ios-bundle)
+ICONSET="$WORK/Assets.xcassets/AppIcon.appiconset"
+mkdir -p "$ICONSET"
+SRC="$ROOT/iris-gui/assets/icons/icon-1024.png"
+sips -c 816 816 --cropOffset 104 104 "$SRC" --out "$WORK/crop.png" >/dev/null
+sips -s format jpeg -s formatOptions 100 "$WORK/crop.png" --out "$WORK/flat.jpg" >/dev/null
+sips -s format png -z 1024 1024 "$WORK/flat.jpg" --out "$ICONSET/AppIcon.png" >/dev/null
+cat > "$WORK/Assets.xcassets/Contents.json" <<'JSON'
+{ "info" : { "author" : "xcode", "version" : 1 } }
+JSON
+cat > "$ICONSET/Contents.json" <<'JSON'
+{
+  "images" : [ { "filename" : "AppIcon.png", "idiom" : "universal", "platform" : "ios", "size" : "1024x1024" } ],
+  "info" : { "author" : "xcode", "version" : 1 }
+}
+JSON
+xcrun actool "$WORK/Assets.xcassets" --compile "$APP" --platform "$SDK" \
+    --minimum-deployment-target "$IPHONEOS_DEPLOYMENT_TARGET" --app-icon AppIcon \
+    --target-device ipad $([ "$IPHONE" = 1 ] && echo "--target-device iphone") \
+    --output-partial-info-plist "$WORK/icon.plist" >/dev/null
+/usr/libexec/PlistBuddy -c "Merge $WORK/icon.plist" "$APP/Info.plist" >/dev/null
+rm -rf "$WORK"
+
 if [ "$SIM" = 1 ]; then
     codesign --force --sign - --timestamp=none "$APP"
 else
@@ -139,6 +189,16 @@ else
     rm -f "$ENT" "$ENT.profile"
 fi
 echo "bundle.sh: $APP"
+
+if [ "$IPA" = 1 ]; then
+    PAYLOAD=$(mktemp -d -t iris-ipa)
+    mkdir "$PAYLOAD/Payload"
+    cp -R "$APP" "$PAYLOAD/Payload/"
+    rm -f "$OUT/IRIS.ipa"
+    (cd "$PAYLOAD" && /usr/bin/zip -qry "$OUT/IRIS.ipa" Payload)
+    rm -rf "$PAYLOAD"
+    echo "bundle.sh: $OUT/IRIS.ipa"
+fi
 
 if [ "$INSTALL" = 1 ]; then
     if [ "$SIM" = 1 ]; then

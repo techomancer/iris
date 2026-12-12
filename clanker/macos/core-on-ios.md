@@ -40,7 +40,71 @@ on the Mac's speakers):
         cargo test -p iris --lib --target aarch64-apple-ios-sim -- ppmem
 
 Each iOS runtime supports only its own list of devices
-(`xcrun simctl list runtimes -j`); 27.1's has no iPad.
+(`xcrun simctl list runtimes -j`). The 27.1 runtime on the reference Mac was
+an iPhone Duo-only build; `xcodebuild -downloadPlatform iOS` (8.3 GB, and it
+installed a second, Duo-only 27.2 runtime beside it) brought the iPads,
+`iPad (A16)` included. On that runtime `simctl io screenshot` works from a
+plain `simctl boot`. Seen there (2026-12-11): the app at 820x1094 pt, an Indy
+PROM's screen, a scripted click on its Continue button and `5`+Enter typed
+into the Command Monitor.
+
+**The shell's layout** (2026-12-11): a split view (library | machine), the
+Mac's toolbar ids as navigation-bar items plus a More menu built at open time
+(`ui::deferred`, like AppKit's menu delegates), and sheets for the Mac's
+windows (`sheet.rs`, modal: the controller closes them). Going to the
+background sends `SessionAction::Suspend` (save the state and stop with the
+guest kept still, `Cmd::Suspend` in `model/handle.rs`) and writes
+`Documents/.suspended`; coming back offers to restore that state. The iPad
+build turns on iris-gui-core's `appstore` feature: bookmarks for picked files
+(`macos_sandbox.rs` has an iOS branch), CHD diffs in the machine's folder.
+Every dependency of `iris-gui-uikit` sits under
+`[target.'cfg(target_os = "ios")'.dependencies]`: a plain `[dependencies]`
+entry with that feature would reach the Mac apps through feature
+unification in a workspace build, and without one the Mac build warns that
+the stub binary leaves the crates unused.
+
+**iPadOS 26 split views.** The sidebar floats over the secondary column:
+the machine side's view keeps the window's width and only its safe area
+gives way. Pin content to `safeAreaLayoutGuide` and measure the safe area's
+width (`bounds - safeAreaInsets`) to choose a layout; `bounds` alone never
+changes when the library comes or goes. `UISplitViewControllerSplitBehavior::
+Automatic` still tiled in portrait on an 820-point iPad, so `window.rs`
+picks Tile or Overlay itself by width.
+
+**A Metal-backed view draws at 1x unless told.** UIKit sets
+`contentScaleFactor` to the screen's scale only for views that draw
+themselves; a `CAMetalLayer`-class view stays at 1.0, so its drawable is half
+the screen's pixels and the picture is stretched (soft text). `display.rs`
+sets it from `traitCollection().displayScale()` in `layoutSubviews`.
+
+**Pointer capture and the hidden pointer** (2026-12-11). UIKit gives no raw
+motion for a trackpad or mouse; GameController's `GCMouse` does
+(`mouseInput.mouseMovedHandler`, deltas with y up, so negate it). The shell
+wires every mouse in `capture.rs` (and `GCMouseDidConnectNotification` for
+later ones) and only forwards deltas while captured. The lock itself is
+`prefersPointerLocked` on the window's root view controller, which is the
+split view controller, so the shell subclasses it (`SplitController`) and
+calls `setNeedsUpdateOfPrefersPointerLocked` when the state changes. iPadOS
+honours it only for a full-screen app in front (not in Split View or Slide
+Over), so a lock can be asked for and never granted.
+`GCMouse.mice()` is empty in the simulator, so capture is untested there.
+Hiding the iPad pointer over the display is a `UIPointerInteraction` whose
+delegate returns `UIPointerStyle.hiddenPointerStyle`; `addInteraction` takes
+a `ProtocolObject`, and the delegate must be kept alive (the interaction
+holds it weakly).
+
+**Testing layouts.** `simctl` cannot rotate a simulator and
+`requestGeometryUpdate` was ignored there; use a larger iPad simulator and
+the script's `library:hide` to get a wide machine side. Screenshots must
+follow the app's step log, not a clock started at `simctl launch` (the app
+takes seconds to start).
+
+**objc2-ui-kit 0.3 traps.** `define_class!` methods cannot return
+`Retained<T>`: return `Retained::autorelease_return(x)` as `*mut T`. `#[ivars
+= ...]` takes a bare type name (alias generics). A table delegate needs
+`UIScrollViewDelegate` implemented too. Many plain setters (`setTintColor`,
+`setFont`, `setTextColor`) are `unsafe`. A block's object return is +0
+(autoreleased), not +1.
 
 **Driving the iPad shell headless.** `IRIS_UIKIT_SCRIPT` and
 `IRIS_UIKIT_ANSWERS` (app.rs, effects.rs) work as the AppKit shell's hooks;

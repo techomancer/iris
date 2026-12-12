@@ -18,18 +18,27 @@ path = "src/main.rs"
 # The interpreter's speed features. iOS allows no JIT, so never jitv2.
 lightning = ["iris/lightning"]
 
-[dependencies]
-iris-gui-core = { path = "../../core" }
+# Everything is for iOS: on any other host the crate builds an empty binary,
+# so a workspace build on a Mac pulls none of it in.
+[target.'cfg(target_os = "ios")'.dependencies]
 # Only so the features above reach the emulator. The shell's code never
 # names it (iris-gui/scripts/check-boundaries.sh).
 iris = { path = "../../..", features = ["gpujit"] }
-
-[target.'cfg(target_os = "ios")'.dependencies]
+# The App Store's sandbox rules hold on iPadOS too: files outside the app's
+# folder through bookmarks, CHD diffs in the machine's folder. Only for iOS,
+# so a workspace build on a Mac does not turn them on for the Mac apps too.
+iris-gui-core = { path = "../../core", features = ["appstore"] }
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-core-foundation = "0.3"
-objc2-ui-kit = "0.3"
+objc2-ui-kit = { version = "0.3", features = ["objc2-uniform-type-identifiers"] }
 objc2-quartz-core = { version = "0.3", features = ["objc2-metal"] }
 objc2-metal = "0.3"
 block2 = "0.6"
 dispatch2 = "0.3"
+objc2-avf-audio = "0.3"
+# Raw mouse motion while the pointer is captured (GCMouse).
+objc2-game-controller = "0.3"
+objc2-uniform-type-identifiers = "0.3"
+# Draws the shared machine pictures (iris-gui/assets/icons/machine-*.svg).
+resvg = { version = "0.50", default-features = false }

@@ -83,6 +83,9 @@ pub enum SessionAction {
     /// Ask for a name, then save the state.
     AskSaveState,
     SaveState(String),
+    /// Save the state under this name and stop at once, with nothing asked
+    /// (an iPad app on its way into the background cannot ask).
+    Suspend(String),
     /// Restore a saved state; powers on first when stopped.
     RestoreState(String),
     RenameState(String),
@@ -398,6 +401,7 @@ impl SessionController {
             | SessionAction::Restart
             | SessionAction::AskSaveState
             | SessionAction::SaveState(_)
+            | SessionAction::Suspend(_)
             | SessionAction::Screenshot
             | SessionAction::SynchronizeDisks => Enabled::when(running, need_running),
             SessionAction::RestoreState(_) => Enabled::Yes,

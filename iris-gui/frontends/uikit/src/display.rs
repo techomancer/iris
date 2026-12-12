@@ -17,7 +17,8 @@ use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2_ui_kit::{UIPointerInteraction, UIPointerInteractionDelegate, UIPointerRegion, UIPointerStyle};
 use objc2::{define_class, msg_send, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSSet, NSString};
@@ -97,9 +98,26 @@ struct Touch {
     pressed: bool,
 }
 
+type Texture = (Retained<ProtocolObject<dyn MTLTexture>>, usize, usize);
+
+/// The gap between two heads, in points.
+const HEAD_GAP: f32 = 8.0;
+
 pub struct State {
     gpu: Option<Gpu>,
-    texture: RefCell<Option<(Retained<ProtocolObject<dyn MTLTexture>>, usize, usize)>>,
+    /// Each head's picture: head 0, and head 1 with a second Newport.
+    textures: [RefCell<Option<Texture>>; 2],
+    /// How many heads to draw, side by side.
+    heads: Cell<usize>,
+    /// How the picture is sized, and a forced filter (`None`: sharp at whole
+    /// multiples, smooth between).
+    sizing: Cell<(Sizing, Option<bool>)>,
+    /// Text shown while there is no picture (powered off, starting).
+    overlay: RefCell<Option<Retained<objc2_ui_kit::UILabel>>>,
+    /// The pointer interaction's delegate, which it holds weakly.
+    hider: RefCell<Option<Retained<PointerHider>>>,
+    /// The guest pixel the pointer was last put on, for the wheel.
+    at: Cell<(i32, i32)>,
     touch: Cell<Option<Touch>>,
     /// Frames taken, and the lit (not black) pixels in the last band, for
     /// the test script's `log`.
@@ -130,6 +148,15 @@ define_class!(
         fn layout_subviews(&self) {
             // SAFETY: UIView's own method.
             let _: () = unsafe { msg_send![super(self), layoutSubviews] };
+            // A view that draws through its own layer is at 1x unless told:
+            // match the screen, or the picture is drawn at half its pixels
+            // and stretched.
+            let view: &UIView = self;
+            // SAFETY: a plain getter on the view's own traits.
+            let screen = unsafe { objc2_ui_kit::UITraitEnvironment::traitCollection(view).displayScale() };
+            if screen > 0.0 && self.contentScaleFactor() != screen {
+                self.setContentScaleFactor(screen);
+            }
             let scale = self.contentScaleFactor();
             let b = self.bounds().size;
             let layer = self.metal();
@@ -220,6 +247,18 @@ define_class!(
             self.click(g, MIDDLE);
         }
 
+        /// Scrolling: the guest's wheel, where its pointer is.
+        #[unsafe(method(scroll:))]
+        fn scroll(&self, g: &objc2_ui_kit::UIPanGestureRecognizer) {
+            if !matches!(g.state(), UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed) {
+                return;
+            }
+            let t = g.translationInView(Some(self));
+            g.setTranslation_inView(CGPoint::new(0.0, 0.0), Some(self));
+            let (x, y) = self.ivars().at.get();
+            crate::app::display(DisplayAction::PointerAt { x, y, buttons: 0, wheel_lines: 0.0, wheel_points: -t.y as f32 });
+        }
+
         /// A trackpad or mouse moving with no button held.
         #[unsafe(method(hover:))]
         fn hover(&self, g: &UIGestureRecognizer) {
@@ -244,7 +283,17 @@ fn send_key(key: GuestKey, down: bool) {
 
 impl DisplayView {
     pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let state = State { gpu: gpu(), texture: RefCell::new(None), touch: Cell::new(None), frames: Cell::new((0, 0)) };
+        let state = State {
+            gpu: gpu(),
+            textures: [RefCell::new(None), RefCell::new(None)],
+            heads: Cell::new(1),
+            sizing: Cell::new((Sizing::Fit { integer_only: false }, None)),
+            overlay: RefCell::new(None),
+            at: Cell::new((0, 0)),
+            hider: RefCell::new(None),
+            touch: Cell::new(None),
+            frames: Cell::new((0, 0)),
+        };
         let this = mtm.alloc::<DisplayView>().set_ivars(state);
         let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(640.0, 512.0));
         // SAFETY: UIView's designated initialiser.
@@ -266,6 +315,17 @@ impl DisplayView {
             }
             let hover = UIHoverGestureRecognizer::initWithTarget_action(mtm.alloc(), Some(&v), Some(objc2::sel!(hover:)));
             v.addGestureRecognizer(&hover);
+            // The wheel: a trackpad's or mouse's scrolling, or two fingers
+            // dragged on the screen.
+            let pan = objc2_ui_kit::UIPanGestureRecognizer::initWithTarget_action(mtm.alloc(), Some(&v), Some(objc2::sel!(scroll:)));
+            pan.setAllowedScrollTypesMask(objc2_ui_kit::UIScrollTypeMask::All);
+            pan.setMinimumNumberOfTouches(2);
+            pan.setMaximumNumberOfTouches(2);
+            v.addGestureRecognizer(&pan);
+            let hider: Retained<PointerHider> = msg_send![super(mtm.alloc::<PointerHider>().set_ivars(())), init];
+            let interaction = objc2_ui_kit::UIPointerInteraction::initWithDelegate(mtm.alloc(), Some(ProtocolObject::from_ref(&*hider)));
+            v.addInteraction(ProtocolObject::from_ref(&*interaction));
+            *v.ivars().hider.borrow_mut() = Some(hider);
         }
         v
     }
@@ -304,32 +364,105 @@ impl DisplayView {
         self.to_guest(t.locationInView(Some(self)))
     }
 
-    /// The guest pixel under `p` (in the view's points), clamped to the picture.
+    /// The guest pixel under `p` (in the view's points), clamped to head
+    /// 0's picture, which takes the pointer.
     fn to_guest(&self, p: CGPoint) -> Option<(i32, i32)> {
-        let tex = self.ivars().texture.borrow();
+        let tex = self.ivars().textures[0].borrow();
         let (_, w, h) = tex.as_ref()?;
-        let ((x, y), (dw, dh)) = self.picture_rect(*w as f32, *h as f32);
+        let ((x, y), (dw, dh), _) = self.picture_rect(0, *w as f32, *h as f32);
         if dw <= 0.0 || dh <= 0.0 {
             return None;
         }
         let gx = ((p.x as f32 - x) / dw * *w as f32).clamp(0.0, *w as f32 - 1.0);
         let gy = ((p.y as f32 - y) / dh * *h as f32).clamp(0.0, *h as f32 - 1.0);
-        Some((gx as i32, gy as i32))
+        let at = (gx as i32, gy as i32);
+        self.ivars().at.set(at);
+        Some(at)
     }
 
-    /// Where a `w` x `h` picture is drawn: fitted to the view, centred.
-    fn picture_rect(&self, w: f32, h: f32) -> ((f32, f32), (f32, f32)) {
+    /// Where each head is drawn, as (origin, size) from the top left: one
+    /// head fills the view; two sit side by side in equal columns.
+    fn head_areas(&self) -> Vec<((f32, f32), (f32, f32))> {
         let b = self.bounds().size;
         let avail = (b.width as f32, b.height as f32);
-        let scale = self.contentScaleFactor() as f32;
-        let ((dw, dh), _) =
-            iris_gui_core::controller::display::picture_size(Sizing::Fit { integer_only: false }, avail, (w, h), scale);
-        (((avail.0 - dw) / 2.0, (avail.1 - dh) / 2.0), (dw, dh))
+        if self.ivars().heads.get() < 2 {
+            return vec![((0.0, 0.0), avail)];
+        }
+        let w = ((avail.0 - HEAD_GAP) / 2.0).max(0.0);
+        vec![((0.0, 0.0), (w, avail.1)), ((w + HEAD_GAP, 0.0), (w, avail.1))]
     }
 
-    /// Take the newest frame from `sink` and upload its damaged band. Returns
-    /// whether there was one.
-    pub fn take(&self, sink: &FrameSink) -> bool {
+    /// Head `head`'s `w` x `h` picture in the view: its origin and size,
+    /// centred in its area, and whether it is a whole multiple (drawn
+    /// sharp).
+    ///
+    /// Actual Size is one guest pixel to a point, as on the Mac, when that
+    /// fits. An Indy's 1280 x 1024 never does on an iPad, whose window is
+    /// smaller than that in points either way round, and an iPad window has
+    /// no scroll bars to reach the rest; it is then one guest pixel to one
+    /// screen pixel (640 x 512 points on a 2x screen), which is exact and
+    /// sharp. Anything still too big is fitted.
+    fn picture_rect(&self, head: usize, w: f32, h: f32) -> ((f32, f32), (f32, f32), bool) {
+        use iris_gui_core::controller::display::picture_size;
+        let areas = self.head_areas();
+        let ((ax, ay), (aw, ah)) = areas.get(head).copied().unwrap_or(areas[0]);
+        let scale = self.contentScaleFactor() as f32;
+        let (sizing, _) = self.ivars().sizing.get();
+        let fits = |(dw, dh): (f32, f32)| dw <= aw + 0.5 && dh <= ah + 0.5;
+        let ((mut dw, mut dh), mut integer) = picture_size(sizing, (aw, ah), (w, h), scale);
+        if !fits((dw, dh)) && sizing == Sizing::Actual && fits((w / scale, h / scale)) {
+            ((dw, dh), integer) = ((w / scale, h / scale), true);
+        }
+        if !fits((dw, dh)) {
+            ((dw, dh), integer) = picture_size(Sizing::Fit { integer_only: false }, (aw, ah), (w, h), scale);
+        }
+        ((ax + (aw - dw) / 2.0, ay + (ah - dh) / 2.0), (dw, dh), integer)
+    }
+
+    /// How many heads to draw, side by side.
+    pub fn set_heads(&self, n: usize) {
+        let n = n.clamp(1, 2);
+        if self.ivars().heads.replace(n) != n {
+            if n == 1 {
+                *self.ivars().textures[1].borrow_mut() = None;
+            }
+            self.draw();
+        }
+    }
+
+    pub fn set_sizing(&self, sizing: Sizing, nearest: Option<bool>) {
+        if self.ivars().sizing.replace((sizing, nearest)) != (sizing, nearest) {
+            self.draw();
+        }
+    }
+
+    /// Show `text` over the screen, or take it away.
+    pub fn set_overlay(&self, text: Option<&str>) {
+        let mut slot = self.ivars().overlay.borrow_mut();
+        match (text, slot.as_ref()) {
+            (Some(t), Some(l)) => l.setText(Some(&NSString::from_str(t))),
+            (Some(t), None) => {
+                let l = objc2_ui_kit::UILabel::new(self.mtm());
+                l.setText(Some(&NSString::from_str(t)));
+                // SAFETY: a plain setter with a system colour.
+                unsafe { l.setTextColor(Some(&UIColor::lightGrayColor())) };
+                l.setTranslatesAutoresizingMaskIntoConstraints(false);
+                self.addSubview(&l);
+                l.centerXAnchor().constraintEqualToAnchor(&self.centerXAnchor()).setActive(true);
+                l.centerYAnchor().constraintEqualToAnchor(&self.centerYAnchor()).setActive(true);
+                *slot = Some(l);
+            }
+            (None, Some(l)) => {
+                l.removeFromSuperview();
+                *slot = None;
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Take the newest frame of head `head` from `sink` and upload its
+    /// damaged band. Returns whether there was one.
+    pub fn take_head(&self, head: usize, sink: &FrameSink) -> bool {
         let Some(frame) = sink.take() else { return false };
         let st = self.ivars();
         let (w, h) = (frame.width, frame.height);
@@ -337,7 +470,7 @@ impl DisplayView {
             sink.recycle(frame);
             return false;
         };
-        let mut tex = st.texture.borrow_mut();
+        let mut tex = st.textures[head.min(1)].borrow_mut();
         let full = tex.as_ref().is_none_or(|(_, tw, th)| (*tw, *th) != (w, h));
         if full {
             // SAFETY: plain texture descriptor values.
@@ -378,14 +511,16 @@ impl DisplayView {
     /// What the view has been given, for the test script's `log`.
     pub fn describe(&self) -> String {
         let (frames, lit) = self.ivars().frames.get();
-        let size = self.ivars().texture.borrow().as_ref().map(|(_, w, h)| (*w, *h));
+        let size = self.ivars().textures[0].borrow().as_ref().map(|(_, w, h)| (*w, *h));
         let b = self.bounds().size;
         format!("display {:.0}x{:.0} pt: {frames} frames, picture {size:?}, last band {lit} lit pixels", b.width, b.height)
     }
 
     /// Forget the picture (a new run starts black).
     pub fn clear(&self) {
-        *self.ivars().texture.borrow_mut() = None;
+        for t in &self.ivars().textures {
+            *t.borrow_mut() = None;
+        }
         self.draw();
     }
 
@@ -407,12 +542,12 @@ impl DisplayView {
         ca.setClearColor(MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 });
         let Some(cmd) = g.queue.commandBuffer() else { return };
         let Some(enc) = cmd.renderCommandEncoderWithDescriptor(&pass) else { return };
-        if let Some((tex, w, h)) = st.texture.borrow().as_ref() {
+        for head in 0..st.heads.get() {
+            let slot = st.textures[head].borrow();
+            let Some((tex, w, h)) = slot.as_ref() else { continue };
             let scale = self.contentScaleFactor();
-            let ((x, y), (dw, dh)) = self.picture_rect(*w as f32, *h as f32);
-            // Sharp at a whole number of device pixels per guest pixel.
-            let ratio = dw as f64 * scale / *w as f64;
-            let nearest = (ratio - ratio.round()).abs() < 0.01;
+            let ((x, y), (dw, dh), integer) = self.picture_rect(head, *w as f32, *h as f32);
+            let nearest = st.sizing.get().1.unwrap_or(integer);
             enc.setViewport(MTLViewport {
                 originX: (x as f64 * scale).round(),
                 originY: (y as f64 * scale).round(),
@@ -435,6 +570,24 @@ impl DisplayView {
         cmd.commit();
     }
 }
+
+define_class!(
+    /// Hides the iPad's own pointer over the guest's screen: the guest draws
+    /// its own, and two pointers, one trailing the other, confuse.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "IRISPointerHider"]
+    pub struct PointerHider;
+
+    unsafe impl NSObjectProtocol for PointerHider {}
+
+    unsafe impl UIPointerInteractionDelegate for PointerHider {
+        #[unsafe(method(pointerInteraction:styleForRegion:))]
+        fn style(&self, _i: &UIPointerInteraction, _r: &UIPointerRegion) -> *mut UIPointerStyle {
+            Retained::autorelease_return(objc2_ui_kit::UIPointerStyle::hiddenPointerStyle(self.mtm()))
+        }
+    }
+);
 
 define_class!(
     /// An invisible view that takes the on-screen keyboard's typing. While it

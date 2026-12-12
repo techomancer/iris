@@ -186,6 +186,34 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The iPad app (iris-gui/frontends/uikit), built for the iOS simulator and
+  # signed ad hoc: proof that the core and the shell still build for iOS.
+  # Nothing is published from it, and it cannot hold up a release. A device
+  # or App Store build needs a team's signing identity and profile
+  # (bundle.sh --sign ... --provisioning-profile ... --ipa).
+  ios:
+    name: iPad app (simulator build)
+    needs: version
+    runs-on: ${{ inputs.macos_runner || 'macos-26' }}
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+      - name: Toolchain
+        run: rustup show && rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - name: Build
+        run: iris-gui/frontends/uikit/scripts/bundle.sh --sim --iphone --out dist/ios-sim
+      - name: Pack
+        run: cd dist/ios-sim && /usr/bin/zip -qry IRIS-ipad-simulator.zip IRIS.app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios-simulator-app
+          path: dist/ios-sim/IRIS-ipad-simulator.zip
+          if-no-files-found: error
+          retention-days: 7
+
   macos:
     name: macOS (universal)
     needs: [version, macos-build]

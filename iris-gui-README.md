@@ -504,27 +504,68 @@ script's `--help`).
 
 ### The iPad app
 
-An early iPad app is in `iris-gui/frontends/uikit` (UIKit, over the same
-controllers). It has a **Machines** menu (the library, **New Indy**, and
-**Where Files Go**), **Power**, and the guest's screen fitted to the window.
-There are no machine settings, file pickers, saved states or disk browser
-yet: set a machine up on a Mac, or edit its TOML file.
+The iPad app (`iris-gui/frontends/uikit`, UIKit over the same controllers as
+the Mac app) needs iPadOS 17 or later, on any iPad: an A-series chip is
+enough, since the CPU always runs interpreted (iPadOS allows no JIT). It has
+what the Mac app has, laid out for an iPad:
 
-- **Machines and disks** live in the app's Documents folder, which the Files
-  app shows as *On My iPad › IRIS* and Finder shows under the iPad's Files
-  tab. Copy a whole machine folder from a Mac into `machines/`, or make a new
-  Indy and put its disk at `machines/<name>/disks/scsi1.raw`. Disk paths
-  inside the machine's folder work; absolute paths from the Mac do not.
+- **The library** is the sidebar: folders and families, a long press for a
+  machine's commands, **New Machine** and **New Folder** at its top. In a
+  wide window (landscape) it sits beside the machine; in a narrow one
+  (portrait, Split View) it slides over on demand and closes once a machine
+  is picked. It steps aside when a machine starts, so the guest's screen
+  has the whole width, and comes back when the machine stops if the window
+  is wide. The sidebar button shows and hides it.
+- **The machine side** shows the summary page while the machine is stopped
+  (its last screen, Details and Saved States, side by side when there is
+  room) and the guest's screen while it runs. The navigation bar has the Mac toolbar's buttons for the machine's
+  state, and **More** holds what the Mac's menu bar has: Machine, Devices
+  (discs, copy-on-write commit and discard), View (actual size, fit,
+  stretch, full screen, the serial console), File, Tools (Check Networking,
+  the benchmark, diagnostics, NVRAM, MAC address) and Help.
+- **The status bar** has the run state, the speed and the device lights; a
+  light opens its device's menu.
+- **Sheets** take the place of the Mac's windows: machine settings, the New
+  Machine wizard, blank disk images, the disk browser, Preferences, Check
+  Networking, the serial console, the benchmark and the help pages.
+- **Display size** (More › View, or Preferences): **Actual Size** is one
+  guest pixel to a point when that fits, as on the Mac. An Indy's 1280 x 1024
+  never does on an iPad, so it is then one guest pixel to one screen pixel:
+  640 x 512 points on a 2x screen, pixel-exact and sharp. **Fit** fills the
+  space (sharp only at whole multiples, or always with **Whole multiples
+  only**), **Stretch** fills it whatever the shape.
 - **Pointer.** The guest's pointer follows the finger, as Follow mode does on
   the Mac. A tap clicks, a drag holds the left button, a two-finger tap is
-  the right button and a three-finger tap the middle one. A trackpad or
-  mouse moves the pointer and clicks with its own buttons.
+  the right button and a three-finger tap the middle one; two fingers
+  dragged scroll. A trackpad or mouse moves the pointer, clicks with its
+  own buttons and scrolls; the iPad's own pointer hides over the guest's
+  screen, so only the guest's is seen.
+- **Capture.** With a mouse or trackpad connected, the capture button in the
+  keys bar (or Capture in the More menu) locks the iPad's pointer and sends
+  the mouse's own movement to the guest, as a captured mouse does on the
+  Mac: nothing is lost at the screen's edges, and IRIX's acceleration
+  applies. Tap the button again, or press Ctrl+Alt, to give it back. iPadOS
+  grants the lock only to a full-screen app in front, not in Split View or
+  Slide Over; there the pointer keeps following.
 - **Keyboard.** A hardware keyboard's keys go to the guest by position. The
-  keyboard button brings up the on-screen keyboard, which types US keys.
-- **No JIT.** iPadOS allows none, so the CPU always runs interpreted.
-- **Keep copies of your disks.** iPadOS suspends an app in the background
-  and may end it while IRIX is running, so a disk can be left as a crash
-  would leave it.
+  keys bar above the status bar has Esc, Ctrl, Alt, Shift and the Windows/
+  Command key as latches (tap to hold, tap again to let go), Ctrl+Alt+Del,
+  F1 to F12, and the on-screen keyboard, which types US keys.
+- **Files.** Machines and disks live in the app's Documents folder, which the
+  Files app shows as *On My iPad › IRIS* and Finder shows under the iPad's
+  Files tab: copy a machine's folder from a Mac into `machines/`. Disk
+  images, discs and ROMs can also be picked anywhere the Files app reaches
+  (iCloud Drive, a USB drive); IRIS keeps access to them across launches.
+- **Going to the background.** iPadOS stops an app in the background and
+  may end it, which a running guest would take as a power cut. So when IRIS
+  leaves the screen with a machine running, it saves the machine's state as
+  `suspended` and stops it, the guest kept still in between so the state and
+  the disks agree. Back in IRIS (or after iPadOS ended it), it offers to
+  resume the machine from that state.
+
+Not on the iPad: the JITs, the camera test and the IndyCam (no camera
+backend yet), PCAP networking, host OpenGL, the Ultra64 board, the detached
+display window, and Show in Finder.
 
 Build and install with `iris-gui/frontends/uikit/scripts/bundle.sh` (it needs
 `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`). `--sim
@@ -537,6 +578,10 @@ turn on Developer Mode on the iPad, and run
 iris-gui/frontends/uikit/scripts/bundle.sh --sign "Apple Development: ..." \
     --provisioning-profile PROFILE.mobileprovision --install "iPad name"
 ```
+
+For App Store Connect, sign with an Apple Distribution identity and an App
+Store profile and add `--ipa`; the App ID wants the Increased Memory Limit
+and Extended Virtual Addressing capabilities.
 
 ## 4. Storage model
 

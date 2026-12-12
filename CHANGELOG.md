@@ -15,8 +15,11 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Builds
 
-- An early iPad app (`iris-gui/frontends/uikit`): pick and make machines, power them, and use the guest with touch,
-  a trackpad or a keyboard. Interpreter only. Built and run in the iOS simulator; not yet run on an iPad.
+- An iPad app (`iris-gui/frontends/uikit`) with the Mac app's features where iPadOS allows: the library, summary,
+  settings, New Machine, saved states, discs, disk browser, serial console, networking check, benchmark and help;
+  touch, trackpad, mouse and keyboard input with a keys bar, and mouse capture with the iPad pointer locked; disk images picked from the Files app; a running machine
+  is suspended when the app goes to the background and offered for resume. Interpreter only. Built and run in the
+  iOS simulator; not yet run on an iPad.
 
 ### Audio
 
