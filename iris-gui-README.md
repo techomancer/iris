@@ -571,7 +571,8 @@ Build and install with `iris-gui/frontends/uikit/scripts/bundle.sh` (it needs
 `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`). `--sim
 --install` puts it on the booted simulator. For an iPad, sign in to Xcode
 with your Apple ID, let Xcode make a development provisioning profile for
-the bundle id (`io.techomancer.iris.ipad`, or your own with `--bundle-id`),
+the bundle id (`io.github.danifunker.iris`, the App Store app's, which only
+its team can sign; anyone else passes their own with `--bundle-id`),
 turn on Developer Mode on the iPad, and run
 
 ```sh
@@ -581,7 +582,11 @@ iris-gui/frontends/uikit/scripts/bundle.sh --sign "Apple Development: ..." \
 
 For App Store Connect, sign with an Apple Distribution identity and an App
 Store profile and add `--ipa`; the App ID wants the Increased Memory Limit
-and Extended Virtual Addressing capabilities.
+and Extended Virtual Addressing capabilities. The App Store workflow
+(`.github/workflows/appstore.yml`, platform *iPad* or *both*) does this and
+uploads the build to TestFlight; the iPad and the Mac app are one App Store
+app with one bundle id, each platform with its own version (the iPad's is in
+`scripts/dist/appstore-ipad-version`).
 
 ## 4. Storage model
 

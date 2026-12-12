@@ -6,8 +6,10 @@
 #   version.sh appstore [V]           the App Store version: V, or the one
 #                                     in scripts/dist/appstore-version;
 #                                     above 20260824.1231
+#   version.sh appstore-ipad [V]      the iPad app's App Store version: V, or
+#                                     the one in scripts/dist/appstore-ipad-version
 #   version.sh appstore-build RUN     the App Store build number for
-#                                     pipeline run RUN: 20261129.RUN
+#                                     pipeline run RUN: 20261129.RUN (both apps)
 #   version.sh appstore-name          the release's name (2.0), from
 #                                     scripts/dist/appstore-name
 #   version.sh dev                    dev.<short commit>
@@ -29,7 +31,7 @@ APPSTORE_APPROVED=20260824.1231
 # were dated (20261128.156), so the run number goes after this.
 APPSTORE_BUILD_FLOOR=20261129
 
-usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 # Whether dotted version $1 is above $2, number by number (missing parts are 0).
 version_above() {
@@ -77,6 +79,17 @@ case "$channel" in
         fi
         [[ "$v" =~ $APPSTORE_RE ]] || { echo "'$v' is not an App Store version (up to three numbers, e.g. 20261129)" >&2; exit 2; }
         version_above "$v" "$APPSTORE_APPROVED" || { echo "App Store version '$v' is not above the approved $APPSTORE_APPROVED; Apple refuses it" >&2; exit 2; }
+        echo "$v"
+        ;;
+    appstore-ipad)
+        # The iPad's CFBundleShortVersionString. The iPad has no approved
+        # versions behind it, so it starts at 1.0 and only has to grow.
+        if [ $# -gt 0 ] && [ -n "$1" ]; then
+            v="${1#v}"
+        else
+            v=$(tr -d '[:space:]' < scripts/dist/appstore-ipad-version)
+        fi
+        [[ "$v" =~ $APPSTORE_RE ]] || { echo "'$v' is not an App Store version (up to three numbers, e.g. 1.0)" >&2; exit 2; }
         echo "$v"
         ;;
     appstore-name)

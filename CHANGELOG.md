@@ -20,6 +20,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   touch, trackpad, mouse and keyboard input with a keys bar, and mouse capture with the iPad pointer locked; disk images picked from the Files app; a running machine
   is suspended when the app goes to the background and offered for resume. Interpreter only. Built and run in the
   iOS simulator; not yet run on an iPad.
+- The App Store workflow builds the iPad app too (`platform`: macos, ipad or both) and uploads it to TestFlight, as
+  the same App Store app as the Mac one.
 
 ### Audio
 

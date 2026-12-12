@@ -7,7 +7,8 @@
 # Options:
 #   --sim                   build for the simulator (signed ad hoc) instead of a device
 #   --profile P             cargo profile (default: release; `developer` builds faster)
-#   --bundle-id ID          CFBundleIdentifier (default: io.techomancer.iris.ipad).
+#   --bundle-id ID          CFBundleIdentifier (default: io.github.danifunker.iris,
+#                           the Mac app's, so the two are one App Store app).
 #                           A device build needs one your provisioning profile covers.
 #   --sign IDENTITY         codesign identity for a device ("Apple Development: ...")
 #   --provisioning-profile F   the .mobileprovision to embed (device builds)
@@ -34,7 +35,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)
 SIM=0
 PROFILE=release
-BUNDLE_ID=io.techomancer.iris.ipad
+BUNDLE_ID=io.github.danifunker.iris
 IDENTITY=""
 PROVISION=""
 INSTALL=0
@@ -90,6 +91,14 @@ DIR="$PROFILE"; [ "$PROFILE" = dev ] && DIR=debug
 BIN="${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/$DIR/iris-uikit"
 BUILD="${BUILD:-$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)}"
 SDK_VERSION=$(xcrun --sdk "$SDK" --show-sdk-version)
+SDK_BUILD=$(xcrun --sdk "$SDK" --show-sdk-build-version)
+# What Xcode writes into every app it builds. App Store Connect reads them to
+# check the app was built with an SDK and Xcode it still accepts.
+XCODE_VERSION=$(xcodebuild -version | awk '/^Xcode/ {print $2}')
+XCODE_BUILD=$(xcodebuild -version | awk '/^Build version/ {print $3}')
+IFS=. read -r XC_MAJOR XC_MINOR XC_PATCH <<< "$XCODE_VERSION"
+DT_XCODE=$(printf '%d%d%d' "$XC_MAJOR" "${XC_MINOR:-0}" "${XC_PATCH:-0}")
+[ "$XC_MAJOR" -lt 10 ] && DT_XCODE="0$DT_XCODE"
 
 APP="$OUT/IRIS.app"
 rm -rf "$APP"
@@ -116,6 +125,13 @@ cat > "$APP/Info.plist" <<PLIST
     <key>CFBundleSupportedPlatforms</key><array><string>$PLATFORM</string></array>
     <key>DTPlatformName</key><string>$SDK</string>
     <key>DTSDKName</key><string>$SDK$SDK_VERSION</string>
+    <key>DTSDKBuild</key><string>$SDK_BUILD</string>
+    <key>DTPlatformVersion</key><string>$SDK_VERSION</string>
+    <key>DTPlatformBuild</key><string>$SDK_BUILD</string>
+    <key>DTXcode</key><string>$DT_XCODE</string>
+    <key>DTXcodeBuild</key><string>$XCODE_BUILD</string>
+    <key>DTCompiler</key><string>com.apple.compilers.llvm.clang.1_0</string>
+    <key>BuildMachineOSBuild</key><string>$(sw_vers -buildVersion)</string>
     <key>MinimumOSVersion</key><string>$IPHONEOS_DEPLOYMENT_TARGET</string>
     <key>UIDeviceFamily</key><array>$FAMILY</array>
     <key>ITSAppUsesNonExemptEncryption</key><false/>
@@ -185,6 +201,9 @@ else
     ENT=$(mktemp -t iris-entitlements)
     security cms -D -i "$PROVISION" > "$ENT.profile"
     /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' "$ENT.profile" > "$ENT"
+    # A distribution profile allows the team's whole keychain (TEAM.*); IRIS
+    # keeps nothing in the keychain, so it claims none of it.
+    /usr/libexec/PlistBuddy -c 'Delete :keychain-access-groups' "$ENT" >/dev/null 2>&1 || true
     codesign --force --sign "$IDENTITY" --entitlements "$ENT" --timestamp=none "$APP"
     rm -f "$ENT" "$ENT.profile"
 fi

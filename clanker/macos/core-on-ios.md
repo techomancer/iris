@@ -130,3 +130,21 @@ checked anywhere: the 4 GB `PROT_NONE` reservation of each decode table
 **For the shell.** iPadOS suspends an app in the background and may kill it.
 Between app updates the container's path changes, so an absolute path under it
 (a saved bookmark key, a disk outside the machine's folder) goes stale.
+
+**Uploading to App Store Connect** (2026-12-12, not yet run). The iPad app
+shares the Mac app's bundle id (`io.github.danifunker.iris`) and App Store
+record; `appstore.yml`'s `ipad` job builds, signs and uploads it. What a
+non-Xcode iOS upload needs, done in `bundle.sh`: Xcode's `DT*` keys and
+`BuildMachineOSBuild` in Info.plist (App Store Connect checks the SDK and
+Xcode from them; the Mac bundle has none and Mac uploads pass, iOS is
+stricter), the entitlements taken from the profile minus the team-wide
+`keychain-access-groups` wildcard, an opaque icon, and
+`ITSAppUsesNonExemptEncryption` so TestFlight builds are not held for export
+compliance. Signing needs an *Apple Distribution* certificate; Mac App
+Distribution and Developer ID cannot sign iOS. The team's Apple Distribution
+certificate was issued for the same key as the Developer ID one, so its .p12
+was built from `distribution.cer` and the Developer ID key with `openssl
+pkcs12 -export -legacy`; without `-legacy`, OpenSSL 3's .p12 does not import
+into a macOS keychain. Adding the iOS capabilities to the App ID invalidated
+the Mac App Store profile; it was re-saved and re-encoded.
+
