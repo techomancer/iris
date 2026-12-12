@@ -7,6 +7,16 @@
 # Re-running for a tag that already has a release replaces that release. To do
 # that without pushing anything, use Actions > Release > Run workflow and name
 # the tag.
+#
+# Every other Friday at 15:00 UTC it also releases main on its own, tagged
+# with the day's date (v2026.12.18 is X.Y.Z too), unless main has not moved
+# since the latest release. Cron has no fortnightly form, so the schedule fires
+# every Friday and only even weeks since the epoch publish (floor(epoch /
+# 604800) is even: 2026-10-09, 2026-10-23 … 2026-12-18); make it odd to move
+# the cadence by a week. These releases are the downloads only; the App Store
+# builds are separate (appstore.yml). GitHub runs schedules only from the
+# default branch, and stops them on a public repo after 60 days without a
+# commit.
 
 name: Release
 
@@ -14,6 +24,8 @@ on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
+  schedule:
+    - cron: "0 15 * * 5"  # Fridays 15:00 UTC; prepare publishes on even weeks only
   workflow_dispatch:
     inputs:
       tag:
@@ -35,23 +47,47 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
       sha: ${{ steps.v.outputs.sha }}
+      skip: ${{ steps.v.outputs.skip }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          # A scheduled run releases the default branch.
+          ref: ${{ inputs.tag || (github.event_name == 'schedule' && github.event.repository.default_branch) || github.ref }}
       - id: v
         env:
+          EVENT: ${{ github.event_name }}
           TAG: ${{ inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION=$(scripts/dist/version.sh release "$TAG")
           SHA=$(git rev-parse HEAD)
+          SKIP=false
+          if [ "$EVENT" = schedule ]; then
+            TAG="v$(date -u +%Y.%m.%d)"
+            WEEK=$(( $(date -u +%s) / 604800 ))
+            LAST=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+            LAST_SHA=""
+            [ -z "$LAST" ] || LAST_SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$LAST" --jq .sha 2>/dev/null || true)
+            if [ $((WEEK % 2)) -ne 0 ]; then
+              SKIP=true; why="an off week (the release Fridays are the even weeks)"
+            elif [ "$LAST_SHA" = "$SHA" ]; then
+              SKIP=true; why="main has not moved since $LAST"
+            elif gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+              SKIP=true; why="$TAG already exists"
+            fi
+            if [ "$SKIP" = true ]; then
+              echo "No release: $why." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          VERSION=$(scripts/dist/version.sh release "$TAG")
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-          echo "Building release \`$VERSION\` from \`${SHA:0:8}\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
+          [ "$SKIP" = true ] || echo "Building release \`$VERSION\` from \`${SHA:0:8}\`." >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
     uses: ./.github/workflows/build.yml
     secrets: inherit
     with:
@@ -86,3 +122,4 @@ jobs:
           --sha "${{ needs.prepare.outputs.sha }}"
           --title "IRIS ${{ needs.prepare.outputs.version }}"
           --notes "$RUNNER_TEMP/notes.md" --dir dist
+          ${{ github.event_name == 'schedule' && '--move-tag' || '' }}

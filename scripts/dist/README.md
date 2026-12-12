@@ -58,7 +58,9 @@ scripts/dist/package-linux.sh --version 1.2.3
   `nightly.YYYY.MM.DD`, and replaces the single `nightly` pre-release. It skips
   the day when `main` has not moved.
 - `release.yml` runs when a `vX.Y.Z` tag is pushed and publishes release
-  `X.Y.Z`.
+  `X.Y.Z`. Every other Friday at 15:00 UTC it also releases `main` by
+  itself as `vYYYY.MM.DD`, the day's date, unless `main` has not moved since
+  the latest release.
 - `appstore.yml` (manual) builds the sandboxed, JIT-free App Store app (the
   native Mac app) and uploads it to App Store Connect. Its version is the one
   in `scripts/dist/appstore-version` (or the `version` input) and stays the
