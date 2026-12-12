@@ -1583,7 +1583,9 @@ fn check_rgb24_physical_planes(rex: &Rex3, compiled: bool) {
     for (dm0, fast, xor) in [(DM0_DRAW_BLOCK, true, false), (DM0_DRAW_SPAN, true, false),
         (DM0_DRAW_BLOCK, false, false), (line, false, false),
         (DM0_DRAW_BLOCK, false, true), (DM0_SCR2SCR, false, false)] {
-        let dm1 = (DM1_RGB24_SRC & !(15 << 28))
+        // NetBSD's Xorg draws with RWPACKED (DRAWMODE1 bit 7), which is what
+        // marks COLORVRAM and WRMASK as physical planes.
+        let dm1 = (DM1_RGB24_SRC & !(15 << 28)) | (1 << 7)
             | if xor { DRAWMODE1_LOGICOP_XOR_SH } else { DRAWMODE1_LOGICOP_SRC_SH }
             | if fast { 1 << 17 } else { 0 };
         #[cfg(feature = "rex-jit")]
@@ -9646,9 +9648,14 @@ fn test_span_end_leaves_y_and_x_past_end() {
 
 /// Fastclear a 4x2 block in RGB mode at `depth` and return the stored word.
 fn fastclear_rgb_and_sample(rex: &Rex3, depth: u32, colorvram: u32) -> u32 {
+    fastclear_rgb_and_sample_with(rex, depth, colorvram, 0, 0xFFFFFF)
+}
+
+/// The same, with `extra` DRAWMODE1 bits and a write mask.
+fn fastclear_rgb_and_sample_with(rex: &Rex3, depth: u32, colorvram: u32, extra: u32, wrmask: u32) -> u32 {
     reg(rex, REX3_DRAWMODE1, DRAWMODE1_PLANES_RGB | (depth << 3) | (1 << 15)
-        | DRAWMODE1_LOGICOP_SRC_SH | (1 << 17));
-    reg(rex, REX3_WRMASK,    0xFFFFFF);
+        | DRAWMODE1_LOGICOP_SRC_SH | (1 << 17) | extra);
+    reg(rex, REX3_WRMASK,    wrmask);
     reg(rex, REX3_CLIPMODE,  0xF << CLIPMODE_CIDMATCH_SHIFT);
     // After DRAWMODE1, as the spec requires (§3.5.5).
     reg(rex, REX3_COLORVRAM, colorvram);
@@ -9674,8 +9681,30 @@ fn fastclear_packs_colorvram_to_the_rgb_plane_depth() {
     assert_eq!(px & 0xf, 1 << 3 | 2 << 1, "4bpp: B1 G2 R1");
     let px = fastclear_rgb_and_sample(rex, DRAWMODE1_DRAWDEPTH_12, bgr);
     assert_eq!(px & 0xfff, 0xf92, "12bpp: B4 G4 R4");
+    // 24bpp with RWPACKED, as NetBSD's Xorg draws: physical planes.
+    let px = fastclear_rgb_and_sample_with(rex, DRAWMODE1_DRAWDEPTH_24, bgr, 1 << 7, 0xFFFFFF);
+    assert_eq!(px & 0xff_ffff, 0xc71f07, "24bpp packed: B0 R0 G0 through B7 R7 G7");
+    // 24bpp without RWPACKED, as IRIX's X server draws: the BGR colour itself.
     let px = fastclear_rgb_and_sample(rex, DRAWMODE1_DRAWDEPTH_24, bgr);
-    assert_eq!(px & 0xff_ffff, 0xc71f07, "24bpp: B0 R0 G0 through B7 R7 G7");
+    assert_eq!(px & 0xff_ffff, bgr, "24bpp: COLORVRAM is BGR");
+}
+
+/// IRIX 6.5's X server fast-clears 24-bit windows with RWPACKED clear and a
+/// packed BGR COLORVRAM: its login screen fills the user labels with grey
+/// 0xc1c1c1 and the icon shadows with 0x555555. Decoding those as physical
+/// planes drew them green and teal. WRMASK is packed BGR there too.
+#[test]
+fn irix_rgb24_fastclear_keeps_packed_colorvram_and_wrmask() {
+    let rex = &make_rex3();
+    rex3init(rex);
+    for grey in [0x00c1_c1c1, 0x0055_5555] {
+        let px = fastclear_rgb_and_sample(rex, DRAWMODE1_DRAWDEPTH_24, grey);
+        assert_eq!(px & 0xff_ffff, grey);
+    }
+    // A packed mask keeps the red byte of the old pixel.
+    fastclear_rgb_and_sample(rex, DRAWMODE1_DRAWDEPTH_24, 0x0012_3456);
+    let px = fastclear_rgb_and_sample_with(rex, DRAWMODE1_DRAWDEPTH_24, 0x00ab_cdef, 0, 0x00FF_FF00);
+    assert_eq!(px & 0xff_ffff, 0x00ab_cd56);
 }
 
 /// `DRAWMODE1.PLANES=RGB`, 24bpp, with the caller's LOGICOP/COMPARE.

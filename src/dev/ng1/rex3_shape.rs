@@ -168,6 +168,7 @@ pub const fn unpack(dm0: u32, dm1: u32, clipmode: u32) -> crate::dev::ng1::rex3_
     // since the blended value is written directly.
     let blend = if fastclear_active { 0 } else { dm1_blend(dm1) };
     let blending = blend != 0;
+    let rgb24 = dm1_planes(dm1) == super::rex3::DRAWMODE1_PLANES_RGB && dm1_rgbmode(dm1) != 0 && dm1_drawdepth(dm1) == 3;
 
     crate::dev::ng1::rex3_generic::DynMode {
         opcode,
@@ -212,7 +213,9 @@ pub const fn unpack(dm0: u32, dm1: u32, clipmode: u32) -> crate::dev::ng1::rex3_
         cid_mask: (clipmode >> CLIPMODE_CIDMATCH_SHIFT) & 0xF,
         sfactor: if blending { dm1_sfactor(dm1) } else { 0 },
         dfactor: if blending { dm1_dfactor(dm1) } else { 0 },
-        rwpacked: if is_host { dm1_rwpacked(dm1) } else { 0 },
+        // RWPACKED also tells RGB24 plane order (NetBSD) from packed BGR
+        // (IRIX) for WRMASK and fast-clear COLORVRAM: rex3_generic::uses_rgb24_planes.
+        rwpacked: if is_host || rgb24 { dm1_rwpacked(dm1) } else { 0 },
         hostdepth: if is_host { dm1_hostdepth(dm1) } else { 0 },
         rwdouble: if is_host { dm1_rwdouble(dm1) } else { 0 },
         swapendian: if is_host { dm1_swapendian(dm1) } else { 0 },

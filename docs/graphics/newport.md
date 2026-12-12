@@ -174,7 +174,8 @@ There is no video memory apart from the frame buffers. With CPU raster,
 Resident mode instead makes equally sized wgpu buffers authoritative; the CPU
 allocations remain stale compatibility/snapshot storage until an explicit
 observation. RGB24 words use packed BGR storage. Physical COLORVRAM and WRMASK plane
-values are decoded at the raster boundary, including resident GPU state slots;
+values (24-bit RGB draws with RWPACKED, as NetBSD's Xorg makes; IRIX leaves it
+clear and writes packed BGR) are decoded at the raster boundary, including resident GPU state slots;
 register and snapshot values retain the hardware encoding.
 Each bit of a pixel is one plane. The auxiliary plane carries the
 overlay, popup and CID planes (`CompositorSource`, `src/compositor.rs`).

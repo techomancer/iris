@@ -301,12 +301,22 @@ altering what a guest sees.
 
 ### RGB24 plane masks and fast clears
 
-In RGB mode at a 24-bit draw depth, WRMASK and fast-clear COLORVRAM select
-physical VRAM planes. From bit 23 to bit 0 the order is B0, R0, G0 through
-B7, R7, G7 (REX3 table 22 and RB2 table 4.4). NetBSD’s Newport Xorg driver
-uses that order for accelerated fills and copies. IRIS decodes the planes
-when drawing into its packed BGR framebuffer. Register reads return the
-original bits, and COLORI and host pixel uploads keep their packed format.
+In RGB mode at a 24-bit draw depth with RWPACKED set, WRMASK and fast-clear
+COLORVRAM select physical VRAM planes. From bit 23 to bit 0 the order is B0,
+R0, G0 through B7, R7, G7 (REX3 table 22 and RB2 table 4.4). NetBSD’s
+Newport Xorg driver draws that way: every 24-bit DRAWMODE1 it writes has
+RWPACKED, and it converts colours and plane masks to plane order first. IRIS
+decodes the planes when drawing into its packed BGR framebuffer.
+
+With RWPACKED clear, both stay packed BGR. IRIX 6.5's X server fills 24-bit
+windows that way: its fast-clear rectangle fill writes the same pixel value
+to COLORVRAM as it writes to COLORI on the ordinary path (DRAWMODE1
+`0x3002f319`, COLORVRAM `0x00c1c1c1` for the login screen's grey), and adds
+RWPACKED only around host transfers. Decoding those as planes drew the
+login's user labels green and the icon shadows teal.
+
+Register reads return the original bits, and COLORI and host pixel uploads
+keep their packed format.
 See the [REX3](../datasheets/indy/rex3.pdf) and [RB2](../datasheets/indy/rb2.pdf) specifications.
 
 ### RGB mode is a separate field from plane selection

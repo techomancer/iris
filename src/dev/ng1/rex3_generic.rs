@@ -711,10 +711,15 @@ fn rgb24_planes_to_bgr(v: u32) -> u32 {
     component(v >> 1) | (component(v) << 8) | (component(v >> 2) << 16)
 }
 
+/// Whether WRMASK and fast-clear COLORVRAM hold physical RGB24 planes: RGB
+/// planes at 24 bits in RGB mode, with RWPACKED set. NetBSD's Xorg driver
+/// draws with RWPACKED and converts both to plane order itself; IRIX 6.5's X
+/// server leaves RWPACKED clear and writes them as packed BGR (a grey fast
+/// clear is COLORVRAM 0xc1c1c1), which must reach the framebuffer unchanged.
 #[inline(always)]
 fn uses_rgb24_planes<M: Mode>(m: &M) -> bool {
     m.planes() == DRAWMODE1_PLANES_RGB && m.rgbmode() != 0
-        && m.drawdepth() == DRAWMODE1_DRAWDEPTH_24
+        && m.drawdepth() == DRAWMODE1_DRAWDEPTH_24 && m.rwpacked() != 0
 }
 
 /// Decode WRMASK for the framebuffer representation without changing register state.

@@ -548,8 +548,10 @@ fn rgb24_planes_to_bgr_ir(b: &mut FunctionBuilder, v: Value) -> Value {
     b.ins().bor(rg, blue)
 }
 
+/// rex3_generic::uses_rgb24_planes: RGB24 planes with RWPACKED set (NetBSD's
+/// Xorg); IRIX draws with RWPACKED clear and packed BGR values.
 fn uses_rgb24_planes(dm1: &Dm1) -> bool {
-    dm1.planes() == DRAWMODE1_PLANES_RGB && dm1.rgbmode() && dm1.drawdepth() == 3
+    dm1.planes() == DRAWMODE1_PLANES_RGB && dm1.rgbmode() && dm1.drawdepth() == 3 && dm1.rwpacked()
 }
 
 /// Mirrors the inner body of Rex3::process_pixel_draw / process_pixel_fastclear

@@ -692,7 +692,8 @@ mod tests {
         on_large_stack(|| {
             use crate::dev::ng1::rex3::{DrawMode1, DRAWMODE1_PLANES_RGB, DRAWMODE1_DRAWDEPTH_24};
             let mut context = Rex3Context::power_on_default();
-            context.drawmode1 = DrawMode1(DRAWMODE1_PLANES_RGB | (DRAWMODE1_DRAWDEPTH_24 << 3) | (1 << 15));
+            // RWPACKED (bit 7), as NetBSD's Xorg draws.
+            context.drawmode1 = DrawMode1(DRAWMODE1_PLANES_RGB | (DRAWMODE1_DRAWDEPTH_24 << 3) | (1 << 15) | (1 << 7));
             // Physical RGB24 WRMASK bit triplets select individual BGR channels.
             for (planes, pixels) in [(0x492492, 0x0000ff), (0x249249, 0x00ff00), (0x924924, 0xff0000)] {
                 context.wrmask = planes;
@@ -700,6 +701,9 @@ mod tests {
                 assert_eq!(RexStateSlot::for_copy(&context).words[STATE_WRITE_MASK], pixels);
                 assert_eq!(context.wrmask, planes, "register readback stays physical");
             }
+            context.drawmode1.0 &= !(1 << 7);
+            assert_eq!(RexStateSlot::for_copy(&context).words[STATE_WRITE_MASK], context.wrmask,
+                "without RWPACKED (IRIX) the mask is packed BGR");
             context.drawmode1.0 &= !(1 << 15);
             assert_eq!(RexStateSlot::for_copy(&context).words[STATE_WRITE_MASK], context.wrmask);
         });

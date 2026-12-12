@@ -520,6 +520,9 @@ mod tests {
                 | (DRAWMODE1_DRAWDEPTH_24 << 3)
                 | DRAWMODE1_COMPARE_DISABLE_SH
                 | (1 << 15)
+                // RWPACKED, as NetBSD's Xorg draws: WRMASK and fast-clear
+                // COLORVRAM are physical RGB24 planes.
+                | (1 << 7)
                 | DRAWMODE1_LOGICOP_SRC_SH,
         );
         ctx.clipmode = 0xF << CLIPMODE_CIDMATCH_SHIFT;
