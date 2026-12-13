@@ -102,6 +102,10 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Storage
 
+- Saved states, and the iPad's resume, load again for a machine whose uncompressed CHD the guest wrote to; they were
+  refused with "snapshot provenance mismatch". All machines.
+- Restoring a saved state of a stopped machine whose compressed CHD has not been converted restores it after the
+  convert question, instead of starting the machine afresh. Mac, Linux, Windows and iPad apps.
 - SCSI: a Disconnect after a selection timeout no longer raises a second timeout interrupt; IRIX 4.0.5H reset the
   bus and panicked on it. All machines with the WD33C93 (Indy, Indigo2).
 

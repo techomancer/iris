@@ -20,7 +20,8 @@ pub struct TableRef {
     pub at: crate::slot_path::MachineSlotPath,
     pub is_cdrom: bool,
     pub path: String,
-    /// The image's size on the host, 0 if it cannot be read.
+    /// The disk's size: a CHD's logical size, which writes never change,
+    /// otherwise the image file's length. 0 if it cannot be read.
     pub size_bytes: u64,
 }
 
@@ -119,7 +120,7 @@ pub fn attach_from_config(cfg: &MachineConfig, log_prefix: Option<&str>, resolve
             at: at.clone(),
             is_cdrom: dev.is_cdrom(),
             path: dev.path.clone(),
-            size_bytes: std::fs::metadata(&dev.path).map(|m| m.len()).unwrap_or(0),
+            size_bytes: image_size(&dev.path),
         });
         // The file gets an SGI volume header, without which IRIX returns I/O
         // errors on every read of the volume.
@@ -138,6 +139,18 @@ pub fn attach_from_config(cfg: &MachineConfig, log_prefix: Option<&str>, resolve
     }
     out.tables.sort_by_key(|t| t.slot);
     Ok(out)
+}
+
+/// A disk's size for a snapshot's provenance: a CHD's logical size (an
+/// uncompressed CHD written in place grows its file as hunks are appended, so
+/// its length changed between a save and the next start), else the file's.
+fn image_size(path: &str) -> u64 {
+    if crate::chd_disk::is_chd(path) {
+        if let Some(n) = crate::chd_disk::logical_size(path) {
+            return n;
+        }
+    }
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
 #[cfg(test)]
