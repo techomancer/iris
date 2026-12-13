@@ -281,8 +281,10 @@ impl AppController {
         let Answer::Chose { purpose: CONVERT_FORMAT, index } = a else { return false };
         let Some(asked) = self.pending_convert.take() else { return true };
         // The answer is for the disk it asked about: if another machine is
-        // selected now, or that slot holds another disk, act on nothing.
-        let same = self.chd_disk_with(asked.key, false).is_some_and(|(_, path, _)| path == asked.path);
+        // selected now, or that slot holds another disk, act on nothing. Read
+        // the header now if the probe has not yet: a quick answer would
+        // otherwise find no disk and silently do nothing.
+        let same = self.chd_disk_now(asked.key).is_some_and(|(_, path, _)| path == asked.path);
         if !same {
             if *index <= asked.formats.len() {
                 fx.push(Effect::Toast(t!("convert-disk-changed")));

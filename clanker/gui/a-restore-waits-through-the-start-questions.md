@@ -20,3 +20,12 @@ it, and a restore whose start fails without a question drops it.
 
 Test: `a_restore_survives_the_convert_question` (Cancel, then Power On,
 forgets it; Start Without Converting restores).
+
+A race behind it (2026-12-13): the convert answer checked "still the same
+disk" with `chd_disk_with(key, false)`, the disk probe's cached header only.
+The probe runs off the UI thread, so an answer before it finished found no
+disk and did nothing, no start and no restore. CI's Windows runner lost that
+race once in the test. The answer now uses `chd_disk_now`, which reads the
+header itself when the probe has not; the test calls `probe.forget_all()`
+before answering, so it meets that state every time.
+

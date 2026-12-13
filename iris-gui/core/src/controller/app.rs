@@ -1601,9 +1601,12 @@ mod tests {
         app.apply(AppAction::Answer(Answer::Chose { purpose: CONVERT_FORMAT, index: 3 }));
         assert_eq!(app.restore_at_start, None, "a fresh Power On forgets the restore");
 
-        // Start Without Converting: the start restores the state.
+        // Start Without Converting: the start restores the state. Answered
+        // before the disk probe has read the header (the probe runs off the
+        // UI thread; a quick answer used to find no disk and do nothing).
         let fx = app.apply(AppAction::Session(SessionAction::RestoreState("saved".into())));
         assert!(asks(&fx));
+        app.probe.forget_all();
         app.apply(AppAction::Answer(Answer::Chose { purpose: CONVERT_FORMAT, index: 2 }));
         assert!(app.session().is_starting() || app.session().is_running(), "the answer starts the machine");
         assert_eq!(app.session().restore_waiting(), Some("saved"), "and restores the state once it is up");
