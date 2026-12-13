@@ -92,6 +92,13 @@ impl DiskProbe {
         self.headers.lock().unwrap_or_else(|e| e.into_inner()).get(&PathBuf::from(path)).cloned()
     }
 
+    /// Forget every answer, as before the first probe has finished.
+    #[cfg(test)]
+    pub fn forget_all(&self) {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.headers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     /// Drop what is known about `path` (it was just rewritten).
     pub fn forget(&self, path: &str) {
         let key = PathBuf::from(path);

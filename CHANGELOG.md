@@ -106,6 +106,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   refused with "snapshot provenance mismatch". All machines.
 - Restoring a saved state of a stopped machine whose compressed CHD has not been converted restores it after the
   convert question, instead of starting the machine afresh. Mac, Linux, Windows and iPad apps.
+- Answering the convert question for a compressed CHD straight away no longer does nothing when the app had not yet
+  finished reading the disk. Mac, Linux, Windows and iPad apps.
 - SCSI: a Disconnect after a selection timeout no longer raises a second timeout interrupt; IRIX 4.0.5H reset the
   bus and panicked on it. All machines with the WD33C93 (Indy, Indigo2).
 
