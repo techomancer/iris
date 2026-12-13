@@ -803,6 +803,13 @@ pub fn diff_path_for(parent: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// The disk a CHD holds, in bytes: the logical size in its header. Unlike the
+/// file's length, it does not grow as writes to an uncompressed CHD append
+/// hunks. `None` when the file is not a readable CHD.
+pub fn logical_size(path: &str) -> Option<u64> {
+    Chd::open(path, false, None).ok().map(|c| c.logical_bytes())
+}
+
 pub fn is_chd(path: &str) -> bool {
     Path::new(path)
         .extension()
@@ -817,6 +824,35 @@ mod tests {
     use libchdman_rs::hd::{create_from_reader, HdCreateOptions};
     use libchdman_rs::{Chd, CHD_CODEC_ZLIB};
     use std::io::Cursor;
+
+    /// An uncompressed CHD written in place appends hunks, so its file grows;
+    /// its logical size, which a snapshot records for it, does not.
+    #[test]
+    fn writes_grow_an_uncompressed_chd_but_not_its_logical_size() {
+        let dir = crate::test_temp::TempPath::dir("chd-logical");
+        let base = dir.join("plain.chd");
+        let logical = 256 * 1024u64;
+        create_from_reader(
+            Cursor::new(vec![0u8; logical as usize]),
+            &base,
+            HdCreateOptions { logical_size: logical, hunk_size: 4096, unit_size: 512, codecs: [0; 4], geometry: None, ident: None },
+            &mut |_| {},
+            &|| false,
+        )
+        .unwrap();
+        let path = base.to_str().unwrap();
+        let before = std::fs::metadata(&base).unwrap().len();
+        assert_eq!(logical_size(path), Some(logical));
+        let mut hd = ChdHd::open(path, false).unwrap();
+        assert!(!hd.is_cow() && hd.pending_sync().is_none(), "written in place, no diff");
+        for lba in [8u64, 100, 400] {
+            hd.write_sectors(lba, &[0x5Au8; 512]).unwrap();
+        }
+        hd.file().sync(true).unwrap();
+        drop(hd);
+        assert!(std::fs::metadata(&base).unwrap().len() > before, "the writes appended hunks");
+        assert_eq!(logical_size(path), Some(logical), "the disk is the same size");
+    }
 
     /// End-to-end: a compressed base gets a write via its diff, and flatten folds
     /// the write back into the (still-compressed) base, removing the diff.

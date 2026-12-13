@@ -170,6 +170,11 @@ pub fn check_schema(name: &str, found: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `path` is a CHD whose file is still `len` bytes long.
+fn chd_file_still(path: &str, len: u64) -> bool {
+    crate::chd_disk::is_chd(path) && std::fs::metadata(path).is_ok_and(|m| m.len() == len)
+}
+
 /// Check that a snapshot fits this build, CPU and disks: the same build
 /// features, CPU model and cache model, and every disk it recorded configured
 /// at the same size. A moved disk or NVRAM file, or another iris revision, only
@@ -191,7 +196,9 @@ pub fn check_provenance(m: &Manifest, want: &Layout) -> Result<(), String> {
     for d in &m.disks {
         match want.disks.iter().find(|c| c.at == d.at) {
             None => fatal.push(format!("snapshot disk at {} ('{}') is not configured in this run", d.at, d.path)),
-            Some(c) if c.size_bytes != d.size_bytes => fatal.push(format!(
+            // Snapshots before 2026-12-13 recorded a CHD's file length, not
+            // its logical size: still accept one whose file has not changed.
+            Some(c) if c.size_bytes != d.size_bytes && !chd_file_still(&c.path, d.size_bytes) => fatal.push(format!(
                 "disk at {} ('{}') size differs: snapshot {} bytes vs current {}", d.at, d.path, d.size_bytes, c.size_bytes)),
             Some(c) if c.path != d.path => eprintln!(
                 "load_snapshot: disk at {} path differs: snapshot '{}' vs current '{}' (same size; continuing)", d.at, d.path, c.path),

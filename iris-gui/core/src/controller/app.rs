@@ -157,6 +157,11 @@ pub struct AppController {
     pub(crate) attach_checks: Vec<super::convert::AttachCheck>,
     /// Reset: power the machine on again once its stop has finished.
     pub(crate) restart_after_stop: bool,
+    /// A restore of a stopped machine whose start stopped to ask something
+    /// (convert a slow CHD, missing disks, a folder grant): (machine, state).
+    /// The start the answer goes on to make restores it; a fresh Power On or
+    /// a restart drops it.
+    pub(crate) restore_at_start: Option<(String, String)>,
     /// Disk images' readability, checked off the UI thread.
     pub(crate) probe: crate::model::disk_probe::DiskProbe,
     notify: Arc<dyn Notify>,
@@ -250,6 +255,7 @@ impl AppController {
             pending_convert: None,
             attach_checks: Vec::new(),
             restart_after_stop: false,
+            restore_at_start: None,
             probe: crate::model::disk_probe::DiskProbe::new(notify.clone()),
             notify,
             problems: Default::default(),
@@ -1183,6 +1189,7 @@ impl Controller for AppController {
         // so start it again.
         if self.restart_after_stop && !self.session.is_running() && self.session.is_idle() && !self.session.stopping() {
             self.restart_after_stop = false;
+            self.restore_at_start = None;
             self.power_on(false, &mut fx);
         }
         if self.dirty_since.is_some_and(|t| t.elapsed() >= AUTOSAVE_AFTER) {
@@ -1555,6 +1562,52 @@ mod tests {
         app.apply(AppAction::Answer(Answer::Chose { purpose: CONVERT_FORMAT, index: 3 }));
         assert!(!app.session().is_running());
         assert!(app.prefs().convert_declined.is_empty());
+        app.shutdown();
+    }
+
+    /// Restoring a stopped machine on a slow CHD asks about converting it
+    /// first. The answer's start restores the state: it used to boot fresh.
+    #[test]
+    fn a_restore_survives_the_convert_question() {
+        use super::super::convert::CONVERT_FORMAT;
+        use super::super::session::SessionAction;
+        use libchdman_rs::hd::{create_from_reader, HdCreateOptions};
+        let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("IRIS_NO_EXIT_ON_POWEROFF", "1");
+        let root = TempRoot::new("convert-restore");
+        let mut app = app_in(&root, &["alpha"]);
+        let chd = root.0.join("slow.chd");
+        let opts = HdCreateOptions {
+            logical_size: 1 << 20,
+            hunk_size: 4096,
+            unit_size: 512,
+            codecs: [libchdman_rs::CHD_CODEC_LZMA, 0, 0, 0],
+            geometry: None,
+            ident: None,
+        };
+        create_from_reader(&vec![7u8; 1 << 20][..], &chd, opts, &mut |_| {}, &|| false).unwrap();
+        crate::model::hardware::clear_disks(app.config_mut());
+        app.config_mut().set_disk(1, iris::config::ScsiDeviceConfig { path: chd.to_string_lossy().into(), ..Default::default() });
+        app.apply(AppAction::ConfigEdited);
+        let asks = |fx: &[Effect]| fx.iter().any(|e| matches!(e, Effect::Choose(c) if c.purpose == CONVERT_FORMAT));
+
+        // Cancel drops the restore: a later Power On boots fresh.
+        let fx = app.apply(AppAction::Session(SessionAction::RestoreState("saved".into())));
+        assert!(asks(&fx), "the restore's start asks about the slow CHD");
+        app.apply(AppAction::Answer(Answer::Chose { purpose: CONVERT_FORMAT, index: 3 }));
+        assert!(!app.session().is_running() && !app.session().is_starting());
+        let fx = app.apply(AppAction::Session(SessionAction::PowerOn));
+        assert!(asks(&fx), "Power On asks too");
+        app.apply(AppAction::Answer(Answer::Chose { purpose: CONVERT_FORMAT, index: 3 }));
+        assert_eq!(app.restore_at_start, None, "a fresh Power On forgets the restore");
+
+        // Start Without Converting: the start restores the state.
+        let fx = app.apply(AppAction::Session(SessionAction::RestoreState("saved".into())));
+        assert!(asks(&fx));
+        app.apply(AppAction::Answer(Answer::Chose { purpose: CONVERT_FORMAT, index: 2 }));
+        assert!(app.session().is_starting() || app.session().is_running(), "the answer starts the machine");
+        assert_eq!(app.session().restore_waiting(), Some("saved"), "and restores the state once it is up");
+        assert_eq!(app.restore_at_start, None);
         app.shutdown();
     }
 

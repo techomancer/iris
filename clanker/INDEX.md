@@ -411,6 +411,7 @@ Host GL pass-through for guest GL programs (`iris-hostgl`).
 
 | Note | Kind | Title |
 |---|---|---|
+| [a-restore-waits-through-the-start-questions.md](gui/a-restore-waits-through-the-start-questions.md) | rule | Restoring a stopped machine survives the questions Power On stops for (convert a slow CHD, missing disks, grant); it used to boot fresh |
 | [01-overview.md](gui/01-overview.md) | design | iris-gui — overview |
 | [debug-builds-never-start-the-cpu.md](gui/debug-builds-never-start-the-cpu.md) | rule | Debug front-end builds park the CPU at reset; `start` on the monitor |
 | [a-sleeping-shell-needs-a-timed-tick-for-autosave.md](gui/a-sleeping-shell-needs-a-timed-tick-for-autosave.md) | rule | Shells that tick only on wakes must schedule a tick at `autosave_due_in()` |
@@ -485,6 +486,7 @@ Snapshots, `iris-ci`, scratch volumes, round-trip tests.
 | [l1d-tag-must-match-the-cache-line-layout.md](snapshot/l1d-tag-must-match-the-cache-line-layout.md) | rule | L1D cache tag must match one manual layout, not two |
 | [machine-pointer-holders-must-share-the-drop-slot.md](snapshot/machine-pointer-holders-must-share-the-drop-slot.md) | rule | Raw `*mut Machine` holders must share the slot that Drop nulls |
 | [per-device-saveloadsave-round-trip-is-the-regression-net.md](snapshot/per-device-saveloadsave-round-trip-is-the-regression-net.md) | rule | Per-device save→load→save round-trip is the regression net |
+| [a-chd-disk-is-recorded-by-its-logical-size.md](snapshot/a-chd-disk-is-recorded-by-its-logical-size.md) | rule | A snapshot records a CHD's logical size: an uncompressed CHD's file grows as writes append hunks, so states saved on one stopped loading |
 | [shared-save-load-and-rollback.md](snapshot/shared-save-load-and-rollback.md) | design | One snapshot save, load, CI restore and rollback for every machine: machines supply six `Workstation` hooks and the shared code does the rest; what stays per machine, risks to schema 11 |
 | [scratch-scsi-volume-sgi-vh-layout-and-irix-raw-device-gotchas.md](snapshot/scratch-scsi-volume-sgi-vh-layout-and-irix-raw-device-gotchas.md) | howto | Scratch SCSI volume - SGI VH layout and IRIX raw-device gotchas |
 | [snapshot-manifest-format-snapshottoml-schema-version1.md](snapshot/snapshot-manifest-format-snapshottoml-schema-version1.md) | history | Snapshot manifest format (snapshot.toml schema_version=1) |

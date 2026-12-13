@@ -798,6 +798,11 @@ impl SessionController {
         self.restore_after_start = Some(name);
     }
 
+    #[cfg(test)]
+    pub(crate) fn restore_waiting(&self) -> Option<&str> {
+        self.restore_after_start.as_deref()
+    }
+
     /// The worker handle, for the parts of the egui shell not yet on a
     /// controller. Goes away once every slice has moved.
     #[doc(hidden)]
