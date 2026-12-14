@@ -824,6 +824,7 @@ impl Machine {
             }
         }
         hpc3.scsi().set_cpu_cycles(cpu.cycles_ptr());
+        hpc3.seeq().set_cpu_cycles(cpu.cycles_ptr());
         #[cfg(feature = "ci_clock")]
         timer_manager.clock().set_cpu_cycles(cpu.cycles_ptr());
 
