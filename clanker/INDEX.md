@@ -151,6 +151,7 @@ Non-graphics devices: MC/MEMCFG and RAM banks, HPC3, VDMA, EEPROMs and NVRAM, PS
 | [ip28-sysclk-divisor-is-four.md](devices/ip28-sysclk-divisor-is-four.md) | rule | IP28 Config.EC is 7 (SysClk = CPU/4) and the MC counts at that clock; EC 0 made the PROM's CTRLD 0x2F9B and IRIX warned of an old PROM every boot; healthy `mc regs` CTRLD history |
 | [hpc3-arming-wakes-the-dma-peripheral.md](devices/hpc3-arming-wakes-the-dma-peripheral.md) | rule | HPC3 arming wakes the DMA peripheral; device threads do not poll for it |
 | [hpc3-rx-channel-refused-while-active.md](devices/hpc3-rx-channel-refused-while-active.md) | history | A receive channel that refuses while reporting itself active |
+| [seeq-tx-must-not-outrun-the-cpu.md](devices/seeq-tx-must-not-outrun-the-cpu.md) | rule | A SEEQ transmit frame waits for the CPU to run `TX_GAP_CYCLES`: IRIX 5.3 hangs in its TX restart walk if a packet it just queued is sent before it reads ACTIVE |
 | [indigo2-eeprom-byte-lane-gap.md](devices/indigo2-eeprom-byte-lane-gap.md) | rule | Indigo2 motherboard EEPROM: PROM writes via byte access, HPC3 only handled 32-bit |
 | [ip28-512mb-banks.md](devices/ip28-512mb-banks.md) | howto | IP28 512 MB banks |
 | [o2-icon-backdrop-crosshatch.md](devices/o2-icon-backdrop-crosshatch.md) | open | O2 icon boxes crosshatch: GL dithers the panel's own colour, truncated just under the 5-bit grid; the guest's drawing, unconfirmed against hardware; `re dither off` compares |

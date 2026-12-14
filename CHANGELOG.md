@@ -120,6 +120,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 - Live subnet, port-forward and capture-interface changes survive network-backend restarts, including
   guest resets. All machines using the shared network link.
+- IRIX 5.3 no longer freezes during NFS writes or other heavy transmit traffic. A packet could go out before
+  the kernel checked whether the transmitter was still running. Indy and Indigo2.
 
 ## November 2026
 

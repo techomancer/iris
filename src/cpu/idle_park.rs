@@ -1051,8 +1051,8 @@ impl IdleParkState {
     }
 }
 
-/// Is the CPU thread parked now? (Tests wait for it, not a guessed sleep.)
-#[cfg(test)]
+/// Is a CPU thread parked now? Tests wait for it, not a guessed sleep; the
+/// SEEQ's transmit gap lets frames go while the CPU idles.
 pub(crate) fn parked() -> bool {
     PARKED.load(Ordering::SeqCst) != 0
 }
