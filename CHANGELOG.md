@@ -24,6 +24,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   touch, trackpad, mouse and keyboard input with a keys bar, and mouse capture with the iPad pointer locked; disk images picked from the Files app; a running machine
   is suspended when the app goes to the background and offered for resume. Interpreter only. Built and run in the
   iOS simulator; not yet run on an iPad.
+- The iPad app's icon is cropped inside the Mac artwork's rounded corners, so no black corner shows under
+  iPadOS's own mask.
 - The App Store workflow builds the iPad app too (`platform`: macos, ipad or both) and uploads it to TestFlight, as
   the same App Store app as the Mac one.
 
@@ -37,6 +39,11 @@ hashes are given where a change is easiest to understand by reading the commit.
 - `iris --tui`: `c` opens the file's other settings, every key this machine reads outside its devices and the
   machine form: the PROM, NVRAM and Indigo2 EEPROM files, memory banks, `[rtc_offset]`, ports, logs, networking, NFS,
   port forwards, VNC, graphics, jitv2, debug and each machine's own keys. Long forms scroll. All machines.
+- A machine made with New Machine gets the blank 4 GB disk its Disks step names (`disks/scsi1.raw` by
+  default), so it starts at once instead of stopping to ask about a missing disk; the summary step says the disk
+  is new. A disk path outside the machine's folder is still never created. Mac, iPad, Linux and Windows.
+- The library's warning dot follows edits to a machine's disks: removing a missing disk (or "Remove missing and
+  start") clears it at once, where it used to stay until the next launch.
 - The New Machine wizard is as big as its tallest step and no bigger, and
   Cancel, Back and Continue keep their places from the first step to the last.
   They used to follow the form down the window, and the window left most of

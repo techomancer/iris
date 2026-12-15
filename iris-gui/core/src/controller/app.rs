@@ -545,6 +545,14 @@ impl AppController {
                 fx.push(Effect::Toast(e));
             }
         }
+        // The library's dot follows the edit (a disk attached, removed or
+        // created), not the next launch.
+        if let Some(name) = self.prefs.active_machine.clone() {
+            match self.problem_of(&name, &self.cfg) {
+                Some(p) => self.problems.insert(name, p),
+                None => self.problems.remove(&name),
+            };
+        }
         self.dirty_since = Some(Instant::now());
         fx
     }
@@ -579,19 +587,40 @@ impl AppController {
     /// Note which machines will not start as they are (a missing disk image),
     /// for the library's problem dots.
     fn check_library(&mut self) {
-        self.problems.clear();
-        let Ok(root) = self.prefs.root().map(|r| r.to_path_buf()) else { return };
-        for (name, cfg) in &self.prefs.machines {
-            let Ok(dir) = machines::directory(&root, name) else { continue };
-            let readable = |p: &str| {
-                iris::http_disk::is_url(p) || machines::resolve(&dir, p).is_file()
-            };
-            if let Some(m) = crate::model::summary::missing_disks(cfg, readable).first() {
-                self.problems.insert(name.clone(), t!("library-problem-missing-disk", disk = m.name.as_str()));
-            } else if let Err(e) = cfg.validate() {
-                self.problems.insert(name.clone(), e.to_string());
+        self.problems = self
+            .prefs
+            .machines
+            .iter()
+            .filter_map(|(name, cfg)| Some((name.clone(), self.problem_of(name, cfg)?)))
+            .collect();
+    }
+
+    /// A new machine's hard disks whose images do not exist yet, made blank
+    /// (raw, the default size) where the config names them. Only paths inside
+    /// the machine's folder: a missing file elsewhere is more likely a typo
+    /// or an unmounted drive, and stays missing for the library to show.
+    fn make_blank_disks(&self, name: &str, cfg: &MachineConfig) -> Result<(), String> {
+        use crate::model::disk_image::{self, Format};
+        let dir = machines::directory(self.prefs.root()?, name)?;
+        let readable = |p: &str| iris::http_disk::is_url(p) || machines::resolve(&dir, p).is_file();
+        for m in crate::model::summary::missing_disks(cfg, readable) {
+            if m.cdrom || !machines::in_machine_folder(&m.path) {
+                continue;
             }
+            let path = machines::resolve(&dir, &m.path);
+            disk_image::create(&path, Format::Raw, disk_image::DEFAULT_MB, &mut |_| {}, &|| false)?;
         }
+        Ok(())
+    }
+
+    /// Why machine `name` with `cfg` will not start as it is, if it will not.
+    fn problem_of(&self, name: &str, cfg: &MachineConfig) -> Option<String> {
+        let dir = machines::directory(self.prefs.root().ok()?, name).ok()?;
+        let readable = |p: &str| iris::http_disk::is_url(p) || machines::resolve(&dir, p).is_file();
+        if let Some(m) = crate::model::summary::missing_disks(cfg, readable).first() {
+            return Some(t!("library-problem-missing-disk", disk = m.name.as_str()));
+        }
+        cfg.validate().err().map(|e| e.to_string())
     }
 
     fn select(&mut self, name: &str, fx: &mut Vec<Effect>) {
@@ -640,8 +669,12 @@ impl AppController {
         let name = self.prefs.unique_name(name);
         match self.prefs.save_machine(&name, &mut cfg) {
             Ok(()) => {
+                let made = self.make_blank_disks(&name, &cfg);
                 self.select(&name, fx);
-                fx.push(Effect::Toast(t!("toast-machine-created", name = &name)));
+                fx.push(Effect::Toast(match made {
+                    Ok(()) => t!("toast-machine-created", name = &name),
+                    Err(e) => t!("toast-machine-blank-disk-failed", name = &name, error = e),
+                }));
             }
             Err(e) => fx.push(Effect::Toast(t!("toast-machine-create-failed", error = e))),
         }
@@ -1704,6 +1737,51 @@ mod tests {
         assert!(app.prefs.machines.contains_key("alpha-2"));
         assert_eq!(app.selected(), Some("alpha"));
         assert_eq!(app.prefs.library_folders[0].machines, ["alpha", "alpha-2"]);
+        app.shutdown();
+    }
+
+    fn dot_of(app: &AppController, name: &str) -> Option<RowDot> {
+        app.library().into_iter().flat_map(|g| g.rows).find(|r| r.name == name).and_then(|r| r.dot)
+    }
+
+    #[test]
+    fn a_new_machine_gets_its_blank_disk_and_starts_clean() {
+        let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
+        let root = TempRoot::new("blank-disk");
+        let mut app = app_in(&root, &["alpha"]);
+        // The wizard's defaults: a disk in the new machine's folder.
+        let spec = super::super::new_machine::NewMachineSpec::default();
+        app.apply(spec.create());
+        let name = spec.effective_name();
+        assert_eq!(app.selected(), Some(name));
+        let disk = app.prefs.machine_dir(name).unwrap().join(&spec.disk_path);
+        let len = std::fs::metadata(&disk).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(len, crate::model::disk_image::DEFAULT_MB * 1024 * 1024);
+        assert_eq!(dot_of(&app, name), None);
+
+        // A path outside the folder is the user's file: never made, so missing.
+        let mut elsewhere = super::super::new_machine::NewMachineSpec::default();
+        elsewhere.name = "beta".into();
+        elsewhere.disk_path = "../nowhere/beta.raw".into();
+        app.apply(elsewhere.create());
+        assert!(!app.prefs.machine_dir("beta").unwrap().join("../nowhere/beta.raw").exists());
+        assert!(matches!(dot_of(&app, "beta"), Some(RowDot::Problem(_))));
+        app.shutdown();
+    }
+
+    #[test]
+    fn the_problem_dot_follows_an_edit() {
+        let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
+        let root = TempRoot::new("problem-dot");
+        let mut app = app_in(&root, &["alpha"]);
+        assert_eq!(dot_of(&app, "alpha"), None);
+        app.config_mut().set_disk(1, iris::config::ScsiDeviceConfig { path: "gone.raw".into(), ..Default::default() });
+        app.apply(AppAction::ConfigEdited);
+        assert!(matches!(dot_of(&app, "alpha"), Some(RowDot::Problem(_))), "a missing disk shows at once");
+        // What "Remove missing and start" does before it starts.
+        app.config_mut().remove_disk(1);
+        app.apply(AppAction::ConfigEdited);
+        assert_eq!(dot_of(&app, "alpha"), None, "and goes once the disk is off");
         app.shutdown();
     }
 }

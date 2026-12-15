@@ -179,6 +179,15 @@ pub fn resolve(base: &Path, path: &str) -> PathBuf {
     base.join(path)
 }
 
+/// Whether `path` names a file inside the machine's own folder: relative,
+/// with no `..` and no root. A new machine's folder is new, so such a disk
+/// does not exist yet and is made blank when the machine is created.
+pub fn in_machine_folder(path: &str) -> bool {
+    !path.is_empty()
+        && !iris::http_disk::is_url(path)
+        && Path::new(path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
 /// Where the emulator keeps the `.diff.chd` of the CHD the machine's TOML
 /// names as `path`. With `IRIS_CHD_DIFF_DIR` set (the App Store build) the
 /// diff's name hashes the path as spelled, so this must start from the
