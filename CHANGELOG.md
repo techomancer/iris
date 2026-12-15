@@ -118,6 +118,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   GIO bus timeouts from raising bus errors. Indy and Indigo2.
 - IRIX 4.0.5H gets the right year (and working NFS mounts) with `[rtc_offset] years = -30`; a guest writing an
   out-of-range clock field no longer crashes iris. Indigo2.
+- The Tezro's serial ports 1 and 2 run at the rate IRIX sets; they ran at twice that, so a serial device passed
+  through with `hostserial` (a Spaceball, a modem) got garbage.
 
 ### Storage
 

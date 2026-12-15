@@ -608,7 +608,7 @@ fn the_processor_reads_and_writes_ioc4_registers_in_its_own_byte_order() {
         let io = Pio(m.nodes[0].chip.pio());
         map_ioc4(&io);
         let reg = |offset: u64| widget(15, 0x20_0000 + offset);
-        assert_eq!(io.pio_read(reg(0x24), 4).data, 1, "MISC: the 66 MHz clock");
+        assert_eq!(io.pio_read(reg(0x24), 4).data, 0, "MISC: the 33 MHz clock");
         assert_eq!(io.pio_write(reg(0x314), 4, 0x3f8), BUS_OK);
         assert_eq!(io.pio_read(reg(0x314), 4).data, 0x3f8, "port 0 TX producer");
     });

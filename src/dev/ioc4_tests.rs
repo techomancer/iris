@@ -295,6 +295,23 @@ fn clock_select_reads_back_and_sets_the_baud_base() {
     }
 }
 
+/// The divisor IRIX programs for 9600 baud on the Tezro (from a 33.33 MHz clock, as the bus speed the PIC reports
+/// tells it) gives 9600 on the line.
+#[test]
+fn the_tezro_ports_run_at_the_rate_irix_programs() {
+    let r = Rig::with(Ioc4Config::tezro());
+    let divisor = (33_333_333 + 9600 * 8) / (9600 * 16);
+    assert_eq!(divisor, 217);
+    let (lo, hi) = ((divisor & 0xff) as u8, (divisor >> 8) as u8);
+    r.uw(0, 3, 0x80);
+    r.uw(0, 0, lo);
+    r.uw(0, 1, hi);
+    r.uw(0, 3, 0x07);
+    let (line, _) = r.c.sh.st.lock().uart[0].line_state();
+    assert_eq!(line.baud, Some(9600));
+    assert_eq!((line.data_bits, line.stop_bits), (8, 2));
+}
+
 /// Ports test_uart_and_clock's per-port register loop.
 #[test]
 fn every_port_has_its_own_registers() {
