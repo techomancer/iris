@@ -65,6 +65,9 @@ fn build_machine(cfg: MachineConfig) -> Result<Box<dyn Workstation>, String> {
         eprintln!("iris: {line}");
     }
     let shown = Arc::new(cfg.clone());
+    // Machine::try_new (the last arm) registers the host services itself;
+    // the other machines are built without them, so they get them here.
+    let mut has_services = false;
     let machine: Result<Box<dyn Workstation>, String> = match cfg.machine.profile {
         crate::config::MachineProfile::FuelIp34 => {
             Ok(Box::new(crate::ip35::machine(&cfg, crate::ip34_machine::node_specs, crate::ip34_machine::build_io)?))
@@ -85,9 +88,15 @@ fn build_machine(cfg: MachineConfig) -> Result<Box<dyn Workstation>, String> {
         crate::config::MachineProfile::Origin2000Ip27 | crate::config::MachineProfile::Onyx2Ip27 => {
             Ok(Box::new(crate::ip27::machine(&cfg, crate::ip27_machine::node_specs, crate::ip27_machine::build_io)?))
         }
-        _ => Ok(Box::new(Machine::try_new(cfg)?)),
+        _ => {
+            has_services = true;
+            Ok(Box::new(Machine::try_new(cfg)?))
+        }
     };
     let machine = machine?;
+    if !has_services {
+        Machine::register_host_services();
+    }
     machine.monitor().set_config(shown);
     Ok(machine)
 }

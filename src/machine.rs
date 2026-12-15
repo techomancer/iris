@@ -192,7 +192,10 @@ impl Machine {
         Self::try_new_with_testdev(cfg, None)
     }
 
-    fn register_host_services() {
+    /// Registers the host-call services (iris-hostcall; host GL with the
+    /// `hostgl` feature). `new` and `try_new` do it for the Indy and Indigo2;
+    /// `workstation::build` does it for every other machine.
+    pub(crate) fn register_host_services() {
         // Host calls (iris-hostcall): the self-test service is always there
         // when the feature is built in, so a guest can prove the trap works.
         #[cfg(feature = "hostcall")]

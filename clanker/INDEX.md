@@ -404,6 +404,7 @@ Host GL pass-through for guest GL programs (`iris-hostgl`).
 |---|---|---|
 | [host-calls-hold-the-cpu-thread.md](hostgl/host-calls-hold-the-cpu-thread.md) | rule | Host calls hold the CPU thread: long work goes to the GL thread |
 | [linux-egl-and-mesa.md](hostgl/linux-egl-and-mesa.md) | rule | Host GL on Linux: EGL, glvnd and Mesa |
+| [host-services-for-every-machine.md](hostgl/host-services-for-every-machine.md) | rule | Host-call services are registered for every machine in `workstation::build_machine`, not only in `Machine::new` |
 
 ## gui/
 
