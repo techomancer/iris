@@ -217,10 +217,15 @@ impl Ioc4Config {
         Self { clock, pci_status_compat: false, ata_readback: false }
     }
 
-    /// The Tezro's IO9: a 66.67 MHz clock, and the status and ATA readback
-    /// words its PROM expects.
+    /// The Tezro's IO9: the status and ATA readback words its PROM expects,
+    /// and a 33.33 MHz UART clock. The UARTs run from the PCI clock, and IRIX
+    /// picks the rate it programs their divisors for from the speed the PIC
+    /// reports for the IOC4's bus: 33.33 MHz for a 33 MHz bus, 66.67 MHz
+    /// otherwise. The PIC presents a conventional 33 MHz bus, so the UARTs
+    /// must run at 33.33 MHz too, or every port runs at twice the rate the
+    /// guest asked for.
     pub fn tezro() -> Self {
-        Self { clock: Ioc4Clock::Mhz66, pci_status_compat: true, ata_readback: true }
+        Self { clock: Ioc4Clock::Mhz33, pci_status_compat: true, ata_readback: true }
     }
 }
 
