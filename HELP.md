@@ -585,6 +585,57 @@ holds (spacenavd, ModemManager) is an error at start. Host serial ports work
 on Linux and macOS so far. See `docs/peripherals/` for the devices'
 protocols.
 
+### A Spaceball from a USB 6DOF device
+
+`spaceball` gives the guest a serial Spaceball 5000 FLX made from a host
+6DOF device, such as a 3Dconnexion SpaceNavigator or SpacePilot, so IRIX's
+own Spaceball support (the `magellan` driver, X input extension, the
+confidence test) works without a serial Spaceball:
+
+```toml
+[[devices]]
+type = "spaceball"
+at = "serial2"
+path = ""               # optional: the first 6DOF device found
+gain = 1.0              # optional, 0 to 16
+```
+
+`path` picks the host device: empty for the first one found, a USB ID
+(`"046d:c626"`), a name (`"SpacePilot"`) or a `hidraw` node on Linux. iris
+reads the device's raw HID reports, so it needs read access to its
+`/dev/hidrawN` node (a udev rule, or the `input` group on some
+distributions), and it finds the device again if it is unplugged. With
+`path = "spacenavd"` (or `"spacenavd:/path/to/socket"`) it reads the device
+through spacenavd instead, which shares it with the host's own 6DOF programs
+and applies spacenavd's settings (sensitivity, dead zones, inverted axes).
+spacenavd passes only one device on to the programs that read it (the last
+one it found), so with several 6DOF devices connected, name the one you want
+in `path` instead: iris reads `hidraw`, which spacenavd leaves free.
+
+`gain` scales the motion the guest sees: 1.0 makes the cap's full
+deflection a real Spaceball's. `axes` lists the host axis behind each of the
+Spaceball's Tx, Ty, Tz, Rx, Ry and Rz (`x`, `y`, `z`, `rx`, `ry`, `rz`, with
+`-` to negate) if the default does not suit the device; `buttons` lists the
+host button behind each of the Spaceball's 12 keys (0 for none; the default
+is key N from button N).
+
+A SpacePilot numbers its 21 buttons: 1 to 6 the soft keys under the display,
+7 to 10 T, L, R and F, 11 to 14 Esc, Alt, Shift and Ctrl, 15 Fit, 16 Panel,
+and 17 to 21 the +, −, Dom, 3D and Config keys. The default gives the
+Spaceball's keys 1 to 12 the soft keys, T, L, R, F, Esc and Alt. To give its
+last two keys Fit and Panel instead, and leave the modifier keys to the
+keyboard:
+
+```toml
+buttons = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16]
+```
+
+The emulated Spaceball takes its power from DTR and RTS, as the real one
+does: it starts when the guest opens the port. Set the port up in IRIX as
+for a real Spaceball, then log out and in again so the X server opens it.
+`devices` in the monitor shows the host device, the mode the guest set and
+the packets sent.
+
 ### MIDI
 
 Two device types give the guest a MIDI interface on a serial port.

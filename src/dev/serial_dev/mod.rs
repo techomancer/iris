@@ -5,13 +5,23 @@
 //! `hostserial` is a host serial port ([`host_tty`]) that follows the guest's rate, framing and modem lines, so a
 //! real device behaves as it would on the machine's own connector.
 //! `midi_synth` plays on a SoundFont synth ([`midi`]); `midi_raw` passes the
-//! bytes to a host MIDI port. Devices made from host input events (a tablet,
-//! a 6DOF mouse) come later; see `clanker/plans/serial-peripherals.md`.
+//! bytes to a host MIDI port. `spaceball` is a Spaceball 5000 FLX made from a
+//! host 6DOF device ([`magellan`], [`hid6dof`]). A tablet made from host input
+//! events comes later; see `clanker/plans/serial-peripherals.md`.
 
+pub mod hid6dof;
 pub mod host_tty;
+pub mod magellan;
 pub mod midi;
+pub mod spnav;
 
 use std::sync::Arc;
+
+/// The `serdev.*` trace points.
+pub const EVENTS: &[&str] = &["tty", "spaceball", "6dof"];
+pub(crate) const EV_TTY: u32 = crate::devlog::event(EVENTS, "tty");
+pub(crate) const EV_SPACEBALL: u32 = crate::devlog::event(EVENTS, "spaceball");
+pub(crate) const EV_6DOF: u32 = crate::devlog::event(EVENTS, "6dof");
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +43,8 @@ pub enum SerialKind {
     MidiSynth,
     /// A host MIDI port: a raw MIDI device, or a serial port with a MIDI interface.
     MidiRaw,
+    /// A Spaceball 5000 FLX made from a host 6DOF device.
+    Spaceball,
 }
 
 impl SerialKind {
@@ -42,16 +54,19 @@ impl SerialKind {
             SerialKind::HostSerial => "hostserial",
             SerialKind::MidiSynth => "midi_synth",
             SerialKind::MidiRaw => "midi_raw",
+            SerialKind::Spaceball => "spaceball",
         }
     }
 
     pub fn from_name(name: &str) -> Option<SerialKind> {
-        [SerialKind::Line, SerialKind::HostSerial, SerialKind::MidiSynth, SerialKind::MidiRaw].into_iter().find(|k| k.name() == name)
+        [SerialKind::Line, SerialKind::HostSerial, SerialKind::MidiSynth, SerialKind::MidiRaw, SerialKind::Spaceball].into_iter().find(|k| k.name() == name)
     }
 }
 
 /// A serial device's options. `path` is the host end: the serial port for
-/// `hostserial`, the SoundFont for `midi_synth`, the MIDI port for `midi_raw`.
+/// `hostserial`, the SoundFont for `midi_synth`, the MIDI port for `midi_raw`,
+/// and for `spaceball` the host 6DOF device (empty for the first one found,
+/// `spacenavd` or `spacenavd:SOCKET` for the one spacenavd reports).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SerialDeviceConfig {
@@ -65,8 +80,16 @@ pub struct SerialDeviceConfig {
     pub backend: Vec<String>,
     /// `midi_synth`: how loud it plays, times the synth's own level (1.0),
     /// which leaves room for many voices; the host mix clips above full scale.
+    /// `spaceball`: how far the cap goes for the guest, times a real device's range.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain: Option<f32>,
+    /// `spaceball`: the host axes behind the Spaceball's Tx, Ty, Tz, Rx, Ry, Rz, each `x`, `y`, `z`, `rx`, `ry` or
+    /// `rz`, `-` to negate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axes: Option<Vec<String>>,
+    /// `spaceball`: the host button behind each Spaceball key, in key order (0 for none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buttons: Option<Vec<u8>>,
 }
 
 impl SerialDeviceConfig {
@@ -101,18 +124,33 @@ impl SerialDeviceConfig {
         }
     }
 
+    /// How a `spaceball` makes the host device into the Spaceball.
+    pub fn spaceball_mapping(&self) -> Result<magellan::Mapping, String> {
+        let mut m = match &self.axes {
+            Some(a) => magellan::Mapping::from_names(a)?,
+            None if spnav::socket(&self.path).is_some() => magellan::Mapping::spacenavd(),
+            None => magellan::Mapping::usb(),
+        };
+        if let Some(b) = &self.buttons {
+            m.set_buttons(b)?;
+        }
+        m.gain = self.gain.unwrap_or(1.0);
+        Ok(m)
+    }
+
     pub fn check(&self) -> Result<(), String> {
+        if self.gain.is_some_and(|g| !(0.0..=16.0).contains(&g)) {
+            return Err("gain is from 0 to 16".into());
+        }
         let needs = match self.kind {
             SerialKind::Line => return ends(&self.backend).map(drop),
+            SerialKind::Spaceball => return self.spaceball_mapping().map(drop),
             SerialKind::HostSerial => "needs a path: a host serial port such as /dev/ttyUSB0",
             SerialKind::MidiSynth => "needs a path: a General MIDI SoundFont (.sf2)",
             SerialKind::MidiRaw => "needs a path: a host MIDI port such as /dev/snd/midiC1D0, or a serial port",
         };
         if self.path.is_empty() {
             return Err(needs.into());
-        }
-        if self.gain.is_some_and(|g| !(0.0..=16.0).contains(&g)) {
-            return Err("gain is from 0 to 16".into());
         }
         if self.kind == SerialKind::MidiSynth {
             self.synth_output()?;
@@ -240,6 +278,12 @@ fn open(n: u8, d: &SerialDeviceConfig, cfg: &MachineConfig) -> Result<Arc<dyn Se
                 Arc::new(m) as Arc<dyn SerialBackend>
             })
             .map_err(|e| format!("midi_synth at serial{n}: {e}")),
+        SerialKind::Spaceball => d.spaceball_mapping().and_then(|m| magellan::Spaceball::open(path, m))
+            .map(|s| {
+                log::info!("serial{n}: spaceball, a Spaceball 5000 FLX from the host 6DOF device {}", if path.is_empty() { "found first" } else { path });
+                Arc::new(s) as Arc<dyn SerialBackend>
+            })
+            .map_err(|e| format!("spaceball at serial{n}: {e}")),
     }
 }
 
@@ -321,6 +365,23 @@ mod tests {
         assert_eq!(out("\"file:m.wav\"").unwrap().unwrap().file.as_deref(), Some(std::path::Path::new("m.wav")));
         assert!(out("\"tape\"").unwrap_err().contains("backend"));
         assert!(out("[\"null\", \"default\"]").unwrap_err().contains("one backend"));
+    }
+
+    /// `spaceball` needs no path (the first host 6DOF device), and checks its axes and buttons.
+    #[test]
+    fn spaceball_takes_axes_and_buttons() {
+        let indy = MachineProfile::IndyIp24;
+        let sb = "[[devices]]\ntype = \"spaceball\"\nat = \"serial2\"\n";
+        assert_eq!(section_at(&cfg(indy, sb).unwrap(), 2), Some("spaceball"));
+        let full = format!("{sb}path = \"046d:c625\"\ngain = 0.5\naxes = [\"x\", \"z\", \"-y\", \"rx\", \"rz\", \"-ry\"]\nbuttons = [1, 2, 0, 21]\n");
+        let c = cfg(indy, &full).unwrap();
+        let m = placed(&c)[0].1.spaceball_mapping().unwrap();
+        assert_eq!((m.gain, m.buttons[3], m.buttons[4], m.axes[2].negate), (0.5, 21, 0, true));
+        let spnav = cfg(indy, &format!("{sb}path = \"spacenavd\"\n")).unwrap();
+        assert_eq!(placed(&spnav)[0].1.spaceball_mapping().unwrap(), magellan::Mapping::spacenavd(), "spacenavd's frame by default");
+        assert!(cfg(indy, &format!("{sb}axes = [\"x\"]\n")).unwrap_err().contains("six"));
+        assert!(cfg(indy, &format!("{sb}buttons = [40]\n")).is_err());
+        assert!(cfg(indy, "[[devices]]\ntype = \"hostserial\"\nat = \"serial2\"\npath = \"/dev/ttyUSB0\"\naxes = []\n").unwrap_err().contains("axes"));
     }
 
     /// `none` at a port unplugs it: the default listener goes, and the other port keeps its own.

@@ -330,6 +330,12 @@ hashes are given where a change is easiest to understand by reading the commit.
   SoundFont synth, and `midi_raw` one that passes through to a host MIDI
   port (Linux `/dev/snd/midiC*D*`: a USB MIDI cable or keyboard). Tested on
   the Tezro with IRIX's `startmidi`.
+- `spaceball` gives a guest a serial Spaceball 5000 FLX made from a host USB 6DOF device (SpaceNavigator,
+  SpacePilot and the like), read directly on Linux or through spacenavd; IRIX's Spaceball support works with it.
+  Every machine with a serial port.
+- `tools/spaceball-check.py` checks a real serial Spaceball from the host (axes, keys, resets);
+  `tools/hid6dof-probe.py` shows a USB 6DOF device's ranges and buttons.
+- `log serdev.tty` traces what passes through a `hostserial` port, both ways, with the modem lines.
 - The O2's and the IOC3 machines' UARTs now run at the clock rate IRIX
   programs through their prescaler, including the half steps MIDI's 31250
   needs.

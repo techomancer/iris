@@ -607,7 +607,7 @@ a forced termination; a normal stop saves them automatically.
 | Command | Description |
 |---|---|
 | `ports` | Every host socket iris is listening on, with what it is for: the monitor, port forwards (TCP and UDP), VNC, the GDB stub, the CI socket, serial and virtio console sockets |
-| `devices` | The machine's slots as a tree, on every machine: what is in each slot, where it came from (`built-in`, `default` or `config`) and what each serial port is connected to now: the part and port on the board (`SCC channel B`, `IOC4 0`, `L1`), the console, TCP and Unix sockets with their client counts, the CI socket, the serial log, or a serial device (`hostserial` with the rate and framing it is set to and its modem lines, `midi_synth` with the messages and notes it has played, `midi_raw`). The monitor draws plain ASCII, with no colour |
+| `devices` | The machine's slots as a tree, on every machine: what is in each slot, where it came from (`built-in`, `default` or `config`) and what each serial port is connected to now: the part and port on the board (`SCC channel B`, `IOC4 0`, `L1`), the console, TCP and Unix sockets with their client counts, the CI socket, the serial log, or a serial device (`hostserial` with the rate and framing it is set to and its modem lines, `midi_synth` with the messages and notes it has played, `midi_raw`, `spaceball` with its host device, mode and packets sent). The monitor draws plain ASCII, with no colour |
 | `seeq status` | SEEQ 8003 ethernet state |
 | `net status [tcp\|udp\|icmp\|all]` | NAT connection table |
 | `net interfaces` | Host interfaces available for PCAP |
@@ -646,6 +646,14 @@ classes of the `perfetto` categories, of the `rex`, `gr2`, `mgras`, `vpro` and
 O2 `trace` commands (`all,-jit`) and of the `exception` command (`bus,tlb`); a
 name that matches nothing is an error. The GUI applies `[debug] log` at Start
 and does not turn points off again at the next Start.
+
+Devices on serial ports log under `serdev`, in every build: `serdev.tty`
+prints each CR-ended packet through a `hostserial` port as one line (`guest>`
+to the device, `device>` from it, other bytes as `\xNN`) with the guest's DTR
+and RTS and the port's modem inputs; `serdev.spaceball` prints the emulated
+Spaceball's commands and answers and its power; `serdev.6dof` prints each
+change of the host 6DOF device. To record a real device's start-up:
+`log serdev.tty file /tmp/dev.log`, then `log serdev.tty on`.
 
 A term can also be a slot, as `--list-slots` shows them (`hpc3/c1`, `xio15/pci0/2`, `slot_b`, `scsi0/t1`): it selects the
 points of the devices at or under it, and `-` removes them. `NAME.*` forces the slot where NAME is also a module (`hpc3`

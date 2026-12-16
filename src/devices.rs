@@ -43,7 +43,7 @@ pub enum DeviceModel {
     Keyboard,
     VirtioSerial(VirtioSerialConfig),
     Virtio9p(Virtio9pConfig),
-    /// A device on a serial port: `hostserial`, `midi_synth` or `midi_raw`, by its kind.
+    /// A device on a serial port: `hostserial`, `midi_synth`, `midi_raw` or `spaceball`, by its kind.
     Serial(SerialDeviceConfig),
     /// The host end of an Ethernet port.
     Net(NetDevice),
@@ -178,6 +178,7 @@ pub const DEVICE_TYPES: &[DeviceTypeSpec] = &[
     DeviceTypeSpec { name: "hostserial", family: DeviceFamily::Serial, keys: &["path"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "midi_synth", family: DeviceFamily::Serial, keys: &["path", "gain", "backend"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "midi_raw", family: DeviceFamily::Serial, keys: &["path"], parse: serial_device, slots: None },
+    DeviceTypeSpec { name: "spaceball", family: DeviceFamily::Serial, keys: &["path", "gain", "axes", "buttons"], parse: serial_device, slots: None },
 ];
 
 fn board(t: &DeviceTypeSpec, opts: toml::Table) -> Result<DeviceModel, String> {

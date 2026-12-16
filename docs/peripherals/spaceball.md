@@ -11,8 +11,9 @@ machines, a 16550-style UART on others). IRIS can do this in two ways:
 - **Pass-through:** a real serial Spaceball on a host serial port, with bytes
   and modem lines forwarded both ways.
 - **Synthesis:** IRIS reads a host USB device (for example a 3Dconnexion
-  SpaceNavigator, USB ID `046d:c626`) and speaks the Spaceball 4000 FLX serial
-  protocol to the guest as if a real one were attached.
+  SpaceNavigator, USB ID `046d:c626`) and speaks the Spaceball 5000 FLX's
+  serial protocol (Magellan, section 3) to the guest as if a real one were
+  attached. This is the `spaceball` device; section 4 describes it.
 
 No vendor protocol manual was available while writing this. Everything below
 comes from two open-source host-side implementations, and they do not always
@@ -27,7 +28,7 @@ agree:
 
 Where something is inferred rather than shown by either source, it is marked
 *uncertain*. Facts about the USB SpaceNavigator were also checked on a live
-device (see [the USB section](#synthesizing-a-spaceball-4000-flx-from-a-usb-device)).
+device (see [the USB section](#4-synthesizing-a-spaceball-5000-flx-from-a-usb-device)).
 
 ## 1. Line settings and start-up
 
@@ -352,7 +353,7 @@ zero, and data packets hide six 10-bit axes under an XOR with the string
 only look like the Spaceball's. It was never an SGI peripheral and IRIS has no
 reason to implement it.
 
-## 4. Synthesizing a Spaceball 4000 FLX from a USB device
+## 4. Synthesizing a Spaceball 5000 FLX from a USB device
 
 ### 4.1 The SpaceNavigator on USB
 
@@ -397,93 +398,80 @@ raw reports from the device's `hidraw` node, which carries every report
 unfiltered. With `hid-logitech` loaded the axes become `ABS_X`..`ABS_RZ` and
 this problem goes away. spacenavd accepts either form.
 
-### 4.2 What to report at reset
+IRIS emulates the Spaceball 5000 FLX rather than an older Spaceball,
+because IRIX supports it directly (its `magellan` driver, the X input
+extension and the confidence test all know it) and its protocol is the
+simpler one: printable packets, no escapes.
 
-When the guest sends `@RESET` (and, as an emulation choice, when it first
-raises DTR after the port was idle, which is the nearest thing to power-on),
-wait a few hundred milliseconds and send the two banner packets of
-section 1, with **firmware 2.43**, which spacenavd maps unambiguously to the
-12-button 4000 FLX (2.42 is ambiguous). Then send a `.` key packet with all
-buttons up, as a real device would answer the `k` that hosts typically send.
+### 4.2 Power and start-up
 
-### 4.3 Axis mapping
+The emulated device takes its power from DTR and RTS, as the real one does.
+With either low it is off: it sends nothing and drops what the guest sends.
+When both rise it waits 0.3 s, then starts in its power-on state with motion
+off, and answers what IRIX sends at start-up:
 
-spacenavd brings the SpaceNavigator (and every newer 3Dconnexion USB device)
-into the serial Spaceball's frame by swapping Y with Z, and Ry with Rz, and
-then negating the new Y, Z, Ry and Rz. Applied to synthesis, that gives:
-
-| Serial axis | From the USB report |
+| Guest sends | Device answers |
 |---|---|
-| Tx | + X |
-| Ty | − Z |
-| Tz | − Y |
-| Rx | + Rx |
-| Ry | − Rz |
-| Rz | − Ry |
+| `z`, `m0`, `nH`, `q00`, `p00`, `m3` and the other set commands | the command itself, byte for byte |
+| `vQ` | `v  SPACEBALL Version 8.20  3Dconnexion GmbH 05/11/02`: 53 bytes with the CR. IRIX checks the length and reads the version and date at fixed columns |
+| `bK`, `b9` (beep) | a bare `b` |
+| `c3A` | `c33` |
 
-This is the only mapping either source states; it rests on spacenavd's
-normalisation being correct for the old serial devices, which its own notes
-hedge. Verify it in the guest by pushing the cap in each direction once.
+Both IRIX drivers resend a command until its answer matches, so a wrong
+answer stalls them rather than failing. The cable returns RTS on CTS and DTR
+on RI, as a real 5000 FLX on a USB serial adapter shows; DCD and DSR stay low.
 
-**Scaling.** USB values span about ±500. The Linux serial driver's declared
-ranges (±8000 translation, ±1600 rotation) suggest the serial counts are
-larger, roughly 16x for translation and 3x for rotation, but those limits may
-be arbitrary. Make the gain configurable per axis group; start with the Linux
-ratios and adjust by feel in an IRIX application.
+### 4.3 Axis mapping and scale
+
+The Spaceball's Tx, Ty, Tz, Rx, Ry and Rz come from the USB axes as
+spacenavd brings a USB device into the serial frame (X, −Z, −Y, Rx, −Rz, −Ry),
+followed by the flip of Tz and Rz that both IRIX
+drivers apply to a Magellan. The result is X, −Z, Y, Rx, −Rz, Ry from the USB
+report. Through spacenavd, which reports the serial frame already, only the Tz
+and Rz flip remains. The `axes` option replaces the mapping.
+
+A host device at full deflection gives ±500 Magellan counts at `gain = 1`.
+A real Spaceball 5000 FLX reports about ±400 to ±440 at its stops under
+IRIX's settings, and a SpaceNavigator reaches about ±400 to ±460 of its ±500,
+so the two feel alike. The null radius the guest
+sets (`n`) is applied in host counts, and `z` makes the present deflection
+the new rest.
 
 ### 4.4 Buttons
 
-Map USB button 1 (report 3, bit 0) to Spaceball button 1 (b1 bit 0 of the `.`
-packet) and USB button 2 to Spaceball button 2 (b1 bit 1). On the
-SpaceNavigator these are usually described as the left and right side
-buttons; which physical side is button 1 is not shown by the sources. Never
-set the left-handed bit (b0 bit 5). Send a key packet whenever the button
-state changes, and in reply to a `k` command.
+Key N comes from host button N by default, for the 12 keys a `k` packet
+carries (three nibbles, key 1 in the lowest bit). The `buttons` option lists
+another host button for each key. A key packet goes out whenever the keys
+change, ahead of any motion waiting.
 
-### 4.5 Pacing at 9600 baud
+A SpacePilot's HID buttons are, from 1: the six soft keys, T, L, R, F, Esc,
+Alt, Shift, Ctrl, Fit, Panel, then +, −, Dom, 3D and Config. A
+SpaceNavigator has two. Through spacenavd the buttons keep the device's own
+order, counted from spacenavd's 0, so the same `buttons` list applies.
 
-At 9600 baud with 8N1 framing the line carries 960 bytes per second. A `D`
-packet is 16 bytes (type, 14-byte body, CR) and can grow to 30 bytes if every
-body byte needs an escape, so the line holds at most about 60 data packets per
-second, and about 32 in the worst case. The SpaceNavigator produces up to 100
-reports per second, split between translation and rotation.
+### 4.5 Pacing
 
-Recommended behaviour:
+Packets go out at the line's own pace, one at a time: answers first, then
+keys, then motion. A `d` packet is built from the latest host state when the
+line is free, so the guest gets the newest motion rather than a backlog. A
+packet goes out when the values change, and again every 42 ms (about 24 a
+second) while the cap is off centre, as a real Spaceball 5000 FLX repeats
+its last packet while held. Nothing is sent at rest.
 
-- Send a `D` packet at most every 20-30 ms, built from the latest translation
-  and rotation values; drop intermediate values instead of queueing them, so
-  the guest never sees stale motion.
-- Send only while values change, plus one packet of all zeros when the cap
-  returns to rest. Whether a real device repeats packets while held still is
-  not known (*uncertain*); hosts that integrate motion over the period field
-  may expect continued packets while the cap is held deflected, so a slow
-  repeat (every 100 ms or so) while non-zero is a reasonable hedge.
-- Fill the period field with the elapsed time since the previous `D` packet.
-  Its unit is unknown; milliseconds is a guess.
-- Key packets take priority over motion and should not wait behind a queue of
-  data packets.
-- Honour XOFF from the guest: stop sending until XON. Keep the most recent
-  pending state, and send it once the guest sends XON again.
+IRIX's Spaceball input drops a packet whose Tx equals the previous packet's.
+A real device's noise makes that rare, but a USB device held hard against a
+stop can report a translation axis as exactly 0 for many reports in a row,
+and the guest would then freeze while the cap is held. So while the cap is off
+centre, a Tx that would repeat the last one sent goes out one count up or
+down, alternately; at rest it stays exactly 0.
 
-### 4.6 Commands the emulation can ignore
+spacenavd never reports a USB device's return to centre: the kernel drops
+relative-axis events of value 0, and 3Dconnexion devices report their axes
+as relative, so spacenavd's last motion event keeps a small deflection. A
+device held off centre reports every 8 ms or so, so through spacenavd the
+axes are taken as back at rest after 100 ms with no motion event.
 
-Read guest input as CR-terminated lines and handle them as follows:
-
-| Received | Action |
-|---|---|
-| `@RESET` (or anything starting with `@`) | send the banner and a key packet, as in 4.2 |
-| `k` | send a `.` key packet with the current state |
-| `CB` | binary mode is the only mode emulated; no reply |
-| `MS...` | enable automatic data (always on in the emulation); reply with a short `M` packet echoing the command, which is a guess at the format |
-| empty line | nothing (hosts send a bare CR to flush) |
-| anything else | ignore; optionally reply with a `?` packet |
-
-Beep, rezero, sensitivity and null-region commands can be accepted and
-ignored: the host does its own scaling and dead-zone handling. Synthesising a
-`?` reply for them is not advisable, since the guest's driver might treat that
-as a fatal error.
-
-### 4.7 Pass-through of a real device
+### 4.6 Pass-through of a real device
 
 For a real serial Spaceball, open the host port raw at 9600 8N1 with **no**
 host-side flow control, and forward every byte, including XON and XOFF, in
@@ -493,6 +481,28 @@ port's CTS, DSR and DCD to the guest. For a real Magellan, use 9600 8N2 and
 either forward RTS and CTS the same way or let the host port do RTS/CTS and
 present CTS asserted to the guest. Do not apply any translation: the guest's
 driver expects the device's own byte stream.
+
+A Spaceball 5000 FLX on an FTDI USB serial adapter, as `hostserial` passes it
+through, behaves like this:
+
+- It runs at 9600 8N2 under IRIX, which sends `z`, `m0`, `nH`, `q00`,
+  `p00`, `z`, `vQ`, `m3` and `bK` at start-up. It sends a short burst of
+  non-printable bytes (`00 80 ...`) after the first `z`, which the drivers
+  ignore.
+- Its cable returns RTS on CTS and DTR on RI. DSR toggles with every packet.
+- The adapter reports a modem-line change 6 to 15 ms after the DTR or RTS
+  change that caused it. `hostserial` waits briefly for the inputs to settle
+  after each DTR or RTS change, so the guest reads the new state.
+- The X server opens the port twice at start-up, and the confidence test and
+  X close and reopen it when no data has come for a while. Each reopen powers
+  the device down and up again, which makes it beep.
+
+`tools/spaceball-check.py` checks such a device on the host, with no
+emulator: it powers it, sends the IRIX start-up sequence, and asks it for its
+motion mode twice a second, so a device that resets (it falls back to `m0`)
+or stops talking is reported and logged. Its default mode prompts for six
+moves and reports which axis and sign each one lands in; `--watch` runs only
+the health check and `--live` shows the axes.
 
 ## 5. Open questions
 
