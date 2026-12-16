@@ -474,6 +474,7 @@ Mac App Store and sandbox constraints.
 | [test-the-app-sandbox-locally-without-the-app-store.md](macos/test-the-app-sandbox-locally-without-the-app-store.md) | howto | Test the macOS App Sandbox locally — no App Store round-trip needed |
 | [drive-the-appkit-shell-with-the-screen-locked.md](macos/drive-the-appkit-shell-with-the-screen-locked.md) | howto | Script steps, scripted prompt answers and window captures for the AppKit shell; what stalls a script |
 | [winit-030-window-handle-main-thread-only.md](macos/winit-030-window-handle-main-thread-only.md) | rule | winit 0.30 macOS: window_handle() only works on the main thread |
+| [uikit-refuses-to-present-on-a-moving-sheet.md](macos/uikit-refuses-to-present-on-a-moving-sheet.md) | rule | iPad: UIKit drops a sheet presented on one still sliding in or out, and the shell then thought it open; `ui::present` waits, `ui::dismiss` withdraws a waiting one |
 
 ## snapshot/
 
