@@ -273,7 +273,7 @@ impl NewMachineSpec {
             Field {
                 id: field::DISK,
                 label: t!("dialog-new-machine-hdd"),
-                help: None,
+                help: Some(t!("dialog-new-machine-hdd-help", size = crate::model::disk_image::DEFAULT_MB / 1024)),
                 kind: K::Path { value: self.disk_path.clone(), pick: PickKind::File { filters: Vec::new() } },
                 enabled: Enabled::Yes,
             },
@@ -417,15 +417,26 @@ impl NewMachineSpec {
         Enabled::Yes
     }
 
+    /// The hard disk line of the summary: a path in the new machine's folder
+    /// is a blank disk made with it.
+    fn disk_summary(&self) -> String {
+        if self.disk_path.is_empty() {
+            t!("wizard-none")
+        } else if machines::makes_blank(&self.disk_path) {
+            t!("wizard-new-blank-disk", path = self.disk_path.as_str(), size = crate::model::disk_image::DEFAULT_MB / 1024)
+        } else {
+            self.disk_path.clone()
+        }
+    }
+
     /// What will be made, as label and value lines.
     pub fn summary(&self) -> Vec<(String, String)> {
-        let none = || t!("wizard-none");
         let mut v = vec![
             (t!("dialog-new-machine-name"), self.effective_name().to_string()),
             (t!("dialog-new-machine-model"), self.profile.label().to_string()),
             (t!("dialog-new-machine-cpu"), super::profile::cpu_label(self.cpu)),
             (t!("settings-memory"), t!("dialog-new-machine-mb", size = self.ram_total_mb)),
-            (t!("dialog-new-machine-hdd"), if self.disk_path.is_empty() { none() } else { self.disk_path.clone() }),
+            (t!("dialog-new-machine-hdd"), self.disk_summary()),
         ];
         if self.attach_cdrom {
             v.push((t!("dialog-new-machine-cdrom"), if self.cdrom_path.is_empty() { t!("wizard-no-disc") } else { self.cdrom_path.clone() }));

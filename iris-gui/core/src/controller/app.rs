@@ -22,6 +22,10 @@ use crate::model::settings::{GuiSettings, LibraryFolder};
 /// How long the config must sit unedited before it is written.
 pub const AUTOSAVE_AFTER: Duration = Duration::from_millis(600);
 
+/// The blank disk New Machine makes, in MiB: the usual size of a new image.
+/// The tests make a small one; on Windows the file is not sparse.
+const NEW_MACHINE_DISK_MB: u64 = if cfg!(test) { 8 } else { crate::model::disk_image::DEFAULT_MB };
+
 pub const RENAME_MACHINE: &str = "app.rename-machine";
 pub const DELETE_MACHINE: &str = "app.delete-machine";
 pub const NEW_FOLDER: &str = "app.new-folder";
@@ -545,6 +549,9 @@ impl AppController {
                 fx.push(Effect::Toast(e));
             }
         }
+        // The library's dot follows the edit (a disk attached or removed),
+        // not the next launch.
+        self.refresh_problem();
         self.dirty_since = Some(Instant::now());
         fx
     }
@@ -579,19 +586,62 @@ impl AppController {
     /// Note which machines will not start as they are (a missing disk image),
     /// for the library's problem dots.
     fn check_library(&mut self) {
-        self.problems.clear();
-        let Ok(root) = self.prefs.root().map(|r| r.to_path_buf()) else { return };
-        for (name, cfg) in &self.prefs.machines {
-            let Ok(dir) = machines::directory(&root, name) else { continue };
-            let readable = |p: &str| {
-                iris::http_disk::is_url(p) || machines::resolve(&dir, p).is_file()
+        self.problems = self
+            .prefs
+            .machines
+            .iter()
+            .filter_map(|(name, cfg)| Some((name.clone(), self.problem_of(name, cfg)?)))
+            .collect();
+        // The selected machine's edits reach `prefs.machines` only when they
+        // autosave: judge it by the config being edited.
+        self.refresh_problem();
+    }
+
+    /// The selected machine's dot, from the config being edited. Also after a
+    /// disk file appears under a path the config already names (New disk…
+    /// remaking a missing image), which changes no setting.
+    fn refresh_problem(&mut self) {
+        if let Some(name) = self.prefs.active_machine.clone() {
+            match self.problem_of(&name, &self.cfg) {
+                Some(p) => self.problems.insert(name, p),
+                None => self.problems.remove(&name),
             };
-            if let Some(m) = crate::model::summary::missing_disks(cfg, readable).first() {
-                self.problems.insert(name.clone(), t!("library-problem-missing-disk", disk = m.name.as_str()));
-            } else if let Err(e) = cfg.validate() {
-                self.problems.insert(name.clone(), e.to_string());
-            }
         }
+    }
+
+    /// A new machine's hard disks (SCSI targets and Fibre Channel loops)
+    /// whose images do not exist yet, made blank where the config names them,
+    /// as [`machines::makes_blank`] allows: raw images inside the machine's
+    /// folder. A missing file elsewhere is more likely a typo or an unmounted
+    /// drive, and stays missing for the library to show.
+    fn make_blank_disks(&self, name: &str, cfg: &MachineConfig) -> Result<(), String> {
+        use crate::model::disk_image::{self, Format};
+        let dir = machines::directory(self.prefs.root()?, name)?;
+        for p in crate::model::summary::hard_disk_paths(cfg) {
+            let path = machines::resolve(&dir, p);
+            if !machines::makes_blank(p) || path.exists() {
+                continue;
+            }
+            disk_image::create(&path, Format::Raw, NEW_MACHINE_DISK_MB, &mut |_| {}, &|| false)?;
+        }
+        Ok(())
+    }
+
+    /// Why machine `name` with `cfg` will not start as it is, if it will not.
+    fn problem_of(&self, name: &str, cfg: &MachineConfig) -> Option<String> {
+        let dir = machines::directory(self.prefs.root().ok()?, name).ok()?;
+        // As Power On checks: a file that opens and has a byte to read.
+        let readable = |p: &str| {
+            iris::http_disk::is_url(p) || machines::readable(&machines::resolve(&dir, p).to_string_lossy())
+        };
+        if let Some(m) = crate::model::summary::missing_disks(cfg, &readable).first() {
+            return Some(t!("library-problem-missing-disk", disk = m.name.as_str()));
+        }
+        // Fibre Channel and NVMe images: Power On refuses a missing one too.
+        if let Some(p) = crate::model::summary::expansion_paths(cfg).into_iter().find(|p| !readable(p)) {
+            return Some(t!("extra-unreadable-disk", path = p));
+        }
+        cfg.validate().err().map(|e| e.to_string())
     }
 
     fn select(&mut self, name: &str, fx: &mut Vec<Effect>) {
@@ -640,8 +690,12 @@ impl AppController {
         let name = self.prefs.unique_name(name);
         match self.prefs.save_machine(&name, &mut cfg) {
             Ok(()) => {
+                let made = self.make_blank_disks(&name, &cfg);
                 self.select(&name, fx);
-                fx.push(Effect::Toast(t!("toast-machine-created", name = &name)));
+                fx.push(Effect::Toast(match made {
+                    Ok(()) => t!("toast-machine-created", name = &name),
+                    Err(e) => t!("toast-machine-blank-disk-failed", name = &name, error = e),
+                }));
             }
             Err(e) => fx.push(Effect::Toast(t!("toast-machine-create-failed", error = e))),
         }
@@ -1171,6 +1225,8 @@ impl Controller for AppController {
                     super::settings::DiskEdit::SetPath { key, path: shown },
                 ))));
                 self.create_disk = None;
+                // The same path as before is no edit, but the file is there now.
+                self.refresh_problem();
             }
         }
         let ps2 = self.session.ps2();
@@ -1704,6 +1760,114 @@ mod tests {
         assert!(app.prefs.machines.contains_key("alpha-2"));
         assert_eq!(app.selected(), Some("alpha"));
         assert_eq!(app.prefs.library_folders[0].machines, ["alpha", "alpha-2"]);
+        app.shutdown();
+    }
+
+    fn dot_of(app: &AppController, name: &str) -> Option<RowDot> {
+        app.library().into_iter().flat_map(|g| g.rows).find(|r| r.name == name).and_then(|r| r.dot)
+    }
+
+    #[test]
+    fn a_new_machine_gets_its_blank_disk_and_starts_clean() {
+        use super::super::new_machine::NewMachineSpec;
+        let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
+        let root = TempRoot::new("blank-disk");
+        let mut app = app_in(&root, &["alpha"]);
+        fn size(app: &AppController, name: &str, path: &str) -> Option<u64> {
+            std::fs::metadata(app.prefs.machine_dir(name).unwrap().join(path)).map(|m| m.len()).ok()
+        }
+        // The wizard's defaults: a disk in the new machine's folder.
+        let spec = NewMachineSpec::default();
+        assert!(spec.summary().iter().any(|(_, v)| v.contains(&spec.disk_path) && v != &spec.disk_path), "the summary says it is new");
+        app.apply(spec.create());
+        let name = spec.effective_name();
+        assert_eq!(app.selected(), Some(name));
+        assert_eq!(size(&app, name, &spec.disk_path), Some(NEW_MACHINE_DISK_MB * 1024 * 1024));
+        assert_eq!(dot_of(&app, name), None);
+
+        // An Origin 3200's disk is on its Fibre Channel loop: made all the same.
+        let mut o3k = NewMachineSpec::default();
+        o3k.set_profile(iris::config::MachineProfile::Origin3200Ip35);
+        o3k.name = "o3k".into();
+        app.apply(o3k.create());
+        assert_eq!(size(&app, "o3k", &o3k.disk_path), Some(NEW_MACHINE_DISK_MB * 1024 * 1024));
+        assert_eq!(dot_of(&app, "o3k"), None);
+
+        // A CHD name is not written as raw bytes; it stays missing, and the
+        // summary does not promise it.
+        let mut chd = NewMachineSpec::default();
+        chd.name = "chd".into();
+        chd.disk_path = "disks/system.chd".into();
+        assert!(chd.summary().iter().any(|(_, v)| v == "disks/system.chd"));
+        app.apply(chd.create());
+        assert_eq!(size(&app, "chd", "disks/system.chd"), None);
+        assert!(matches!(dot_of(&app, "chd"), Some(RowDot::Problem(_))));
+
+        // A path outside the folder is the user's file: never made, so missing,
+        // on a SCSI target and on a Fibre Channel loop alike.
+        let mut elsewhere = NewMachineSpec::default();
+        elsewhere.name = "beta".into();
+        elsewhere.disk_path = "../nowhere/beta.raw".into();
+        app.apply(elsewhere.create());
+        assert_eq!(size(&app, "beta", "../nowhere/beta.raw"), None);
+        assert!(matches!(dot_of(&app, "beta"), Some(RowDot::Problem(_))));
+        let mut loop_elsewhere = elsewhere.clone();
+        loop_elsewhere.set_profile(iris::config::MachineProfile::Origin3200Ip35);
+        loop_elsewhere.name = "gamma".into();
+        app.apply(loop_elsewhere.create());
+        assert!(matches!(dot_of(&app, "gamma"), Some(RowDot::Problem(_))), "a missing loop disk shows too");
+        app.shutdown();
+    }
+
+    #[test]
+    fn the_problem_dot_follows_an_edit() {
+        let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
+        let root = TempRoot::new("problem-dot");
+        let mut app = app_in(&root, &["alpha"]);
+        assert_eq!(dot_of(&app, "alpha"), None);
+        app.config_mut().set_disk(1, iris::config::ScsiDeviceConfig { path: "gone.raw".into(), ..Default::default() });
+        app.apply(AppAction::ConfigEdited);
+        assert!(matches!(dot_of(&app, "alpha"), Some(RowDot::Problem(_))), "a missing disk shows at once");
+        // What "Remove missing and start" does before it starts.
+        app.config_mut().remove_disk(1);
+        app.apply(AppAction::ConfigEdited);
+        assert_eq!(dot_of(&app, "alpha"), None, "and goes once the disk is off");
+        app.shutdown();
+    }
+
+    #[test]
+    fn remaking_a_missing_disk_at_its_own_path_clears_the_dot() {
+        use super::super::create_disk::{field, CreateDiskAction as C};
+        let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
+        let root = TempRoot::new("remake-disk");
+        let mut app = app_in(&root, &["alpha"]);
+        let path = GuiSettings::default_disk_path(1);
+        app.config_mut().set_disk(1, iris::config::ScsiDeviceConfig { path: path.clone(), ..Default::default() });
+        app.apply(AppAction::ConfigEdited);
+        assert!(matches!(dot_of(&app, "alpha"), Some(RowDot::Problem(_))));
+        // New disk… suggests the very path the config names: no setting changes.
+        app.open_create_disk(1);
+        app.apply(AppAction::CreateDisk(C::Set { field: field::SIZE, value: super::super::settings::Value::Number(1.0) }));
+        app.apply(AppAction::CreateDisk(C::Create));
+        let until = Instant::now() + Duration::from_secs(10);
+        while app.create_disk.is_some() && Instant::now() < until {
+            app.tick();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.create_disk.is_none(), "the image was made");
+        assert_eq!(dot_of(&app, "alpha"), None);
+        app.shutdown();
+    }
+
+    #[test]
+    fn an_empty_image_shows_the_dot_as_power_on_refuses_it() {
+        let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
+        let root = TempRoot::new("empty-image");
+        let mut app = app_in(&root, &["alpha"]);
+        std::fs::write(app.prefs.machine_dir("alpha").unwrap().join("empty.raw"), b"").unwrap();
+        app.config_mut().set_disk(1, iris::config::ScsiDeviceConfig { path: "empty.raw".into(), ..Default::default() });
+        app.apply(AppAction::ConfigEdited);
+        assert!(matches!(dot_of(&app, "alpha"), Some(RowDot::Problem(_))));
         app.shutdown();
     }
 }

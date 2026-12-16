@@ -170,12 +170,15 @@ plutil -lint "$APP/Info.plist" >/dev/null
 
 # The icon: the Mac's artwork without its frame, opaque (App Store Connect
 # refuses an iOS icon with transparency; iPadOS draws the rounded corners),
-# compiled into the app's asset catalog.
+# compiled into the app's asset catalog. The Mac artwork is a rounded square
+# (about 102..922 px); the crop is the largest square inside its rounded
+# corners, so none of the transparent corner (black once flattened) shows
+# under iPadOS's own mask.
 WORK=$(mktemp -d -t iris-ios-bundle)
 ICONSET="$WORK/Assets.xcassets/AppIcon.appiconset"
 mkdir -p "$ICONSET"
 SRC="$ROOT/iris-gui/assets/icons/icon-1024.png"
-sips -c 816 816 --cropOffset 104 104 "$SRC" --out "$WORK/crop.png" >/dev/null
+sips -c 704 704 --cropOffset 160 160 "$SRC" --out "$WORK/crop.png" >/dev/null
 sips -s format jpeg -s formatOptions 100 "$WORK/crop.png" --out "$WORK/flat.jpg" >/dev/null
 sips -s format png -z 1024 1024 "$WORK/flat.jpg" --out "$ICONSET/AppIcon.png" >/dev/null
 cat > "$WORK/Assets.xcassets/Contents.json" <<'JSON'

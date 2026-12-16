@@ -179,6 +179,23 @@ pub fn resolve(base: &Path, path: &str) -> PathBuf {
     base.join(path)
 }
 
+/// Whether `path` names a file inside the machine's own folder: relative,
+/// with no `..` and no root.
+pub fn in_machine_folder(path: &str) -> bool {
+    !path.is_empty()
+        && !iris::http_disk::is_url(path)
+        && Path::new(path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
+/// Whether a new machine's hard disk named `path` is made blank when the
+/// machine is created: a raw image inside its folder (a new folder, so the
+/// file cannot exist yet). A CHD is not: it takes minutes to write, so it
+/// is made from Settings, with progress, and a `.chd` name stays missing.
+pub fn makes_blank(path: &str) -> bool {
+    use crate::model::disk_image::Format;
+    in_machine_folder(path) && Format::of(Path::new(path)) != Some(Format::Chd)
+}
+
 /// Where the emulator keeps the `.diff.chd` of the CHD the machine's TOML
 /// names as `path`. With `IRIS_CHD_DIFF_DIR` set (the App Store build) the
 /// diff's name hashes the path as spelled, so this must start from the

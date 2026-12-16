@@ -30,7 +30,8 @@ dialog-new-machine-disks = Disks
 dialog-new-machine-hdd = Hard disk (SCSI 1)
 dialog-new-machine-hdd-picker = Choose hard disk image
 dialog-new-machine-hdd-filter = Disk image
-dialog-new-machine-hdd-blank = Start with a blank disk if the file doesn't exist
+# $size is in GB.
+dialog-new-machine-hdd-help = A name in the machine's own folder, such as disks/scsi1.raw, gets a new blank { $size } GB raw disk. Anything else must be an image you already have.
 dialog-new-machine-cdrom = CD-ROM (SCSI 4)
 dialog-new-machine-cdrom-picker = Choose CD-ROM image
 dialog-new-machine-iso-filter = ISO image
@@ -65,3 +66,5 @@ wizard-back = Back
 wizard-continue = Continue
 wizard-none = None
 wizard-no-disc = Empty drive
+# The summary's hard disk line when the disk will be made. $size is in GB.
+wizard-new-blank-disk = { $path } (new blank { $size } GB disk)

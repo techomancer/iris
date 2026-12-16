@@ -484,6 +484,7 @@ modal-rename-label = New name:
 modal-rename-confirm = Rename
 toast-machine-created = Created { $name }.
 toast-machine-create-failed = Couldn't create the machine: { $error }
+toast-machine-blank-disk-failed = Created { $name }, but couldn't make its blank disk: { $error }
 # $path is the new disk image; $id the SCSI ID it's attached to.
 toast-disk-created = Created { $path } and attached it as SCSI { $id }.
 modal-stop-title = Stop the machine?
