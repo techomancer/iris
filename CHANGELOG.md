@@ -19,6 +19,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Builds
 
+- iPad: a sheet opened while another is closing (Settings right after closing the serial console or New Machine)
+  now appears. It used to stay hidden, and stop opening, until the app was relaunched.
 - An iPad app (`iris-gui/frontends/uikit`) with the Mac app's features where iPadOS allows: the library, summary,
   settings, New Machine, saved states, discs, disk browser, serial console, networking check, benchmark and help;
   touch, trackpad, mouse and keyboard input with a keys bar, and mouse capture with the iPad pointer locked; disk images picked from the Files app; a running machine
