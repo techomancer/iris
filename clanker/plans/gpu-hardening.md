@@ -1,12 +1,12 @@
 # GPU raster: hardening across the boards
 
-Status, 2026-12-01: Phase 0 done (stale "test-only" module headers in
-`src/dev/ng1/`, the `GPUTodo.md` status and delivery sections). Phase 1's
-shared gate, fault policy and present opt-in done (see "Phase 1 results");
-zero-readback tests, the direct-mode fallback, the IMPACT composite sync
-and upload split closed the same day; Newport's own fault latch open. Phase 2:
-the IMPACT transfer-read bug fixed, `IRIS_GPU_TESTS` and the CI job written
-(not yet run on a runner). Phases 3-7 open.
+Status, 2026-12-15: rebased onto upstream main `3ec0f7dd` (after
+v2026.12.12). Phase 0 done. Phase 1 done except Newport's own fault latch
+(see "Phase 1 results"). Phase 2: the IMPACT transfer-read bug fixed,
+`IRIS_GPU_TESTS` and the CI job written, but the branch has not been pushed,
+so the job has never run on a runner; that is the next step. New in phase 2:
+GPU coverage for Newport's RGB24 RWPACKED decode (see "Upstream since
+2026-12-01"). Phases 3-7 open.
 
 Follows `GPUTodo.md` (Newport, M0-M16, merged), `wgpu-raster.md` (the common
 layer and the VPro and IMPACT raster units) and `wgpu-ui.md` (the plain
@@ -18,27 +18,64 @@ below are folded in.
 
 | Board | GPU raster | Framebuffer owner in wgpu mode | Backend gate | Direct present (`iris`) | Direct present (iris-gui) | End-to-end guest measurement |
 |---|---|---|---|---|---|---|
-| Newport (REX3) | `src/dev/ng1/wgpu/` (resident) | GPU; CPU sees only attributed readback | Vulkan, D3D12 only (`src/wgpu/gate.rs`) | yes, default | no; `newport_mode = "readback"` only | Atlantis, Showcase, desktop (TESTING.md) |
-| IMPACT (MGRAS) | `src/dev/mgras/wgpu/` | GPU pages plus a CPU mirror for readers | Vulkan, D3D12 only (`src/wgpu/gate.rs`) | yes (`renderer = "wgpu"`) | no; iris-gui ignores `renderer` | none; parity tests only |
-| VPro (Odyssey) | `src/dev/odyssey/wgpu/` | GPU at every framebuffer boundary (M13) | Vulkan, D3D12 only (`src/wgpu/gate.rs`) | yes (`wgpu-ui.md`) | no | none; parity tests and replay only |
+| Newport (REX3) | `src/dev/ng1/wgpu/` (resident) | GPU; CPU sees only attributed readback | Vulkan, D3D12 only (`src/wgpu/gate.rs`) | yes, default | no; `gpu_present = "readback"` only | Atlantis, Showcase, desktop (TESTING.md) |
+| IMPACT (MGRAS) | `src/dev/mgras/wgpu/` | GPU pages plus a CPU mirror for readers | Vulkan, D3D12 only (`src/wgpu/gate.rs`) | yes (`renderer = "wgpu"`) | no; `gpu_present = "readback"` only | none; parity tests only |
+| VPro (Odyssey) | `src/dev/odyssey/wgpu/` | GPU at every framebuffer boundary (M13) | Vulkan, D3D12 only (`src/wgpu/gate.rs`) | yes (`wgpu-ui.md`) | no; `gpu_present = "readback"` only | none; parity tests and replay only |
 | Express (GR2) | none; `gr2-jit` (M16 no-go) | CPU | n/a | no | no | span benchmarks only |
-| O2 (CRIME/GBE) | none | guest RAM | n/a | no | no | none |
+| O2 (CRIME/GBE) | none; binned multithreaded CPU raster with built-in and `crm-jit` kernels (`d2388417`) | guest RAM | n/a | no | no | Quake replay, desktop (CPU raster) |
 | InfiniteReality (KONA) | none | CPU pixel store | n/a | no | no | none |
 
 Facts behind the gaps:
 
-- CI never runs a GPU test. `.github/workflows/rust.yml` only runs
-  `cargo check -p iris --lib --features wgpu`, and not on Linux. All
-  Newport resident evidence is from one RTX 5070 (Vulkan, D3D12). The VPro
-  common layer was first checked on an RX 6600 XT; there is no repeat.
-- Metal is rejected for Newport but reachable for IMPACT and VPro without
-  the completion, teardown and device-loss gate Newport was held to.
+- CI has never run a GPU test. The `gpu` job in `.github/workflows/rust.yml`
+  (lavapipe gating, Metal not gating) exists only on this branch, which has
+  not been pushed. All Newport resident evidence is from one RTX 5070
+  (Vulkan, D3D12). The VPro common layer was first checked on an RX 6600 XT;
+  there is no repeat.
+- Metal and GL are refused on all three GPU boards (phase 1). The new iPad
+  app (`iris-gui/frontends/uikit`, upstream `7453c95c`) is Metal-only and
+  builds `iris` without `wgpu`, so no GPU raster reaches it. Until phase 4
+  admits Metal, the iPad (and the Mac) draw every board on the CPU.
 - `src/wgpu/device.rs` requests the adapter's own buffer limits. Lower
   limits on integrated or software adapters are untested against full
   Newport planes and 128 MiB VPro boards.
 - IMPACT restore breadth left open in M12: guest context eviction, a
   textured scene, a guest-programmed resolution. The raw-RDRAM swizzle stays
   a recorded blocker.
+
+## Upstream since 2026-12-01
+
+What the 35 upstream commits up to `3ec0f7dd` change for this plan:
+
+- **Newport RGB24 decode reaches the GPU state** (`0bcb206c`, then
+  `84762b86`). With DRAWMODE1 RWPACKED set (NetBSD's Xorg), WRMASK and
+  fast-clear COLORVRAM are physical planes and are decoded to BGR. Without it
+  (IRIX's NG1 X server) they are packed BGR already. The decode lives in
+  `rex3_generic::framebuffer_write_mask` and `fastclear_color`, which the
+  interpreter, flat fills, the JIT and the GPU state (`wgpu/command.rs`
+  `RexStateSlot`, `wgpu/line.rs`) all call. The first commit decoded every
+  RGB24 draw and broke IRIX 6.5's login screen. Only the release-run 6.5.22
+  boot golden caught it. On the GPU side, only
+  `rgb24_state_masks_preserve_physical_plane_selection` (a state-slot unit
+  test) pins this. The drawing tests (`rex3_tests.rs`, the NetBSD RGB24 fill
+  matrix and `irix_rgb24_fastclear_keeps_packed_colorvram_and_wrmask`) run
+  on the interpreter and the JIT, not on the resident raster. Added to
+  phase 2.
+- **The O2's CRIME is rebuilt** (`d2388417`): primitives binned into 8x8
+  blocks, drawn by `[graphics] threads` workers, fragment kernels built in
+  (260 keys) or compiled by `crm-jit`. `[graphics] threads` and `tile` are
+  now shared by the O2, VPro and InfiniteReality, and
+  `GraphicsSection::threads(default)` takes the board's default (O2 3,
+  VPro 2). The rebase kept that and replaced `newport_wgpu_mode` with
+  `wgpu_present`. This strengthens phase 6's O2 verdict: a fast CPU raster
+  now exists, so a GPU raster has even less to gain.
+- **iPad app** (`7453c95c`, interpreter only, no `wgpu`): see "Facts behind
+  the gaps". Phase 3's shell list does not include UIKit until phase 4
+  admits Metal.
+- **Unchanged by upstream**: `src/wgpu/`, `src/dev/mgras/wgpu/`,
+  `src/dev/odyssey/wgpu/` and the CI workflow. The rebase conflicts were all
+  in configuration and docs (`config.rs`, `main.rs`'s iOS `cfg` around the
+  window, `ip30_machine.rs`'s board threads, `FEATURES.md`, `CHANGELOG.md`).
 
 ## Phases
 
@@ -181,6 +218,15 @@ slowness, the same change serves both.
 fails on this Windows checkout with and without `wgpu` and zero numeric
 difference: unrelated, not investigated.
 
+- Push the branch and open the pull request as ready (the job skips
+  drafts), so lavapipe and Metal run once. Record the results here. Lavapipe
+  gates only after it has passed.
+- Newport RGB24 on the resident raster: run the NetBSD RGB24 fill matrix
+  (RWPACKED: fast and slow block, span, shaded line, XOR, screen-to-screen
+  against physical colours and masks) and IRIX's packed fast clear (no
+  RWPACKED) on the GPU, and compare each with the interpreter pixel for
+  pixel. A GPU copy of the state that drops RWPACKED, or decodes it twice,
+  would otherwise show up only in a boot golden.
 - Run the wgpu test sets on a software adapter: WARP (D3D12) on the Windows
   runner (dropped for now, see above), lavapipe (Vulkan) on Linux. They supplement the hardware gate
   rather than replace it (`GPUTodo.md`, Validation).
@@ -198,7 +244,8 @@ readback there. Design question first: device ownership. Either eframe's
 wgpu renderer adopts the board's `Gpu` (adapter, device, queue), or the
 board is created on the device eframe made. Both need the same-device check
 the standalone window already does. Do the egui shell first; GTK4, AppKit
-and Win32 shells after. Once it works, `newport_mode = "direct"` becomes
+and Win32 shells after (UIKit only once Metal passes phase 4; AppKit's
+Metal view needs the same). Once it works, `gpu_present = "direct"` becomes
 valid in iris-gui and the FEATURES.md and iris-gui-README.md caveats go.
 
 ### 4. Hardware and OS matrix (gates any default change)
@@ -223,9 +270,12 @@ device-loss tests.
   CPU raster with GPU presentation, which removes the 1,310,720-pixel host
   scan per frame that failed the no-readback gate, without reopening the
   raster decision. Measure before building.
-- O2: poor fit. CRIME draws into guest RAM, which the CPU reads directly, so
-  a GPU-authoritative framebuffer fights the unified memory. At most, compose
-  the GBE display on the GPU.
+- O2: poor fit, and since `d2388417` not needed for speed. CRIME draws
+  into guest RAM, which the CPU reads directly, so a GPU-authoritative
+  framebuffer fights the unified memory. The binned multithreaded CPU raster
+  now draws textured GL about 2.5 times faster and flat fills about 8 times
+  faster per pixel with its kernels. At most, compose the GBE display on the
+  GPU, and only if a profile shows GBE scan-out on the host is the cost.
 - KONA: needs a workload and a bottleneck profile first.
 
 ### 7. Defaults
@@ -238,3 +288,7 @@ not move together.
 0 → 1 → 2 → 3, then 4 and 5 in parallel, then 6 as evidence allows, then 7.
 CI comes before the GUI presenter: without it, changes across three boards
 are only tested on one machine.
+
+Next (2026-12-15): push and open the pull request so the `gpu` job runs.
+Then add the Newport RGB24 resident tests. Then the WARP leg's two
+blockers. Newport's `ResidentError` latch can go to `GpuFault` at any point.
