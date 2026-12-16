@@ -422,7 +422,7 @@ impl NewMachineSpec {
     fn disk_summary(&self) -> String {
         if self.disk_path.is_empty() {
             t!("wizard-none")
-        } else if machines::in_machine_folder(&self.disk_path) {
+        } else if machines::makes_blank(&self.disk_path) {
             t!("wizard-new-blank-disk", path = self.disk_path.as_str(), size = crate::model::disk_image::DEFAULT_MB / 1024)
         } else {
             self.disk_path.clone()

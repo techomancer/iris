@@ -22,6 +22,10 @@ use crate::model::settings::{GuiSettings, LibraryFolder};
 /// How long the config must sit unedited before it is written.
 pub const AUTOSAVE_AFTER: Duration = Duration::from_millis(600);
 
+/// The blank disk New Machine makes, in MiB: the usual size of a new image.
+/// The tests make a small one; on Windows the file is not sparse.
+const NEW_MACHINE_DISK_MB: u64 = if cfg!(test) { 8 } else { crate::model::disk_image::DEFAULT_MB };
+
 pub const RENAME_MACHINE: &str = "app.rename-machine";
 pub const DELETE_MACHINE: &str = "app.delete-machine";
 pub const NEW_FOLDER: &str = "app.new-folder";
@@ -595,20 +599,20 @@ impl AppController {
             .collect();
     }
 
-    /// A new machine's hard disks whose images do not exist yet, made blank
-    /// (raw, the default size) where the config names them. Only paths inside
-    /// the machine's folder: a missing file elsewhere is more likely a typo
-    /// or an unmounted drive, and stays missing for the library to show.
+    /// A new machine's hard disks (SCSI targets and Fibre Channel loops)
+    /// whose images do not exist yet, made blank where the config names them,
+    /// as [`machines::makes_blank`] allows: raw images inside the machine's
+    /// folder. A missing file elsewhere is more likely a typo or an unmounted
+    /// drive, and stays missing for the library to show.
     fn make_blank_disks(&self, name: &str, cfg: &MachineConfig) -> Result<(), String> {
         use crate::model::disk_image::{self, Format};
         let dir = machines::directory(self.prefs.root()?, name)?;
-        let readable = |p: &str| iris::http_disk::is_url(p) || machines::resolve(&dir, p).is_file();
-        for m in crate::model::summary::missing_disks(cfg, readable) {
-            if m.cdrom || !machines::in_machine_folder(&m.path) {
+        for p in crate::model::summary::hard_disk_paths(cfg) {
+            let path = machines::resolve(&dir, p);
+            if !machines::makes_blank(p) || path.exists() {
                 continue;
             }
-            let path = machines::resolve(&dir, &m.path);
-            disk_image::create(&path, Format::Raw, disk_image::DEFAULT_MB, &mut |_| {}, &|| false)?;
+            disk_image::create(&path, Format::Raw, NEW_MACHINE_DISK_MB, &mut |_| {}, &|| false)?;
         }
         Ok(())
     }
@@ -617,8 +621,12 @@ impl AppController {
     fn problem_of(&self, name: &str, cfg: &MachineConfig) -> Option<String> {
         let dir = machines::directory(self.prefs.root().ok()?, name).ok()?;
         let readable = |p: &str| iris::http_disk::is_url(p) || machines::resolve(&dir, p).is_file();
-        if let Some(m) = crate::model::summary::missing_disks(cfg, readable).first() {
+        if let Some(m) = crate::model::summary::missing_disks(cfg, &readable).first() {
             return Some(t!("library-problem-missing-disk", disk = m.name.as_str()));
+        }
+        // Fibre Channel and NVMe images: Power On refuses a missing one too.
+        if let Some(p) = crate::model::summary::expansion_paths(cfg).into_iter().find(|p| !readable(p)) {
+            return Some(t!("extra-unreadable-disk", path = p));
         }
         cfg.validate().err().map(|e| e.to_string())
     }
@@ -1746,26 +1754,53 @@ mod tests {
 
     #[test]
     fn a_new_machine_gets_its_blank_disk_and_starts_clean() {
+        use super::super::new_machine::NewMachineSpec;
         let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
         let root = TempRoot::new("blank-disk");
         let mut app = app_in(&root, &["alpha"]);
+        fn size(app: &AppController, name: &str, path: &str) -> Option<u64> {
+            std::fs::metadata(app.prefs.machine_dir(name).unwrap().join(path)).map(|m| m.len()).ok()
+        }
         // The wizard's defaults: a disk in the new machine's folder.
-        let spec = super::super::new_machine::NewMachineSpec::default();
+        let spec = NewMachineSpec::default();
+        assert!(spec.summary().iter().any(|(_, v)| v.contains(&spec.disk_path) && v != &spec.disk_path), "the summary says it is new");
         app.apply(spec.create());
         let name = spec.effective_name();
         assert_eq!(app.selected(), Some(name));
-        let disk = app.prefs.machine_dir(name).unwrap().join(&spec.disk_path);
-        let len = std::fs::metadata(&disk).map(|m| m.len()).unwrap_or(0);
-        assert_eq!(len, crate::model::disk_image::DEFAULT_MB * 1024 * 1024);
+        assert_eq!(size(&app, name, &spec.disk_path), Some(NEW_MACHINE_DISK_MB * 1024 * 1024));
         assert_eq!(dot_of(&app, name), None);
 
-        // A path outside the folder is the user's file: never made, so missing.
-        let mut elsewhere = super::super::new_machine::NewMachineSpec::default();
+        // An Origin 3200's disk is on its Fibre Channel loop: made all the same.
+        let mut o3k = NewMachineSpec::default();
+        o3k.set_profile(iris::config::MachineProfile::Origin3200Ip35);
+        o3k.name = "o3k".into();
+        app.apply(o3k.create());
+        assert_eq!(size(&app, "o3k", &o3k.disk_path), Some(NEW_MACHINE_DISK_MB * 1024 * 1024));
+        assert_eq!(dot_of(&app, "o3k"), None);
+
+        // A CHD name is not written as raw bytes; it stays missing, and the
+        // summary does not promise it.
+        let mut chd = NewMachineSpec::default();
+        chd.name = "chd".into();
+        chd.disk_path = "disks/system.chd".into();
+        assert!(chd.summary().iter().any(|(_, v)| v == "disks/system.chd"));
+        app.apply(chd.create());
+        assert_eq!(size(&app, "chd", "disks/system.chd"), None);
+        assert!(matches!(dot_of(&app, "chd"), Some(RowDot::Problem(_))));
+
+        // A path outside the folder is the user's file: never made, so missing,
+        // on a SCSI target and on a Fibre Channel loop alike.
+        let mut elsewhere = NewMachineSpec::default();
         elsewhere.name = "beta".into();
         elsewhere.disk_path = "../nowhere/beta.raw".into();
         app.apply(elsewhere.create());
-        assert!(!app.prefs.machine_dir("beta").unwrap().join("../nowhere/beta.raw").exists());
+        assert_eq!(size(&app, "beta", "../nowhere/beta.raw"), None);
         assert!(matches!(dot_of(&app, "beta"), Some(RowDot::Problem(_))));
+        let mut loop_elsewhere = elsewhere.clone();
+        loop_elsewhere.set_profile(iris::config::MachineProfile::Origin3200Ip35);
+        loop_elsewhere.name = "gamma".into();
+        app.apply(loop_elsewhere.create());
+        assert!(matches!(dot_of(&app, "gamma"), Some(RowDot::Problem(_))), "a missing loop disk shows too");
         app.shutdown();
     }
 

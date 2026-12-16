@@ -459,8 +459,9 @@ one amount on the Machine page, offering only what the machine can hold (the
 banks are under Advanced), and the machine types are grouped as Workstations
 and Servers. **New Machine** is a wizard: the machine type, name and
 hardware, disks, then a summary before Create. A hard disk named inside the
-new machine's folder (`disks/scsi1.raw` unless changed) is made blank, 4 GB,
-when the machine is created; a disk elsewhere must already exist.
+new machine's folder (`disks/scsi1.raw` unless changed) is made as a blank
+4 GB raw image when the machine is created; a `.chd` name, or a disk elsewhere,
+must already exist (make a blank CHD from Settings → Disks).
 
 It also has a **disk browser**: the Browse Files button next to a disk on the
 summary page, Browse Files in the toolbar, the library row's right-click menu,

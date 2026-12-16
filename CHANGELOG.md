@@ -39,11 +39,10 @@ hashes are given where a change is easiest to understand by reading the commit.
 - `iris --tui`: `c` opens the file's other settings, every key this machine reads outside its devices and the
   machine form: the PROM, NVRAM and Indigo2 EEPROM files, memory banks, `[rtc_offset]`, ports, logs, networking, NFS,
   port forwards, VNC, graphics, jitv2, debug and each machine's own keys. Long forms scroll. All machines.
-- A machine made with New Machine gets the blank 4 GB disk its Disks step names (`disks/scsi1.raw` by
-  default), so it starts at once instead of stopping to ask about a missing disk; the summary step says the disk
-  is new. A disk path outside the machine's folder is still never created. Mac, iPad, Linux and Windows.
-- The library's warning dot follows edits to a machine's disks: removing a missing disk (or "Remove missing and
-  start") clears it at once, where it used to stay until the next launch.
+- New Machine makes the blank 4 GB disk its Disks step names (`disks/scsi1.raw` by default), and its summary says
+  so. All machines, in the Mac, iPad, Linux and Windows apps.
+- The library's warning dot updates as soon as a machine's disks change, and also marks a missing Fibre Channel
+  or NVMe image. All machines.
 - The New Machine wizard is as big as its tallest step and no bigger, and
   Cancel, Back and Continue keep their places from the first step to the last.
   They used to follow the form down the window, and the window left most of

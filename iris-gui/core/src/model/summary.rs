@@ -118,6 +118,19 @@ pub fn missing_disks(cfg: &MachineConfig, readable: impl Fn(&str) -> bool) -> Ve
     out
 }
 
+/// The hard disk images the machine names, on its SCSI targets and its Fibre
+/// Channel loops: not CD-ROMs, scratch volumes (iris makes those) or
+/// DaynaPorts.
+pub fn hard_disk_paths(cfg: &MachineConfig) -> Vec<&str> {
+    cfg.disks()
+        .into_iter()
+        .chain(cfg.loop_disks())
+        .filter_map(|(_, i)| cfg.devices[i].device.scsi())
+        .filter(|d| !d.is_cdrom() && !d.scratch && !d.is_daynaport() && !d.path.is_empty())
+        .map(|d| d.path.as_str())
+        .collect()
+}
+
 /// The NVMe and Fibre Channel images the machine will open.
 pub fn expansion_paths(cfg: &MachineConfig) -> Vec<&str> {
     cfg.loop_disks().into_iter().filter_map(|(_, i)| cfg.devices[i].device.scsi().map(|d| d.path.as_str()))
