@@ -549,14 +549,9 @@ impl AppController {
                 fx.push(Effect::Toast(e));
             }
         }
-        // The library's dot follows the edit (a disk attached, removed or
-        // created), not the next launch.
-        if let Some(name) = self.prefs.active_machine.clone() {
-            match self.problem_of(&name, &self.cfg) {
-                Some(p) => self.problems.insert(name, p),
-                None => self.problems.remove(&name),
-            };
-        }
+        // The library's dot follows the edit (a disk attached or removed),
+        // not the next launch.
+        self.refresh_problem();
         self.dirty_since = Some(Instant::now());
         fx
     }
@@ -597,6 +592,21 @@ impl AppController {
             .iter()
             .filter_map(|(name, cfg)| Some((name.clone(), self.problem_of(name, cfg)?)))
             .collect();
+        // The selected machine's edits reach `prefs.machines` only when they
+        // autosave: judge it by the config being edited.
+        self.refresh_problem();
+    }
+
+    /// The selected machine's dot, from the config being edited. Also after a
+    /// disk file appears under a path the config already names (New disk…
+    /// remaking a missing image), which changes no setting.
+    fn refresh_problem(&mut self) {
+        if let Some(name) = self.prefs.active_machine.clone() {
+            match self.problem_of(&name, &self.cfg) {
+                Some(p) => self.problems.insert(name, p),
+                None => self.problems.remove(&name),
+            };
+        }
     }
 
     /// A new machine's hard disks (SCSI targets and Fibre Channel loops)
@@ -620,7 +630,10 @@ impl AppController {
     /// Why machine `name` with `cfg` will not start as it is, if it will not.
     fn problem_of(&self, name: &str, cfg: &MachineConfig) -> Option<String> {
         let dir = machines::directory(self.prefs.root().ok()?, name).ok()?;
-        let readable = |p: &str| iris::http_disk::is_url(p) || machines::resolve(&dir, p).is_file();
+        // As Power On checks: a file that opens and has a byte to read.
+        let readable = |p: &str| {
+            iris::http_disk::is_url(p) || machines::readable(&machines::resolve(&dir, p).to_string_lossy())
+        };
         if let Some(m) = crate::model::summary::missing_disks(cfg, &readable).first() {
             return Some(t!("library-problem-missing-disk", disk = m.name.as_str()));
         }
@@ -1212,6 +1225,8 @@ impl Controller for AppController {
                     super::settings::DiskEdit::SetPath { key, path: shown },
                 ))));
                 self.create_disk = None;
+                // The same path as before is no edit, but the file is there now.
+                self.refresh_problem();
             }
         }
         let ps2 = self.session.ps2();
@@ -1817,6 +1832,42 @@ mod tests {
         app.config_mut().remove_disk(1);
         app.apply(AppAction::ConfigEdited);
         assert_eq!(dot_of(&app, "alpha"), None, "and goes once the disk is off");
+        app.shutdown();
+    }
+
+    #[test]
+    fn remaking_a_missing_disk_at_its_own_path_clears_the_dot() {
+        use super::super::create_disk::{field, CreateDiskAction as C};
+        let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
+        let root = TempRoot::new("remake-disk");
+        let mut app = app_in(&root, &["alpha"]);
+        let path = GuiSettings::default_disk_path(1);
+        app.config_mut().set_disk(1, iris::config::ScsiDeviceConfig { path: path.clone(), ..Default::default() });
+        app.apply(AppAction::ConfigEdited);
+        assert!(matches!(dot_of(&app, "alpha"), Some(RowDot::Problem(_))));
+        // New disk… suggests the very path the config names: no setting changes.
+        app.open_create_disk(1);
+        app.apply(AppAction::CreateDisk(C::Set { field: field::SIZE, value: super::super::settings::Value::Number(1.0) }));
+        app.apply(AppAction::CreateDisk(C::Create));
+        let until = Instant::now() + Duration::from_secs(10);
+        while app.create_disk.is_some() && Instant::now() < until {
+            app.tick();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.create_disk.is_none(), "the image was made");
+        assert_eq!(dot_of(&app, "alpha"), None);
+        app.shutdown();
+    }
+
+    #[test]
+    fn an_empty_image_shows_the_dot_as_power_on_refuses_it() {
+        let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
+        let root = TempRoot::new("empty-image");
+        let mut app = app_in(&root, &["alpha"]);
+        std::fs::write(app.prefs.machine_dir("alpha").unwrap().join("empty.raw"), b"").unwrap();
+        app.config_mut().set_disk(1, iris::config::ScsiDeviceConfig { path: "empty.raw".into(), ..Default::default() });
+        app.apply(AppAction::ConfigEdited);
+        assert!(matches!(dot_of(&app, "alpha"), Some(RowDot::Problem(_))));
         app.shutdown();
     }
 }

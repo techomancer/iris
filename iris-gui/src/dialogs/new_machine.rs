@@ -27,7 +27,6 @@ pub struct NewMachineDialog {
     pub ram_advanced: bool,
     pub ram_banks: [u32; iris::config::MAX_BANKS],
     pub scsi1_path: String,
-    pub create_blank_scsi1: bool,
     pub cdrom4_path: String,
     pub attach_cdrom: bool,
     result: Option<NewMachineResult>,
@@ -55,7 +54,6 @@ impl Default for NewMachineDialog {
             ram_advanced: false,
             ram_banks: iris::config::banks_from4([128, 128, 0, 0]),
             scsi1_path: crate::settings::GuiSettings::default_disk_path(1),
-            create_blank_scsi1: false,
             cdrom4_path: String::new(),
             attach_cdrom: false,
             result: None,
@@ -267,13 +265,9 @@ impl NewMachineDialog {
                                 &[(t!("dialog-new-machine-hdd-filter").as_str(), &["raw", "img", "chd"])]).pick_file()
                             {
                                 self.scsi1_path = p.to_string_lossy().into_owned();
-                                self.create_blank_scsi1 = false;
                             }
                         }
                     });
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(&mut self.create_blank_scsi1, t!("dialog-new-machine-hdd-blank"));
                     ui.end_row();
 
                     ui.label(t!("dialog-new-machine-cdrom"));
