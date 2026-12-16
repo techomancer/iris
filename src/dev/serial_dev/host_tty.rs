@@ -7,6 +7,10 @@
 //!
 //! The port joins the host-IO thread's poller for input and room to write. Modem inputs
 //! have no event to wait on, so a machine-clock timer polls them while DTR or RTS is raised.
+//! A change to DTR or RTS also waits, briefly, for the inputs to settle: a device
+//! or cable that answers on them (a Spaceball returns RTS on CTS and DTR on RI)
+//! does so at once on a real connector, and a driver that reads them straight
+//! after setting the outputs must not see the state from before the change.
 
 use std::collections::VecDeque;
 use std::io;
@@ -15,7 +19,9 @@ use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 
+use super::EV_TTY;
 use crate::dev::serial_host::{LineConfig, ModemIn, ModemOut, SerialBackend};
+use crate::devlog::LogModule;
 use crate::hptimer::{Timer, TimerManager};
 use crate::net::wake::{host_io, HostPump};
 
@@ -23,6 +29,13 @@ use crate::net::wake::{host_io, HostPump};
 const RX_CAP: usize = 64 * 1024;
 /// How often the modem inputs are polled while the guest has the lines raised, in machine ns.
 const MODEM_POLL_NS: u64 = 5_000_000;
+/// The longest a DTR or RTS change waits for the modem inputs to answer, in host time.
+/// A USB adapter takes a millisecond or more per status read.
+const MODEM_SETTLE: std::time::Duration = std::time::Duration::from_millis(10);
+/// Changed inputs count as settled once they read the same for this long.
+const MODEM_QUIET: std::time::Duration = std::time::Duration::from_millis(3);
+/// The longest packet the debug trace keeps on one line.
+const TRACE_LINE: usize = 96;
 
 /// Modem-input bits as the poll stores them.
 const IN_CTS: u8 = 1;
@@ -47,6 +60,8 @@ struct Shared {
     /// What the port was last set to, for the log and to skip repeats.
     line: Mutex<Option<LineConfig>>,
     out: Mutex<Option<ModemOut>>,
+    /// The packet in progress each way (to the device, from it), for the debug trace.
+    trace: Mutex<[Vec<u8>; 2]>,
 }
 
 pub struct HostTty {
@@ -309,6 +324,7 @@ impl HostTty {
             modem_timer: OnceLock::new(),
             line: Mutex::new(None),
             out: Mutex::new(None),
+            trace: Mutex::new([Vec::with_capacity(TRACE_LINE), Vec::with_capacity(TRACE_LINE)]),
         });
         match sys::watch(fd) {
             Ok(w) => *shared.watch.lock() = Some(w),
@@ -330,6 +346,7 @@ impl Shared {
         match sys::read(self.fd, &mut buf) {
             Ok(0) => false,
             Ok(n) => {
+                self.trace(1, &buf[..n]);
                 let mut rx = self.rx.lock();
                 rx.extend(&buf[..n]);
                 while rx.len() > RX_CAP {
@@ -345,15 +362,60 @@ impl Shared {
         }
     }
 
+    /// Wait, up to [`MODEM_SETTLE`], for the modem inputs to change after the outputs did
+    /// and then hold still for [`MODEM_QUIET`]; inputs that do not change cost the whole wait.
+    fn settle_modem(&self) {
+        use std::time::Instant;
+        let Some(before) = sys::modem_in(self.fd) else { return };
+        let start = Instant::now();
+        let (mut last, mut since) = (before, start);
+        loop {
+            std::thread::sleep(std::time::Duration::from_micros(250));
+            let Some(m) = sys::modem_in(self.fd) else { return };
+            let now = Instant::now();
+            if m != last {
+                (last, since) = (m, now);
+            } else if m != before && now - since >= MODEM_QUIET {
+                break;
+            }
+            if now - start >= MODEM_SETTLE {
+                break;
+            }
+        }
+        crate::dlog!(LogModule::Serdev, EV_TTY, "{} in settled in {} us", self.path, start.elapsed().as_micros());
+    }
+
     /// Re-read the modem inputs, wake the UART's pump on a change, and keep polling while the lines are raised.
     fn poll_modem(&self) {
         if let Some(m) = sys::modem_in(self.fd) {
             if self.modem.swap(m, Ordering::Relaxed) != m {
+                if crate::devlog::devlog_on(LogModule::Serdev, EV_TTY) {
+                    let bit = |b, n: &str| if m & b != 0 { format!(" {n}") } else { String::new() };
+                    crate::dlog!(LogModule::Serdev, EV_TTY, "{} in:{}{}{}{}", self.path, bit(IN_CTS, "CTS"), bit(IN_DCD, "DCD"), bit(IN_DSR, "DSR"), bit(IN_RI, "RI"));
+                }
                 host_io().wake.notify();
             }
         }
         if let (Some(t), Some(out)) = (self.modem_timer.get(), *self.out.lock()) {
             t.set_due((out.dtr || out.rts).then(|| t.now() + MODEM_POLL_NS));
+        }
+    }
+
+    /// The debug trace: each CR-ended packet one way (0 to the device, 1 from it) as one log line, the bytes that are
+    /// not printable as `\xNN`. The monitor's `log serdev.tty on` turns it on.
+    fn trace(&self, dir: usize, bytes: &[u8]) {
+        if !crate::devlog::devlog_on(LogModule::Serdev, EV_TTY) {
+            return;
+        }
+        let mut t = self.trace.lock();
+        for &b in bytes {
+            let line = &mut t[dir];
+            line.push(b);
+            if b == b'\r' || line.len() >= TRACE_LINE {
+                let text: String = line.iter().map(|&c| if (0x20..0x7f).contains(&c) { (c as char).to_string() } else { format!("\\x{c:02x}") }).collect();
+                crate::dlog!(LogModule::Serdev, EV_TTY, "{} {} {text}", self.path, if dir == 0 { "guest>" } else { "device>" });
+                line.clear();
+            }
         }
     }
 
@@ -387,6 +449,7 @@ impl Shared {
 
 impl SerialBackend for HostTty {
     fn send_byte(&self, byte: u8) {
+        self.shared.trace(0, &[byte]);
         let mut tx = self.shared.tx.lock();
         tx.push_back(byte);
         self.shared.write_out(&mut tx);
@@ -432,9 +495,13 @@ impl SerialBackend for HostTty {
         *last = Some(out);
         drop(last);
         match sys::set_modem(self.shared.fd, out) {
-            Ok(()) => log::info!("serial: {} DTR {} RTS {}{}", self.shared.path, on(out.dtr), on(out.rts), if out.brk { " break" } else { "" }),
+            Ok(()) => {
+                log::info!("serial: {} DTR {} RTS {}{}", self.shared.path, on(out.dtr), on(out.rts), if out.brk { " break" } else { "" });
+                crate::dlog!(LogModule::Serdev, EV_TTY, "{} out: DTR {} RTS {}{}", self.shared.path, on(out.dtr), on(out.rts), if out.brk { " break" } else { "" });
+            }
             Err(e) => log::warn!("serial: {}: cannot set the modem lines: {e}", self.shared.path),
         }
+        self.shared.settle_modem();
         self.shared.poll_modem();
     }
 

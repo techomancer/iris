@@ -137,6 +137,9 @@ catalogue! {
     Phys "phys" &[],
     /// The O2's audio: every register access and codec operation.
     O2Audio "o2audio" &[],
+    /// Devices on serial ports, in every build: each packet through a `hostserial` port and its modem inputs
+    /// (`tty`), the emulated Spaceball's commands and answers (`spaceball`), the host 6DOF device's state (`6dof`).
+    Serdev "serdev" crate::dev::serial_dev::EVENTS,
 }
 
 impl LogModule {
