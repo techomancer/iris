@@ -280,10 +280,38 @@ impl Drop for Gpu {
     }
 }
 
+/// `IRIS_WARP_DLL`: the full path of a redistributable WARP (`d3d10warp.dll`
+/// from the Microsoft.Direct3D.WARP NuGet package), loaded before the first
+/// instance so D3D12's software adapter is that build, not Windows' own. It
+/// loads only from outside the executable's directory and only if it is newer
+/// than the system copy, unless Developer Mode is on; it does not fall back
+/// to the system copy, so a failure here is printed and D3D12 then uses
+/// Windows' WARP.
+#[cfg(windows)]
+fn load_warp_override() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+        let Some(path) = std::env::var_os("IRIS_WARP_DLL") else { return };
+        let wide: Vec<u16> = path.encode_wide().chain([0]).collect();
+        // SAFETY: a NUL-terminated wide path; the module stays loaded for the
+        // process, as D3D12 expects of the WARP it finds already loaded.
+        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+        if module.is_null() {
+            eprintln!("iris: IRIS_WARP_DLL={} did not load: {}", path.display(), std::io::Error::last_os_error());
+        } else {
+            eprintln!("iris: WARP from IRIS_WARP_DLL={}", path.display());
+        }
+    });
+}
+
 impl Gpu {
     /// Open the GPU `opts` asks for. Fails with the reasons each candidate
     /// backend gave when none works.
     pub fn new(opts: &GpuOptions) -> Result<Arc<Gpu>, String> {
+        #[cfg(windows)]
+        load_warp_override();
         // wgpu's own `WGPU_BACKEND` (a comma list: vulkan, metal, dx12, gl)
         // overrides `[graphics] gpu_backend`.
         let candidates = match wgpu::Backends::from_env() {
@@ -302,6 +330,10 @@ impl Gpu {
                 match Self::open(backends, opts, display) {
                     Ok(gpu) => {
                         log::info!("wgpu: {}", gpu.caps);
+                        #[cfg(windows)]
+                        if std::env::var_os("IRIS_WARP_DLL").is_some() {
+                            eprintln!("iris: wgpu: {}", gpu.caps);
+                        }
                         return Ok(gpu);
                     }
                     Err(e) => {
@@ -325,6 +357,20 @@ impl Gpu {
         let mut desc = desc.with_env();
         desc.backends = backends;
         let instance = wgpu::Instance::new(desc);
+        // wgpu's `WGPU_ADAPTER_NAME`: the first of this backend's adapters
+        // whose name contains it (case ignored), for a host with more than
+        // one GPU. wgpu's own helper panics when none matches; this fails
+        // the open with the names there are.
+        if let Ok(want) = std::env::var("WGPU_ADAPTER_NAME") {
+            let want = want.to_lowercase();
+            let adapters = pollster::block_on(instance.enumerate_adapters(backends));
+            let names: Vec<String> = adapters.iter().map(|a| a.get_info().name).collect();
+            let adapter = adapters
+                .into_iter()
+                .find(|a| a.get_info().name.to_lowercase().contains(&want))
+                .ok_or_else(|| format!("WGPU_ADAPTER_NAME={want} matches none of {names:?}"))?;
+            return Self::open_adapter(instance, adapter, opts);
+        }
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: if opts.high_performance {
                 wgpu::PowerPreference::HighPerformance
@@ -336,6 +382,10 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("request adapter: {e}"))?;
+        Self::open_adapter(instance, adapter, opts)
+    }
+
+    fn open_adapter(instance: wgpu::Instance, adapter: wgpu::Adapter, opts: &GpuOptions) -> Result<Arc<Gpu>, String> {
         let info = adapter.get_info();
         let have = adapter.features();
         let limits = adapter.limits();

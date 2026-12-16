@@ -135,6 +135,10 @@ hashes are given where a change is easiest to understand by reading the commit.
 - The real-time clocks' calendar arithmetic is a crate of its own,
   `iris-time`, which `iris::config` re-exports; `cargo test -p iris-time`
   runs it without building the emulator. No behaviour change.
+- The GPU raster tests now pass on Windows' software renderer with Microsoft's redistributable WARP (NuGet
+  `Microsoft.Direct3D.WARP` 1.0.23, loaded with `IRIS_WARP_DLL`); CI runs them that way. `WGPU_ADAPTER_NAME`
+  picks a GPU by name on a host with more than one. Builds with `wgpu`.
+
 ### Networking
 
 - Live subnet, port-forward and capture-interface changes survive network-backend restarts, including

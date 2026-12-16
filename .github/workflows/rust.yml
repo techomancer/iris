@@ -132,33 +132,38 @@ jobs:
 
   # The GPU raster units of Newport, IMPACT and VPro, and the common layer,
   # on a software adapter (clanker/plans/gpu-hardening.md, phase 2):
-  # lavapipe (Vulkan) on Linux, and on main Metal on macOS. A supplement to
-  # the hardware runs, not a replacement for them. IRIS_GPU_TESTS=require:
-  # a test that finds no adapter fails instead of passing with nothing run
-  # (src/wgpu/test_gpu.rs). Metal runs only the unit tests: the boards
-  # refuse Metal until it has passed their gate (src/wgpu/gate.rs), and its
-  # run collects that evidence without gating. Nothing gates until lavapipe
-  # has passed here.
+  # lavapipe (Vulkan) on Linux, WARP (D3D12) on Windows, and on main Metal on
+  # macOS. A supplement to the hardware runs, not a replacement for them.
+  # IRIS_GPU_TESTS=require: a test that finds no adapter fails instead of
+  # passing with nothing run (src/wgpu/test_gpu.rs); software also asks for
+  # the fallback adapter, which on Windows is WARP. Metal runs only the unit
+  # tests: the boards refuse Metal until it has passed their gate
+  # (src/wgpu/gate.rs), and its run collects that evidence without gating.
+  # Nothing gates until lavapipe and WARP have passed here.
   #
-  # No WARP (D3D12 on Windows) leg for now: on WARP most IMPACT unit tests
-  # kill the test process inside the driver, and the VPro unit tests run
-  # for tens of minutes each, past this job's timeout. It comes back when
-  # the crash is understood and the VPro tests have a software-adapter size.
+  # WARP is the redistributable build from the Microsoft.Direct3D.WARP NuGet
+  # package, pinned by version and hash, never the runner's own: Windows' WARP
+  # crashes most IMPACT unit tests and stalls the VPro ones. IRIS_WARP_DLL
+  # loads it (src/wgpu/device.rs), and each test prints the adapter it opened:
+  # its driver string must read 1.0.23, or the job fails. The IMPACT unit
+  # tests overflow the default 2 MiB test-thread stack on WARP, hence
+  # RUST_MIN_STACK.
   gpu:
     name: GPU tests (${{ matrix.adapter }})
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON('{
-          "push":[{"adapter":"lavapipe","os":"ubuntu-24.04","backend":"vulkan","gates":false,"boards":true},{"adapter":"Metal","os":"macos-26","backend":"metal","gates":false,"boards":false}],
-          "ready":[{"adapter":"lavapipe","os":"ubuntu-24.04","backend":"vulkan","gates":false,"boards":true}]
+          "push":[{"adapter":"lavapipe","os":"ubuntu-24.04","backend":"vulkan","mode":"require","gates":false,"boards":true},{"adapter":"WARP","os":"windows-latest","backend":"dx12","mode":"software","gates":false,"boards":true},{"adapter":"Metal","os":"macos-26","backend":"metal","mode":"require","gates":false,"boards":false}],
+          "ready":[{"adapter":"lavapipe","os":"ubuntu-24.04","backend":"vulkan","mode":"require","gates":false,"boards":true},{"adapter":"WARP","os":"windows-latest","backend":"dx12","mode":"software","gates":false,"boards":true}]
           }')[github.event_name != 'pull_request' && 'push' || 'ready'] }}
     env:
-      IRIS_GPU_TESTS: require
+      IRIS_GPU_TESTS: ${{ matrix.mode }}
       WGPU_BACKEND: ${{ matrix.backend }}
+      RUST_MIN_STACK: 8388608
     steps:
     - uses: actions/checkout@v5
     - name: Install pinned toolchain
@@ -167,6 +172,23 @@ jobs:
     - name: Install dependencies
       if: runner.os == 'Linux'
       run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev mesa-vulkan-drivers
+    # Outside the workspace, so outside the test binary's directory, as the
+    # redistributable WARP requires.
+    - name: Fetch the redistributable WARP
+      if: matrix.adapter == 'WARP'
+      shell: pwsh
+      run: |
+        $dir = Join-Path $env:RUNNER_TEMP 'warp'
+        $pkg = Join-Path $env:RUNNER_TEMP 'warp.nupkg'
+        Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Direct3D.WARP/1.0.23' -OutFile $pkg
+        $hash = (Get-FileHash -Algorithm SHA256 $pkg).Hash
+        if ($hash -ne '700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5') { throw "Microsoft.Direct3D.WARP 1.0.23: unexpected SHA-256 $hash" }
+        Expand-Archive -Path $pkg -DestinationPath $dir
+        $dll = Join-Path $dir 'build\native\bin\x64\d3d10warp.dll'
+        (Get-Item $dll).VersionInfo.FileVersion
+        "IRIS_WARP_DLL=$dll" >> $env:GITHUB_ENV
+        # The boards open their GPU through `auto`: make that WARP too.
+        "WGPU_ADAPTER_NAME=Microsoft Basic Render Driver" >> $env:GITHUB_ENV
     - uses: Swatinem/rust-cache@v2
       with:
         save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -175,15 +197,31 @@ jobs:
     # The unit tests: each unit against the CPU engine, word for word.
     - name: Run the GPU unit tests
       continue-on-error: ${{ !matrix.gates }}
-      run: "cargo test -p iris --lib --features wgpu -- wgpu::"
+      shell: bash
+      run: |
+        cargo test -p iris --lib --features wgpu -- --nocapture wgpu:: 2>&1 | tee units.log; exit ${PIPESTATUS[0]}
     # The boards on their GPU raster: faults, snapshots, direct presentation.
     - name: Run the GPU board tests
       if: ${{ !cancelled() && matrix.boards }}
       continue-on-error: ${{ !matrix.gates }}
+      shell: bash
       run: >
-        cargo test -p iris --lib --features wgpu --
+        cargo test -p iris --lib --features wgpu -- --nocapture
         gpu_fault mgras_tests::wgpu_ mgras_tests::only_a_gpu_raster
         odyssey::tests::present odyssey::tests::fault odyssey::snapshot::tests::gpu_
+        2>&1 | tee boards.log; exit ${PIPESTATUS[0]}
+    # Every adapter the WARP run opened must be the pinned build: should the
+    # DLL fail to load, D3D12 falls back to the runner's own WARP and says so
+    # only in this line.
+    - name: Check the tests ran on the pinned WARP
+      if: ${{ !cancelled() && matrix.adapter == 'WARP' }}
+      shell: bash
+      run: |
+        cat units.log boards.log 2>/dev/null | grep 'iris: wgpu: Dx12' | sort | uniq -c
+        if cat units.log boards.log 2>/dev/null | grep 'iris: wgpu: Dx12' | grep -v '(Cpu, 1\.0\.23\.'; then
+          echo "::error::a test opened an adapter other than WARP 1.0.23"; exit 1
+        fi
+        cat units.log boards.log 2>/dev/null | grep -q 'Cpu, 1\.0\.23\.' || { echo "::error::no test opened WARP 1.0.23"; exit 1; }
 
   # The nightly/release CLI feature set (scripts/dist/lib.sh): a build check
   # only, so a platform-specific break in the Cranelift JITs or the lightning

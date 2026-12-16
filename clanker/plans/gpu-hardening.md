@@ -3,10 +3,11 @@
 Status, 2026-12-15: rebased onto upstream main `3ec0f7dd` (after
 v2026.12.12). Phase 0 done. Phase 1 done except Newport's own fault latch
 (see "Phase 1 results"). Phase 2: the IMPACT transfer-read bug fixed,
-`IRIS_GPU_TESTS` and the CI job written, but the branch has not been pushed,
-so the job has never run on a runner; that is the next step. New in phase 2:
-GPU coverage for Newport's RGB24 RWPACKED decode (see "Upstream since
-2026-12-01"). Phases 3-7 open.
+`IRIS_GPU_TESTS` and the CI job written. The job has lavapipe and, since
+the redistributable WARP 1.0.23 passes every test, WARP again. The branch has
+not been pushed, so the job has never run on a runner; that is the next step.
+New in phase 2: GPU coverage for Newport's RGB24 RWPACKED decode (see
+"Upstream since 2026-12-01"). Phases 3-7 open.
 
 Follows `GPUTodo.md` (Newport, M0-M16, merged), `wgpu-raster.md` (the common
 layer and the VPro and IMPACT raster units) and `wgpu-ui.md` (the plain
@@ -210,10 +211,43 @@ binary, one test per process, 2026-12-01):
 - Common layer and board tests: not reached.
 
 So the job has no WARP leg (dropped 2026-12-01, reason in a comment above
-the job). Bring it back once the IMPACT crash is explained and fixed or
-excluded with that reason, and the VPro unit tests take a size or step count
-a software adapter finishes in minutes. If lavapipe shows the same VPro
-slowness, the same change serves both.
+the job).
+
+WARP again, 2026-12-15, with the redistributable WARP 1.0.23 (NuGet
+`Microsoft.Direct3D.WARP`, released 2026-12-01, the first build licensed to
+ship with applications). That NuGet build is loaded with `IRIS_WARP_DLL` (by
+full path, before the first instance; D3D12 then reports driver `1.0.23.0`
+instead of the system's `10.0.26100.10248`). Each test ran in its own
+process, with `RUST_MIN_STACK=67108864`:
+
+- **All 82 CI-selected tests pass** (`wgpu::` and the board set), in about
+  25 minutes in all. IMPACT unit tests take about 2 minutes each. VPro units
+  take 13 tests in 60 s, and Newport takes 25 in 130 s.
+- The IMPACT crash was the system WARP, not our shader. On the system WARP,
+  even with the large stack, 10 of 13 IMPACT units still die (9 with
+  0xC0000005, `textured_triangles_` with 0xC0000094, an integer divide by
+  zero). WARP 1.0.23 passes all 13.
+- Under 1.0.23 the IMPACT units need more than the default 2 MiB test-thread
+  stack: they overflow (0xC00000FD) at 2 MiB and pass at 4 MiB. Hardware
+  D3D12 passes at 2 MiB. Open risk, not tried: the IMPACT board opens its
+  GPU and builds its raster unit (`Mgras::with_raster_at`) during machine
+  construction, not on one of the 64 MiB machine threads, so `iris` on a
+  WARP-only host might overflow the same way.
+- The VPro slowness was the system WARP too. `blit_runs_store_as_the_cpu_paint_path`
+  takes 6 s and `blends_logic_ops_masks_and_stencil` takes 4 s on 1.0.23.
+  Both pass the 300 s cap without finishing on the system WARP. No
+  software-adapter size is needed.
+
+So the WARP leg is back (2026-12-15), pinned to the NuGet build. On
+`windows-latest` the job downloads `Microsoft.Direct3D.WARP` 1.0.23 (checked
+by SHA-256), unpacks it under `RUNNER_TEMP` (outside the test binary's
+directory), and sets `IRIS_WARP_DLL`, `WGPU_ADAPTER_NAME=Microsoft Basic
+Render Driver` (so the boards' `auto` opens WARP too), `IRIS_GPU_TESTS=software`,
+`WGPU_BACKEND=dx12` and `RUST_MIN_STACK=8388608`. The DLL loads only if it is
+newer than the runner's own WARP. Should it not load, D3D12 falls back to
+the runner's WARP without an error, so a last step fails the job unless every
+adapter the tests opened reports driver `1.0.23.`. Not gating, like
+lavapipe, and not yet run on a runner.
 `dev::odyssey::golden::vertices::the_vertex_side_gives_the_golden_numbers`
 fails on this Windows checkout with and without `wgpu` and zero numeric
 difference: unrelated, not investigated.
@@ -249,6 +283,12 @@ Metal view needs the same). Once it works, `gpu_present = "direct"` becomes
 valid in iris-gui and the FEATURES.md and iris-gui-README.md caveats go.
 
 ### 4. Hardware and OS matrix (gates any default change)
+
+Done 2026-12-15 on this host's AMD Radeon integrated GPU (driver
+32.0.21042.62, picked with `WGPU_ADAPTER_NAME=amd`), Vulkan and D3D12 each:
+the `wgpu::` units (69), the board set (13), Newport's resident (24) and
+direct scan-out (10) hardware tests all pass. On the RTX 5070 the same sets
+pass on the rebased tree. A guest workload on the iGPU has not been run.
 
 AMD and Intel (integrated) on Windows; Linux with Mesa radv and anv;
 macOS Metal; a lower-limit adapter. For each: the resident gate, the
@@ -289,6 +329,7 @@ not move together.
 CI comes before the GUI presenter: without it, changes across three boards
 are only tested on one machine.
 
-Next (2026-12-15): push and open the pull request so the `gpu` job runs.
-Then add the Newport RGB24 resident tests. Then the WARP leg's two
-blockers. Newport's `ResidentError` latch can go to `GpuFault` at any point.
+Next (2026-12-15): push and open the pull request so the `gpu` job runs
+(lavapipe and WARP; Metal on main). Then add the Newport RGB24 resident tests, and check the IMPACT
+construction-thread stack on a WARP-only host. Newport's `ResidentError`
+latch can go to `GpuFault` at any point.

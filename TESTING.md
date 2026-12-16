@@ -82,6 +82,28 @@ where a hardware one exists.
 IRIS_GPU_TESTS=require cargo test --features wgpu --lib -- wgpu:: gpu_fault     mgras_tests::wgpu_ odyssey::tests::present odyssey::tests::fault
 ```
 
+On a host with more than one GPU, `WGPU_ADAPTER_NAME` picks one by name
+(`amd`, `nvidia`, ...); `WGPU_BACKEND` picks the backend.
+
+On Windows, run the software-adapter tests on the redistributable WARP from
+the `Microsoft.Direct3D.WARP` NuGet package (1.0.23 or later), not on the WARP
+that comes with Windows: on Windows' own, most IMPACT unit tests crash the test
+process and two VPro unit tests run for many minutes. Unpack the package
+anywhere outside the test binary's folder and point `IRIS_WARP_DLL` at its x64
+`d3d10warp.dll`. The IMPACT unit tests also need more than the default 2 MiB
+test-thread stack on WARP:
+
+```sh
+IRIS_WARP_DLL='C:\warp\build\native\bin\x64\d3d10warp.dll' IRIS_GPU_TESTS=software \
+WGPU_BACKEND=dx12 RUST_MIN_STACK=8388608 cargo test --features wgpu --lib -- --nocapture wgpu:: \
+    gpu_fault mgras_tests::wgpu_ odyssey::tests::present odyssey::tests::fault
+```
+
+With `IRIS_WARP_DLL` set, iris prints whether the DLL loaded and each adapter
+it opens (`--nocapture` shows it): the driver
+`1.0.23.0` (or later) means the NuGet WARP; `10.0.x` means Windows' own, which
+is what D3D12 uses when the DLL did not load.
+
 **GL suites in a live guest** — `test/gltest/glsuite.sh` runs every GL check
 program inside a booted IRIX (glstate, blendtest, seltest, cicopy, pixtest in
 four visuals, the visual, texture and line sweeps, glprim scenes read back
