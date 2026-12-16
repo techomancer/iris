@@ -320,52 +320,82 @@ thread_local! {
     static PENDING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
-/// How long a presentation waits between tries for a sheet in front to
-/// finish sliding in or out, and how many tries before it presents anyway.
-const PRESENT_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
-const PRESENT_TRIES: u32 = 40;
+/// How long a presentation or dismissal waits between tries for a sheet to
+/// finish sliding in or out, and for the window to be ready.
+const SHEET_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
+/// Tries before giving up (10 s): no transition lasts that long, but a sheet
+/// must not be retried for ever.
+const SHEET_TRIES: u32 = 200;
 
 /// Present `vc` on the front-most view controller. UIKit refuses to present
 /// on a sheet that is still being dismissed ("not in the window hierarchy")
 /// or still being presented, and a refused sheet never shows while the shell
-/// holds it as open, so later opens of it do nothing. Closing one sheet and
-/// opening another at once (Close, then Settings) does exactly that, so wait
-/// until no sheet is moving.
+/// holds it as open. Closing one sheet and opening another at once (Close,
+/// then Settings) does exactly that. So wait while a sheet is moving or the
+/// window is not up yet, and try again if UIKit still refuses.
 fn present_now(vc: Retained<UIViewController>, tries: u32) {
     let key = Retained::as_ptr(&vc) as usize;
     if !PENDING.with(|p| p.borrow().contains(&key)) {
         return; // dismissed while it waited
     }
-    let top = crate::app::presenter();
-    let mut moving = false;
-    let mut front = top.clone();
-    while let Some(f) = front.clone() {
-        moving |= f.isBeingPresented() || f.isBeingDismissed();
-        match f.presentedViewController() {
-            Some(next) => front = Some(next),
-            None => break,
+    let retry = |vc: Retained<UIViewController>| {
+        if tries < SHEET_TRIES {
+            crate::app::after(SHEET_RETRY, move || present_now(vc, tries + 1));
+        } else {
+            PENDING.with(|p| p.borrow_mut().retain(|k| *k != key));
+            eprintln!("iris-uikit: gave up presenting a sheet: something stayed in the way");
         }
+    };
+    let Some(mut front) = crate::app::presenter() else { return retry(vc) };
+    let mut moving = front.isBeingPresented() || front.isBeingDismissed();
+    while let Some(next) = front.presentedViewController() {
+        moving |= next.isBeingPresented() || next.isBeingDismissed();
+        front = next;
     }
-    if moving && tries < PRESENT_TRIES {
-        crate::app::after(PRESENT_RETRY, move || present_now(vc, tries + 1));
-        return;
+    if moving {
+        return retry(vc);
+    }
+    if vc.presentingViewController().is_none() {
+        front.presentViewController_animated_completion(&vc, true, None);
+    }
+    // UIKit sets this at once when it takes the presentation.
+    if vc.presentingViewController().is_none() {
+        return retry(vc);
     }
     PENDING.with(|p| p.borrow_mut().retain(|k| *k != key));
-    if let Some(front) = front {
-        if vc.presentingViewController().is_none() {
-            front.presentViewController_animated_completion(&vc, true, None);
-        }
-    }
+}
+
+/// Whether `vc` is on screen or waiting to be.
+pub fn shown_or_pending(vc: &UIViewController) -> bool {
+    let key = vc as *const UIViewController as usize;
+    vc.presentingViewController().is_some() || PENDING.with(|p| p.borrow().contains(&key))
+}
+
+/// Call off `vc`'s waiting presentation, if it has one, for a sheet that is
+/// closed some other way (the disk browser dismisses from below).
+pub fn withdraw(vc: &UIViewController) {
+    let key = vc as *const UIViewController as usize;
+    PENDING.with(|p| p.borrow_mut().retain(|k| *k != key));
 }
 
 /// Dismiss `vc` if it is on screen; if its presentation is still waiting,
-/// call that off.
+/// call that off. A sheet still sliding in is waited for: UIKit drops a
+/// dismissal while a presentation is in progress, which would leave on
+/// screen a sheet the shell thinks closed.
 pub fn dismiss(vc: &UIViewController) {
-    let key = vc as *const UIViewController as usize;
-    PENDING.with(|p| p.borrow_mut().retain(|k| *k != key));
-    if vc.presentingViewController().is_some() {
-        vc.dismissViewControllerAnimated_completion(true, None);
+    withdraw(vc);
+    dismiss_now(vc.retain(), 0);
+}
+
+fn dismiss_now(vc: Retained<UIViewController>, tries: u32) {
+    if vc.presentingViewController().is_none() {
+        return;
     }
+    if vc.isBeingPresented() && tries < SHEET_TRIES {
+        crate::app::after(SHEET_RETRY, move || dismiss_now(vc, tries + 1));
+        return;
+    }
+    vc.dismissViewControllerAnimated_completion(true, None);
 }
 
 /// The sender of a UIKit action, for routing by its identifier.

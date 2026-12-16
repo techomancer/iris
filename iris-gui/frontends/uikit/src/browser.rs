@@ -340,6 +340,8 @@ impl BrowserSheet {
     /// Take the sheet (and the editor over it) off screen: the controller
     /// has no browser.
     pub fn close(&mut self) {
+        // Not yet on screen: it must not appear after all.
+        crate::ui::withdraw(&self.vc);
         // Dismissed from below, so the editor and any question over the
         // browser go too: dismissing a sheet that presents another would
         // only take the top one away.

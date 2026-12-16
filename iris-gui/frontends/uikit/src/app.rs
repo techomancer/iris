@@ -555,7 +555,9 @@ fn open_settings(page: Option<&'static str>) {
             if let Some(p) = page {
                 w.show_page(p);
             }
-            return None;
+            // Held but neither on screen nor waiting (UIKit refused it): show
+            // it again rather than leave Settings dead until a relaunch.
+            return (!crate::ui::shown_or_pending(&w.vc)).then(|| w.vc.clone());
         }
         let w = crate::settings::SettingsSheet::new(m, page.unwrap_or(iris_gui_core::controller::ids::settings::GENERAL));
         let vc = w.vc.clone();
