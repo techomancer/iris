@@ -318,6 +318,22 @@ guide and changelog when it lands.
   ([note](net/a-nic-restart-must-join-its-old-backend.md)).
   Sources: [NAT/services](../src/net/mod.rs), [NFS](../src/net/nfsudp.rs),
   [PCAP](../src/net/net_pcap.rs), [GUI capture access](../iris-gui/core/src/model/capture_access.rs).
+- [ ] **Implementation — SEEQ transmit gap follow-ups.** PR #961 holds each
+  transmit frame until the CPU runs `TX_GAP_CYCLES` (the IRIX 5.3 TX-walk
+  hang, [note](devices/seeq-tx-must-not-outrun-the-cpu.md)). Three things are
+  left. (1) A switch to turn the gap off, modelled on the WD33C93 deferred
+  interrupt (`scsi_deferred_int` key, `--no-scsi-deferred-int`, `scsi defer
+  on/off`); 6.5 does not need the gap. (2) An active wait on Windows: the gap
+  poll sleeps on a condvar that rounds up to the 1 ms tick, so each held frame
+  may cost about 1 ms (estimated, not measured). Spin or yield while the CPU
+  counter moves, and sleep only when it has stopped. (3) Join the `seeq-enet`
+  thread in `Seeq8003::stop`, as `Wd33c93a::stop` does. The thread reads the
+  CPU's cycle counter through a raw `CyclesPtr`, and iris-gui drops the
+  machine on Stop and builds a new one in the same process, so a late wake
+  can read the freed CPU. Complete when the gap can be turned off, transmit
+  throughput is measured before and after on Linux and Windows, and stop joins
+  the thread. Sources: [SEEQ](../src/dev/seeq8003.rs),
+  [WD33C93 stop](../src/dev/wd33c93a.rs).
 - [ ] **Validation/implementation — DaynaPort and Ultra64 bridges.** Verify
   DaynaPort command/status fidelity (including placeholder counters) and
   transfers under load. Test Ultra64 with its actual gopher64 peer: protocol
