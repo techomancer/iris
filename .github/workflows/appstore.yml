@@ -468,8 +468,8 @@ jobs:
       # cargo print "patch ... was not used in the crate graph" and fall back to
       # the UNPATCHED registry crate — the build still succeeds. So assert the
       # patched (path-sourced, i.e. no `source =` line) winit is really in the
-      # resolved graph. Cargo.lock is gitignored, so resolve it here first
-      # instead of reading a file a fresh checkout doesn't have.
+      # resolved graph. `cargo fetch` first, so the committed Cargo.lock is
+      # brought up to date if a manifest moved ahead of it.
       #
       # A registry winit ALONGSIDE the patched one is only a warning: the patch
       # matches the 0.30.x requirement only, so `iris`'s own winit 0.29 (used for

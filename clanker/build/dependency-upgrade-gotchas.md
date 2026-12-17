@@ -134,6 +134,19 @@ cargo tree -e normal --target riscv64gc-unknown-linux-gnu -i windows-sys
 # must print "nothing to print"
 ```
 
-Related: `Cargo.lock` is gitignored, so CI re-resolves the graph on every run.
-A build can go red with no commit touching the code that broke — check the
-resolved crate versions in the log before hunting through the diff.
+## Cargo.lock is tracked (since 2026-12-17)
+
+Until then `Cargo.lock` was gitignored and CI re-resolved the graph on every
+run. On 2026-12-17 every PR went red at once: `sgi-disk` 0.1.1, a patch
+release, moved its `part-tables` dependency from 0.2 to 0.3, while
+`iris-gui-core` still asked for `part-tables` 0.2 itself. Two
+`SgiPartitionType`s then failed to match in `disk_browser.rs`. Local builds
+stayed green on their old lockfiles.
+
+The root `Cargo.lock` is now committed, so CI builds what the lock says.
+Update dependencies on purpose: `cargo update -p <crate>` (or a whole
+`cargo update`), build and test, and commit the lock with the change. When a
+crate that iris uses directly also arrives through another crate's API (as
+`part-tables` does through `sgi-disk`), raise both requirements together.
+`iris-audio/Cargo.lock` stays ignored: it is only for building that crate on
+its own.
