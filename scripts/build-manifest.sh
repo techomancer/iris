@@ -2,11 +2,11 @@
 # Emit a build manifest: every crate version that went into a specific build,
 # plus the toolchain and git state that produced it.
 #
-# Why: Cargo.lock is gitignored (see clanker/build/dependency-upgrade-gotchas.md),
-# so every CI run re-resolves the whole graph from scratch. A build that was
-# green yesterday can go red today because a transitive crate five levels down
-# shipped a new minor — and nothing in the diff shows it. Shipping this file
-# with each release turns that class of failure into a `diff` of two manifests.
+# Why: Cargo.lock is committed (see clanker/build/dependency-upgrade-gotchas.md),
+# but it covers the whole workspace for every feature set, and a build uses
+# only part of it. Shipping this file with each release records exactly the
+# crates that went in, and turns "what changed between these two releases"
+# into a `diff` of two manifests.
 #
 # Usage — pass the SAME cargo selection flags the build used, after `--`:
 #

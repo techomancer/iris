@@ -14,7 +14,9 @@ nvram.bin
 # Runtime files iris writes in the working directory.
 nvram.bin.*.tmp
 /.iris/
-Cargo.lock
+# Cargo.lock is tracked (iris is an application): a crates.io release must not
+# change what CI builds. iris-audio's own lock is for standalone builds only.
+/iris-audio/Cargo.lock
 iris.toml
 screenshot_*.png
 IRIS.app/
