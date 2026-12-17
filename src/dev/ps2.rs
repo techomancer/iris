@@ -583,7 +583,8 @@ impl Ps2Controller {
         self.update_interrupt();
     }
 
-    /// Type one character as a press and release, with Shift where needed.
+    /// Type one US-keymap character, independent of the host keyboard shape,
+    /// as a press and release with Shift where needed.
     /// `\r` and `\n` are Enter, `\x1b` is Escape and `\x08` Backspace.
     /// False, and nothing sent, if there is no key for it.
     pub fn type_char(&self, ch: char) -> bool {
@@ -596,10 +597,10 @@ impl Ps2Controller {
                 None => return false,
             },
         };
-        if shifted { self.push_kb(KeyCode::ShiftLeft, true); }
-        self.push_kb(k, true);
-        self.push_kb(k, false);
-        if shifted { self.push_kb(KeyCode::ShiftLeft, false); }
+        if shifted { self.push_kb_us(KeyCode::ShiftLeft, true); }
+        self.push_kb_us(k, true);
+        self.push_kb_us(k, false);
+        if shifted { self.push_kb_us(KeyCode::ShiftLeft, false); }
         true
     }
 
@@ -646,6 +647,17 @@ impl Ps2Controller {
 
     /// Push a scancode byte to the keyboard queue (called from UI)
     pub fn push_kb(&self, key: KeyCode, pressed: bool) {
+        self.push_kb_layout(key, pressed, self.layout.load(Ordering::Relaxed));
+    }
+
+    /// A synthetic key on a US keyboard, for clipboard/text injection. The
+    /// guest still chooses its character map. Physical host input continues
+    /// to use `push_kb` and the configured ANSI/ISO/JIS shape, unchanged.
+    pub fn push_kb_us(&self, key: KeyCode, pressed: bool) {
+        self.push_kb_layout(key, pressed, KeyboardLayout::Ansi as u8);
+    }
+
+    fn push_kb_layout(&self, key: KeyCode, pressed: bool, layout: u8) {
         if !self.has_keyboard() { return; }
         if let Some(sink) = self.sink.get() {
             return sink.key(key, pressed);
@@ -680,7 +692,7 @@ impl Ps2Controller {
                 }
             }
             3 => {
-                if let Some(scancode) = self.map_keycode_set3(key) {
+                if let Some(scancode) = self.map_keycode_set3(key, layout) {
                     let val = scancode as u8;
                     let mode = state.key_modes[val as usize];
                     let held = state.held_keys[val as usize];
@@ -930,7 +942,7 @@ impl Ps2Controller {
         }
     }
 
-    fn map_keycode_set3(&self, code: KeyCode) -> Option<ScancodeSet3> {
+    fn map_keycode_set3(&self, code: KeyCode, layout: u8) -> Option<ScancodeSet3> {
         match code {
             KeyCode::KeyA => Some(ScancodeSet3::A),
             KeyCode::KeyB => Some(ScancodeSet3::B),
@@ -974,7 +986,7 @@ impl Ps2Controller {
             KeyCode::BracketRight => Some(ScancodeSet3::RBracket),
             // Sets 1 and 2 give the ANSI `\|` key and the ISO/JIS key left of
             // Enter one code; set 3 does not, and the host can't tell them apart.
-            KeyCode::Backslash if self.layout.load(Ordering::Relaxed) != KeyboardLayout::Ansi as u8 =>
+            KeyCode::Backslash if layout != KeyboardLayout::Ansi as u8 =>
                 Some(ScancodeSet3::NonUsHash),
             KeyCode::Backslash => Some(ScancodeSet3::Backslash),
             KeyCode::IntlBackslash => Some(ScancodeSet3::IntlBackslash),
@@ -1522,6 +1534,34 @@ mod tests {
         assert_eq!(drain(&typed), Vec::<u8>::new(), "and nothing sent");
     }
 
+    #[test]
+    fn synthetic_us_keys_ignore_host_shape_without_changing_physical_keys() {
+        for layout in KeyboardLayout::ALL {
+            for set in 1..=3 {
+                let p = Ps2Controller::new(None);
+                p.set_layout(layout);
+                p.start();
+                for byte in [0xf0, set, 0xfa, 0xf4] { p.write_to(byte, false); }
+                let drain = || std::iter::from_fn(|| p.pop_from(false)).collect::<Vec<_>>();
+                drain();
+                p.push_kb_us(KeyCode::Backslash, true);
+                p.push_kb_us(KeyCode::Backslash, false);
+                let expected = match set {
+                    1 => vec![0x2b, 0xab],
+                    2 => vec![0x5d, 0xf0, 0x5d],
+                    _ => vec![0x5c, 0xf0, 0x5c],
+                };
+                assert_eq!(drain(), expected, "synthetic {layout:?}, set {set}");
+                p.push_kb(KeyCode::Backslash, true);
+                p.push_kb(KeyCode::Backslash, false);
+                let physical = if set == 3 && layout != KeyboardLayout::Ansi {
+                    vec![0x53, 0xf0, 0x53]
+                } else { expected };
+                assert_eq!(drain(), physical, "physical {layout:?}, set {set}");
+            }
+        }
+    }
+
     /// A host with a port per device talks to each without 8042 commands,
     /// and takes only that device's bytes from the shared queue.
     #[test]
@@ -1651,7 +1691,7 @@ mod tests {
             ps2.write_data(b);
             assert_eq!(ps2.read_data(), 0xFA);
         }
-        let scan = ps2.map_keycode_set3(KeyCode::Space).unwrap() as u8;
+        let scan = ps2.map_keycode_set3(KeyCode::Space, KeyboardLayout::Ansi as u8).unwrap() as u8;
         ps2.push_kb(KeyCode::Space, true);
         for _ in 0..10 { ps2.push_kb(KeyCode::Space, true); }
         ps2.push_kb(KeyCode::Space, false);
@@ -1665,7 +1705,7 @@ mod tests {
     fn set3_per_key_modes_and_snapshot_preserve_console_repeat() {
         let ps2 = Ps2Controller::new(None);
         ps2.start();
-        let space = ps2.map_keycode_set3(KeyCode::Space).unwrap() as u8;
+        let space = ps2.map_keycode_set3(KeyCode::Space, KeyboardLayout::Ansi as u8).unwrap() as u8;
         for b in [0xF0, 3, 0xFA, 0xFC, space, 0xF4] {
             ps2.write_data(b);
             assert_eq!(ps2.read_data(), 0xFA);
@@ -1681,7 +1721,7 @@ mod tests {
         assert_eq!(dst.state.lock().rx_queue.len(), 3, "a key in make/break mode does not repeat");
         assert!(dst.state.lock().scanning_enabled, "FC sets a key mode; it does not disable scanning");
         while dst.read_status() & 1 != 0 { dst.read_data(); }
-        let a = dst.map_keycode_set3(KeyCode::KeyA).unwrap() as u8;
+        let a = dst.map_keycode_set3(KeyCode::KeyA, KeyboardLayout::Ansi as u8).unwrap() as u8;
         dst.push_kb(KeyCode::KeyA, true);
         dst.push_kb(KeyCode::KeyA, true);
         dst.push_kb(KeyCode::KeyA, false);
