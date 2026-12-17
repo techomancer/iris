@@ -735,7 +735,11 @@ Rules for a board:
   asked again at the next retrace. Newport does this while its processor
   has not passed the last XMAP mode-table write (the fence), because its
   FIFO holds more queued drawing than the board's and the kernel's flip
-  does not wait for it.
+  does not wait for it. The Newport CPU raster publishes the XMAP mode and
+  its fence number under the same XMAP lock. It releases that lock before
+  queueing the fence. Capture checks the number again after copying the
+  planes and display state. A change during the copy requires fresh planes
+  on the next retrace, even if the new fence has already drained.
 - A board whose buffers share memory words cannot tell from "memory was
   written" whether the picture changed: on IMPACT and VPro a window's back
   buffer is another field of the same pixel as its front buffer. Their

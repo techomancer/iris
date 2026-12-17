@@ -96,6 +96,81 @@ fn power_on_reset_fits_default_service_thread_stack() {
         .expect("REX3 reset overflowed the service thread stack");
 }
 
+fn post_test_flip(rex: &Rex3) {
+    w32(rex, set_addr(REX3_DCBMODE), (4 << DCBMODE_DCBADDR_SHIFT)
+        | (5 << DCBMODE_DCBCRS_SHIFT) | DCBMODE_DATAWIDTH_4);
+    w32(rex, set_addr(REX3_DCBDATA0), 0x01000001);
+    rex.gfifo.publish_tail();
+}
+
+fn process_test_flip(rex: &Rex3, expected: u64) {
+    let (addr, val) = rex.gfifo.peek().expect("queued XMAP fence");
+    assert_eq!((addr, val), (GFIFO_DISP_SYNC, expected));
+    rex.process_register(addr, val);
+    rex.gfifo.consume();
+}
+
+#[test]
+fn capture_retries_a_flip_during_the_plane_copy() {
+    let rex = &*make_rex3_unstarted();
+    let mut screen = Rex3Screen::new();
+    // Hold refresh between its plane copy and its XMAP snapshot. No raster
+    // thread runs. Even a fence that has already drained by the time the
+    // snapshot finishes cannot make that old copy safe to display.
+    let vc2 = rex.vc2.lock();
+    std::thread::scope(|s| {
+        let capture = s.spawn(|| rex.head_capture(&mut screen));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while rex.diag.load(Ordering::Acquire) & Rex3::DIAG_LOOP_VC2_COPY == 0 {
+            if std::time::Instant::now() >= deadline {
+                drop(vc2);
+                panic!("refresh did not reach VC2");
+            }
+            std::thread::yield_now();
+        }
+        post_test_flip(rex);
+        process_test_flip(rex, 1);
+        drop(vc2);
+        assert!(!capture.join().unwrap());
+    });
+    assert_eq!(rex.xmap_fence.load(Ordering::Acquire), 1);
+    // A retry must recopy both planes, including previously consumed damage.
+    // SAFETY: the capture joined and the board has no running processor.
+    unsafe {
+        (*rex.fb_rgb.get())[123] = 0xff0000;
+        (*rex.fb_aux.get())[123] = 0x12;
+    }
+    assert!(rex.head_changed());
+    assert!(rex.head_capture(&mut screen));
+    assert_eq!(screen.xmap_mode[1], 1);
+    assert_eq!(screen.fb_rgb[123], 0xff0000);
+    assert_eq!(screen.fb_aux[123], 0x12);
+}
+
+#[test]
+fn capture_includes_late_damage_across_a_wrapping_flip() {
+    let rex = &*make_rex3_unstarted();
+    let mut screen = Rex3Screen::new();
+    rex.xmap_fence.store(u32::MAX, Ordering::Release);
+    rex.gfifo_fence.store(u32::MAX, Ordering::Release);
+    assert!(rex.head_changed());
+    assert!(rex.head_capture(&mut screen));
+    // A palette update requests a frame without any damage. Drawing and
+    // the flip both arrive after the refresh thread checks for damage.
+    rex.cmap0.lock().dirty = true;
+    assert!(rex.head_changed());
+    // SAFETY: this board has no running processor or refresh thread.
+    unsafe { (*rex.fb_rgb.get())[23] = 0xff0000; }
+    rex.mark_framebuffer_full(DamagePlane::Rgb);
+    post_test_flip(rex);
+    assert_eq!(rex.xmap_fence.load(Ordering::Acquire), 0);
+    assert!(!rex.head_capture(&mut screen));
+    process_test_flip(rex, 0);
+    assert!(rex.head_capture(&mut screen));
+    assert_eq!(screen.xmap_mode[1], 1);
+    assert_eq!(screen.fb_rgb[23], 0xff0000);
+}
+
 #[cfg(feature = "wgpu")]
 mod resident_gate_tests {
     use super::*;

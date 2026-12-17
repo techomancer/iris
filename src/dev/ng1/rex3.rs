@@ -1444,7 +1444,7 @@ pub struct Rex3 {
     /// Payload of GFIFO_DISP_SYNC pushed to the GFIFO on each such write.
     pub xmap_fence: AtomicU32,
     /// Written by the GFIFO consumer when it processes GFIFO_DISP_SYNC.
-    /// Display thread spins until gfifo_fence >= sampled xmap_fence (wrapping).
+    /// Capture defers until gfifo_fence reaches the sampled xmap_fence (wrapping).
     pub gfifo_fence: AtomicU32,
     #[cfg(all(test, feature = "gputrace"))]
     fence_observer: Mutex<Option<Box<dyn Fn(&Rex3, u32) + Send>>>,
@@ -2779,24 +2779,16 @@ impl Rex3 {
             }
             4 | 5 | 6 => { // XMAP
                 let write_xmap = |crs: u8, v: u32| {
-                    #[cfg(feature = "wgpu")]
                     let fence = {
-                        // Publish the fence while holding the same XMAP lock used
-                        // by resident display snapshots; enqueue it after releasing
-                        // that lock so a full GFIFO cannot deadlock a frame cut.
+                        // The mode and its fence must be visible to a display
+                        // snapshot together. Release XMAP before pushing into
+                        // the potentially full GFIFO.
                         let mut xmap = self.xmap0.lock();
                         if addr == 4 || addr == 5 { xmap.write_crs(crs, v); }
                         (crs == crate::dev::ng1::xmap9::XMAP9_REG_MODE_TABLE_WRITE)
                             .then(|| self.xmap_fence.fetch_add(1, Ordering::AcqRel).wrapping_add(1))
                     };
-                    #[cfg(not(feature = "wgpu"))]
-                    if addr == 4 || addr == 5 { self.xmap0.lock().write_crs(crs, v); }
                     if addr == 4 || addr == 6 { self.xmap1.lock().write_crs(crs, v); }
-                    // Mode table write (CRS 5) = buf_sel flip: push a DISP_SYNC fence
-                    // so the display thread waits for all prior draws before snapshotting.
-                    #[cfg(not(feature = "wgpu"))]
-                    let fence = (crs == crate::dev::ng1::xmap9::XMAP9_REG_MODE_TABLE_WRITE)
-                        .then(|| self.xmap_fence.fetch_add(1, Ordering::Relaxed) + 1);
                     if let Some(fence) = fence {
                         self.gfifo_push(GFIFO_DISP_SYNC, fence as u64);
                     }
@@ -3857,15 +3849,27 @@ impl Rex3 {
         let topscan = unsafe { (*self.context.get()).topscan as usize };
         scan.last_topscan = topscan;
         screen.topscan = topscan;
-        let fb_was_dirty = std::mem::take(&mut scan.fb_dirty);
         #[cfg(feature = "rex-dirty-upload")]
         {
-            let _ = fb_was_dirty;
+            scan.fb_dirty = false;
             let fb_damage = self.fb_damage.take();
             screen.refresh(&**fb_rgb, &**fb_aux, &fb_damage, &self.vc2, &self.xmap0, &self.cmap0, &self.bt445, &self.diag);
         }
         #[cfg(not(feature = "rex-dirty-upload"))]
-        screen.refresh(&**fb_rgb, &**fb_aux, fb_was_dirty, &self.vc2, &self.xmap0, &self.cmap0, &self.bt445, &self.diag);
+        {
+            // A completed flip can land between head_changed and the fence
+            // sample. Include any drawing published in that interval.
+            let copy = std::mem::take(&mut scan.fb_dirty) || self.fb_dirty.swap(false, Ordering::Acquire);
+            screen.refresh(&**fb_rgb, &**fb_aux, copy, &self.vc2, &self.xmap0, &self.cmap0, &self.bt445, &self.diag);
+        }
+        // refresh copies the planes before it snapshots XMAP. A flip across
+        // the copy could select a half-drawn buffer even if the new fence
+        // has already drained. Retry with fresh pixels on the next retrace.
+        if self.xmap_fence.load(Ordering::Acquire) != target {
+            self.mark_framebuffer_full(DamagePlane::Rgb);
+            self.mark_framebuffer_full(DamagePlane::Aux);
+            return false;
+        }
         true
     }
 

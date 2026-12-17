@@ -63,6 +63,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Graphics
 
+- Double-buffered Newport programs no longer flash a partially drawn frame when a page flip overlaps the display copy. Indy and Indigo2.
 - Host GL (`hostgl` builds) now answers on the Octane, O2, Fuel, Tezro, Origin and Onyx too. Before, only the
   Indy and Indigo2 had it, and guest `hostgl` programs on the other machines failed with errno 22 (EINVAL).
 - On 24-bit Newport, accelerated NetBSD Xorg fills and masked copies now draw the requested colors. Indy and Indigo2.
