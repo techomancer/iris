@@ -561,7 +561,7 @@ to learn the cursor's hotspot exactly.
 | `ptr rel <dx> <dy>` | Raw relative motion, as a mouse sends it |
 | `ptr calibrate` | Pin the pointer in the top-left corner and learn the current cursor's hotspot |
 | `key <name>[+<name>...] [down\|up]` | Press a key or chord (`Return`, `F1`, `ctrl+c`, `ctrl+alt+Delete`): X keysym names, short aliases (`ctrl`, `alt`, `shift`, `enter`, `esc`, `tab`, `bs`, `del`, `pgup`), single characters, or winit names (`KeyA`) |
-| `key type <text>` | Type ASCII text on a US layout |
+| `key type <text>` | Type ASCII text on a US guest layout, independently of the host keyboard shape |
 | `key names` | Every key name `key` accepts |
 
 ### Hardware devices

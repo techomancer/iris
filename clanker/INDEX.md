@@ -459,6 +459,7 @@ The VNC server, the host input layer (`screen`/`ptr`/`key`) and pointer steering
 
 | Note | Kind | Title |
 |---|---|---|
+| [synthetic-text-uses-us-key-mapping.md](vnc/synthetic-text-uses-us-key-mapping.md) | rule | Synthetic US text uses ANSI key mapping without changing physical ISO/JIS keyboard mapping |
 | [pointer-steering-and-hotspots.md](vnc/pointer-steering-and-hotspots.md) | design | Steering the relative mouse by the hardware cursor: X's acceleration curve, hotspots from corner pinning, busy guests |
 | [frame-capture-and-damage.md](vnc/frame-capture-and-damage.md) | design | What VNC reads (rgba + frame_seq), which boards keep rgba current themselves, Newport capture and forced SW compositor, tile damage |
 

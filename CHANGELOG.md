@@ -34,6 +34,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Front ends
 
+- Monitor text entry preserves backslash and pipe with ISO/JIS host keyboard shapes on machines using PS/2 keyboards.
+
 - `iris --tui`: `c` opens the file's other settings, every key this machine reads outside its devices and the
   machine form: the PROM, NVRAM and Indigo2 EEPROM files, memory banks, `[rtc_offset]`, ports, logs, networking, NFS,
   port forwards, VNC, graphics, jitv2, debug and each machine's own keys. Long forms scroll. All machines.

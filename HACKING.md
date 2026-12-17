@@ -78,6 +78,13 @@ around a different chipset implements the same trait and gets the window,
 iris-ci, iris-gui and the monitor's `reset`/`save`/`load`/`machine-status`
 with it.
 
+For synthetic US-keymap text, `Ps2Controller::push_kb_us` delivers a key with
+ANSI scancode mapping without changing the configured host keyboard shape.
+`push_kb` keeps the ISO/JIS physical-key remapping for normal host input.
+Both paths honor the guest's scancode set, scanning modes, keyboard presence
+and redirected input sink. `HostInput::type_text` and `Ps2Controller::type_char`
+use the synthetic path; the guest still needs a US character map for that text.
+
 The monitor's system controller, the machine-events thread and the CI server
 reach the machine through one shared `MachineSlot` per machine, which the
 machine's `Drop` nulls, so a holder that outlives the machine (the monitor,

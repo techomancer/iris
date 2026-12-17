@@ -434,10 +434,10 @@ impl HostInput {
     pub fn type_text(&self, text: &str) -> usize {
         text.chars().filter(|&ch| match crate::keysym::char_key(ch) {
             Some((k, shifted)) => {
-                if shifted { self.key(KeyCode::ShiftLeft, true); }
-                self.key(k, true);
-                self.key(k, false);
-                if shifted { self.key(KeyCode::ShiftLeft, false); }
+                if shifted { self.ps2.push_kb_us(KeyCode::ShiftLeft, true); }
+                self.ps2.push_kb_us(k, true);
+                self.ps2.push_kb_us(k, false);
+                if shifted { self.ps2.push_kb_us(KeyCode::ShiftLeft, false); }
                 true
             }
             None => self.ps2.type_char(ch),
@@ -713,6 +713,47 @@ impl crate::traits::Device for HostInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synthetic_text_keeps_us_mapping_on_every_host_keyboard_shape() {
+        use crate::config::KeyboardLayout;
+        use crate::traits::Device;
+
+        for layout in KeyboardLayout::ALL {
+            for set in 1..=3 {
+                let ps2 = Arc::new(Ps2Controller::new(None));
+                ps2.set_layout(layout);
+                ps2.start();
+                // Select the scan set, make/break/typematic mode, and scanning.
+                for byte in [0xf0, set, 0xfa, 0xf4] { ps2.write_to(byte, false); }
+                let drain = || std::iter::from_fn(|| ps2.pop_from(false)).collect::<Vec<_>>();
+                drain();
+                let input = HostInput::new(None, ps2.clone());
+                assert_eq!(input.type_text("\\|"), 2);
+                let (slash, shift, release) = match set {
+                    1 => (0x2b, 0x2a, vec![0xab]),
+                    2 => (0x5d, 0x12, vec![0xf0, 0x5d]),
+                    _ => (0x5c, 0x12, vec![0xf0, 0x5c]),
+                };
+                let mut expected = vec![slash];
+                expected.extend_from_slice(&release);
+                expected.extend_from_slice(&[shift, slash]);
+                expected.extend_from_slice(&release);
+                expected.extend(if set == 1 { vec![shift | 0x80] } else { vec![0xf0, shift] });
+                assert_eq!(drain(), expected, "typed text: {layout:?}, set {set}");
+                input.key(KeyCode::Backslash, true);
+                input.key(KeyCode::Backslash, false);
+                let physical = if set == 3 && layout != KeyboardLayout::Ansi {
+                    vec![0x53, 0xf0, 0x53]
+                } else {
+                    let mut keys = vec![slash];
+                    keys.extend_from_slice(&release);
+                    keys
+                };
+                assert_eq!(drain(), physical, "physical key: {layout:?}, set {set}");
+            }
+        }
+    }
 
     #[test]
     fn tip_and_shape() {
