@@ -1390,10 +1390,14 @@ fn host_line_invocation(
         major = select(adx, ady, y_major);
     }
     var pixel_count = u32(major) + 1u;
+    let single_step = ((draw_mode >> 8u) & 3u) == 0u;
+    // LENGTH32 cut this GO to 32 pixels and the line goes on in the next
+    // one: this GO has no last pixel.
+    let continues = !single_step
+        && ((draw_mode >> 15u) & 1u) != 0u && pixel_count > 32u;
     if ((draw_mode >> 15u) & 1u) != 0u {
         pixel_count = min(pixel_count, 32u);
     }
-    let single_step = ((draw_mode >> 8u) & 3u) == 0u;
     if single_step {
         pixel_count = 1u;
     }
@@ -1412,7 +1416,7 @@ fn host_line_invocation(
 
     var walk = input;
     for (var index = 0u; index < pixel_count; index++) {
-        let last = index + 1u == pixel_count;
+        let last = index + 1u == pixel_count && !continues;
         let suppressed = (index == 0u && skip_first) || (last && skip_last);
         if !suppressed {
             var pattern = PatternResult(true, false);

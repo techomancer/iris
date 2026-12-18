@@ -9515,6 +9515,72 @@ fn test_zpattern_write_restarts_pattern_for_soft_z_lines() {
     }
 }
 
+/// A software-Z line longer than 32 pixels (OpenGL and IRIS GL with the depth
+/// test on): one SETUP, then a ZPATTERN GO per 32 pixels under LENGTH32, each
+/// mask MSB-aligned to its chunk. The 32nd pixel of a full chunk is not the
+/// line's last pixel: the walk must step past it, or the next GO starts on it
+/// again and the line comes out one pixel short per chunk (a 300-pixel line
+/// lost its last 9 pixels, and every mask after the first sat a pixel early).
+/// Both engines; a horizontal and a y-major line.
+#[test]
+fn test_soft_z_line_continues_past_each_length32_chunk() {
+    const DM0_FLINE_SOFTZ: u32 = 0x0000_930e; // DRAW FLINE STOPONX STOPONY ENZPAT LEN32
+    const LEN: i32 = 100;                     // 3 full chunks + 4 pixels
+
+    let mut engines = vec![false];
+    if cfg!(feature = "rex-jit") { engines.push(true); }
+    for jit in engines {
+        // (masks, expected offsets along the line)
+        let solid: Vec<i32> = (0..LEN).collect();
+        let cases: [(&[u32; 4], Vec<i32>); 2] = [
+            (&[0xffff_ffff, 0xffff_ffff, 0xffff_ffff, 0xf000_0000], solid),
+            (&[0x8000_0001, 0x8000_0001, 0x8000_0001, 0x9000_0000], vec![0, 31, 32, 63, 64, 95, 96, 99]),
+        ];
+        for (masks, expect) in cases {
+            for vertical in [false, true] {
+                let rex = &make_rex3();
+                #[cfg(feature = "rex-jit")]
+                rex.jit_enabled.store(jit, std::sync::atomic::Ordering::Relaxed);
+                rex3init(rex);
+                reg(rex, REX3_DRAWMODE1, DM1_CI8_SRC);
+                reg(rex, REX3_WRMASK, 0xFF);
+                reg(rex, REX3_COLORI, 7);
+                #[cfg(feature = "rex-jit")]
+                if jit {
+                    let j = rex.rex_jit.as_ref().unwrap();
+                    let dm1 = crate::dev::ng1::rex3_shape::normalize_dm1(DM1_CI8_SRC, DRAWMODE0_OPCODE_DRAW);
+                    let cm = unsafe { (*rex.context.get()).clipmode } & CLIPMODE_JIT_KEY_MASK;
+                    j.request_compile(DM0_FLINE_SOFTZ, dm1, cm);
+                    assert!(j.wait_compiled(DM0_FLINE_SOFTZ, dm1, cm));
+                }
+                #[cfg(feature = "rex-jit")]
+                let before = rex.jit_go_count.load(std::sync::atomic::Ordering::Relaxed);
+                let (x0, y0) = (20, 30);
+                let (x1, y1) = if vertical { (x0, y0 + LEN - 1) } else { (x0 + LEN - 1, y0) };
+                write_xstartf(rex, x0, 0);
+                write_ystartf(rex, y0, 0);
+                write_xendf(rex, x1, 0);
+                write_yendf(rex, y1, 0);
+                reg(rex, REX3_DRAWMODE0, DM0_FLINE_SOFTZ);
+                reg(rex, REX3_SETUP, 0);
+                for &mask in masks.iter() {
+                    reg_go(rex, REX3_ZPATTERN, mask);
+                }
+                #[cfg(feature = "rex-jit")]
+                assert_eq!(rex.jit_go_count.load(std::sync::atomic::Ordering::Relaxed) > before, jit,
+                    "jit={jit}: the line ran on the wrong engine");
+                // One pixel before the line to two past its end.
+                for k in -1..LEN + 2 {
+                    let (x, y) = if vertical { (x0, y0 + k) } else { (x0 + k, y0) };
+                    let want = if expect.contains(&k) { 7 } else { 0 };
+                    assert_eq!(read_pixel(rex, x, y) & 0xFF, want,
+                        "jit={jit} vertical={vertical} masks[0]={:#x}: pixel {k} of the line", masks[0]);
+                }
+            }
+        }
+    }
+}
+
 /// BRESROUND (BRESRNDINC2\[31:24\], one bit per octant) picks which way a
 /// Bresenham step with d == 0 goes: set = diagonal, clear = straight. A 2x1
 /// I_LINE starts at d = 2*1 - 2 = 0, so its middle pixel shows the choice.

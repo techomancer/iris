@@ -1905,7 +1905,11 @@ fn draw_line_bresenham<M: Mode>(
 
     for i in 0..pixel_count {
         let is_first = i == 0;
-        let is_last  = i == pixel_count - 1;
+        // The line's last pixel. The 32nd pixel of a chunk LENGTH32 cut short
+        // is not one: the line goes on in the next GO, so it is drawn, the
+        // patterns advance and the walk steps past it. IRIX's software-Z
+        // lines are drawn this way, 32 pixels and one ZPATTERN per GO.
+        let is_last  = i == pixel_count - 1 && !length32_truncated;
 
         // Write pixel unless suppressed by skip_first/skip_last.
         // iterate_one overrides skip_first so single-step mode always draws.
@@ -1930,7 +1934,7 @@ fn draw_line_bresenham<M: Mode>(
         // implementations only guarantee landing in the endpoint's pixel *column/row*,
         // not its exact minor-axis coordinate).
         debug_assert!(
-            fract || iterate_one || length32_truncated || !is_last || (x == x2 && y == y2),
+            fract || iterate_one || !is_last || (x == x2 && y == y2),
             "I_LINE bres mismatch: pos ({},{}) != end ({},{})", x, y, x2, y2
         );
 
