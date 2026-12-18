@@ -1965,11 +1965,15 @@ fn emit_draw_iline(
     let iterate_one = !dm0.stoponx() && !dm0.stopony();
 
     // In step mode: pixel_count=1, skip_first=false, skip_last=false
+    // `truncated_v`: LENGTH32 cut this GO to 32 pixels and the line goes on
+    // in the next one, so this GO has no last pixel (see draw_line_bresenham).
+    let mut truncated_v: Option<Value> = None;
     let pixel_count_v = if iterate_one {
         b.ins().iconst(types::I32, 1)
     } else if dm0.length32() {
         // length32: cap at 32
         let long = b.ins().icmp(IntCC::SignedGreaterThan, pixel_count_v, c32);
+        truncated_v = Some(long);
         b.ins().select(long, c32, pixel_count_v)
     } else {
         pixel_count_v
@@ -2050,6 +2054,10 @@ fn emit_draw_iline(
     // is_last = (i == pixel_count - 1)
     let last_idx = b.ins().isub(pixel_count_v, c1);
     let is_last_v  = b.ins().icmp(IntCC::Equal, i_v, last_idx);
+    let is_last_v  = match truncated_v {
+        Some(t) => { let whole = b.ins().icmp_imm_s(IntCC::Equal, t, 0); b.ins().band(is_last_v, whole) }
+        None => is_last_v,
+    };
     let is_first_v = b.ins().icmp_imm_s(IntCC::Equal, i_v, 0);
 
     // draw = (!is_first || !skipfirst) && (!is_last || !skiplast)

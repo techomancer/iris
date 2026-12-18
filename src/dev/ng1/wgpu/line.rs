@@ -81,6 +81,9 @@ struct LineGeometry {
     advance_last_pattern: bool,
     filter_patterns: bool,
     step_after_last: bool,
+    /// LENGTH32 cut this GO to 32 pixels and the line goes on in the next
+    /// one: this GO has no last pixel (see `draw_line_bresenham`).
+    continues: bool,
 }
 
 impl LineGeometry {
@@ -155,7 +158,7 @@ impl LineGeometry {
 
     fn pattern_advances(self) -> u64 {
         u64::from(self.pixel_count.saturating_sub(1))
-            + u64::from(self.advance_last_pattern)
+            + u64::from(self.advance_last_pattern || self.continues)
     }
 }
 
@@ -185,7 +188,7 @@ impl Iterator for LinePixels {
         if self.index == self.geometry.pixel_count {
             return None;
         }
-        let last = self.index + 1 == self.geometry.pixel_count;
+        let last = self.index + 1 == self.geometry.pixel_count && !self.geometry.continues;
         let pixel = LinePixel {
             index: self.index,
             x: self.x,
@@ -438,7 +441,7 @@ pub(super) fn prepare_host_line(
                     }
                 }
             }
-            let last = pixel.index + 1 == geometry.pixel_count;
+            let last = pixel.index + 1 == geometry.pixel_count && !geometry.continues;
             if !last || mode.lsadvlast() != 0 {
                 advance_host_pattern(
                     &simulated,
@@ -591,10 +594,11 @@ fn prepare_line_for(
         i64::from((x_end - x).abs())
     };
     let mut pixel_count = u32::try_from(major + 1).map_err(|_| "line length")?;
+    let single_step = !dm0.stoponx() && !dm0.stopony();
+    let continues = !single_step && dm0.length32() && pixel_count > 32;
     if dm0.length32() {
         pixel_count = pixel_count.min(32);
     }
-    let single_step = !dm0.stoponx() && !dm0.stopony();
     if single_step {
         pixel_count = 1;
     }
@@ -649,6 +653,7 @@ fn prepare_line_for(
         advance_last_pattern: dm0.enlspattern() && dm0.lsadvlast(),
         filter_patterns: operation != LineOperation::Copy,
         step_after_last: single_step,
+        continues,
     };
 
     let mut min_x = i32::MAX;
