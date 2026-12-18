@@ -2004,7 +2004,6 @@ impl Gl {
         let (read_origin, read_drb) = self.read_window();
         if read_origin != self.window.origin {
             sink.rss_write(re::XYWIN, read_origin, false);
-            self.read_loaded = 1;
         }
         let stencil = self.stencil_pixels();
         let depth = stencil || (self.xfrmode >> 4) & 0xF == 2 && self.xfrmode & 0xF == 3;
@@ -2020,6 +2019,11 @@ impl Gl {
             (w & !0x3FF) | if back { b } else { a }
         };
         sink.rss_write(re::DRBPOINTERS, drb, false);
+        // Reading another origin or page than the window draws into: the
+        // next batch in this bracket (a copy's draw) puts the window's back.
+        if read_origin != self.window.origin || drb != self.draw_pointers() {
+            self.read_loaded = 1;
+        }
         if stencil {
             sink.rss_write(super::rss::reg::ZST_STENCIL, 1, false);
         }
