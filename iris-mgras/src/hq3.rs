@@ -905,13 +905,14 @@ impl Hq3Engine {
     /// enabled, bits 0-3, and kept inside, 4-7), screen masks 1-4 as (x, y)
     /// ranges `min << 16 | max`, the buffer page pointers, and the PP1
     /// window mode (the clip ID to match).
-    fn apply_window(&mut self, origin: u32, mode: u32, masks: [[u32; 2]; 4], drb: u32, pp1winmode: u32, sink: &mut dyn Hq3Sink) {
+    #[allow(clippy::too_many_arguments)]
+    fn apply_window(&mut self, origin: u32, mode: u32, masks: [[u32; 2]; 4], drb: u32, pp1winmode: u32, read_origin: u32, read_drb: u32, sink: &mut dyn Hq3Sink) {
         if sink.tracing() {
             sink.trace(format!(
-                "GL window: origin {origin:#x} mode {mode:#x} masks {masks:x?} DRBpointers {drb:#x} pp1winmode {pp1winmode:#x}"
+                "GL window: origin {origin:#x} mode {mode:#x} masks {masks:x?} DRBpointers {drb:#x} pp1winmode {pp1winmode:#x} read origin {read_origin:#x} DRB {read_drb:#x}"
             ));
         }
-        self.gl.window = super::gl::Window { valid: 1, origin, mode, masks, drb, pp1winmode };
+        self.gl.window = super::gl::Window { valid: 1, origin, mode, masks, drb, pp1winmode, read_origin, read_drb };
     }
 
     /// The current context's GL state and the parked contexts, for the
@@ -955,7 +956,7 @@ impl Hq3Engine {
                 if sink.tracing() && img[1] & CTX_WINDOW_CHANGED != 0 {
                     sink.trace(format!("context {:#x}: window changed", img[0]));
                 }
-                self.apply_window(img[2], img[3], masks, img[13], img[4], sink);
+                self.apply_window(img[2], img[3], masks, img[13], img[4], img[14], img[15], sink);
                 // Words 16-17: the banks drawn into (MgrasValidateBanks).
                 self.gl.set_draw_bank(img[16], sink);
                 sink.set_flags(host::FLAG_CONTEXT_LOADED);
@@ -1214,7 +1215,7 @@ impl Hq3Engine {
             self.stats.cp_tokens[cmd as usize] += 1;
             let d = data;
             let masks = [[d[9], d[10]], [d[7], d[8]], [d[5], d[6]], [d[3], d[4]]];
-            self.apply_window(d[0], d[1], masks, d[11], d[2], sink);
+            self.apply_window(d[0], d[1], masks, d[11], d[2], d.get(13).copied().unwrap_or(0), d.get(14).copied().unwrap_or(0), sink);
         } else if matches!(cmd, cmd::CP_ERAM_WRITE | cmd::CP_ERAM_WRITE_AT | cmd::CP_ERAM_WRITE_END | cmd::CP_ERAM_READ) {
             self.stats.cp_tokens[cmd as usize] += 1;
             self.eram_pass_through(cmd, data, sink);
