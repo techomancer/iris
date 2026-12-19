@@ -125,6 +125,9 @@ hashes are given where a change is easiest to understand by reading the commit.
   out-of-range clock field no longer crashes iris. Indigo2.
 - The Tezro's serial ports 1 and 2 run at the rate IRIX sets; they ran at twice that, so a serial device passed
   through with `hostserial` (a Spaceball, a modem) got garbage.
+- The monitor's `cop0` dump, and restoring a snapshot, can no longer make the
+  guest's next clock tick wait a whole Count wrap (about 48 s on the O2,
+  issue 302). All MIPS machines.
 
 ### Storage
 
