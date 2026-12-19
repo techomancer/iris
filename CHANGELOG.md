@@ -149,6 +149,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 - The monitor's `cop0` dump, and restoring a snapshot, can no longer make the
   guest's next clock tick wait a whole Count wrap (about 48 s on the O2,
   issue 302). All MIPS machines.
+- A TLB exception on LWL, LWR, LDL, LDR, SWL, SWR, SDL or SDR reports the effective address in BadVAddr, as the
+  architecture specifies, not the aligned one. All MIPS machines.
 
 ### Storage
 
