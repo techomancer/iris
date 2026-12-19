@@ -228,6 +228,7 @@ hashes are given where a change is easiest to understand by reading the commit.
   `jitv2` leaves a little-endian CPU to the interpreter. Indy and Indigo2.
 - HPC3 DMA honours each channel's endian bit and the descriptor endian bit (`des_endian`). Only the PBUS bit
   was used, as a byte swap of each halfword in place. Indy and Indigo2.
+- The monitor's `ps2 key` presses Delete and Tab, for Ctrl+Alt+Delete and Ctrl+Tab.
 
 ### Storage
 
