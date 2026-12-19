@@ -786,7 +786,9 @@ jobs:
     name: iPad (build, sign, upload)
     needs: preflight
     if: ${{ github.event.inputs.preflight_only != 'true' && (github.event.inputs.platform || 'macos') != 'macos' }}
-    runs-on: ${{ github.event.inputs.runner_image || 'macos-26' }}
+    # GitHub's macOS 27 image (Xcode 27, iOS 27 SDK). Not the runner_image input,
+    # which is for the Mac jobs.
+    runs-on: xcode-27
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
