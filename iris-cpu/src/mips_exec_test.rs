@@ -7778,6 +7778,24 @@ mod tests {
         (r, out)
     }
 
+    /// An unaligned load or store that misses the TLB reports its effective address.
+    #[test]
+    fn unaligned_faults_report_the_effective_address() {
+        use crate::mips_tlb::MipsTlb;
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let (mut exec, _mem) = create_executor_with_tlb(MipsTlb::default());
+            exec.core.cp0_status &= !crate::mips_core::STATUS_ERL;
+            for op in [OP_LWL, OP_LWR, OP_SWL, OP_SWR, OP_LDL, OP_LDR, OP_SDL, OP_SDR] {
+                exec.core.cp0_status &= !crate::mips_core::STATUS_EXL;
+                exec.resync_privilege_state();
+                exec.core.write_gpr(2, 0x0043_0fec);
+                let st = exec.exec(make_i(op, 2, 1, 23));
+                assert_ne!(st & EXEC_IS_EXCEPTION, 0, "{op:#x} misses the TLB");
+                assert_eq!(exec.core.cp0_badvaddr, 0x0043_1003, "{op:#x}");
+            }
+        }).unwrap().join().unwrap();
+    }
+
     /// A CPU executing NOPs (zeroed mock memory) from 0x80000000 upward.
     fn nop_cpu() -> crate::mips_exec::MipsCpu<PassthroughTlb, PassthroughCache> {
         let (mut exec, _mem) = create_executor();
