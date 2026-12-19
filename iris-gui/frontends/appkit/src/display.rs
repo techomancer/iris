@@ -94,6 +94,9 @@ pub struct State {
     /// How the picture is sized, and a forced filter (`None`: sharp at
     /// whole multiples, smooth between).
     sizing: Cell<(iris_gui_core::controller::display::Sizing, Option<bool>)>,
+    /// The guest's resolution changed since the window last looked
+    /// (`take_resized`).
+    resized: Cell<bool>,
     captured: Cell<bool>,
     /// Follow mode: the guest pointer follows the host's, with no capture.
     follow: Cell<bool>,
@@ -352,6 +355,7 @@ impl DisplayView {
             heads: Cell::new(1),
             head1_label: RefCell::new(None),
             sizing: Cell::new((iris_gui_core::controller::display::Sizing::Actual, None)),
+            resized: Cell::new(false),
             captured: Cell::new(false),
             follow: Cell::new(false),
             buttons: Cell::new(0),
@@ -501,7 +505,9 @@ impl DisplayView {
         drop(tex);
         sink.recycle(frame);
         if full {
-            // A new guest resolution: Actual Size changes the view's size.
+            // A new guest resolution: Actual Size changes the view's size,
+            // and the window follows (`MainWindow::fit_window`).
+            self.ivars().resized.set(true);
             self.fit();
         }
         true
@@ -539,6 +545,28 @@ impl DisplayView {
             out.push_str(&format!("\n  head 1 label: {:?}", l.stringValue().to_string()));
         }
         out
+    }
+
+    /// The guest screens side by side in pixels, and the gap between them in
+    /// points. `None` before the first frame.
+    pub fn guest_extent(&self) -> Option<((f64, f64), f64)> {
+        let mut sizes = self.head_sizes();
+        let first = *sizes.first()?;
+        sizes.resize(self.ivars().heads.get(), first);
+        let gap = HEAD_GAP * (sizes.len() - 1) as f32;
+        let (w, h) = actual_size(&sizes);
+        Some((((w - gap) as f64, h as f64), gap as f64))
+    }
+
+    /// Whether the guest's resolution changed since this was last asked; the
+    /// first frame of a run counts.
+    pub fn take_resized(&self) -> bool {
+        self.ivars().resized.replace(false)
+    }
+
+    /// The sizing in force.
+    pub fn sizing(&self) -> iris_gui_core::controller::display::Sizing {
+        self.ivars().sizing.get().0
     }
 
     /// The pixel size of each head that has a picture, in head order.
@@ -598,15 +626,14 @@ impl DisplayView {
         f.width > c.width + 0.5 || f.height > c.height + 0.5
     }
 
-    /// The size, in points, that shows the picture as drawn now with nothing
-    /// around it: every head and the gap between them. Stretch counts as
-    /// the largest that fits keeping the aspect ratio. `None` before the
-    /// first frame.
-    pub fn picture_extent(&self) -> Option<(f64, f64)> {
+    /// The size, in points, of the picture as it is sized in a view of
+    /// `avail` points, with nothing around it: every head and the gap between
+    /// them. Stretch counts as the largest that fits keeping the aspect
+    /// ratio. `None` before the first frame.
+    pub fn picture_extent(&self, avail: NSSize) -> Option<(f64, f64)> {
         use iris_gui_core::controller::display::Sizing;
         let st = self.ivars();
-        let b = self.bounds().size;
-        let areas = head_areas((b.width as f32, b.height as f32), st.heads.get());
+        let areas = head_areas((avail.width as f32, avail.height as f32), st.heads.get());
         let scale = st.layer.contentsScale() as f32;
         let sizing = match st.sizing.get().0 {
             Sizing::Stretch => Sizing::Fit { integer_only: false },

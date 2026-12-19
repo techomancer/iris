@@ -145,7 +145,8 @@ disc menu, the serial console, Shut Down and Restart. Each item's icon and
 tooltip come from `commands::tip`; `glyphs.rs` turns the icon's meaning into
 an SF Symbol. Shut Down and Restart carry their forceful versions (Power Off,
 Reset) in a small menu, which the controller supplies through
-`commands::toolbar_menu`.
+`commands::toolbar_menu`. The Display Size button is all menu: it has no action
+of its own, so a click anywhere on it opens the list of sizes.
 
 Commands that only rearrange the window, such as showing the library or
 opening Settings, come back from the controller as a `ShellCommand`, and
@@ -163,6 +164,15 @@ drawn side by side. How big the rectangle is, and whether it is drawn sharp
 or smoothed, comes from the shared sizing rule in the display controller. At
 Actual Size the view sits in a scroll view, so a guest screen larger than the
 window can be scrolled.
+
+**Sizing the window.** The window follows the picture: `MainWindow::fit_window`
+asks the view how large the picture is and the shared
+`controller::display::window_around` how large the window should then be, so
+there is no black around it. It runs when a size is picked, when the guest's
+resolution changes and when the window leaves full screen. While the user drags
+an edge, `windowWillResize:toSize:` asks `MainWindow::drag_size`, which keeps
+the window in the picture's shape when it is scaled to fit and stops it at the
+picture's size at Actual Size.
 
 **Capturing.** A click on the display sends `DisplayAction::Capture`. The
 shell then follows the controller's state rather than its own:

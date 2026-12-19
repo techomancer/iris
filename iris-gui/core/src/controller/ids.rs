@@ -19,6 +19,8 @@ pub mod toolbar {
     pub const BROWSE_FILES: &str = "toolbar.browse-files";
     pub const DETACH_DISPLAY: &str = "toolbar.detach-display";
     pub const FULL_SCREEN: &str = "toolbar.full-screen";
+    /// One button whose menu picks how the display is sized (the Mac shell).
+    pub const DISPLAY_SIZE: &str = "toolbar.display-size";
     pub const SERIAL_CONSOLE: &str = "toolbar.serial-console";
     pub const MACHINE_SETTINGS: &str = "toolbar.machine-settings";
     pub const NEW_MACHINE: &str = "toolbar.new-machine";

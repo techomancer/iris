@@ -492,6 +492,81 @@ pub fn sizing(prefs: &GuiSettings) -> Sizing {
     }
 }
 
+/// The sizing for a display that is full screen or in a window. Actual Size is
+/// a window's: full screen, the picture is as large as fits instead, so no
+/// guest screen needs scrolling there.
+pub fn sizing_in(prefs: &GuiSettings, fullscreen: bool) -> Sizing {
+    match sizing(prefs) {
+        Sizing::Actual if fullscreen => Sizing::Fit { integer_only: prefs.integer_only },
+        s => s,
+    }
+}
+
+/// The size for the window around a display, so it closes up around the
+/// picture: no black at its sides, nothing to scroll unless the window would
+/// outgrow `max`.
+///
+/// `window` and `view` are the window's and the display area's sizes now (the
+/// rest of the window keeps its size), `picture` the size to show, and
+/// `scroller` the thickness of a scroll bar that takes room of its own. When
+/// one direction has to scroll, its bar gets room beside the picture, or the
+/// bar would hide an edge and make the other direction scroll too. With
+/// `grow` false the window only gets smaller.
+pub fn window_around(
+    window: (f64, f64),
+    view: (f64, f64),
+    picture: (f64, f64),
+    min: (f64, f64),
+    max: (f64, f64),
+    scroller: f64,
+    grow: bool,
+) -> (f64, f64) {
+    let rest = (window.0 - view.0, window.1 - view.1);
+    let want = (picture.0 + rest.0, picture.1 + rest.1);
+    let limit = if grow { max } else { (max.0.min(window.0), max.1.min(window.1)) };
+    let wide = want.0 > limit.0 + 0.5;
+    let tall = want.1 > limit.1 + 0.5;
+    let w = if tall { want.0 + scroller } else { want.0 };
+    let h = if wide { want.1 + scroller } else { want.1 };
+    (w.min(limit.0).max(min.0), h.min(limit.1).max(min.1))
+}
+
+/// The window size to allow while the user drags an edge or a corner of a
+/// window whose picture is scaled to fit: the picture's shape kept, so no
+/// black can be dragged open.
+///
+/// `start` is the window's size when the drag began, `now` its size before
+/// this step and `proposed` what the pointer asks for. `rest` is the part of
+/// the window that is not picture and `px` the guest's size. The direction
+/// dragged furthest sets the scale and the other follows.
+pub fn drag_in_shape(
+    start: (f64, f64),
+    now: (f64, f64),
+    proposed: (f64, f64),
+    rest: (f64, f64),
+    px: (f64, f64),
+    min: (f64, f64),
+    max: (f64, f64),
+) -> (f64, f64) {
+    if px.0 < 1.0 || px.1 < 1.0 {
+        return proposed;
+    }
+    let scale = |size: (f64, f64)| ((size.0 - rest.0).max(1.0) / px.0, (size.1 - rest.1).max(1.0) / px.1);
+    let (s, p) = (scale(start), scale(proposed));
+    let far = |to: f64, from: f64| (to / from).ln().abs();
+    let same = |a: f64, b: f64| (a - b).abs() < 0.5;
+    // Dragging one edge proposes the other direction unchanged: it follows.
+    let by_width = match (same(proposed.0, now.0), same(proposed.1, now.1)) {
+        (false, true) => true,
+        (true, false) => false,
+        _ => far(p.0, s.0) >= far(p.1, s.1),
+    };
+    let (least, most) = (scale(min), scale(max));
+    let k = if by_width { p.0 } else { p.1 };
+    let k = k.min(most.0.min(most.1)).max(least.0.max(least.1));
+    ((px.0 * k + rest.0).round(), (px.1 * k + rest.1).round())
+}
+
 /// The picture's size in points in a view of `avail` points, for a guest of
 /// `px` pixels on a screen of `ppp` device pixels per point, and whether it
 /// is a whole number of device pixels per guest pixel (drawn sharp then).
@@ -553,6 +628,57 @@ mod tests {
                 self.0.lock().unwrap().push(format!("wheel {dz}"));
             }
         }
+    }
+
+    #[test]
+    fn actual_size_is_for_a_window_and_full_screen_fits() {
+        let mut p = GuiSettings::default();
+        p.display_mode = DisplayMode::Actual;
+        assert_eq!(sizing_in(&p, false), Sizing::Actual);
+        assert_eq!(sizing_in(&p, true), Sizing::Fit { integer_only: p.integer_only });
+        p.display_mode = DisplayMode::Stretch;
+        assert_eq!(sizing_in(&p, true), Sizing::Stretch);
+    }
+
+    #[test]
+    fn the_window_closes_up_around_the_picture() {
+        let (min, max) = ((600.0, 400.0), (1512.0, 944.0));
+        let around = |window, view, picture, grow| window_around(window, view, picture, min, max, 15.0, grow);
+        // Black at the sides goes; the sidebar, toolbar and status bar stay.
+        assert_eq!(around((1180.0, 760.0), (960.0, 680.0), (850.0, 680.0), true), (1070.0, 760.0));
+        // Room for all of it: the window grows to it.
+        assert_eq!(around((800.0, 600.0), (580.0, 520.0), (640.0, 480.0), true), (860.0, 560.0));
+        // Too tall for the screen: as tall as goes, and room for the bar.
+        assert_eq!(around((1180.0, 760.0), (960.0, 680.0), (1282.0, 1024.0), true), (1512.0, 944.0));
+        assert_eq!(around((1180.0, 760.0), (1180.0, 680.0), (1282.0, 1024.0), true), (1297.0, 944.0));
+        // After a drag the window only gives up black, and never grows.
+        assert_eq!(around((1000.0, 700.0), (1000.0, 620.0), (1282.0, 1024.0), false), (1000.0, 700.0));
+        assert_eq!(around((1400.0, 700.0), (1400.0, 620.0), (1282.0, 1024.0), false), (1297.0, 700.0));
+    }
+
+    #[test]
+    fn dragging_a_scaled_window_keeps_the_pictures_shape() {
+        let (rest, px) = ((220.0, 80.0), (1280.0, 1024.0));
+        let (min, max) = ((600.0, 400.0), (1512.0, 944.0));
+        let start = (860.0, 592.0); // half size
+        let drag = |now, to| drag_in_shape(start, now, to, rest, px, min, max);
+        let in_shape = |(w, h): (f64, f64)| ((w - rest.0) / (h - rest.1) - 1.25).abs() < 0.01;
+        // The right edge out: the height follows, whether the system proposes
+        // the height the drag began with or the one it has now.
+        assert_eq!(drag(start, (988.0, 592.0)), (988.0, 694.0));
+        assert_eq!(drag((988.0, 694.0), (924.0, 592.0)), (924.0, 643.0));
+        assert_eq!(drag((988.0, 694.0), (924.0, 694.0)), (924.0, 643.0));
+        // The bottom edge: the width follows.
+        assert_eq!(drag(start, (860.0, 694.0)).1, 694.0);
+        // A corner, in and out.
+        for to in [(1000.0, 600.0), (700.0, 580.0), (870.0, 800.0)] {
+            assert!(in_shape(drag(start, to)), "{to:?}");
+        }
+        // Never past the screen or under the window's least size.
+        let big = drag(start, (3000.0, 2000.0));
+        assert!(big.0 <= max.0 && big.1 <= max.1 && in_shape(big), "{big:?}");
+        let small = drag(start, (300.0, 300.0));
+        assert!(small.0 >= min.0 && small.1 >= min.1 && in_shape(small), "{small:?}");
     }
 
     #[test]

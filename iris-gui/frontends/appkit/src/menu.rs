@@ -21,23 +21,25 @@ fn system(mtm: MainThreadMarker, title: &str, action: Sel, key: &str) -> Retaine
 
 /// Check the menu bar's item for `on` and uncheck the items for `off`.
 pub fn check(on: &str, off: &[&str]) {
-    fn walk(menu: &NSMenu, on: &str, off: &[&str]) {
-        for item in menu.itemArray().iter() {
-            if let Some(id) = item.identifier().map(|i| i.to_string()) {
-                if id == on {
-                    item.setState(objc2_app_kit::NSControlStateValueOn);
-                } else if off.contains(&id.as_str()) {
-                    item.setState(objc2_app_kit::NSControlStateValueOff);
-                }
-            }
-            if let Some(sub) = item.submenu() {
-                walk(&sub, on, off);
-            }
-        }
-    }
     let mtm = MainThreadMarker::new().expect("main thread");
     if let Some(bar) = NSApplication::sharedApplication(mtm).mainMenu() {
-        walk(&bar, on, off);
+        check_in(&bar, &[on], off);
+    }
+}
+
+/// The same in one menu and its submenus, with any number checked.
+pub fn check_in(menu: &NSMenu, on: &[&str], off: &[&str]) {
+    for item in menu.itemArray().iter() {
+        if let Some(id) = item.identifier().map(|i| i.to_string()) {
+            if on.contains(&id.as_str()) {
+                item.setState(objc2_app_kit::NSControlStateValueOn);
+            } else if off.contains(&id.as_str()) {
+                item.setState(objc2_app_kit::NSControlStateValueOff);
+            }
+        }
+        if let Some(sub) = item.submenu() {
+            check_in(&sub, on, off);
+        }
     }
 }
 

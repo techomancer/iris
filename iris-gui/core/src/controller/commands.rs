@@ -94,6 +94,7 @@ pub fn tip(id: &str, keys: &KeyMap) -> Option<Tip> {
         tb::INSERT_DISC => (Icon::InsertDisc, t!("tb-insert-disc"), None),
         tb::BROWSE_FILES => (Icon::BrowseFiles, t!("tb-browse-files"), Some(Command::BrowseFiles)),
         tb::DETACH_DISPLAY => (Icon::DetachDisplay, t!("tb-detach"), Some(Command::DetachDisplay)),
+        tb::DISPLAY_SIZE => (Icon::DisplayScale, t!("tb-display-size"), None),
         tb::FULL_SCREEN => (Icon::FullScreen, t!("tb-full-screen"), Some(Command::FullScreen)),
         tb::SERIAL_CONSOLE => (Icon::SerialConsole, t!("tb-serial-console"), Some(Command::SerialConsole)),
         tb::MACHINE_SETTINGS => (Icon::MachineSettings, t!("tb-settings"), Some(Command::MachineSettings)),
@@ -112,13 +113,20 @@ pub fn tip(id: &str, keys: &KeyMap) -> Option<Tip> {
 }
 
 /// The menu under a toolbar button: the forced version of a graceful power
-/// action (Shut Down: Power Off; Restart: Reset), empty for others. Whether
-/// an entry can run is `AppController::command_enabled`, asked when it shows.
+/// action (Shut Down: Power Off; Restart: Reset), or the ways to size the
+/// display; empty for others. Whether an entry can run is
+/// `AppController::command_enabled`, asked when it shows.
 pub fn toolbar_menu(id: &str) -> Vec<MenuEntry> {
     let entry = |cmd: &str, label: String, tip: String| MenuEntry { id: cmd.to_string(), label, tooltip: Some(tip), enabled: Enabled::Yes };
     match id {
         tb::SHUT_DOWN_GUEST => vec![entry(tb::POWER_OFF, t!("tb-power-off"), t!("tb-power-off-tip"))],
         tb::RESTART => vec![entry(tb::RESET, t!("tb-reset"), t!("tb-reset-tip"))],
+        tb::DISPLAY_SIZE => vec![
+            entry(menu::VIEW_ACTUAL, t!("tb-size-actual"), t!("tb-size-actual-tip")),
+            entry(menu::VIEW_FIT, t!("mb-view-fit"), t!("tb-size-fit-tip")),
+            entry(menu::VIEW_STRETCH, t!("mb-view-stretch"), t!("tb-size-stretch-tip")),
+            entry(tb::FULL_SCREEN, t!("tb-size-full-screen"), t!("tb-size-full-screen-tip")),
+        ],
         _ => Vec::new(),
     }
 }
@@ -420,7 +428,7 @@ impl AppController {
             // machine has (`Workstation::read_disk`).
             tb::BROWSE_FILES => machine(),
             menu::CAPTURE if super::display::follows_pointer(self.prefs()) => Enabled::No(t!("prefs-pointer-no-capture")),
-            tb::DETACH_DISPLAY | tb::FULL_SCREEN | menu::SEND_F11 | menu::SEND_CAD | menu::SEND_ESC | menu::CAPTURE => {
+            tb::DETACH_DISPLAY | tb::FULL_SCREEN | tb::DISPLAY_SIZE | menu::SEND_F11 | menu::SEND_CAD | menu::SEND_ESC | menu::CAPTURE => {
                 need_running()
             }
             tb::SERIAL_CONSOLE | menu::CHECK_NETWORK => need_running(),

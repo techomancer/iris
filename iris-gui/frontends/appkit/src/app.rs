@@ -401,6 +401,9 @@ pub fn tick() {
             if took {
                 s.win.display.draw();
             }
+            if s.win.display.take_resized() {
+                later(Box::new(|| snap_window(true)));
+            }
         } else {
             s.win.display.set_head1_waiting(mtm(), false);
         }
@@ -909,7 +912,28 @@ pub fn command(id: &str) {
     if let Some(c) = routed.shell {
         shell_command(c);
     }
-    refresh();
+    {
+        use iris_gui_core::controller::commands::menu as m;
+        // Actual Size is a window's: picking it leaves full screen.
+        if id == m::VIEW_ACTUAL && with(|s| s.app.display().fullscreen()) == Some(true) {
+            display(iris_gui_core::controller::display::DisplayAction::ToggleFullScreen);
+        }
+        refresh();
+        // Picking the size in force again snaps a window that has drifted.
+        if id == m::VIEW_ACTUAL || id == m::VIEW_FIT {
+            snap_window(true);
+        }
+    }
+}
+
+/// The size a window may take while the user drags it (`MainWindow::drag_size`).
+pub fn drag_size(w: &objc2_app_kit::NSWindow, to: objc2_foundation::NSSize) -> objc2_foundation::NSSize {
+    with(|s| s.win.drag_size(w, to)).unwrap_or(to)
+}
+
+/// Snap the display's window to its picture (`MainWindow::snap`).
+pub fn snap_window(grow: bool) {
+    let _ = with(|s| s.win.snap(grow));
 }
 
 /// Input and capture for the display: applied at once, without a full
@@ -1052,7 +1076,7 @@ fn shell_command(c: ShellCommand) {
             })]);
         }
         ShellCommand::FitWindow => {
-            with(|s| s.win.fit_window());
+            with(|s| s.win.fit_window(true));
         }
     }
 }

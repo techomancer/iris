@@ -34,6 +34,10 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Front ends
 
+- Mac app: a Display Size button in the toolbar offers Windowed Actual Size, Scale to Fit, Stretch and Full Screen. The
+  window now snaps to the display and keeps its shape while resized instead of leaving black bars, shows scroll bars when a display at actual size
+  doesn't fit, and full screen always scales the display to the screen.
+
 - Monitor text entry preserves backslash and pipe with ISO/JIS host keyboard shapes on machines using PS/2 keyboards.
 
 - `iris --tui`: `c` opens the file's other settings, every key this machine reads outside its devices and the

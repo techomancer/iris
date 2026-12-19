@@ -439,14 +439,20 @@ Duplicate, Rename, Delete and Show in Finder. The status bar shows the speed
 and the disk and network lights; it says when a machine is stopping or
 applying disk changes, and how to release the mouse while it is captured.
 
-The guest display is at **Actual Size** by default (View menu or
-Preferences): one guest pixel to a point, sharp, black around it in a larger
-window and scrollable in a smaller one (the scroll wheel scrolls it while the
-mouse is not captured). **Scale to Fit** keeps the aspect ratio and
-**Stretch** fills the window; scaled, it is smoothed only at fractional sizes.
-**View > Size Window to Display** sizes the window to the picture as it is
-drawn, so there is no black around it and nothing to scroll. Full screen (the
-window's green button) gives the display the whole screen: it hides the
+The **Display Size** button in the toolbar (also the View menu and
+Preferences) picks how the guest display is sized. **Windowed Actual Size**,
+the default, is one guest pixel to a point, sharp: the window takes the
+guest's size, and has scroll bars when the screen has no room for all of it or
+you make the window smaller (the scroll wheel scrolls it while the mouse is not
+captured); it can't be dragged larger than the guest's screen. **Scale to Fit**
+keeps the aspect ratio, and so does the window while you drag its edge, so
+there is never black around the picture. **Stretch** fills the window whatever its shape; scaled,
+the picture is smoothed only at fractional sizes. The window snaps to the
+picture when you pick a size, when the guest changes resolution, and when you
+let go of the window's edge. **View > Size Window to Display** does it at any
+other time. **Full Screen** (also the window's green button) gives the display
+the whole screen, scaled to fit even if its size in a window is Actual Size: it
+hides the
 toolbar and menu bar until the pointer reaches the top, puts the library away
 (the pointer at the left edge slides it in over the display; the library
 button brings back the sidebar) and slides the

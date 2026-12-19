@@ -32,6 +32,7 @@ const ITEMS: &[&str] = &[
     tb::DUPLICATE,
     tb::DELETE,
     tb::DETACH_DISPLAY,
+    tb::DISPLAY_SIZE,
     tb::FULL_SCREEN,
     tb::SERIAL_CONSOLE,
     tb::MACHINE_SETTINGS,
@@ -117,6 +118,15 @@ pub fn set_layout(toolbar: &NSToolbar, layout: &[&str], separator: bool) {
     }
 }
 
+/// Check the ids in `on`, and uncheck the rest of `off`, in the toolbar buttons' menus.
+pub fn check(toolbar: &NSToolbar, on: &[&str], off: &[&str]) {
+    for item in toolbar.items().iter() {
+        if let Some(m) = item.downcast_ref::<objc2_app_kit::NSMenuToolbarItem>() {
+            crate::menu::check_in(&m.menu(), on, off);
+        }
+    }
+}
+
 fn make_item(mtm: MainThreadMarker, id: &NSString) -> Option<Retained<NSToolbarItem>> {
     let key = id.to_string();
     if key == tb::TITLE {
@@ -192,7 +202,10 @@ fn make_item(mtm: MainThreadMarker, id: &NSString) -> Option<Retained<NSToolbarI
     // SAFETY: the target is never dropped.
     unsafe {
         item.setTarget(Some(&t));
-        item.setAction(Some(sel!(act:)));
+        // With no action of its own, a click anywhere on it opens the menu.
+        if key != tb::DISPLAY_SIZE {
+            item.setAction(Some(sel!(act:)));
+        }
     }
     Some(item)
 }

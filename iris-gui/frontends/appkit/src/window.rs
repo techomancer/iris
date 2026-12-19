@@ -172,6 +172,10 @@ impl MainWindow {
         display_scroll.setHasVerticalScroller(true);
         display_scroll.setHasHorizontalScroller(true);
         display_scroll.setAutohidesScrollers(true);
+        // Bars that stay in view while there is something to scroll, beside
+        // the picture: the overlay ones show only during a scroll, and a
+        // guest screen cut off at the window's edge gives no other sign.
+        display_scroll.setScrollerStyle(objc2_app_kit::NSScrollerStyle::Legacy);
         // A clip view that refits the display whenever its own size changes
         // (a window resized from any edge, the sidebar sliding, scroll bars
         // coming and going), not only when the window says it resized. Set
@@ -274,6 +278,10 @@ impl MainWindow {
         sidebar.setMinimumThickness(150.0);
         sidebar.setMaximumThickness(360.0);
         sidebar.setCanCollapse(true);
+        // Its width is the user's, not a share of the window's (a sidebar
+        // item asks for 15% by default).
+        // SAFETY: a constant AppKit defines.
+        sidebar.setPreferredThicknessFraction(unsafe { objc2_app_kit::NSSplitViewItemUnspecifiedDimension });
         // The card runs up under the window buttons: no line across it.
         sidebar.setTitlebarSeparatorStyle(objc2_app_kit::NSTitlebarSeparatorStyle::None);
         let main_item = objc2_app_kit::NSSplitViewItem::splitViewItemWithViewController(&main_vc);
@@ -552,7 +560,8 @@ impl MainWindow {
         self.detached_note.setHidden(!away);
         self.display.set_captured(running && d.captured());
         self.display.set_follow(running && iris_gui_core::controller::display::follows_pointer(app.prefs()));
-        let sizing = iris_gui_core::controller::display::sizing(app.prefs());
+        let sizing = iris_gui_core::controller::display::sizing_in(app.prefs(), d.fullscreen());
+        let resize = sizing != self.display.sizing();
         let filter = match app.prefs().display_filter {
             iris_gui_core::controller::display::DisplayFilter::Auto => None,
             iris_gui_core::controller::display::DisplayFilter::Nearest => Some(true),
@@ -562,7 +571,17 @@ impl MainWindow {
         self.display.fit();
         {
             use iris_gui_core::controller::commands::menu as m;
-            crate::menu::check(app.display_size_item(), &[m::VIEW_ACTUAL, m::VIEW_FIT, m::VIEW_STRETCH]);
+            let modes = [m::VIEW_ACTUAL, m::VIEW_FIT, m::VIEW_STRETCH];
+            crate::menu::check(app.display_size_item(), &modes);
+            // The button's menu has Full Screen among the sizes. Actual Size is
+            // a window's, so it is not checked there (`sizing_in`).
+            let full = ids::toolbar::FULL_SCREEN;
+            let on = match (d.fullscreen(), app.display_size_item()) {
+                (true, m::VIEW_ACTUAL) => vec![full],
+                (true, size) => vec![full, size],
+                (false, size) => vec![size],
+            };
+            toolbar::check(&self.toolbar, &on, &[modes[0], modes[1], modes[2], full]);
         }
         self.display.set_overlay(mtm, app.display_overlay().as_deref());
         self.set_full_chrome(d.fullscreen() && self.detached.is_none());
@@ -574,11 +593,14 @@ impl MainWindow {
         let is_full = w.styleMask().contains(NSWindowStyleMask::FullScreen);
         if is_full != d.fullscreen() && !FULL_SCREEN_MOVING.with(|m| m.get()) {
             w.toggleFullScreen(None);
+        } else if resize {
+            // Another size picked, here or in Preferences.
+            self.snap(true);
         }
     }
 
-    /// Move the sidebar's divider to `w` points (for tests: as a drag
-    /// would) and report the width it settles at.
+    /// Move the sidebar's divider to `w` points, as a drag would, and report
+    /// the width it settles at.
     pub fn drag_sidebar(&self, w: f64) -> f64 {
         let split = self._split_vc.splitView();
         split.setPosition_ofDividerAtIndex(w, 0);
@@ -872,33 +894,101 @@ impl MainWindow {
         }
     }
 
-    /// Size the window that shows the display so the picture fills it as it
-    /// is drawn now: no black around it, nothing to scroll (at Actual Size a
-    /// guest larger than the window brings the window up to its size, as far
-    /// as the screen allows). The window keeps its top-left corner.
-    pub fn fit_window(&self) {
+    /// Size the window that shows the display so the picture fills it: no
+    /// black around it, nothing to scroll (at Actual Size a guest larger than
+    /// the window brings the window up to its size, as far as the screen
+    /// allows, and scrolls past that). The window keeps its top-left corner.
+    /// With `grow` false it only gives up what the picture leaves black.
+    pub fn fit_window(&self, grow: bool) {
+        let sidebar = || self.sidebar_view.frame().size.width;
+        let before = sidebar();
+        self.fit_window_once(grow, true);
+        // Resizing the window can take some of it from the sidebar, which
+        // leaves the display wider or narrower than its picture: give the
+        // sidebar its width back, then fit what is left.
+        if self.detached.is_none() && !self.full_chrome && !self.sidebar.isCollapsed() && (sidebar() - before).abs() > 0.5 {
+            self.drag_sidebar(before);
+            self.fit_window_once(grow, false);
+        }
+    }
+
+    fn fit_window_once(&self, grow: bool, animate: bool) {
         let w = self.detached.clone().unwrap_or_else(|| self.window.clone());
-        if w.styleMask().contains(NSWindowStyleMask::FullScreen) || self.display_scroll.isHidden() {
+        if w.styleMask().contains(NSWindowStyleMask::FullScreen)
+            || FULL_SCREEN_MOVING.with(|m| m.get())
+            || self.display_scroll.isHidden()
+        {
             return;
         }
-        let Some((pw, ph)) = self.display.picture_extent() else { return };
+        // A display shown just now has no size until the window lays it out.
+        w.layoutIfNeeded();
         // What the display has now, scroll bars included: they go once the
         // picture fits.
         let have = self.display_scroll.frame().size;
-        let mut frame = w.frame();
-        let (dw, dh) = (pw - have.width, ph - have.height);
-        let top = frame.origin.y + frame.size.height;
-        frame.size.width = (frame.size.width + dw).max(w.minSize().width);
-        frame.size.height = (frame.size.height + dh).max(w.minSize().height);
-        frame.origin.y = top - frame.size.height;
-        if let Some(screen) = w.screen() {
-            let vis = screen.visibleFrame();
-            frame.size.width = frame.size.width.min(vis.size.width);
-            frame.size.height = frame.size.height.min(vis.size.height);
-            frame.origin.x = frame.origin.x.min(vis.origin.x + vis.size.width - frame.size.width).max(vis.origin.x);
-            frame.origin.y = frame.origin.y.max(vis.origin.y).min(vis.origin.y + vis.size.height - frame.size.height);
+        let Some(picture) = self.display.picture_extent(have) else { return };
+        let now = w.frame();
+        let vis = w.screen().map(|s| s.visibleFrame());
+        let max = vis.map_or((f64::MAX, f64::MAX), |v| (v.size.width, v.size.height));
+        let (width, height) = iris_gui_core::controller::display::window_around(
+            (now.size.width, now.size.height),
+            (have.width, have.height),
+            picture,
+            (w.minSize().width, w.minSize().height),
+            max,
+            scroller_width(w.mtm()),
+            grow,
+        );
+        if (width - now.size.width).abs() < 0.5 && (height - now.size.height).abs() < 0.5 {
+            return;
         }
-        w.setFrame_display_animate(frame, true, true);
+        let top = now.origin.y + now.size.height;
+        let mut frame = NSRect::new(NSPoint::new(now.origin.x, top - height), NSSize::new(width, height));
+        if let Some(vis) = vis {
+            frame.origin.x = frame.origin.x.min(vis.origin.x + vis.size.width - width).max(vis.origin.x);
+            frame.origin.y = frame.origin.y.max(vis.origin.y).min(vis.origin.y + vis.size.height - height);
+        }
+        w.setFrame_display_animate(frame, true, animate);
+    }
+
+    /// The size to allow when the user drags the display's window to
+    /// `proposed`. Scaled to fit, the window keeps the picture's shape; at
+    /// Actual Size it stops at the picture's size; Stretch goes anywhere.
+    pub fn drag_size(&self, w: &NSWindow, proposed: NSSize) -> NSSize {
+        use iris_gui_core::controller::display::{drag_in_shape, window_around, Sizing};
+        if w.styleMask().contains(NSWindowStyleMask::FullScreen)
+            || FULL_SCREEN_MOVING.with(|m| m.get())
+            || self.display_scroll.isHidden()
+            || self.display.window().is_none_or(|d| *d != *w)
+        {
+            return proposed;
+        }
+        let Some((px, gap)) = self.display.guest_extent() else { return proposed };
+        let pair = |s: NSSize| (s.width, s.height);
+        let (now, have, to) = (pair(w.frame().size), pair(self.display_scroll.frame().size), pair(proposed));
+        let rest = (now.0 - have.0, now.1 - have.1);
+        let min = pair(w.minSize());
+        let max = w.screen().map_or((f64::MAX, f64::MAX), |s| pair(s.visibleFrame().size));
+        let (width, height) = match self.display.sizing() {
+            Sizing::Stretch => to,
+            Sizing::Fit { .. } => {
+                let start = DRAG_START.with(|d| d.get()).unwrap_or(now);
+                drag_in_shape(start, now, to, (rest.0 + gap, rest.1), px, min, max)
+            }
+            Sizing::Actual => {
+                let view = (to.0 - rest.0, to.1 - rest.1);
+                window_around(to, view, (px.0 + gap, px.1), min, max, scroller_width(w.mtm()), false)
+            }
+        };
+        NSSize::new(width, height)
+    }
+
+    /// Snap the window to the picture after something other than Size Window
+    /// to Display changed one of them. Stretch fills any window, so there is
+    /// nothing to snap to.
+    pub fn snap(&self, grow: bool) {
+        if self.display.sizing() != iris_gui_core::controller::display::Sizing::Stretch {
+            self.fit_window(grow);
+        }
     }
 
     /// Lay the toolbar out again when its items or its sidebar separator
@@ -972,7 +1062,12 @@ impl MainWindow {
         let model = app.overview().map(|o| o.spec).unwrap_or_default();
         // The toolbar follows the machine's state. A new layout builds a new
         // (empty) machine capsule, so fill the capsule after it.
-        let layout = app.toolbar_layout();
+        let mut layout = app.toolbar_layout();
+        // The display's size beside the other things to do with a running
+        // machine.
+        if let Some(at) = layout.iter().position(|id| *id == ids::toolbar::SERIAL_CONSOLE) {
+            layout.insert(at + 1, ids::toolbar::DISPLAY_SIZE);
+        }
         if layout != self.toolbar_layout {
             self.toolbar_layout = layout;
             self.toolbar_separator = None;
@@ -1213,6 +1308,22 @@ thread_local! {
     static TOAST_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// A window is in its full-screen animation.
     static FULL_SCREEN_MOVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The size of the window being dragged when the drag began.
+    static DRAG_START: std::cell::Cell<Option<(f64, f64)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The thickness of the display's scroll bars, which take room of their own.
+fn scroller_width(mtm: MainThreadMarker) -> f64 {
+    objc2_app_kit::NSScroller::scrollerWidthForControlSize_scrollerStyle(
+        objc2_app_kit::NSControlSize::Regular,
+        objc2_app_kit::NSScrollerStyle::Legacy,
+        mtm,
+    )
+}
+
+fn drag_begins(n: &objc2_foundation::NSNotification) {
+    let size = n.object().and_then(|o| o.downcast::<NSWindow>().ok()).map(|w| w.frame().size);
+    DRAG_START.with(|d| d.set(size.map(|s| (s.width, s.height))));
 }
 
 /// A window starts into or out of full screen (by the green button, the
@@ -1228,6 +1339,10 @@ fn full_screen_moved(on: bool) {
     crate::app::display(iris_gui_core::controller::display::DisplayAction::FullScreenChanged(on));
     // Whatever waited for the animation (a detached window closing) goes on.
     crate::app::later(Box::new(crate::app::refresh));
+    if !on {
+        // Back in a window: around the picture at the size it has there.
+        crate::app::later(Box::new(|| crate::app::snap_window(true)));
+    }
 }
 
 define_class!(
@@ -1245,6 +1360,24 @@ define_class!(
         fn resized(&self, _n: &objc2_foundation::NSNotification) {
             // The display's size follows the window (Actual Size scrolls).
             crate::app::display_fit();
+        }
+
+        #[unsafe(method(windowWillStartLiveResize:))]
+        fn start_live_resize(&self, n: &objc2_foundation::NSNotification) {
+            drag_begins(n);
+        }
+
+        #[unsafe(method(windowWillResize:toSize:))]
+        fn will_resize(&self, w: &NSWindow, to: NSSize) -> NSSize {
+            crate::app::drag_size(w, to)
+        }
+
+        /// The user let go of the window's edge: give up what the picture
+        /// still leaves black (whole multiples only).
+        #[unsafe(method(windowDidEndLiveResize:))]
+        fn end_live_resize(&self, _n: &objc2_foundation::NSNotification) {
+            DRAG_START.with(|d| d.set(None));
+            crate::app::later(Box::new(|| crate::app::snap_window(false)));
         }
 
         #[unsafe(method(windowDidChangeOcclusionState:))]
@@ -1336,6 +1469,24 @@ define_class!(
         fn resized(&self, _n: &objc2_foundation::NSNotification) {
             // The display's size follows the window (Actual Size scrolls).
             crate::app::display_fit();
+        }
+
+        #[unsafe(method(windowWillStartLiveResize:))]
+        fn start_live_resize(&self, n: &objc2_foundation::NSNotification) {
+            drag_begins(n);
+        }
+
+        #[unsafe(method(windowWillResize:toSize:))]
+        fn will_resize(&self, w: &NSWindow, to: NSSize) -> NSSize {
+            crate::app::drag_size(w, to)
+        }
+
+        /// The user let go of the window's edge: give up what the picture
+        /// still leaves black (whole multiples only).
+        #[unsafe(method(windowDidEndLiveResize:))]
+        fn end_live_resize(&self, _n: &objc2_foundation::NSNotification) {
+            DRAG_START.with(|d| d.set(None));
+            crate::app::later(Box::new(|| crate::app::snap_window(false)));
         }
 
         #[unsafe(method(windowDidChangeOcclusionState:))]

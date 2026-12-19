@@ -21,6 +21,15 @@ tb-detach = Detach Display
 tb-attach = Attach Display
 display-detached-note = The display is in its own window.
 tb-full-screen = Enter Full Screen
+# The display size button, and what its menu offers besides Scale to Fit and
+# Stretch (named as in the View menu).
+tb-display-size = Display Size
+tb-size-actual = Windowed Actual Size
+tb-size-actual-tip = One point for each pixel of the machine's screen. The window takes the screen's size, with scroll bars if it can't be that large.
+tb-size-fit-tip = As large as the window allows, keeping the screen's shape. The window closes up around it.
+tb-size-stretch-tip = Fill the window, whatever its shape.
+tb-size-full-screen = Full Screen
+tb-size-full-screen-tip = Fill the whole screen, keeping the shape of the machine's screen.
 tb-serial-console = Serial Console
 tb-settings = Machine Settings
 tb-no-cdrom = This machine has no CD-ROM drive.
