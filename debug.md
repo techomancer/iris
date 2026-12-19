@@ -583,7 +583,7 @@ devices are [listed below](#sgi-o2-ip32).
 | `envy ...` | The same as `ice1724 ...` (the chip is the Envy24HT) |
 | `ps2 status` | PS/2 controller state |
 | `ps2 type <ascii>` / `ps2 enter` / `ps2 esc` | Type text / press Enter / press Esc (Esc stops PROM autoboot). On the Origin 3200 and Onyx 3000, and on a Fuel with `[fuel] usb_input = true`, these, `ps2 key` and `ps2 mouse` go to the USB keyboard and mouse, and `ps2 status` still shows the PS/2 side |
-| `ps2 key <shift\|ctrl\|alt> <down\|up>` | Hold or release a modifier |
+| `ps2 key <shift\|ctrl\|alt\|delete\|tab> <down\|up>` | Hold or release a modifier, or press or release Delete or Tab |
 | `ps2 mouse <dx> <dy> [buttons]` | Relative mouse motion with an optional button mask (1 left, 2 right, 4 middle) |
 | `serial status` | SCC channel A/B registers and FIFOs (Indy, Indigo2) |
 | `vino status` | VINO registers, channel state, descriptor cache |
