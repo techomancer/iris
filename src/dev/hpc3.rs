@@ -1,6 +1,6 @@
 use std::sync::{Arc, OnceLock};
 use parking_lot::{Mutex, MutexGuard};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::fs::File;
 use std::io::Write as IoWrite;
 use crate::devlog::{devlog_on, LogModule};
@@ -79,6 +79,8 @@ pub const ENET_TX_FIFO_BASE: u32 = 0x2E000;
 pub const MISC_BASE: u32 = 0x30000;
 pub const MISC_INTSTAT: u32 = 0x0000;
 pub const MISC_GIO_MISC: u32 = 0x0004;
+/// `MISC_GIO_MISC` bit 1: descriptors are fetched and written back in little-endian order.
+pub const MISC_DES_ENDIAN: u32 = 1 << 1;
 pub const MISC_EEPROM_DATA: u32 = 0x0008;
 pub const MISC_INTSTAT_BUG: u32 = 0x000C;
 pub const MISC_GIO_BUS_ERROR: u32 = 0x0010;
@@ -238,6 +240,17 @@ pub const HPC3_PDMA_CHAN_ENET_TX: u32 = 11;
 // PBUS DMA Config
 pub const PBUS_DMACFG_DS16: u32      = 1 << 18; // Bit 18: ds_16 — 16-bit device
 pub const PBUS_DMACFG_EVEN_HIGH: u32 = 1 << 19; // Bit 19: even_high — even bytes on high bus (15:8)
+
+/// Where a `size`-byte DMA unit at `addr` sits in iris's big-endian memory. A little-endian
+/// GIO64 transfer puts byte 0 on bits 7:0.
+fn dma_addr(little: bool, addr: u32, size: u32) -> u64 {
+    (addr ^ if little { 8 - size } else { 0 }) as u64
+}
+
+/// The halfword holding a descriptor's byte count, bits 15:0 of its BC word.
+fn desc_bc_half(little: bool, desc: u32) -> u64 {
+    dma_addr(little, desc + PDMA_DESC_BC_OFFSET, 4) + 2
+}
 
 struct Hpc3State {
     intstat: u32,
@@ -401,6 +414,8 @@ struct PdmaChannel {
     active_mask: u32,
     sys_mem: Option<Arc<dyn BusDevice>>,
     endian: bool,
+    /// `MISC_DES_ENDIAN`, shared by every channel: the descriptors' byte order.
+    des_endian: Arc<AtomicBool>,
     even_high: bool,    // PBUS only: even bytes on high bus lane (bit 19 of dmacfg)
     /// The channel's DMA-completion interrupt (SCSI channels only).
     irq: Option<IrqLine>,
@@ -429,7 +444,7 @@ struct PdmaChannel {
 }
 
 impl PdmaChannel {
-    fn new(id: usize, dump_enabled: Arc<AtomicU32>) -> Self {
+    fn new(id: usize, dump_enabled: Arc<AtomicU32>, des_endian: Arc<AtomicBool>) -> Self {
         Self {
             id,
             armed: Arc::new(ArmSignal::default()),
@@ -440,6 +455,7 @@ impl PdmaChannel {
             active_mask: PDMA_CTRL_ACT,
             sys_mem: None,
             endian: false,
+            des_endian,
             even_high: false,
             irq: None,
             dump_enabled,
@@ -511,9 +527,10 @@ fn start_transaction(&mut self) {
                 // Word 0: Buffer Address (PADDR)
                 // Word 1: Byte Count & Flags (CNTINFO)
                 // Word 2: Next Descriptor (PNEXT)
-                let w_addr = { let _r = mem.read32((nbdp + PDMA_DESC_CBP_OFFSET) as u64); if _r.is_ok() { let d = _r.data; d } else { 0 } };
-                let w_cnt = { let _r = mem.read32((nbdp + PDMA_DESC_BC_OFFSET) as u64); if _r.is_ok() { let d = _r.data; d } else { 0 } };
-                let w_next = { let _r = mem.read32((nbdp + PDMA_DESC_NBP_OFFSET) as u64); if _r.is_ok() { let d = _r.data; d } else { 0 } };
+                let des = self.des_endian.load(Ordering::Relaxed);
+                let w_addr = { let _r = mem.read32(dma_addr(des, nbdp + PDMA_DESC_CBP_OFFSET, 4)); if _r.is_ok() { let d = _r.data; d } else { 0 } };
+                let w_cnt = { let _r = mem.read32(dma_addr(des, nbdp + PDMA_DESC_BC_OFFSET, 4)); if _r.is_ok() { let d = _r.data; d } else { 0 } };
+                let w_next = { let _r = mem.read32(dma_addr(des, nbdp + PDMA_DESC_NBP_OFFSET, 4)); if _r.is_ok() { let d = _r.data; d } else { 0 } };
 
                 // Track current descriptor pointer for HPC3 writeback at interrupt time.
                 // RX (ch10): crbdp = address of descriptor currently being filled.
@@ -574,7 +591,8 @@ fn start_transaction(&mut self) {
     fn rx_room(&mut self) -> RxRoom {
         if !self.is_active() { return RxRoom::Stopped; }
         let Some(mem) = self.sys_mem.as_ref() else { return RxRoom::Room };
-        let word1 = |d: u32| mem.read32((d + PDMA_DESC_BC_OFFSET) as u64).data;
+        let le = self.des_endian.load(Ordering::Relaxed);
+        let word1 = |d: u32| mem.read32(dma_addr(le, d + PDMA_DESC_BC_OFFSET, 4)).data;
         if word1(self.crbdp) & PDMA_DESC_EOX == 0 { return RxRoom::Room; }
         let current = self.crbdp;
         self.rx_filled.retain(|&d| d != current && word1(d) & PDMA_DESC_ROWN == 0);
@@ -632,7 +650,7 @@ fn start_transaction(&mut self) {
         if self.id < 8 {
             let addr = self.cbp;
             let mem_val = if let Some(mem) = &self.sys_mem {
-                { let _r = mem.read32(addr as u64); if _r.is_ok() { _r.data } else { return None } }
+                { let _r = mem.read32(dma_addr(self.endian, addr, 4)); if _r.is_ok() { _r.data } else { return None } }
             } else {
                 return None;
             };
@@ -655,18 +673,17 @@ fn start_transaction(&mut self) {
 
         let addr = self.cbp;
         let step = if self.width_16 { 2 } else { 1 };
-        let swap = self.endian;
 
         let val = if let Some(mem) = &self.sys_mem {
             if self.width_16 {
-                let _r = mem.read16(addr as u64);
+                let _r = mem.read16(dma_addr(self.endian, addr, 2));
                 if _r.is_ok() {
-                    let v = if swap { _r.data.swap_bytes() } else { _r.data };
+                    let v = _r.data;
                     self.handle_dump(addr, &v.to_be_bytes(), true);
                     Some(v as u32)
                 } else { None }
             } else {
-                let _r = mem.read8(addr as u64);
+                let _r = mem.read8(dma_addr(self.endian, addr, 1));
                 if _r.is_ok() {
                     self.handle_dump(addr, &[_r.data], true);
                     Some(_r.data as u32)
@@ -700,16 +717,14 @@ fn start_transaction(&mut self) {
         if self.id < 8 {
             let addr = self.cbp;
             let mem_val = if self.width_16 {
-                let v = val as u16;
-                let v = if self.endian { v.swap_bytes() } else { v };
-                (v as u32) << 16
+                (val as u16 as u32) << 16
             } else {
                 let v = val as u8;
                 (v as u32) << 24
             };
 
             if let Some(mem) = &self.sys_mem {
-                mem.write32(addr as u64, mem_val);
+                mem.write32(dma_addr(self.endian, addr, 4), mem_val);
                 self.handle_dump(addr, &mem_val.to_be_bytes(), false);
             }
             return self.advance(4, eop);
@@ -717,15 +732,14 @@ fn start_transaction(&mut self) {
 
         let addr = self.cbp;
         let step = if self.width_16 { 2 } else { 1 };
-        let swap = self.endian;
 
         if let Some(mem) = &self.sys_mem {
             if self.width_16 {
-                let v = if swap { (val as u16).swap_bytes() } else { val as u16 };
-                mem.write16(addr as u64, v);
+                let v = val as u16;
+                mem.write16(dma_addr(self.endian, addr, 2), v);
                 self.handle_dump(addr, &v.to_be_bytes(), false);
             } else {
-                mem.write8(addr as u64, val as u8);
+                mem.write8(dma_addr(self.endian, addr, 1), val as u8);
                 self.handle_dump(addr, &[val as u8], false);
             }
         }
@@ -793,13 +807,13 @@ fn start_transaction(&mut self) {
                 // copy names a descriptor it no longer expects, and it resets
                 // the interface.
                 if let Some(mem) = &self.sys_mem {
-                    let w = mem.read32((self.crbdp + PDMA_DESC_BC_OFFSET) as u64);
+                    let w = mem.read32(dma_addr(self.des_endian.load(Ordering::Relaxed), self.crbdp + PDMA_DESC_BC_OFFSET, 4));
                     if w.is_ok() { self.eox = w.data & PDMA_DESC_EOX != 0; }
                 }
                 let rem = (self.bc & 0x3FFF) as u16;
                 if self.log_active() { dlog_dev!(LogModule::Pdma, "PDMA[10]: RX writeback crbdp={:08x}+6 ← rem_bc={:04x}", self.crbdp, rem); }
                 if let Some(mem) = &self.sys_mem {
-                    mem.write16((self.crbdp + 6) as u64, rem);
+                    mem.write16(desc_bc_half(self.des_endian.load(Ordering::Relaxed), self.crbdp), rem);
                 }
                 if self.rx_filled.len() == RX_FILLED_MAX { self.rx_filled.pop_front(); }
                 self.rx_filled.push_back(self.crbdp);
@@ -830,7 +844,7 @@ fn start_transaction(&mut self) {
             if self.id == 11 && self.eop && self.cpfxbdp != 0 {
                 if self.log_active() { dlog_dev!(LogModule::Pdma, "PDMA[11]: TX writeback cpfxbdp={:08x}+6 ← TXD", self.cpfxbdp); }
                 if let Some(mem) = &self.sys_mem {
-                    mem.write16((self.cpfxbdp + 6) as u64, ENET_BC_TXD);
+                    mem.write16(desc_bc_half(self.des_endian.load(Ordering::Relaxed), self.cpfxbdp), ENET_BC_TXD);
                 }
             }
             if self.eox {
@@ -1245,6 +1259,7 @@ pub struct Hpc3 {
     scsi_dev1: Option<Arc<Wd33c93a>>,
     hal2: Option<Arc<Hal2>>,
     pdma_dump: Arc<AtomicU32>,
+    des_endian: Arc<AtomicBool>,
     /// The machine's gateway settings, kept so a DaynaPort SCSI target can be
     /// given its own `NatEngine` sharing the backend selection (NAT vs PCAP)
     /// and the NFS export, but with its own subnet and MAC.
@@ -1293,6 +1308,7 @@ impl Hpc3 {
         let gateway_cfg = GatewayConfig::from_network(&net);
         let rtc = Arc::new(Ds1x86::new(8192, nvram_path, rtc_offset, tm.clock().clone()));
         let pdma_dump = Arc::new(AtomicU32::new(0));
+        let des_endian = Arc::new(AtomicBool::new(false));
         
         let state = Arc::new(Mutex::new(Hpc3State {
             intstat: 0,
@@ -1318,7 +1334,7 @@ impl Hpc3 {
         let mut pdma_ops: Vec<Arc<dyn PdmaChannelOps>> = Vec::new();
         let mut dma_clients: Vec<Arc<dyn DmaClient>> = Vec::new();
         for i in 0..12 {
-            let mut chan = PdmaChannel::new(i, pdma_dump.clone());
+            let mut chan = PdmaChannel::new(i, pdma_dump.clone(), des_endian.clone());
             if i == HPC3_PDMA_CHAN_SCSI0 as usize || i == HPC3_PDMA_CHAN_SCSI1 as usize {
                 chan.active_mask = SCSI_CTRL_ACTIVE; // 0x10 for SCSI
             } else if i == HPC3_PDMA_CHAN_ENET_RX as usize || i == HPC3_PDMA_CHAN_ENET_TX as usize {
@@ -1404,6 +1420,7 @@ impl Hpc3 {
             scsi_dev1,
             hal2,
             pdma_dump,
+            des_endian,
             net_base,
             guinness,
         }
@@ -2180,6 +2197,7 @@ impl BusDevice for Hpc3 {
             match reg_off {
                 MISC_GIO_MISC => {
                     self.state.lock().gio_misc = val;
+                    self.des_endian.store(val & MISC_DES_ENDIAN != 0, Ordering::Relaxed);
                     dlog_dev!(LogModule::Hpc3, "HPC3: GIO_MISC ({:08x}) = {:08x}", addr, val);
                 }
                 MISC_EEPROM_DATA => {
@@ -2336,6 +2354,7 @@ impl Resettable for Hpc3 {
             let mut state = self.state.lock();
             state.intstat = 0;
             state.gio_misc = 0;
+            self.des_endian.store(false, Ordering::Relaxed);
             state.eeprom_reg = 0;
             state.pbus_pio = [0; 0x1000];
         }
@@ -2444,6 +2463,7 @@ impl Saveable for Hpc3 {
         let mut state = self.state.lock();
         if let Some(x) = get_field(v, "intstat")    { state.intstat    = toml_u32(x).unwrap_or(0); }
         if let Some(x) = get_field(v, "gio_misc")   { state.gio_misc   = toml_u32(x).unwrap_or(0); }
+        self.des_endian.store(state.gio_misc & MISC_DES_ENDIAN != 0, Ordering::Relaxed);
         if let Some(x) = get_field(v, "eeprom_reg") { state.eeprom_reg = toml_u32(x).unwrap_or(0); }
         if let Some(r) = get_field(v, "pbus_pio")   { load_u32_slice(r, &mut state.pbus_pio); }
         let vol_r = state.pbus_pio[VOLUME_RIGHT_PIO_IDX];
@@ -2481,8 +2501,8 @@ mod tests {
         let (en, en_line) = LevelProbe::line();
         let dump = Arc::new(AtomicU32::new(0));
         let chans = [
-            Arc::new(Mutex::new(PdmaChannel::new(8, dump.clone()))),
-            Arc::new(Mutex::new(PdmaChannel::new(9, dump))),
+            Arc::new(Mutex::new(PdmaChannel::new(8, dump.clone(), Arc::default()))),
+            Arc::new(Mutex::new(PdmaChannel::new(9, dump, Arc::default()))),
         ];
         let state = Arc::new(Mutex::new(Hpc3State { intstat: 0, gio_misc: 0, eeprom_reg: 0, pbus_pio: [0; 0x1000] }));
         let irqs = Arc::new(Hpc3Interrupts {
@@ -3103,6 +3123,84 @@ mod enet_rx_chain_tests {
         let t = std::time::Instant::now();
         assert!(dma.wait_active(std::time::Duration::from_secs(20)));
         assert!(t.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    /// A channel's endian bit puts byte `a` of its data at `a ^ 7`; without the bit
+    /// nothing moves.
+    #[test]
+    fn scsi_dma_bytes_follow_the_channel_endian_bit() {
+        for (ctrl, lanes) in [(SCSI_CTRL_ENDIAN, [7usize, 6, 5, 4, 3]), (0, [0, 1, 2, 3, 4])] {
+            let (hpc3, ram) = one_descriptor(0);
+            hpc3.write32(reg(SCSI0_BASE + SCSI_NBDP), 0x100);
+            hpc3.write32(reg(SCSI0_BASE + SCSI_CTRL), ctrl | SCSI_CTRL_ACTIVE);
+            let dma = PdmaClientImpl::new(hpc3.pdma_channels[8].clone());
+            for b in 1..=5u32 {
+                dma.write(b, b == 5);
+            }
+            for (i, lane) in lanes.iter().enumerate() {
+                assert_eq!(ram.read8((0x1000 + lane) as u64).data, i as u8 + 1, "ctrl {ctrl:#x} byte {i}");
+            }
+        }
+    }
+
+    /// The device side reads the same lanes.
+    #[test]
+    fn scsi_dma_reads_follow_the_channel_endian_bit() {
+        let (hpc3, ram) = one_descriptor(0);
+        for (i, v) in [10u8, 11, 12, 13].iter().enumerate() {
+            ram.write8((0x1000 + (i ^ 7)) as u64, *v);
+        }
+        hpc3.write32(reg(SCSI0_BASE + SCSI_NBDP), 0x100);
+        hpc3.write32(reg(SCSI0_BASE + SCSI_CTRL), SCSI_CTRL_ENDIAN | SCSI_CTRL_DIR | SCSI_CTRL_ACTIVE);
+        let dma = PdmaClientImpl::new(hpc3.pdma_channels[8].clone());
+        let got: Vec<u32> = (0..4).map(|_| dma.read().unwrap().0).collect();
+        assert_eq!(got, [10, 11, 12, 13]);
+    }
+
+    /// With the descriptor bit set the three words are fetched at their words xor 4;
+    /// the channel's data bit is independent of it.
+    #[test]
+    fn descriptors_follow_des_endian_and_data_follows_the_channel_bit() {
+        for (des, chan) in [(true, false), (true, true), (false, true)] {
+            let hpc3 = hpc3_for_test();
+            let ram = Arc::new(Ram(Mutex::new(vec![0; 0x2000])));
+            hpc3.set_phys(ram.clone());
+            let at = |a: u32| if des { (a ^ 4) as u64 } else { a as u64 };
+            ram.write32(at(0x100), 0x1000);
+            ram.write32(at(0x104), PDMA_DESC_EOX | PDMA_DESC_EOP | PDMA_DESC_XIE | 0x600);
+            ram.write32(at(0x108), 0x100);
+            if des {
+                hpc3.write32(reg(MISC_BASE + MISC_GIO_MISC), MISC_DES_ENDIAN);
+            }
+            hpc3.write32(reg(SCSI0_BASE + SCSI_NBDP), 0x100);
+            hpc3.write32(reg(SCSI0_BASE + SCSI_CTRL), if chan { SCSI_CTRL_ENDIAN } else { 0 } | SCSI_CTRL_ACTIVE);
+            let dma = PdmaClientImpl::new(hpc3.pdma_channels[8].clone());
+            dma.write(0x5A, true);
+            let lane = if chan { 7 } else { 0 };
+            assert_eq!(ram.read8(0x1000 + lane).data, 0x5A, "des {des} chan {chan}");
+        }
+    }
+
+    /// A little-endian audio channel's sample word lands at its word xor 4, with the
+    /// sample in the same bits; a big-endian one stays put.
+    #[test]
+    fn pbus_words_follow_the_channel_endian_bit() {
+        for (little, at) in [(true, 0x1004usize), (false, 0x1000)] {
+            let hpc3 = hpc3_for_test();
+            let ram = Arc::new(Ram(Mutex::new(vec![0; 0x2000])));
+            hpc3.set_phys(ram.clone());
+            {
+                let mut c = hpc3.pdma_channels[1].lock();
+                c.cbp = 0x1000;
+                c.bc = 4;
+                c.width_16 = true;
+                c.endian = little;
+                c.ctrl |= PDMA_CTRL_ACT;
+                c.eox = true;
+            }
+            hpc3.pdma_channels[1].lock().dma_write(0x1234, false);
+            assert_eq!(ram.read32(at as u64).data, 0x1234_0000, "little {little}");
+        }
     }
 
     /// The buses a board builds are the ones its slot list declares.
