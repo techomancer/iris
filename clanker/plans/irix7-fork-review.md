@@ -131,7 +131,7 @@ already existed for the R10000, so they added two geometry aliases and flipped
 the selector.
 
 ```rust
-// src/cpu/mips_cache_shadow.rs
+// iris-cpu/src/mips_cache_shadow.rs
 pub type R4400ShadowCache =
     ShadowCache<16384, 16, 16384, 16, 1048576, 128, false, 0x0000_0440, 0x0000_0500, 48, false>;
 pub type R5000ShadowCache =
@@ -235,7 +235,7 @@ debugging:
 
 ### 2.4 REX3-JIT hot/cold compile queue — **TAKE**
 
-`951da794` (#58), new `src/dev/ng1/rex3_jit_queue.rs` (+209).
+`951da794` (#58), new `iris-ng1/src/rex3_jit_queue.rs` (+209).
 
 The shader compiler took work from one bounded `SyncSender`; a full channel
 dropped the request, which was deliberate (never block the GFIFO consumer) but
@@ -340,7 +340,7 @@ This is a straight improvement and the direction we would have gone anyway.
 
 ### 2.8 MC decode table by pointer swap — **TAKE**
 
-`06a6d38a` + `372c058b` (#41), `src/physical.rs` +467/−99.
+`06a6d38a` + `372c058b` (#41), `iris-mem/src/physical.rs` +467/−99.
 
 The 65536-slot decode table was mutated in place by `remap_banks` while other
 threads indexed it. Now it is built off to the side and published with one
@@ -402,7 +402,7 @@ to *this*, not to the switch dispatch it shipped with (§4.3).
 the feature reduced to a no-op. The host `Instant` anchor is **gone**:
 
 ```rust
-// src/cpu/mips_core.rs
+// iris-cpu/src/mips_core.rs
 pub const NS_PER_GUEST_CYCLE: u64 = 10;
 ```
 
@@ -436,7 +436,7 @@ time on average while staying monotonic and derived from cycles within a
 window. That is the thing to build, not this.
 
 **What to keep from #43 anyway:** the *timer queue* is good independent of the
-clock policy. `src/cpu/guest_timer.rs` (+482) gives one ordered queue of
+clock policy. `iris-cpu/src/guest_timer.rs` (+482) gives one ordered queue of
 absolute `hot.cycles` deadlines with a stable same-deadline tie-break; the 8254
 PIT channels and the CP0 Compare deadline both register on it; the run loop
 drains it once per dispatch batch; named deadlines are serialisable and re-sorted
@@ -724,7 +724,7 @@ leave the prototype.
 
 ### 4.10 Record/replay journal — **PARK**
 
-`6628353a` + `2f5b89e1` (#47), `src/cpu/journal.rs` (+443), `test/journal/run.sh`.
+`6628353a` + `2f5b89e1` (#47), `iris-cpu/src/journal.rs` (+443), `test/journal/run.sh`.
 A journal keyed on guest cycles, driven over the real run loop with a CI
 assertion. It only means anything if the clock is cycle-derived, so it is
 downstream of §3.1. Revisit if we ever take a calibrated cycle clock.

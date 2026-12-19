@@ -382,7 +382,7 @@ impl Bcm5701 {
     /// The processors' cycle counters, by CPU number, which hold a
     /// completion until the processor that sent last has run on (see
     /// `rx_arrival_cycles`). Set before the machine starts.
-    pub fn set_cpu_cycles(&self, cycles: Vec<crate::cpu::mips_core::CyclesPtr>) {
+    pub fn set_cpu_cycles(&self, cycles: Vec<crate::traits::CyclesPtr>) {
         self.st.lock().cpu_cycles = cycles;
     }
 

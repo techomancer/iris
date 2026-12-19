@@ -39,7 +39,7 @@ guide and changelog when it lands.
   validated representation; XZ/Extreme and board-presence mismatches fail.
   Full XZ/Extreme round trips, continued drawing, reset, invalid late state,
   named-part errors and machine-level disk/in-memory paths have regressions.
-  Sources: [GR2 save/load](../src/dev/gr2/mod.rs),
+  Sources: [GR2 save/load](../iris-gr2/src/lib.rs),
   [machine snapshots/checkpoints](../src/machine.rs).
 - [x] **Implementation — IMPACT snapshots and rollback.** Schema 8 stores
   named content-addressed Front/DCB/GE, HQ3, RSS, pixel/clip-ID and TE1 parts,
@@ -49,14 +49,14 @@ guide and changelog when it lands.
   serializing host GPU objects. Product round trips, partial-CFIFO
   continuation, invalid-state rollback, Octane lifecycle and Vulkan/D3D12
   reseeding have regressions.
-  Sources: [MGRAS save/load](../src/dev/mgras/mod.rs),
+  Sources: [MGRAS save/load](../iris-mgras/src/lib.rs),
   [board design](mgras/DESIGN.md).
 - [ ] **Validation — IMPACT snapshot workload matrix.** Extend the structural
   and drawing-continuation regressions to guest context eviction, textured
   scenes and guest-programmed resolution changes, with framebuffer/readback
   comparisons before and after disk restore and in-memory rollback.
-  Sources: [MGRAS tests](../src/dev/mgras/mgras_tests.rs),
-  [Octane HQ4](../src/dev/mgras/hq4.rs).
+  Sources: [MGRAS tests](../iris-mgras/src/mgras_tests.rs),
+  [Octane HQ4](../iris-mgras/src/hq4.rs).
 - [ ] **Implementation/validation — snapshot every active device.** Audit
   HAL2, VINO/CDMC, DaynaPort, Ultra64, host networking, and HostGL against the
   state actually captured in `Machine`. Define reset/reconnect behavior for
@@ -178,7 +178,7 @@ guide and changelog when it lands.
   run that gate, deterministic regeneration and link/size security checks.
   A dropped first batch is rejected even when later draws overlap.
   Metal/D3D12 corpus runs, real GFIFO-full back-pressure and broader REX3 modes
-  remain open. See the [corpus README](../src/dev/ng1/testdata/README.md).
+  remain open. See the [corpus README](../iris-ng1/src/testdata/README.md).
 - [ ] **Implementation — VPro quad worker pool.** Balance shading and stores over a pool fed by the rasteriser in batches of ~16 quads, the rasteriser running a quad itself when the pool is dry, in-order completion by atomics per 8x8-grid position. See `clanker/plans/odyssey-quad-pipeline.md`, "Idea: a quad worker pool".
 - [ ] **Implementation — VPro memory access, specialised.** Board-memory
   access goes through run-time field decoding per pixel (`odyssey/view.rs`).
@@ -203,23 +203,23 @@ guide and changelog when it lands.
   Complete when independent guest diagnostics and depth/stencil/double-buffer
   workloads pass on Solid, High, and Maximum configurations.
   Sources: [recorded gaps](mgras/DESIGN.md),
-  [pixel memory](../src/dev/mgras/pixmem.rs), [RSS](../src/dev/mgras/rss.rs).
+  [pixel memory](../iris-mgras/src/pixmem.rs), [RSS](../iris-mgras/src/rss.rs).
 - [ ] **Validation/implementation — IMPACT GL and textures.** Build a token
   and visual coverage matrix for context switching/eviction, geometry,
   clipping, lighting, fog, texture download/formats/filtering/LOD, readback,
   and state shared with X. Implement gaps discovered by captured workloads;
   do not treat recent OKR fixes as exhaustive GL coverage. Complete when
   traces replay and framebuffer/readback comparisons match expected output.
-  Sources: [GE HLE](../src/dev/mgras/gl.rs), [TE1](../src/dev/mgras/te1.rs),
-  [record/replay](../src/dev/mgras/record.rs).
+  Sources: [GE HLE](../iris-mgras/src/gl.rs), [TE1](../iris-mgras/src/te1.rs),
+  [record/replay](../iris-mgras/src/record.rs).
 - [ ] **Implementation/validation — GR2 command and display fidelity.**
   Inventory HQ2 commands that still take the unimplemented-command path;
   prioritize tokens used by shipped X/irisGL software. Resolve the source's
   unverified pixel/context/display-layout assumptions with captured commands
   and hardware references. Complete when XZ/Extreme PROM, X, context,
   pixel-transfer, and 3D workloads pass with independent visual/readback checks.
-  Sources: [HQ2](../src/dev/gr2/hq2.rs), [GL](../src/dev/gr2/gl.rs),
-  [RE3](../src/dev/gr2/re3.rs), [compositor](../src/dev/gr2/gr2comp.rs).
+  Sources: [HQ2](../iris-gr2/src/hq2.rs), [GL](../iris-gr2/src/gl.rs),
+  [RE3](../iris-gr2/src/re3.rs), [compositor](../iris-gr2/src/gr2comp.rs).
 - [ ] **Triage/validation — Newport cursor and primitive edge cases.**
   Reproduce the old scratch list's concerns: "cursor hotspot alignment"
   (marked half done) and "skip first/last for blocks?". Measure whether a
@@ -228,16 +228,16 @@ guide and changelog when it lands.
   expected image, including overlays/CID, logic ops, stipples, AA lines,
   blending, and dithering. Complete when old concerns are closed with evidence
   and all drawing paths agree with the intended hardware semantics.
-  Sources: [REX3](../src/dev/ng1/rex3.rs),
-  [generic drawing](../src/dev/ng1/rex3_generic.rs).
+  Sources: [REX3](../iris-ng1/src/rex3.rs),
+  [generic drawing](../iris-ng1/src/rex3_generic.rs).
 - [ ] **Validation — display modes and frontends.** Check guest-programmed
   IMPACT timings, GR2 scanout, Newport presets/dual heads, screenshots, GUI
   capture, resize/fullscreen, HiDPI, cursor/input alignment, and display-off/on.
   Complete when supported dimensions reach CLI, GUI, and capture without
   clipping or stale rows. Custom physical IMPACT VFO compatibility remains
   a separate hardware question.
-  Sources: [display interface](../src/gfx_display.rs),
-  [IMPACT sizing](../src/dev/mgras/frame.rs), [GUI capture](../iris-gui/core/src/model/framebuffer.rs).
+  Sources: [display interface](../iris-display/src/gfx_display.rs),
+  [IMPACT sizing](../iris-mgras/src/frame.rs), [GUI capture](../iris-gui/core/src/model/framebuffer.rs).
 
 ## Audio, video, and peripheral registers
 

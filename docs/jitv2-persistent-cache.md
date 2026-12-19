@@ -1,6 +1,6 @@
 # jitv2 persistent code cache — design
 
-Implemented in `src/cpu/jitv2/pcache.rs`; landed on 2026-09-29 (`36ec12b`).
+Implemented in `iris-cpu/src/jitv2/pcache.rs`; landed on 2026-09-29 (`36ec12b`).
 The September 24 measurements below predate that landing. Where the implementation departs from the plan below, the
 section says so.
 

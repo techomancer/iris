@@ -1901,14 +1901,6 @@ fn show_debug(ui: &mut Ui, cfg: &mut MachineConfig) -> ConfigAction {
     }
     #[cfg(feature = "perfetto")]
     show_perfetto(ui);
-    ui.separator();
-    ui.label(t!("config-debug-capture"));
-    Grid::new("capture_grid").num_columns(2).striped(true).show(ui, |ui| {
-        ui.label(t!("config-debug-gl-capture"));
-        ui.checkbox(&mut cfg.debug.gui_gl_capture, "")
-            .tip(t!("config-debug-gl-capture-tip"));
-        ui.end_row();
-    });
     subtitle(ui, t!("config-debug-audio-subtitle"));
     ui.separator();
     Grid::new("misc_grid").num_columns(2).striped(true).show(ui, |ui| {

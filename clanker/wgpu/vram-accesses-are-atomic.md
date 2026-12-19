@@ -1,6 +1,6 @@
 # Board memory on the GPU is accessed with atomics, because two pixels can share a word
 
-Status: 2026-11-06, design (texel reads plain since 2026-11-09), `src/dev/odyssey/wgpu/shaders/vram.wgsl`.
+Status: 2026-11-06, design (texel reads plain since 2026-11-09), `iris-odyssey/src/wgpu/shaders/vram.wgsl`.
 
 The raster pass gives each 8x8 tile one workgroup and each pixel one lane,
 so a pixel's own fields are touched by one lane and need no atomics. But

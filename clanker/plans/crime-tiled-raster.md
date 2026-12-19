@@ -243,7 +243,7 @@ access. Host CPU threads and the JIT are the only route.
 
 ## Where the code goes (M0, a pure move)
 
-`src/dev/crime/`:
+`iris-crime/src/`:
 
 | File | From | Contents |
 |---|---|---|
@@ -540,7 +540,7 @@ buffering. `imgsweep-compare.sh` diffs the readbacks.
 
 | | Work | Done when |
 |---|---|---|
-| M0 | move into `src/dev/crime/` (done 2026-12-04; `re/pipe.rs` split pending) | builds, all tests and replays unchanged |
+| M0 | move into `iris-crime/src/` (done 2026-12-04; `re/pipe.rs` split pending) | builds, all tests and replays unchanged |
 | M1 | register snapshot (`PipeRegs`), tile tables (`Tiles`), exact integer interpolants and fragment ops; still drawn per pixel on the RE thread (done 2026-12-05) | sweep no worse (274 to 300 of 370) |
 | M2 | 8x8 block walker with clip folded into the mask, block records, the interpreter block kernel; inline on the RE thread | sweep no worse; desktop and perfly replays faster or equal |
 | M3 | bins, ready queue, worker pool, `Prim` retire, fences, per-worker dirty pages (done 2026-12-05) | sweep identical with 1, 2, N threads and bin sizes 32/64/128; replays scale; bin size default chosen |

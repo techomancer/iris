@@ -390,7 +390,7 @@ fn onyx2(
     xbow.serve_bridge(ONYX2_BASEIO_WIDGET, &bridge);
 
     let status = crate::status::MachineStatus::without_ticks(heartbeat.clone());
-    let pipe = match cfg.graphics_entry().and_then(|b| Some((b.model.kona()?, b))) {
+    let pipe = match cfg.graphics_entry().and_then(|b| Some((crate::dev::kona::KonaProduct::of_board(b.model)?, b))) {
         Some((product, board)) => {
             let pipe_hosts = Arc::new(PipeHosts { widget: OnceLock::new(), up: upstream() });
             let kona_cfg = KonaConfig::new(product, board.raster_managers.into())?

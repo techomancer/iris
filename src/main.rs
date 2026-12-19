@@ -61,7 +61,7 @@ fn main() {
     if std::env::var_os("IRIS_DEBUG_LOG").is_some() {
         eprintln!("iris: IRIS_DEBUG_LOG is no longer read; use --log or [debug] log");
     }
-    if let Err(e) = iris::devlog::DEVLOG.start(&cfg) {
+    if let Err(e) = iris::devlog::start(&cfg) {
         eprintln!("iris: --log: {}", e);
         std::process::exit(1);
     }

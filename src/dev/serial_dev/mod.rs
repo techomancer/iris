@@ -18,7 +18,7 @@ pub mod spnav;
 use std::sync::Arc;
 
 /// The `serdev.*` trace points.
-pub const EVENTS: &[&str] = &["tty", "spaceball", "6dof"];
+pub const EVENTS: &[&str] = crate::devlog::events::SERDEV;
 pub(crate) const EV_TTY: u32 = crate::devlog::event(EVENTS, "tty");
 pub(crate) const EV_SPACEBALL: u32 = crate::devlog::event(EVENTS, "spaceball");
 pub(crate) const EV_6DOF: u32 = crate::devlog::event(EVENTS, "6dof");

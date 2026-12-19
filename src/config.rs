@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 
 use crate::cpu::parts::{self, Part};
-use crate::dev::kona::KonaProduct;
 use crate::devices::{BoardConfig, ConfiguredDevice, DeviceModel};
 use crate::topology::{scsi_target, DevicePlacement};
 
@@ -793,7 +792,7 @@ pub enum MachineProfile {
     /// the HPC3 board revision have to read high enough for the kernel to
     /// call the board an IP28.
     ///
-    /// Use an IMPACT board (`src/dev/mgras/`): an IP28 kernel carries no
+    /// Use an IMPACT board (`iris-mgras/src/`): an IP28 kernel carries no
     /// Newport driver, so REX3 is not an alternative for that guest.
     Indigo2Ip28,
     /// SGI O2 IP32: CRIME, MACE and GBE, with R5000/R10000/R12000. Uses the
@@ -1095,156 +1094,6 @@ impl MachineProfile {
     }
 }
 
-/// A graphics board model; its family is the device type that places it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum GraphicsBoard {
-    #[default]
-    Newport,
-    /// GR2 XZ (`src/dev/gr2`): 2 GE7 on Indigo2; on Indy the XZ has 4 GE7
-    /// (the Elan's), so `xz` there is the 4-GE board. In bring-up.
-    Xz,
-    /// GR2 Elan (4 GE7): the late Indigo2 XZ, which SGI sold as XZ and hinv names GR3-Elan. An Indy's XZ
-    /// is already this board.
-    Elan,
-    /// GR2 Extreme (8 GE7) (`src/dev/gr2`). In bring-up.
-    Extreme,
-    /// Solid IMPACT (1 GE11, 1 RE4).
-    SolidImpact,
-    /// High IMPACT (2 GE11, 1 RE4).
-    HighImpact,
-    /// Maximum IMPACT (2 GE11, 2 RE4).
-    MaxImpact,
-    V6,
-    V8,
-    /// VPro V10 (BUZZ B, 32 MB): on the Octane it gives the machine the Octane2's Crossbow and Bridge.
-    V10,
-    /// VPro V12 (BUZZ B, 128 MB), as the V10.
-    V12,
-    Ir2,
-    /// InfiniteReality2E: GE16-4, RM9, 64 MB texture.
-    Ir2e,
-    Ir3,
-}
-
-impl GraphicsBoard {
-    pub const ALL: [Self; 14] = [
-        Self::Newport,
-        Self::Xz,
-        Self::Elan,
-        Self::Extreme,
-        Self::SolidImpact,
-        Self::HighImpact,
-        Self::MaxImpact,
-        Self::V6, Self::V8, Self::V10, Self::V12,
-        Self::Ir2, Self::Ir2e, Self::Ir3,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Newport => "Newport (XL)",
-            Self::Xz => "GR2 XZ",
-            Self::Elan => "GR2 Elan",
-            Self::Extreme => "GR2 Extreme",
-            Self::SolidImpact => "IMPACT Solid",
-            Self::HighImpact => "IMPACT High",
-            Self::MaxImpact => "IMPACT Maximum",
-            Self::V6 => "VPro V6",
-            Self::V8 => "VPro V8",
-            Self::V10 => "VPro V10",
-            Self::V12 => "VPro V12",
-            Self::Ir2 => "InfiniteReality2",
-            Self::Ir2e => "InfiniteReality2E",
-            Self::Ir3 => "InfiniteReality3",
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Newport => "newport",
-            Self::Xz => "xz",
-            Self::Elan => "elan",
-            Self::Extreme => "extreme",
-            Self::SolidImpact => "solid",
-            Self::HighImpact => "high",
-            Self::MaxImpact => "max",
-            Self::V6 => "v6",
-            Self::V8 => "v8",
-            Self::V10 => "v10",
-            Self::V12 => "v12",
-            Self::Ir2 => "ir2",
-            Self::Ir2e => "ir2e",
-            Self::Ir3 => "ir3",
-        }
-    }
-
-    pub fn family(self) -> &'static str {
-        match self {
-            Self::Newport => "newport",
-            Self::Xz | Self::Elan | Self::Extreme => "express",
-            Self::SolidImpact | Self::HighImpact | Self::MaxImpact => "impact",
-            Self::V6 | Self::V8 | Self::V10 | Self::V12 => "vpro",
-            Self::Ir2 | Self::Ir2e | Self::Ir3 => "kona",
-        }
-    }
-
-    pub fn is_impact(self) -> bool {
-        matches!(self, Self::SolidImpact | Self::HighImpact | Self::MaxImpact)
-    }
-
-    /// The VPro boards (`src/dev/odyssey`).
-    pub fn is_vpro(self) -> bool {
-        matches!(self, Self::V6 | Self::V8 | Self::V10 | Self::V12)
-    }
-
-    pub fn kona(self) -> Option<KonaProduct> {
-        match self {
-            Self::Ir2 => Some(KonaProduct::Ir2),
-            Self::Ir2e => Some(KonaProduct::Ir2e),
-            Self::Ir3 => Some(KonaProduct::Ir3),
-            _ => None,
-        }
-    }
-}
-
-impl std::str::FromStr for GraphicsBoard {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let lower = s.trim().to_ascii_lowercase();
-        let key = match lower.as_str() {
-            "solidimpact" => "solid",
-            "highimpact" => "high",
-            "maximpact" => "max",
-            k => k,
-        };
-        Self::ALL.into_iter().find(|b| b.as_str() == key).ok_or_else(|| format!("unknown graphics model \"{s}\""))
-    }
-}
-
-impl Serialize for GraphicsBoard {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for GraphicsBoard {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let s = String::deserialize(deserializer)?;
-        s.parse::<GraphicsBoard>().map_err(serde::de::Error::custom)
-    }
-}
-
-impl std::fmt::Display for GraphicsBoard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.as_str())
-    }
-}
 
 /// Deprecated `[impact]` section: the IMPACT slot population of the Indigo2
 /// preview, replaced by an `impact` device entry. Kept so configs written before the change still load;
@@ -1303,33 +1152,20 @@ pub struct GraphicsSection {
     pub gpu_backend: String,
 }
 
-/// What draws the host window (`renderer`, `--renderer`).
+/// What draws the host window (`renderer`, `--renderer`). `wgpu` in a build
+/// with the `wgpu` feature, `gl` otherwise; a window that cannot get a wgpu
+/// device falls back to GL by itself.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum UiRenderer {
-    #[default]
+    #[cfg_attr(not(feature = "wgpu"), default)]
     Gl,
+    #[cfg_attr(feature = "wgpu", default)]
     Wgpu,
 }
 
-/// Where a board's raster unit runs (`[graphics] raster`, `--raster`).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub enum RasterUnit {
-    #[default]
-    Cpu,
-    Wgpu,
-}
 
-/// How a GPU-authoritative wgpu framebuffer reaches the window (`[graphics]
-/// gpu_present`, `--gpu-present`).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub enum WgpuPresent {
-    #[default]
-    Direct,
-    Readback,
-}
+pub use crate::gfx_display::{GraphicsBoard, RasterUnit, WgpuPresent};
 
 impl GraphicsSection {
     /// `threads`, or the board's `default` when unset.
@@ -1737,14 +1573,14 @@ impl Default for O2Section {
 
 /// Misc debug/capture runtime tuning (`[debug]` section). Applied to process
 /// env at Start. These knobs are independent of any particular JIT engine —
-/// gui_gl_capture picks iris-gui's framebuffer capture renderer, no_idle
-/// disables the interpreter's idle-park path, and `log` turns trace points on
+/// no_idle disables the interpreter's idle-park path, and `log` turns trace points on
 /// from startup (see `devlog`) — see their respective `IRIS_*` env var readers.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DebugConfig {
-    /// iris-gui only: use GlCompositor capture path (IRIS_GUI_GL=1).
-    #[serde(default)]
+    /// Retired: iris-gui's GL capture path is gone (every board now hands
+    /// over a finished frame). Still read, so older configs load; ignored.
+    #[serde(default, skip_serializing)]
     pub gui_gl_capture: bool,
     #[serde(default)]
     pub no_idle: bool,
@@ -1773,11 +1609,10 @@ impl DebugConfig {
     /// Default false/blank values preserve variables the caller already set;
     /// explicit nonempty values overwrite the corresponding variable.
     ///
-    /// A caller who sets `IRIS_NO_IDLE` or `IRIS_GUI_GL` keeps it when the
-    /// corresponding config value is false; an enabled setting publishes `1`.
+    /// A caller who sets `IRIS_NO_IDLE` keeps it when the config value is
+    /// false; an enabled setting publishes `1`.
     pub fn apply_env(&self) {
         set_or_remove_env("IRIS_NO_IDLE", if self.no_idle { "1" } else { "" });
-        set_or_remove_env("IRIS_GUI_GL", if self.gui_gl_capture { "1" } else { "" });
     }
 }
 
@@ -1797,28 +1632,12 @@ fn set_or_remove_env(key: &str, val: &str) {
     }
 }
 
-/// Where jitv2 compiles a region it has just found hot.
-///
-/// - `async`: on the compile pool's threads, while the CPU keeps interpreting
-///   the page until the compiled code is published. Fastest wall clock, but
-///   when a region switches from interpreted to compiled depends on thread
-///   timing, so no two runs execute the same host code.
-/// - `sync`: on the CPU thread, at the instruction that asked for it, and the
-///   compiled code runs at once. Slower to warm up, and the same every run.
-///   One CPU only: several share the pool's threads.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
-#[serde(rename_all = "snake_case")]
-#[clap(rename_all = "lower")]
-pub enum JitCompile {
-    #[default]
-    Async,
-    Sync,
-}
+pub use iris_cpu::JitCompile;
 
 /// jitv2 compile-pool tuning (`[jitv2]` section): the compile-pool thread
 /// count, fixed at process startup, never changed at runtime — see
 /// `CompileQueue::set_thread_count`'s own doc comment for why — plus the
-/// persistent on-disk code cache (`src/cpu/jitv2/pcache.rs`), applied to the
+/// persistent on-disk code cache (`iris-cpu/src/jitv2/pcache.rs`), applied to the
 /// process environment at `Start` the same way `DebugConfig` applies
 /// `[debug]` (see `Jitv2Config::apply_env`). `cache`/`cache_dir` used to be
 /// the undocumented `IRIS_JIT_CACHE`/`IRIS_JIT_CACHE_DIR` env vars; those
@@ -1885,7 +1704,7 @@ pub fn host_parallelism() -> usize {
 /// budget. They are the ones waiting for the compiles: a guest CPU that
 /// reaches a page with no compiled code does not block, it keeps running
 /// the interpreter until the pool publishes the page (see the dispatch
-/// gate in `src/cpu/mips_exec.rs`). The measured boot profile left the
+/// gate in `iris-cpu/src/mips_exec.rs`). The measured boot profile left the
 /// workers under half busy each while the guest's own threads ran at a
 /// quarter of a CPU — so the host had room to spare during exactly the
 /// phase the pool exists for, and a rule that also reserved the guest's
@@ -2451,11 +2270,11 @@ pub struct MachineConfig {
     #[serde(default = "default_lock_aspect_ratio")]
     pub lock_aspect_ratio: bool,
 
-    /// What draws the window: `gl` (default) or `wgpu` (the host GPU
-    /// through wgpu, on the same device as a board drawing there, so a
-    /// VPro frame composed on the GPU is presented without a readback;
-    /// needs a build with the `wgpu` feature). The iris-gui front end has
-    /// its own window and ignores this.
+    /// What draws the window: `wgpu` (the default in builds with the `wgpu`
+    /// feature: the host GPU through wgpu, where boards compose their frames
+    /// with no readback) or `gl` (the fallback, and the default without
+    /// the feature). A window that cannot get a wgpu device draws with GL.
+    /// The iris-gui front end has its own window and ignores this.
     #[serde(default)]
     pub renderer: UiRenderer,
     /// Wait for the host display's vertical sync when a frame is shown.
@@ -3610,7 +3429,7 @@ impl MachineConfig {
                 if board.is_none() {
                     return Err("the Onyx 3000 needs a graphics board: the Origin 3200 is the machine without one".into());
                 }
-                if let Some(product) = board.and_then(GraphicsBoard::kona) {
+                if let Some(product) = board.and_then(crate::dev::kona::KonaProduct::of_board) {
                     product.spec().check_host(crate::dev::kona::KonaHost::Onyx3000)?;
                 }
             }
@@ -4112,7 +3931,7 @@ pub struct Cli {
     #[arg(long = "gpu-present", alias = "newport-mode", value_name = "MODE")]
     pub gpu_present: Option<WgpuPresent>,
 
-    /// What draws the window: `gl` (default) or `wgpu` (needs a build with the `wgpu` feature).
+    /// What draws the window: `wgpu` (default in builds with the `wgpu` feature) or `gl`.
     #[arg(long = "renderer", value_name = "RENDERER")]
     pub renderer: Option<UiRenderer>,
 
@@ -4540,6 +4359,7 @@ mod export_tests {
     fn newport_resident_wgpu_raster_requires_the_feature_and_direct_renderer() {
         let mut cfg = MachineConfig::default();
         cfg.graphics.raster = RasterUnit::Wgpu;
+        cfg.renderer = UiRenderer::Gl;
         let error = cfg.validate().unwrap_err();
         if cfg!(feature = "wgpu") {
             assert!(error.contains("renderer = \"wgpu\""), "{error}");
@@ -4591,6 +4411,15 @@ mod export_tests {
     }
 
     #[test]
+    fn the_window_draws_with_wgpu_when_the_build_has_it() {
+        let expected = if cfg!(feature = "wgpu") { UiRenderer::Wgpu } else { UiRenderer::Gl };
+        assert_eq!(MachineConfig::default().renderer, expected);
+        let cfg: MachineConfig = toml::from_str("").unwrap();
+        assert_eq!(cfg.renderer, expected);
+        MachineConfig::default().validate().expect("the default renderer is valid in this build");
+    }
+
+    #[test]
     fn newport_mode_is_still_read_as_gpu_present() {
         let cfg: MachineConfig = toml::from_str("[graphics]
 raster = \"wgpu\"
@@ -4623,6 +4452,7 @@ newport_mode = \"readback\"
             let mut cfg = MachineConfig::default();
             cfg.set_graphics(Some(crate::devices::BoardConfig::new(board)));
             cfg.graphics.raster = RasterUnit::Wgpu;
+            cfg.renderer = UiRenderer::Gl;
             let error = cfg.validate_gpu_raster_gate().unwrap_err();
             if !cfg!(feature = "wgpu") {
                 assert!(error.contains("wgpu feature"), "{error}");

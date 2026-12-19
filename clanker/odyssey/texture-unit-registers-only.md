@@ -4,7 +4,7 @@ Status: 2026-11-04, current.
 
 ## Rule
 
-In `src/dev/odyssey`, a data structure is either a hardware register, or it
+In `iris-odyssey/src`, a data structure is either a hardware register, or it
 needs a reason: it caches state that is expensive to derive (latched when a
 primitive is issued, behind a dirty bit), or it holds data in flight between
 parallel stages (a draw job, a ring slot, a triangle record). There is no

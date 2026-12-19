@@ -39,4 +39,4 @@ GL's polygon stipple also uses shape 0 (`pipe/state.rs`), with its own
 bottom-up, LSB-first conversion in the library.
 
 Test: `a_shape_0_pattern_quad_paints_the_glyph_anchored_at_the_plane`
-(`src/dev/odyssey/tests/pixels.rs`).
+(`iris-odyssey/src/tests/pixels.rs`).

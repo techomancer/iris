@@ -36,7 +36,7 @@ The stages, with the board each one stands in for:
 
 ```mermaid
 flowchart TB
-    A[Vertices, state] --> B[Transform and lighting via src/dev/gl<br/>Geometry Engine]
+    A[Vertices, state] --> B[Transform and lighting via iris-base/src/gl<br/>Geometry Engine]
     B --> C[Clip: near and far geometrically, guard band in x and y<br/>Geometry Engine]
     C --> E[Vertex bus hand-off: typed vertices<br/>Geometry Engine to Raster Manager]
     E --> F[Set-up, cut to the viewport and clip rectangle<br/>Raster Manager]
@@ -67,9 +67,9 @@ flowchart TB
   GL enumerant and hardware count is a named constant in one `defs` module,
   transcribed from the board's published command table. No bare numbers in the
   rest of the code.
-- **Reuse.** `src/dev/gl/` is used the way VPro uses it: KONA implements
+- **Reuse.** `iris-base/src/gl/` is used the way VPro uses it: KONA implements
   `ClipVertex` for its own vertex type and its own `Geometry`. Nothing in
-  `src/dev/gl/`, MGRAS or VPro is edited.
+  `iris-base/src/gl/`, MGRAS or VPro is edited.
 
 ## Back end
 

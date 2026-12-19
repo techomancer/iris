@@ -1,7 +1,7 @@
 # The GPU unit's board memory has a CPU mirror, and two dirty maps keep the two in step
 
-Status: 2026-11-06, design, `src/dev/odyssey/wgpu/mod.rs` (`GpuRaster`),
-`src/dev/odyssey/vram.rs` (`DirtyBlocks`), `Board::raster_wait`.
+Status: 2026-11-06, design, `iris-odyssey/src/wgpu/mod.rs` (`GpuRaster`),
+`iris-odyssey/src/vram.rs` (`DirtyBlocks`), `Board::raster_wait`.
 
 The plan says board memory lives on the GPU and nothing on the CPU maps
 it. The front end still has code that reads and writes pixels itself

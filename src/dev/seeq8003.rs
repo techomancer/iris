@@ -17,7 +17,7 @@ use crate::irq::IrqLine;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use crate::cpu::mips_core::CyclesPtr;
+use crate::traits::CyclesPtr;
 use crate::devlog::LogModule;
 use parking_lot::Mutex;
 use std::thread;

@@ -98,8 +98,8 @@ Packaging iris-gui for a distribution, without network access: see
 To exercise a GPU raster (Newport, IMPACT or VPro) through iris-gui, build
 with `--features wgpu` and set `[graphics] raster = "wgpu"` plus
 `gpu_present = "readback"` in the
-machine TOML. Both the default CPU capture renderer and `IRIS_GUI_GL=1` path
-accept the synchronized compatibility frames. The default resident direct mode
+machine TOML. The capture renderer accepts the synchronized compatibility
+frames. The default resident direct mode
 remains available only in the standalone `iris` frontend.
 
 ### Verify that the default iris build is unaffected

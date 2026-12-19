@@ -1,5 +1,9 @@
 # The window presents only what changed
 
+Status: partly superseded 2026-12-18. The compositors named in section 1 are
+gone (Newport composes its own frame); the GL window's `FrameTexture` keeps
+the same rule: no upload when `status_bar_only` and the size match.
+
 Symptom: an idle IRIX desktop still kept the display thread busy. Every
 heartbeat (ten a second) uploaded the whole framebuffer to the GPU, rendered
 the picture into the FBO again and rebuilt the picture's mip chain, although
@@ -10,7 +14,7 @@ Three costs, one change:
 
 ## 1. The upload and the render
 
-`Slot::frame` (`src/display/mod.rs`) knows whether the board gave a new
+`Slot::frame` (`iris-display/src/display/mod.rs`) knows whether the board gave a new
 picture: `Composed::Frame`/`Gpu` means new, `Composed::Unchanged` means the
 frame on screen still stands. It writes that into `screen.status_bar_only`
 (`!new_frame && self.shown`). The compositor (`src/compositor.rs`,
@@ -45,7 +49,7 @@ the texture stays complete.
 
 ## 3. The marks
 
-IMPACT's `marks_show` (`src/dev/mgras/disp.rs`) tested every pixel of a
+IMPACT's `marks_show` (`iris-mgras/src/disp.rs`) tested every pixel of a
 mark's box: it painted the row's window IDs (a 2048-byte fill per row) and
 then scanned them. The VC3 line table already names the window IDs of a row
 as runs, so the test now walks the runs (`frame::for_each_did_in_row`) and

@@ -2,8 +2,8 @@
 //! buffer pool for the shell to upload as a texture (egui) or a Metal texture
 //! (AppKit) each frame.
 //!
-//! Default path: `CaptureRenderer` (CPU `SwCompositor`).
-//! Set `IRIS_GUI_GL=1` for GPU `GlCompositor` + readback (faster for GL demos).
+//! Every board hands over a finished frame in `Screen::fb_rgb`;
+//! `CaptureRenderer` publishes the rows of it that changed.
 //!
 //! ## Frame hand-off
 //!
@@ -41,20 +41,10 @@
 //!
 //! A published frame holds only its damaged band, so the sink cannot answer
 //! "give me the whole picture". Screenshots and VNC do not ask it: they read
-//! `Rex3Screen::rgba`, which the renderer keeps current — band by band, and only
-//! when `need_readback` says someone outside this process is looking (see
-//! [`mirror_band`]). That is the difference between a frame that costs nothing
-//! and one that costs a multi-megabyte copy.
+//! `Screen::rgba`, which the display thread fills from the finished frame
+//! when someone outside this process is looking.
 
-#[cfg(not(target_os = "ios"))]
-use iris::compositor::Compositor;
-use iris::compositor::SwCompositor;
-use iris::debug_overlay::DebugOverlay;
-use iris::disp::{Rex3Screen, FB_STRIDE};
-#[cfg(not(target_os = "ios"))]
-use iris::gl_compositor::GlCompositor;
-#[cfg(not(target_os = "ios"))]
-use iris::headless_gl::HeadlessGl;
+use iris::disp::{Screen, FB_STRIDE};
 use iris::dev::ng1::rex3::Renderer;
 use crate::model::job::Notify;
 use parking_lot::Mutex;
@@ -233,174 +223,62 @@ impl FrameSink {
     }
 }
 
-/// Headless `Renderer` that captures the composited frame into a `FrameSink`.
+/// Headless `Renderer` that captures the finished frame into a `FrameSink`.
 pub struct CaptureRenderer {
-    sink:       FrameSink,
-    seq:        u64,
-    compositor: SwCompositor,
-    damage:     RowDamage,
+    sink:   FrameSink,
+    seq:    u64,
+    damage: RowDamage,
+    /// The frame with the head's overlay blended in, while it shows one.
+    blended: Vec<u32>,
 }
 
 impl CaptureRenderer {
     pub fn new(sink: FrameSink) -> Self {
-        Self {
-            sink,
-            seq: 0,
-            compositor: SwCompositor::new(),
-            damage: RowDamage::new(),
-        }
+        Self { sink, seq: 0, damage: RowDamage::new(), blended: Vec::new() }
     }
 }
 
 impl Renderer for CaptureRenderer {
-    fn present(
-        &mut self,
-        screen:         &mut Rex3Screen,
-        _overlay:       &mut DebugOverlay,
-        _bar: &[u32],
-        need_readback:  bool,
-        live_fb_rgb:    Option<&[u32]>,
-        live_fb_aux:    Option<&[u32]>,
-    ) {
-        let _ = (live_fb_rgb, live_fb_aux);
+    fn present(&mut self, screen: &Screen, _bar: &[u32]) {
         let width  = screen.width;
         let height = screen.height;
         if width == 0 || height == 0 { return; }
 
-        // Heartbeat-only refresh: the compositor sets `status_bar_only` when
-        // nothing in the guest display changed and only the emulator's own
-        // status bar would. iris-gui shows its own status chrome and never bakes
-        // that bar into the frame, so there's nothing to push here.
-        if screen.status_bar_only && self.sink.seq() > 0 {
-            return;
-        }
-
-        let src = screen.compositor_source_from(live_fb_rgb, live_fb_aux);
-        self.compositor.compose_pixels(&src);
-        drop(src);
+        // Heartbeat-only refresh: nothing in the guest display changed and
+        // only the emulator's own status bar would. iris-gui shows its own
+        // status chrome and never bakes that bar into the frame, so there's
+        // nothing to push here.
+        let pixels: &[u32] = match screen.overlay() {
+            // The overlay may change on a frame whose picture did not: blend
+            // it in here, as the windows blend their overlay layer.
+            Some(overlay) => {
+                if self.blended.len() < screen.fb_rgb.len() {
+                    self.blended.resize(screen.fb_rgb.len(), 0);
+                }
+                iris::disp::blend_overlay(&screen.fb_rgb, overlay, width, height, &mut self.blended);
+                &self.blended
+            }
+            None if screen.status_bar_only && self.sink.seq() > 0 => return,
+            None => &screen.fb_rgb,
+        };
 
         // Band of scanlines that changed since the frame the GUI is showing.
         // `None` = nothing moved at all: no pack, no publish, no wake. The GUI
         // keeps the texture it already has and goes back to sleep.
-        let Some((dirty_y, dirty_h)) = self.damage.diff(self.compositor.pixels(), width, height)
+        let Some((dirty_y, dirty_h)) = self.damage.diff(pixels, width, height)
             else { return };
 
         let mut frame = self.sink.take_free();
-        pack_frame(&mut frame, self.compositor.pixels(), width, height, dirty_y, dirty_h);
+        pack_frame(&mut frame, pixels, width, height, dirty_y, dirty_h);
         self.seq = self.seq.wrapping_add(1);
         frame.seq = self.seq;
         if self.sink.publish(frame) {
             // Only now does the GUI's texture come to match this frame.
-            self.damage.remember(self.compositor.pixels(), width, height);
-            if need_readback {
-                mirror_band(screen, self.compositor.pixels(), width, height, dirty_y, dirty_h);
-            }
-        } else if need_readback {
-            // The GUI is behind and this frame was dropped, so `screen.rgba`
-            // still holds the last *published* frame — the same baseline the
-            // band above was diffed against, which makes a banded mirror wrong.
-            // Copy the whole frame instead: VNC must not stall behind a slow
-            // GUI, and this is the rare path.
-            mirror_band(screen, self.compositor.pixels(), width, height, 0, height as u32);
+            self.damage.remember(pixels, width, height);
         }
     }
 
     fn resize(&mut self, _width: usize, _height: usize) {}
-}
-
-/// GPU compositor path: `GlCompositor` on a hidden GL context (REX3-Refresh thread).
-/// iOS has no OpenGL contexts of this kind, and no such path.
-#[cfg(not(target_os = "ios"))]
-pub struct GlCaptureRenderer {
-    sink:       FrameSink,
-    seq:        u64,
-    headless:   HeadlessGl,
-    compositor: GlCompositor,
-    rgba:       Vec<u32>,
-    damage:     RowDamage,
-}
-
-#[cfg(not(target_os = "ios"))]
-impl GlCaptureRenderer {
-    pub fn new(sink: FrameSink) -> Option<Self> {
-        let headless = HeadlessGl::new()?;
-        eprintln!("iris-gui: OpenGL capture renderer enabled (IRIS_GUI_GL=1)");
-        Some(Self {
-            sink,
-            seq: 0,
-            headless,
-            compositor: GlCompositor::new(),
-            rgba: Vec::new(),
-            damage: RowDamage::new(),
-        })
-    }
-}
-
-#[cfg(not(target_os = "ios"))]
-impl Renderer for GlCaptureRenderer {
-    fn present(
-        &mut self,
-        screen:         &mut Rex3Screen,
-        _overlay:       &mut DebugOverlay,
-        _bar: &[u32],
-        need_readback:  bool,
-        live_fb_rgb:    Option<&[u32]>,
-        live_fb_aux:    Option<&[u32]>,
-    ) {
-        let _ = (live_fb_rgb, live_fb_aux);
-        let width  = screen.width;
-        let height = screen.height;
-        if width == 0 || height == 0 { return; }
-
-        // See CaptureRenderer::present — no baked status bar, so a heartbeat-only
-        // refresh has nothing to push.
-        if screen.status_bar_only && self.sink.seq() > 0 {
-            return;
-        }
-
-        let needed = FB_STRIDE * iris::disp::FB_MAX_H;
-        if self.rgba.len() < needed {
-            self.rgba.resize(needed, 0);
-        }
-        if screen.prebuilt {
-            // GR2 hands over a finished frame (stride 2048, RGBA bytes):
-            // no GPU round trip needed.
-            self.rgba.copy_from_slice(&screen.fb_rgb[..needed]);
-        } else {
-            let src = screen.compositor_source_from(live_fb_rgb, live_fb_aux);
-            let gl = &self.headless.gl;
-            let _tex = self.compositor.compose(&src, gl);
-            drop(src);
-            self.compositor.readback_to_screen(&mut self.rgba, width, height, gl);
-        }
-
-        let Some((dirty_y, dirty_h)) = self.damage.diff(&self.rgba, width, height)
-            else { return };
-
-        let mut frame = self.sink.take_free();
-        pack_frame(&mut frame, &self.rgba, width, height, dirty_y, dirty_h);
-        self.seq = self.seq.wrapping_add(1);
-        frame.seq = self.seq;
-        if self.sink.publish(frame) {
-            self.damage.remember(&self.rgba, width, height);
-            if need_readback {
-                mirror_band(screen, &self.rgba, width, height, dirty_y, dirty_h);
-            }
-        } else if need_readback {
-            // Dropped: `screen.rgba` still holds the last published frame, so a
-            // band diffed against that baseline would be wrong — mirror it all.
-            mirror_band(screen, &self.rgba, width, height, 0, height as u32);
-        }
-    }
-
-    fn resize(&mut self, _width: usize, _height: usize) {}
-}
-
-#[cfg(not(target_os = "ios"))]
-impl Drop for GlCaptureRenderer {
-    fn drop(&mut self) {
-        self.compositor.destroy(&self.headless.gl);
-    }
 }
 
 /// Convert `pixels` (stride 2048, `0xFFBBGGRR`) into `frame.rgba` (tightly packed
@@ -439,35 +317,6 @@ fn pack_frame(
     }
 }
 
-/// Copy the band `dirty_y..dirty_y + dirty_h` of a composed frame (stride
-/// 2048, `0xAABBGGRR`) into `screen.rgba`, where everything outside this process
-/// reads it: the VNC server's `grab_loop`, `fresh_frame`, and the screenshot
-/// path. Same layout, same word format, so it is a row-wise copy — no
-/// conversion, exactly like the `--ci` path in REX3's refresh loop.
-///
-/// Only run when `need_readback` says someone is actually reading. The GUI
-/// never touches `screen.rgba`, so on the normal path this is the difference
-/// between a free frame and a multi-megabyte copy per frame.
-///
-/// A band is only meaningful against whatever `screen.rgba` already holds, so
-/// callers pass the band of the frame that was *published*: that is the frame
-/// `screen.rgba` was last synced to, and the one the GUI's texture holds.
-fn mirror_band(
-    screen:   &mut Rex3Screen,
-    pixels:   &[u32],
-    width:    usize,
-    height:   usize,
-    dirty_y:  u32,
-    dirty_h:  u32,
-) {
-    let first = dirty_y as usize;
-    let last  = (first + dirty_h as usize).min(height);
-    for y in first..last {
-        let row = y * FB_STRIDE;
-        screen.rgba[row..row + width].copy_from_slice(&pixels[row..row + width]);
-    }
-}
-
 /// Row-damage tracker for one head's frame stream.
 ///
 /// Holds the previous *published* frame and diffs each new one against it. The
@@ -475,7 +324,7 @@ fn mirror_band(
 /// is taken and uploaded before the next is composed — so a band of changed rows
 /// is exactly the region the GUI still has to upload.
 struct RowDamage {
-    /// Previous frame, stride 2048 (same layout as `SwCompositor::pixels`).
+    /// Previous frame, stride 2048 (same layout as `Screen::fb_rgb`).
     prev: Vec<u32>,
     w: usize,
     h: usize,
@@ -537,18 +386,15 @@ mod tests {
     const GREEN: u32 = 0x0000_FF00;
     const BLUE:  u32 = 0x00FF_0000;
 
-    /// A screen whose composed frame is whatever the test writes into `fb_rgb`:
-    /// `prebuilt` makes `compose_pixels` copy the rows straight through, so a
-    /// test drives the picture without depending on mode decoding.
-    fn prebuilt_screen(w: usize, h: usize) -> Rex3Screen {
-        let mut s = Rex3Screen::new();
+    /// A screen whose finished frame is whatever the test writes into `fb_rgb`.
+    fn prebuilt_screen(w: usize, h: usize) -> Screen {
+        let mut s = Screen::new();
         s.width = w;
         s.height = h;
-        s.prebuilt = true;
         s
     }
 
-    fn fill_row(screen: &mut Rex3Screen, y: usize, word: u32) {
+    fn fill_row(screen: &mut Screen, y: usize, word: u32) {
         let row = y * FB_STRIDE;
         for x in 0..screen.width {
             screen.fb_rgb[row + x] = word;
@@ -562,23 +408,19 @@ mod tests {
         }
     }
 
-    /// `present` ignores the overlay and status bar, but it wants them.
+    /// `present` ignores the status bar, but it wants one.
     struct Dummies {
-        overlay: DebugOverlay,
-        bar:     Vec<u32>,
+        bar: Vec<u32>,
     }
 
     impl Dummies {
         fn new() -> Self {
-            Self {
-                overlay: DebugOverlay::new(),
-                bar:     vec![0; iris::status::STRIP_STRIDE * iris::status::STATUS_BAR_HEIGHT],
-            }
+            Self { bar: vec![0; iris::status::STRIP_STRIDE * iris::status::STATUS_BAR_HEIGHT] }
         }
     }
 
-    fn present(r: &mut CaptureRenderer, screen: &mut Rex3Screen, d: &mut Dummies) {
-        r.present(screen, &mut d.overlay, &d.bar, false, None, None);
+    fn present(r: &mut CaptureRenderer, screen: &mut Screen, d: &mut Dummies) {
+        r.present(screen, &d.bar);
     }
 
     /// Copy `w`×`h` of a strided picture, as the GUI's texture would end up
@@ -820,28 +662,6 @@ mod tests {
     }
 
     #[test]
-    fn mirror_band_writes_only_the_band() {
-        let mut screen = Rex3Screen::new();
-        screen.width = 64;
-        screen.height = 32;
-        let mut pixels = vec![0u32; FB_STRIDE * FB_MAX_H];
-        fill_pixels_row(&mut pixels, 1, 64, RED);
-        fill_pixels_row(&mut pixels, 2, 64, RED);
-
-        // VNC reads `screen.rgba`, which the GUI never touches, so only the
-        // published band may be rewritten.
-        mirror_band(&mut screen, &pixels, 64, 32, 2, 1);
-        assert_eq!(screen.rgba[2 * FB_STRIDE], RED);
-        assert_eq!(screen.rgba[1 * FB_STRIDE], 0, "row 1 was not in the band");
-
-        // The dropped-frame path mirrors the whole frame instead: a band would
-        // be diffed against a screen the GUI never received.
-        mirror_band(&mut screen, &pixels, 64, 32, 0, 32);
-        assert_eq!(screen.rgba[1 * FB_STRIDE], RED, "a full mirror brings row 1 too");
-        assert_eq!(screen.rgba[3 * FB_STRIDE], 0, "rows the frame does not carry stay as they were");
-    }
-
-    #[test]
     fn the_sink_drops_a_frame_rather_than_queueing_it() {
         let sink = FrameSink::new();
         assert!(sink.publish(Frame { seq: 1, ..Frame::default() }));
@@ -877,14 +697,7 @@ mod tests {
     }
 }
 
-/// Pick CPU or GL capture renderer based on `IRIS_GUI_GL=1`.
+/// The renderer iris-gui attaches to each head.
 pub fn new_capture_renderer(sink: FrameSink) -> Box<dyn Renderer> {
-    #[cfg(not(target_os = "ios"))]
-    if std::env::var("IRIS_GUI_GL").map(|v| v == "1").unwrap_or(false) {
-        if let Some(r) = GlCaptureRenderer::new(sink.clone()) {
-            return Box::new(r);
-        }
-        eprintln!("iris-gui: IRIS_GUI_GL=1 but headless GL init failed — using CPU compositor");
-    }
     Box::new(CaptureRenderer::new(sink))
 }

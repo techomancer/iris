@@ -1576,7 +1576,7 @@ fn a_reply_waits_for_the_sending_processor_to_run_on() {
     const FLOOR: u64 = 1_000;
     // The processor's cycle counter, which outlives the device.
     let word: *mut u64 = Box::leak(Box::new(5_000u64));
-    let counter = crate::cpu::mips_core::CyclesPtr::new(word);
+    let counter = crate::traits::CyclesPtr::new(word);
     let mut rig = Rig::with(Bcm5701Config { rx_arrival_cycles: FLOOR, ..Bcm5701Config::new(MAC) });
     rig.dev.set_cpu_cycles(vec![counter]);
     rig.tx_open(TX_RING_LEN, 1, 0);

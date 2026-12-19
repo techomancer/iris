@@ -93,7 +93,7 @@ around it.
 
 PCI carries words; it has no byte order. A real card on a little-endian host
 stores the word on AD[31:0] as a host `u32`. Guest RAM is `u32` words in
-host order (guest byte `o` is at host offset `o ^ 3`, `src/ppmem/ppmem.rs`).
+host order (guest byte `o` is at host offset `o ^ 3`, `iris-mem/src/ppmem/ppmem.rs`).
 So the PCI word *is* the guest's memory word with no copy, exactly when the
 host bridge's rule is "word values":
 

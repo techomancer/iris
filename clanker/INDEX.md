@@ -61,7 +61,7 @@ CPU architecture: CP0, TLB and its fast paths, caches, FPU, LL/SC, CPU models. B
 
 ## jitv2/
 
-The MIPS JIT (`src/cpu/jitv2/`): design, Cranelift codegen, delay slots, invalidation, lockstep, measurements. Read `jit-v2-design.md` first. `jitv2/bc1/` holds the guest benchmark behind `bc1-is-an-ordinary-branch.md`.
+The MIPS JIT (`iris-cpu/src/jitv2/`): design, Cranelift codegen, delay slots, invalidation, lockstep, measurements. Read `jit-v2-design.md` first. `jitv2/bc1/` holds the guest benchmark behind `bc1-is-an-ordinary-branch.md`.
 
 | Note | Kind | Title |
 |---|---|---|
@@ -273,7 +273,7 @@ Newport (REX3): drawing semantics, HOSTRW, GFIFO, the REX3 JIT, trace and record
 | [fastclear-packs-colorvram-in-rgb-mode.md](rex3/fastclear-packs-colorvram-in-rgb-mode.md) | rule | Fastclear packs the 24-bit COLORVRAM to 4/8/12bpp in RGB mode; Xsgi fills 8-bit TrueColor windows that way (were red ramps). At 24 bits, plane order only with RWPACKED (NetBSD); IRIX writes packed BGR |
 | [fastclear-cid-divergence.md](rex3/fastclear-cid-divergence.md) | rule | FASTCLEAR + CID checking: three code paths, two of which ignored CID — 2026-09-15 |
 | [gfifo-batching-constraints.md](rex3/gfifo-batching-constraints.md) | measure | Batching GFIFO publication: what must still be ordered |
-| [REX3 synthetic replay corpus](../src/dev/ng1/testdata/README.md) | howto | Redistributable zero-state corpus, strict CPU gate and optional hardware GPU replay |
+| [REX3 synthetic replay corpus](../iris-ng1/src/testdata/README.md) | howto | Redistributable zero-state corpus, strict CPU gate and optional hardware GPU replay |
 | [guest-synthetic-capture-and-replay-divergence.md](rex3/guest-synthetic-capture-and-replay-divergence.md) | open | Guest REX3 scanout works; five old compiled captures need recapture |
 | [host-full-block-replicates.md](rex3/host-full-block-replicates.md) | rule | A host DRAW BLOCK with STOPONY fills the whole block from HOSTRW |
 | [hostrw-batching-design.md](rex3/hostrw-batching-design.md) | design | Batched HOSTRW / VDMA — design sketch |
@@ -590,7 +590,7 @@ Running IRIX as a guest: install, network setup, shell quirks, X defaults.
 
 ## wgpu/
 
-The host-GPU raster path (`src/wgpu`, `src/dev/<board>/wgpu`): what the kernels may assume of a GPU, and how they are held to the CPU models.
+The host-GPU raster path (`iris-display/src/wgpu`, `src/dev/<board>/wgpu`): what the kernels may assume of a GPU, and how they are held to the CPU models.
 
 | Note | Kind | Title |
 |---|---|---|
@@ -626,8 +626,9 @@ Plans, task briefs and reviews written for agents. Each states its own status; m
 
 | Note | Kind | Title |
 |---|---|---|
+| [crate-split.md](plans/crate-split.md) | plan | Splitting `iris` into crates: build-time and runtime measurements, what Gemini got wrong, iris-base and iris-mem done, Newport composes its own frame (GL compositor retired), next steps |
 | [display-refresh-common-layer.md](plans/display-refresh-common-layer.md) | plan | Issue #742: one refresh thread for all boards, guest-programmed refresh rate, vblank/compose/present callbacks, heads and host monitors, stereo (SBS, display glasses); survey of today's six display threads and of each board's timing, stereo and dual-head hardware |
-| [wgpu-ui.md](plans/wgpu-ui.md) | plan | The iris window on wgpu: a presenter in `src/wgpu`, the board's device shared, VPro frames presented with no readback, then Newport's compositor in WGSL |
+| [wgpu-ui.md](plans/wgpu-ui.md) | plan | The iris window on wgpu: a presenter in `iris-display/src/wgpu`, the board's device shared, VPro frames presented with no readback; GL compositor retired 2026-12-18, wgpu default next |
 | [cow-chd-sync-plan.md](plans/cow-chd-sync-plan.md) | plan | Plan: copy-on-write protection + "Syncing CHD file…" apply-on-shutdown |
 | [serial-peripherals.md](plans/serial-peripherals.md) | plan | Peripherals on guest serial ports: host serial passthrough, MIDI (Linux rawmidi bridge, rustysynth), Spaceball (hidraw) and Wacom (libinput) emulated from USB devices or passed through raw; interim `[midi]`/`[wacom]`/`[spaceball]` config; UART line-state plumbing and the SCC/16550 clock bugs found on the way; `[[devices]]` serial family after #871/#872 |
 | [GPUTodo.md](plans/GPUTodo.md) | plan | REX3 proper GPU mode: M0-M16 merged (#569, #750, #757, #758, #767); implementation record, backend matrix, validation gates, IMPACT/VPro/GR2 milestones M11-M16 |

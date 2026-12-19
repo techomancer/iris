@@ -225,7 +225,7 @@ at    = "slot_b"
 
 `v6`, `v8`, `v10` and `v12` are the four Octane VPro boards on the same
 port: a port of the VPro (Odyssey) model in jamesbraid/qemu-sgi-origami
-(`src/dev/odyssey`), with the X server and OpenGL drawn by the model's
+(`iris-odyssey/src`), with the X server and OpenGL drawn by the model's
 scalar rasteriser on the board's own thread. Each answers its board's
 widget revision, memory size and banks and the identity record on its
 NIC (`ODY32`, `ODY128`, `ODY32VERSIONB`, `ODY128VERSIONB`). The PROM draws

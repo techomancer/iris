@@ -74,7 +74,7 @@
 #define TESTDEV_RC_TIME_PCT(w) ((w) & 0xFFFu)
 #define TESTDEV_MAGIC     0x49524953u            /* 'I','R','I','S' */
 
-/* ── CPU identity (src/cpu/mips_core.rs:348-364) ──────────────────────────────── */
+/* ── CPU identity (iris-cpu/src/mips_core.rs:348-364) ──────────────────────────────── */
 #define PRID_R4400        0x00000440u
 #define PRID_R5000        0x00002321u
 #define FIR_R4000         0x00000500u
@@ -171,7 +171,7 @@
 #define EXC_WATCH         23   /* watchpoint                   */
 #define EXC_VCED          31   /* virtual coherency, data      */
 
-/* ── CP0 Config (src/cpu/mips_exec.rs:89-90 and around 777) ───────────────────── */
+/* ── CP0 Config (iris-cpu/src/mips_exec.rs:89-90 and around 777) ───────────────────── */
 #define CFG_K0_MASK       0x00000007u
 #define CFG_CU            0x00000008u
 #define CFG_DB            0x00000010u   /* dcache line: 0=16B 1=32B */

@@ -39,12 +39,12 @@ use crate::cpu::mips_core::{CyclesPtr, MipsCore};
 use crate::traits::{BusDevice, BusRead32, BusRead8, Device, Resettable, Saveable, BUS_OK};
 
 /// GIO64 expansion slot 0. 64 KB is decoded; registers repeat every 16 bytes.
-pub const TEST_DEV_BASE: u32 = 0x1F400000;
+pub use iris_cpu::testdev::TEST_DEV_BASE;
 pub const TEST_DEV_SIZE: u32 = 0x0001_0000;
 
 pub const REG_SIGNATURE: u32 = 0x00;
 pub const REG_PUTC: u32 = 0x04;
-pub const REG_DUMP: u32 = 0x08;
+pub use iris_cpu::testdev::REG_DUMP;
 pub const REG_EXIT: u32 = 0x0C;
 /// Host monotonic nanoseconds since the device was created. Reading LO latches
 /// the whole 64-bit value; HI returns the high word of that same latch, so a
@@ -404,7 +404,7 @@ impl TestDevice {
         #[cfg(not(feature = "ci_clock"))]
         let ns = self.epoch.elapsed().as_nanos() as u64;
         #[cfg(feature = "ci_clock")]
-        let ns = self.cycles().get().wrapping_mul(crate::cpu::mips_core::NS_PER_GUEST_CYCLE);
+        let ns = self.cycles().get().wrapping_mul(crate::traits::NS_PER_GUEST_CYCLE);
         self.host_ns_latch.store(ns, Ordering::Relaxed);
         ns
     }
@@ -683,10 +683,10 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         assert_eq!(read(&d), a, "wall time must not move the guest clock");
         core.hot.cycles = 0x1_0000_0000;
-        assert_eq!(read(&d), 0x1_0000_0000 * crate::cpu::mips_core::NS_PER_GUEST_CYCLE);
-        assert_eq!(a, 1_000 * crate::cpu::mips_core::NS_PER_GUEST_CYCLE);
+        assert_eq!(read(&d), 0x1_0000_0000 * crate::traits::NS_PER_GUEST_CYCLE);
+        assert_eq!(a, 1_000 * crate::traits::NS_PER_GUEST_CYCLE);
         core.hot.parked_cycles = 500; // Count runs through a stall, and so does this clock
-        assert_eq!(read(&d), 0x1_0000_0000 * crate::cpu::mips_core::NS_PER_GUEST_CYCLE);
+        assert_eq!(read(&d), 0x1_0000_0000 * crate::traits::NS_PER_GUEST_CYCLE);
     }
 
     #[test]

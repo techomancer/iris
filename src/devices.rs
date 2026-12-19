@@ -100,7 +100,7 @@ impl BoardConfig {
     }
 
     pub fn label(&self) -> String {
-        match self.model.kona() {
+        match crate::dev::kona::KonaProduct::of_board(self.model) {
             Some(_) => format!("{} ({} RM)", self.model.label(), self.raster_managers),
             None => self.model.label().to_string(),
         }

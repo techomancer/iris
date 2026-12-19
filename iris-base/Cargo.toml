@@ -1,0 +1,53 @@
+[package]
+name = "iris-base"
+version = "0.1.0"
+edition = "2021"
+description = "The bottom layer of the emulator every other crate builds on: the bus and device traits, interrupt lines, the GFIFO, locks, timers and the machine clock, the CPU rendezvous (smp), perfetto tracing and its macros, and the shared GL math"
+license = "BSD-3-Clause"
+publish = false
+
+# Features here mirror the `iris` features of the same name; `iris` turns them
+# on with its own. The pf_* macros expand to `#[cfg(feature = "perfetto")]`
+# code, which is judged in the crate that calls them, so every crate using the
+# macros needs its own `perfetto` feature passed through to this one.
+[features]
+perfetto = []
+ci_clock = []
+developer = []
+idle-pause = []
+jitv2 = ["dep:cranelift-codegen", "dep:cranelift-native"]
+rex-jit = ["dep:cranelift-codegen", "dep:cranelift-native"]
+gr2-jit = ["dep:cranelift-codegen", "dep:cranelift-native"]
+gr4-jit = ["dep:cranelift-codegen", "dep:cranelift-native"]
+crm-jit = ["dep:cranelift-codegen", "dep:cranelift-native"]
+# The stepped clock, manual timers and `test_board`, for tests in other crates
+# (iris turns it on as a dev-dependency).
+test-support = []
+
+[dependencies]
+log = "0.4"
+quanta = { version = "0.13", default-features = false }
+crossbeam-utils = "0.8"
+toml = "1.0.3"
+serde = { version = "1.0.228", features = ["derive"] }
+blake3 = "1"
+parking_lot = "0.12"
+spin = "0.9"
+fearless_simd = "0.4.1"
+cranelift-codegen = { version = "0.134", optional = true }
+cranelift-native = { version = "0.134", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# The same feature list as iris's: Cargo unifies them anyway, and hptimer's
+# waitable timers need Win32_Security for their attribute type.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Memory", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_SystemInformation", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Media", "Win32_System_Console"] }
+
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
+
+# sync.rs swaps in loom's types under --cfg loom (`cargo loom`), in library code.
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }

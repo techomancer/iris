@@ -526,7 +526,7 @@ jobs:
       # binary has: a positive control, so a silently-broken `nm` returning
       # nothing cannot grep "clean".
       # Do NOT try to attribute the symbol by running `nm` over rlibs in
-      # target/*/release/deps — the release profile is `lto = "fat"`, so those
+      # target/*/release/deps — the release profile uses LTO, so those
       # hold LLVM bitcode and `nm` reports "no symbols", which proves nothing.
       - name: Check for private SkyLight API symbols
         run: |

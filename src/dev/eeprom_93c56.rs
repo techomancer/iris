@@ -430,14 +430,15 @@ impl Saveable for Eeprom93c56 {
     }
 }
 
-/// How the machine holds it: the state of the chip behind the lock.
-impl Saveable for parking_lot::Mutex<Eeprom93c56> {
-    fn save_state(&self) -> toml::Value {
-        self.lock().save_state_owned()
+/// How the machine holds it: behind a lock, which saves and loads the chip
+/// (the blanket `Saveable` for `Mutex<T: SaveableMut>` in traits).
+impl crate::traits::SaveableMut for Eeprom93c56 {
+    fn save_state_mut(&self) -> toml::Value {
+        self.save_state_owned()
     }
 
-    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
-        self.lock().load_state_mut(v)
+    fn load_state_mut(&mut self, v: &toml::Value) -> Result<(), String> {
+        Eeprom93c56::load_state_mut(self, v)
     }
 }
 

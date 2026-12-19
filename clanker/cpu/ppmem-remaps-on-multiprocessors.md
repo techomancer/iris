@@ -25,7 +25,7 @@ while a remap may be due.
   `held_line_pages`. None takes it inside another. No load, store or fetch
   takes it: those read the window through the CPU's base pointer and inline
   bitmap. The contract is written out above `unsafe impl Sync for
-  PpMemSpace` in `src/ppmem/ppmem.rs`; keep it current.
+  PpMemSpace` in `iris-mem/src/ppmem/ppmem.rs`; keep it current.
 - A remap never touches a page a view holds (`free_runs`): it is left as it
   is and the shared window shows what the remap laid. Laying over a held page
   and putting it back afterwards would show memory for an instant to a CPU

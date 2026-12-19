@@ -3,11 +3,11 @@
 Status: measurement (2026-11-07). What the front end saw when QEMU's recordings
 of an Onyx2 deskside's InfiniteReality2 (two raster managers) were replayed
 into it with `NullBackend` behind a counting tap
-(`src/dev/kona/back/census.rs`, `replay.rs`). The recorder is another model,
+(`iris-kona/src/back/census.rs`, `replay.rs`). The recorder is another model,
 not a pipe, so the streams are what that model's guest sent.
 
-Reproduce: `KONA_RECORDINGS=<dir with the .rec files> cargo test --lib
-kona::back::replay -- --nocapture --test-threads=1`. Without the variable the
+Reproduce: `KONA_RECORDINGS=<dir with the .rec files> cargo test -p iris-kona --lib
+back::replay -- --nocapture --test-threads=1`. Without the variable the
 tests skip.
 
 ## How far the counts can be trusted
@@ -138,8 +138,8 @@ census those.
 One recording, 71,292,888 records, of the same deskside booting to the 4Dwm
 desktop and running three GL clients, with user marks around each. Counted
 over the marked spans, replayed into `NullBackend` behind the tap (loads not
-compared): `KONA_GL_RECORDING=<file> cargo test --lib
-kona::back::replay::tests::the_gl -- --nocapture` (about 100 s in a debug
+compared): `KONA_GL_RECORDING=<file> cargo test -p iris-kona --lib
+back::replay::tests::the_gl -- --nocapture` (about 100 s in a debug
 build). A span starts at its mark and runs to the next mark.
 
 | Span | Records | Swap markers | Retrace markers | Retrace requests framed |
@@ -250,8 +250,8 @@ owner is asked for the meaning of the words of each of these.
 
 The same GL recording replayed into the drawing back end with the GL path's
 census on, which measures every vertex against the window as it is
-transformed: `KONA_GL_RECORDING=<file> cargo test --lib
-kona::back::replay::tests::the_gl_demo_recording_is_censused_through --
+transformed: `KONA_GL_RECORDING=<file> cargo test -p iris-kona --lib
+back::replay::tests::the_gl_demo_recording_is_censused_through --
 --nocapture` (about two minutes in a debug build), or `kona gl census` then
 `kona gl` on a running board. The window is the managed area, 1280 x 1024 in
 window coordinates from 0; the window's own origin and size are not decoded, so

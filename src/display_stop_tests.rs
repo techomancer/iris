@@ -42,11 +42,7 @@ impl Probe {
 }
 
 impl Renderer for Probe {
-    fn present(
-        &mut self, _: &mut crate::disp::Rex3Screen, _: &mut crate::debug_overlay::DebugOverlay,
-        _: &[u32],
-        _: bool, _: Option<&[u32]>, _: Option<&[u32]>,
-    ) {
+    fn present(&mut self, _: &crate::disp::Screen, _: &[u32]) {
         self.presents.fetch_add(1, SeqCst);
     }
 

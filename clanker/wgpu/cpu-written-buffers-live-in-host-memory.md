@@ -31,7 +31,7 @@ took a running iris down with it.
   replaced. It grows only when every slot is in flight from earlier
   submissions. Within one large write it waits instead.
 - What the CPU writes once and the GPU reads once is a `HostBuffer`
-  (`src/wgpu/host.rs`): a Vulkan buffer from `ash` in HOST_VISIBLE |
+  (`iris-display/src/wgpu/host.rs`): a Vulkan buffer from `ash` in HOST_VISIBLE |
   HOST_COHERENT, not DEVICE_LOCAL, preferably uncached; mapped for life;
   wrapped with `create_buffer_from_hal`. The batch's header, boxes,
   records and slots, and the VPro's stage and texture slots, come in sets

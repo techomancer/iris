@@ -1,0 +1,47 @@
+[package]
+name = "iris-ng1"
+version = "0.1.0"
+edition = "2021"
+description = "IRIS Newport graphics (NG1: Indy and Indigo2 XL): the REX3 raster engine and its shader JIT, VC2, XMAP9, CMAP, Bt445, the composed display and the GPU-resident raster"
+license = "BSD-3-Clause"
+publish = false
+
+# Each mirrors the `iris` feature of the same name; `iris` turns them on with
+# its own (the pf_* and dlog_dev! macros are judged in the calling crate).
+[features]
+perfetto = ["iris-base/perfetto", "iris-display/perfetto"]
+developer = ["iris-base/developer", "iris-display/developer", "gputrace"]
+gputrace = []
+rexdiag = []
+rex-jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-jit", "dep:cranelift-module", "iris-base/rex-jit"]
+wgpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster", "iris-display/wgpu"]
+# The test fixtures (`testing`) and the instrumented CPU planes they need.
+test-support = ["iris-base/test-support", "iris-display/test-support"]
+
+[dependencies]
+iris-base = { path = "../iris-base" }
+iris-display = { path = "../iris-display" }
+bitfield = "0.19"
+log = "0.4"
+blake3 = "1"
+crossbeam-utils = "0.8"
+parking_lot = "0.12"
+png = "0.18"
+postcard = { version = "1", features = ["alloc"] }
+serde = { version = "1.0.228", features = ["derive"] }
+toml = "1.0.3"
+bytemuck = { version = "1", features = ["derive"], optional = true }
+pollster = { version = "0.4", optional = true }
+wgpu = { version = "30", optional = true }
+cranelift-codegen  = { version = "0.134", optional = true }
+cranelift-frontend = { version = "0.134", optional = true }
+cranelift-jit      = { version = "0.134", optional = true }
+cranelift-module   = { version = "0.134", optional = true }
+
+# The corpus I/O checks and the page-isolated test planes.
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+iris-base = { path = "../iris-base", features = ["test-support"] }
+iris-display = { path = "../iris-display", features = ["test-support"] }

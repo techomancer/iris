@@ -43,9 +43,9 @@ on:
     paths: &suite_paths
       - 'cpu-tests/**'
       - 'bench/**'
-      - 'src/cpu/mips_*.rs'
-      - 'src/cpu/jitv2/**'
-      - 'src/elf.rs'
+      - 'iris-cpu/src/mips_*.rs'
+      - 'iris-cpu/src/jitv2/**'
+      - 'iris-base/src/elf.rs'
       - 'src/dev/testdev.rs'
       - 'src/bench_report.rs'
       - 'src/bench_runner.rs'
