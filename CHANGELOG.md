@@ -151,6 +151,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   issue 302). All MIPS machines.
 - A TLB exception on LWL, LWR, LDL, LDR, SWL, SWR, SDL or SDR reports the effective address in BadVAddr, as the
   architecture specifies, not the aligned one. All MIPS machines.
+- A PS/2 keyboard keeps scanning after a Reset (0xFF), as a keyboard does; it stopped until an Enable (0xF4).
+  Machines with PS/2 input.
 
 ### Storage
 

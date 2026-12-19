@@ -369,7 +369,7 @@ impl Ps2Controller {
                         state.scancode_set = 2;
                         state.key_modes = [3; 256];
                         state.held_keys = [false; 256];
-                        state.scanning_enabled = false; // reset leaves scanning disabled; PROM enables via F4
+                        state.scanning_enabled = true; // a keyboard scans after its self-test until Disable (0xF5)
                         state.command_state = CommandState::Idle;
                         state.rx_queue.push_back((0xFA, Ps2Source::Keyboard)); // ACK
                         state.rx_queue.push_back((0xAA, Ps2Source::Keyboard)); // BAT Success
@@ -1501,6 +1501,22 @@ mod tests {
         assert_eq!(p.pop_from(false), None, "no keyboard reports its BAT");
         p.write_to(0xFF, true);
         assert_eq!(p.pop_from(true), Some(0xFA));
+    }
+
+    /// A keyboard Reset leaves scanning on, so a driver that resets the keyboard and
+    /// never sends Enable still gets keys.
+    #[test]
+    fn a_reset_keyboard_delivers_keys_without_an_enable() {
+        let p = Ps2Controller::new(None);
+        p.start();
+        p.write_to(0xFF, false);
+        assert_eq!((p.pop_from(false), p.pop_from(false)), (Some(0xFA), Some(0xAA)));
+        p.push_kb(KeyCode::KeyA, true);
+        assert!(p.pop_from(false).is_some());
+        p.write_to(0xF5, false);
+        p.push_kb(KeyCode::KeyA, false);
+        assert_eq!(p.pop_from(false), Some(0xFA), "Disable is acknowledged");
+        assert_eq!(p.pop_from(false), None, "and then the keys stop");
     }
 
     /// `type_char` sends what the keys themselves would: Shift around a
