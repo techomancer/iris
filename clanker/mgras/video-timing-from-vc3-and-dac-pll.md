@@ -1,6 +1,6 @@
 # IMPACT's refresh rate is the VC3's totals at the DAC PLL's clock
 
-Status: in use (2026-11-15). `Dcb::video_timing` (`src/dev/mgras/dcb.rs`),
+Status: in use (2026-11-15). `Dcb::video_timing` (`iris-mgras/src/dcb.rs`),
 decoded at a retrace after any display-bus write and handed to the refresh
 thread (`HeadHandle::set_timing`). `mgras vc3` prints it.
 

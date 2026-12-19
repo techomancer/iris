@@ -131,7 +131,7 @@ next step, not more static analysis.
 The bin pass went from one workgroup per primitive, global `atomicOr`s
 into a 132-word mask per 8x8 tile (35 MB), to one workgroup per 32x32
 coarse tile with its masks in workgroup memory, writing each busy tile's
-primitives as an ordered run of a list (`src/wgpu/shaders/bin.wgsl`).
+primitives as an ordered run of a list (`iris-display/src/wgpu/shaders/bin.wgsl`).
 A/B, same replay, memory hash unchanged:
 
 | | bin | raster | busy tiles/batch |
@@ -156,7 +156,7 @@ once per coarse tile (32x32) and once per tile.
 - VPro (`vpro_bin.wgsl`): each edge function at the rectangle's corner
   its steps point to (its largest value there), against the edge's
   owning test. Conservative: three edges may pass at three corners.
-- IMPACT (`src/dev/mgras/wgpu/shaders/rss_bin.wgsl`): the span bounds
+- IMPACT (`iris-mgras/src/wgpu/shaders/rss_bin.wgsl`): the span bounds
   are monotonic in the row, so per run of rows on one minor edge, the
   leftmost left bound and rightmost right bound at the run's ends.
 

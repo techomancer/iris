@@ -103,7 +103,7 @@ On the i3-4130 that gave a 2-CPU guest **one** worker and a 4-CPU guest
 
 1. **The guest does not wait for a compile — it interprets.** A guest CPU
    that reaches a page with no compiled code does not block on the pool:
-   the dispatch gate in `src/cpu/mips_exec.rs` pushes the request and falls
+   the dispatch gate in `iris-cpu/src/mips_exec.rs` pushes the request and falls
    through to `step_int()`, so the guest keeps running (in the interpreter)
    until the pool publishes the page. The guest's CPUs are therefore *not*
    free during a compile burst, but neither are they the ones a pool

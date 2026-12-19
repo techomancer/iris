@@ -1,0 +1,26 @@
+[package]
+name = "iris-kona"
+version = "0.1.0"
+edition = "2021"
+description = "IRIS InfiniteReality (KONA) graphics pipe: the host interface, its command stream and DMA, the flash and identity, and the back end that draws and displays"
+license = "BSD-3-Clause"
+publish = false
+
+[features]
+# Test-only helpers the tests of crates above this one use.
+test-support = ["iris-base/test-support", "iris-display/test-support", "iris-mem/test-support"]
+
+[dependencies]
+iris-base = { path = "../iris-base" }
+iris-display = { path = "../iris-display" }
+iris-mem = { path = "../iris-mem" }
+crossbeam-queue = "0.3"
+parking_lot = "0.12"
+png = "0.18"
+postcard = { version = "1", features = ["alloc"] }
+serde = { version = "1.0.228", features = ["derive"] }
+toml = "1.0.3"
+
+[dev-dependencies]
+iris-base = { path = "../iris-base", features = ["test-support"] }
+iris-display = { path = "../iris-display", features = ["test-support"] }

@@ -4,7 +4,7 @@ Status: **implemented, with historical design notes retained**. The original
 plan and dated experiments below explain earlier implementations. For current
 operational defaults, see [debug.md](../../debug.md#jit-v2) and [HACKING.md](../../HACKING.md#8-jitv2-the-mips-jit).
 
-As of 2026-10-07 (`src/cpu/jitv2/`):
+As of 2026-10-07 (`iris-cpu/src/jitv2/`):
 
 - Whole-page/multi-entry compilation is the only implementation (since
   2026-09-21); `j2wp` is a compatibility alias. The per-entry `JitEntry`
@@ -103,7 +103,7 @@ Per physical frame:
 
 (`covered_bits` is no longer needed for dispatch or dedup; keep it only if the debugger/`jit-diag` wants coverage introspection.)
 
-**(as-built)** `PhysicalCodePage` (`src/cpu/jitv2/jitv2.rs`) implements: `valid_bits` (= `entry_bits`), `denylist_bits` (sticky rejection), `scheduled_bits` (= `queued_bits`, test-and-set dedup), and `entries` — an **AoS** `JitEntry { func, gen }` table rather than the SoA split, because `gen` is consulted together with `func` at every dispatch (per-entry gen is how staleness is detected, §7 as-built — there is no kill walk to make a bitmap authoritative alone). Gen counters live in the owning `BusDevice` (per-page for RAM, one shared never-bumped counter for ROM), reached via a raw `gen_ptr`. **Not implemented** (not needed under lazy staleness + flush-the-world): `artifact_list`, `entry_count`, the global per-PFN `flags` byte array. Pages are pooled in `Jitv2` (bump-allocated `Vec`, `pfn → slot` HashMap consulted only on page switch, capacity `JITV2_INITIAL_PAGE_CAPACITY` = 16384; exhaustion triggers mega_flush).
+**(as-built)** `PhysicalCodePage` (`iris-cpu/src/jitv2/jitv2.rs`) implements: `valid_bits` (= `entry_bits`), `denylist_bits` (sticky rejection), `scheduled_bits` (= `queued_bits`, test-and-set dedup), and `entries` — an **AoS** `JitEntry { func, gen }` table rather than the SoA split, because `gen` is consulted together with `func` at every dispatch (per-entry gen is how staleness is detected, §7 as-built — there is no kill walk to make a bitmap authoritative alone). Gen counters live in the owning `BusDevice` (per-page for RAM, one shared never-bumped counter for ROM), reached via a raw `gen_ptr`. **Not implemented** (not needed under lazy staleness + flush-the-world): `artifact_list`, `entry_count`, the global per-PFN `flags` byte array. Pages are pooled in `Jitv2` (bump-allocated `Vec`, `pfn → slot` HashMap consulted only on page switch, capacity `JITV2_INITIAL_PAGE_CAPACITY` = 16384; exhaustion triggers mega_flush).
 
 ### 2.5 New-entry policy: compile another overlapping function
 

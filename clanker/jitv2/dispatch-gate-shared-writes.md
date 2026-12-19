@@ -61,7 +61,7 @@ Two more costs sat on the same path:
 
 **The repeat-arrival path is now read-only.**
 
-- `mark_requested` (`src/cpu/jitv2/jitv2.rs`) loads the bitmap word and only
+- `mark_requested` (`iris-cpu/src/jitv2/jitv2.rs`) loads the bitmap word and only
   does the `fetch_or` when the bit is clear. The `fetch_or` still does the
   actual set, so two CPUs racing on a fresh offset both end up with it
   requested.
@@ -99,7 +99,7 @@ Two more costs sat on the same path:
   `promoted` flag is swapped only when the page is actually due.
 - The gate's fetch translation is reused by the interpreter fallback:
   `step_int_pretranslated` / `fetch_instr_pretranslated`
-  (`src/cpu/mips_exec.rs`). The translation is only reused when `core.pc`
+  (`iris-cpu/src/mips_exec.rs`). The translation is only reused when `core.pc`
   still names the same address after `step_preamble!` — an interrupt
   delivered by the preamble moves the PC — so an instruction can never run
   against a stale translation. The JIT's own `EXEC_FALLBACK` path does *not*
@@ -203,7 +203,7 @@ publish the same code.
 - The always-on tax is still there: a `jitv2` build with the gate *off* is
   ~10% slower than a `tcache` build with no JIT in it (10.9 s vs 9.9 s on
   the same suite). That is not the gate: `tc_bump_gen`
-  (`src/cpu/mips_cache_v2.rs`) bumps a per-page generation counter on
+  (`iris-cpu/src/mips_cache_v2.rs`) bumps a per-page generation counter on
   **every store**, because a data write to a code page invalidates the code
   compiled from it. The bump is `jitv2`-only, but it is paid by every store
   in every `jitv2` build, whether or not anything was ever compiled. Worth

@@ -32,7 +32,7 @@ Consolidates guidance from `clanker/irix/vino-*.md`.
 ## Known gaps
 
 - 6.5 interlace capture may show a thin diagonal artifact (`src/dev/vino.rs` comments)
-- HPC1 region black-holed to avoid capture panic (`src/physical.rs`)
+- HPC1 region black-holed to avoid capture panic (`iris-mem/src/physical.rs`)
 
 ## CDMC → VideoSource (implemented)
 

@@ -1,0 +1,34 @@
+[package]
+name = "iris-gr2"
+version = "0.1.0"
+edition = "2021"
+description = "IRIS GR2 graphics (XZ and Extreme): the HQ2 command engine, the RE3 raster and its span JIT, VC1, XMAP5, the Bt457 RAMDACs and the display"
+license = "BSD-3-Clause"
+publish = false
+
+# Each mirrors the `iris` feature of the same name; `iris` turns them on with
+# its own (the dlog and pf_* macros are judged in the calling crate).
+[features]
+perfetto = ["iris-base/perfetto", "iris-display/perfetto"]
+developer = ["iris-base/developer", "iris-display/developer", "gputrace"]
+gputrace = []
+gr2-jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-jit", "dep:cranelift-module", "iris-base/gr2-jit"]
+test-support = ["iris-base/test-support", "iris-display/test-support"]
+
+[dependencies]
+iris-base = { path = "../iris-base" }
+iris-display = { path = "../iris-display" }
+crossbeam-utils = "0.8"
+parking_lot = "0.12"
+png = "0.18"
+postcard = { version = "1", features = ["alloc"] }
+serde = { version = "1.0.228", features = ["derive"] }
+toml = "1.0.3"
+cranelift-codegen  = { version = "0.134", optional = true }
+cranelift-frontend = { version = "0.134", optional = true }
+cranelift-jit      = { version = "0.134", optional = true }
+cranelift-module   = { version = "0.134", optional = true }
+
+[dev-dependencies]
+iris-base = { path = "../iris-base", features = ["test-support"] }
+iris-display = { path = "../iris-display", features = ["test-support"] }

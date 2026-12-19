@@ -34,7 +34,7 @@ use crate::dev::timekeeper::Timekeeper;
 use crate::dev::xbridge::{HEAD_E, HEAD_F, HOST_WIDGET};
 use crate::pci::{BoardIrq, DevFn, PciBus};
 use crate::config::MachineConfig;
-use crate::cpu::build::build_cpu;
+use crate::cpu::build::{build, CpuSpec};
 use crate::cpu::mips_exec::{CpuDevice, MipsCpu};
 use crate::cpu::smp::World;
 use crate::dev::bedrock_flash::Flash;
@@ -215,17 +215,19 @@ pub(crate) fn machine(
                     }
                 });
                 let fasttick = io.fasttick.clone().filter(|_| index == 0 && n == 0);
-                crate::with_cpu!(spec.module.part, true, false, C => {
-                    let cpu_id = node.first_cpu + n;
-                    let bus = node.bus.clone();
-                    let mut exec = build_cpu::<C>(bus, node.chip.decode.physical().clone(), memory.clone(), spec.module, &timers, count_hz, cpu_id, smp);
-                    exec.set_ids(cfg.machine.prid, cfg.machine.fpu_prid);
-                    if let Some(fasttick) = fasttick {
-                        exec.core.fasttick_count = fasttick;
-                    }
-                    exec.batch_hook = Some(Box::new(move |_| hook()));
-                    Arc::new(MipsCpu::new(*exec)) as Arc<dyn CpuDevice>
-                })
+                let cpu_id = node.first_cpu + n;
+                let bus = node.bus.clone();
+                let mut spec = CpuSpec::sn(bus, node.chip.decode.physical().clone(), memory.clone(), spec.module, &timers, count_hz, cpu_id, smp);
+                spec.ids = (cfg.machine.prid, cfg.machine.fpu_prid);
+                if let Some(fasttick) = fasttick {
+                    let sn = spec.core.take().expect("CpuSpec::sn sets the core");
+                    spec.core = Some(Box::new(move |core| {
+                        sn(core);
+                        core.fasttick_count = fasttick;
+                    }));
+                }
+                spec.batch_hook = Some(Box::new(move |_| hook()));
+                build(spec)
             })
             .collect();
         node_cpus.push(cpus);

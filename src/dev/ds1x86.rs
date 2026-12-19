@@ -642,7 +642,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ds1x86-ci-clock-{}", std::process::id()));
         let rtc = Ds1x86::new(8192, path.to_str().unwrap().to_string(), RtcOffset::default(), Clock::counting());
         let cycles = std::cell::UnsafeCell::new(0u64);
-        rtc.clock.set_cpu_cycles(crate::cpu::mips_core::CyclesPtr::new(cycles.get()));
+        rtc.clock.set_cpu_cycles(crate::traits::CyclesPtr::new(cycles.get()));
         set_2004(&rtc);
         let centiseconds = |rtc: &Ds1x86| {
             let mut d = rtc.data.lock();

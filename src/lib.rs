@@ -55,7 +55,7 @@ compile_error!(
      It is not the cache used by the supported O2 profile and cannot be \
      enabled: cache_op_index_inv_l1i fails with this model. The separate \
      external R5000 secondary-cache model (`r5ksc`) is also disabled. See \
-     src/cpu/mips_cache_v2.rs and clanker/cpu/r5k-l1i-cache-bugs.md."
+     iris-cpu/src/mips_cache_v2.rs and clanker/cpu/r5k-l1i-cache-bugs.md."
 );
 
 #[cfg(feature = "r5ksc")]
@@ -64,7 +64,7 @@ compile_error!(
      R5000 board has) does not currently work: `cargo test --features \
      r5ksc` fails mips_cache_v2's L1I tests. There is currently no working \
      R5000 secondary-cache configuration. Refusing to build rather than silently \
-     shipping a broken cache model. See src/cpu/mips_cache_v2.rs and \
+     shipping a broken cache model. See iris-cpu/src/mips_cache_v2.rs and \
      clanker/cpu/r5k-l1i-cache-bugs.md. The R5000 without a secondary \
      cache (`--cpu r5000`) is unaffected."
 );
@@ -157,6 +157,22 @@ pub mod build_features {
     }
 }
 
+// The bottom layer lives in iris-base; these keep its modules at their old
+// paths (`crate::traits`, `crate::cpu::smp`, `crate::dev::gl`, ...).
+#[macro_use]
+extern crate iris_base;
+pub use iris_base::{
+    chunk_store, clock, gfifo, gpu_fault, host_simd, hptimer, hptimer_tests, irq, locks,
+    platform, select_pattern, sync, trace_sink, trace_writer, traits,
+};
+#[cfg(feature = "perfetto")]
+pub use iris_base::perfetto;
+pub use iris_base::{PfBits, PfLevel, PfValue};
+pub use iris_base::{pf_begin, pf_bits, pf_counter, pf_end, pf_instant, pf_level, pf_scope, pf_value};
+pub use iris_base::{dlog, dlog_dev, dlog_unconditional, notice};
+#[cfg(test)]
+pub(crate) use iris_base::test_board;
+
 pub mod validate_config;
 pub mod config;
 pub mod backend;
@@ -165,11 +181,9 @@ pub mod slot_path;
 pub mod topology;
 pub mod tree;
 pub mod identity;
-pub mod traits;
-pub mod gpu_fault;
 #[macro_use]
 pub mod devlog;
-pub mod ppmem;
+pub use iris_mem::ppmem;
 pub mod memory_map;
 pub mod machine;
 pub mod workstation;
@@ -196,17 +210,12 @@ pub mod window_map;
 /// The Scalable Node (SN) layer both IP27 and IP35 boards build on: nodes, their memory and uncached views.
 pub mod sn;
 pub mod machine_state;
-pub mod platform;
-pub mod clock;
-pub mod physical;
+pub use iris_mem::physical;
 pub mod ip22_bus;
 pub mod monitor;
 pub mod console_edit;
-pub mod locks;
-pub mod host_simd;
 #[cfg(feature = "tui")]
 pub mod tui;
-pub mod sync;
 pub mod net;
 pub mod bench_report;
 pub mod benchsuite;
@@ -219,68 +228,50 @@ pub mod block_node;
 pub mod http_disk;
 pub mod scsi;
 pub mod scsi_monitor;
-pub mod irq;
 pub mod host_audio;
 pub mod pci;
 pub mod xtalk;
 // The emulator's own window; on iOS the app around it draws the picture.
 #[cfg(not(target_os = "ios"))]
 pub mod ui;
-pub mod cpu;
+pub use iris_cpu as cpu;
+pub use iris_cpu::with_cpu;
 pub mod dev;
-pub mod gfifo;
 #[cfg(feature = "wgpu")]
-pub mod wgpu;
-pub mod trace_sink;
-pub mod trace_writer;
-pub mod gfx_display;
-pub mod display;
+pub use iris_display::wgpu;
+pub use iris_display::{disp, display, gfx_display, status, vga_font};
 pub mod hostinput;
 pub mod keysym;
 pub mod vnc;
-pub mod compositor;
-pub mod gl_compositor;
-#[cfg(not(target_os = "ios"))]
-pub mod headless_gl;
-pub mod debug_overlay;
-pub mod disp;
-pub mod status;
 pub mod ports;
-pub mod exp;
+pub use iris_cpu::exp;
 pub mod gdb_stub;
 pub mod snapshot;
 pub mod sgi_vh;
-pub mod elf;
-pub mod chunk_store;
+pub use iris_base::elf;
 pub mod validate;
 pub mod registry;
-pub mod thread_affinity;
+pub use iris_base::thread_affinity;
 pub mod perf_monitor;
 pub mod ci;
-pub mod hptimer;
-pub mod hptimer_tests;
-pub mod vga_font;
 pub mod video_source;
 pub mod ultra_proto;
 pub mod crash_diag;
 mod nv_storage;
-#[macro_use]
-mod perfetto_macros;
-pub use perfetto_macros::{PfBits, PfLevel, PfValue};
-#[cfg(feature = "perfetto")]
-pub mod perfetto;
 
 #[cfg(test)]
 mod display_stop_tests;
 #[cfg(test)]
 mod platform_profile_tests;
 #[cfg(test)]
+mod vpro_attach_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod newport_tests;
+#[cfg(test)]
 mod exit_persistence_tests;
 #[cfg(test)]
 mod chime_tests;
 #[cfg(test)]
 mod block_node_sync_bench;
-#[cfg(test)]
-pub(crate) mod test_board;
 #[cfg(test)]
 pub(crate) mod test_temp;

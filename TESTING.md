@@ -69,7 +69,7 @@ See "Comparing two builds" in [bench/README.md](bench/README.md).
 buffer cache, IRIX's own tools, X on REX3), driven over `iris-ci`.
 
 **GPU parity tests** — with the `wgpu` feature, the host-GPU raster path
-(`src/wgpu` and the Newport, IMPACT and VPro units under `src/dev`) is checked
+(`iris-display/src/wgpu` and the Newport, IMPACT and VPro units under `src/dev`) is checked
 against the CPU pipeline: the same primitives go through both, and the two
 board memories are compared word for word. The board tests also check the
 fault, snapshot and direct-presentation rules. They need a GPU or a software
@@ -79,7 +79,8 @@ adapter (WARP, lavapipe). Without one they print `skipped` and pass, so set
 where a hardware one exists.
 
 ```sh
-IRIS_GPU_TESTS=require cargo test --features wgpu --lib -- wgpu:: gpu_fault     mgras_tests::wgpu_ odyssey::tests::present odyssey::tests::fault
+IRIS_GPU_TESTS=require cargo test -p iris -p iris-display -p iris-mgras --features wgpu --lib -- wgpu:: gpu_fault mgras_tests::wgpu_
+IRIS_GPU_TESTS=require cargo test -p iris-odyssey --features wgpu --lib -- wgpu:: gpu_fault tests::present tests::fault
 ```
 
 On a host with more than one GPU, `WGPU_ADAPTER_NAME` picks one by name
@@ -95,8 +96,11 @@ test-thread stack on WARP:
 
 ```sh
 IRIS_WARP_DLL='C:\warp\build\native\bin\x64\d3d10warp.dll' IRIS_GPU_TESTS=software \
-WGPU_BACKEND=dx12 RUST_MIN_STACK=8388608 cargo test --features wgpu --lib -- --nocapture wgpu:: \
-    gpu_fault mgras_tests::wgpu_ odyssey::tests::present odyssey::tests::fault
+WGPU_BACKEND=dx12 RUST_MIN_STACK=8388608 cargo test -p iris -p iris-display -p iris-mgras \
+    --features wgpu --lib -- --nocapture wgpu:: gpu_fault mgras_tests::wgpu_
+IRIS_WARP_DLL='C:\warp\build\native\bin\x64\d3d10warp.dll' IRIS_GPU_TESTS=software \
+WGPU_BACKEND=dx12 RUST_MIN_STACK=8388608 cargo test -p iris-odyssey --features wgpu --lib -- \
+    --nocapture wgpu:: gpu_fault tests::present tests::fault
 ```
 
 With `IRIS_WARP_DLL` set, iris prints whether the DLL loaded and each adapter
@@ -130,11 +134,11 @@ emulating that board is how the model is checked against hardware; the
 board's quirks then show up as differences instead of as failures. Cases
 that the GL HLE can replay without a guest become unit tests against the
 board's own read-backs, captured on a real High IMPACT and kept in
-`src/dev/mgras/testdata/real_high_impact_*.txt`: `real_board_lines` draws every
+`iris-mgras/src/testdata/real_high_impact_*.txt`: `real_board_lines` draws every
 case of `linesweep.sh` and compares it pixel for pixel,
 `real_board_smooth_lines_and_points` the antialiased lines and points of
 `linetest`, and `real_board_fog` and `real_board_fogtest` glprim's fog scenes
-and `fogtest`'s fourteen fog cases (all in `src/dev/mgras/mgras_tests.rs`).
+and `fogtest`'s fourteen fog cases (all in `iris-mgras/src/mgras_tests.rs`).
 
 ```sh
 mkdir -p shared/gltest && cp test/gltest/* shared/gltest/       # piglit: shared/piglit (clanker/testing/piglit-on-irix.md)
@@ -419,15 +423,15 @@ is good evidence, not proof.
 
 ## Strict synthetic REX3 replay corpus
 
-The redistributable [REX3 corpus](src/dev/ng1/testdata/README.md) contains
+The redistributable [REX3 corpus](iris-ng1/src/testdata/README.md) contains
 independently authored register programs on zeroed state, not guest captures.
 It is functional coverage, not a representative desktop workload or benchmark.
 Run the mandatory CPU gate and the manifest, negative, and in-memory
 byte-for-byte regeneration tests with:
 
 ```sh
-cargo test -p iris --lib --features gputrace,rex-jit,rexdiag rex3_replay_testdata -- --nocapture
-cargo test -p iris --lib --features gputrace,rex-jit,rexdiag rex3_corpus_ -- --nocapture
+cargo test -p iris-ng1 --lib --features gputrace,rex-jit,rexdiag rex3_replay_testdata -- --nocapture
+cargo test -p iris-ng1 --lib --features gputrace,rex-jit,rexdiag rex3_corpus_ -- --nocapture
 ```
 
 The first command requires every named case, verifies reads and checkpoints,
@@ -450,7 +454,7 @@ checks checkout-junction retargeting, non-listable checkout parents (using
 anchor is held, after guard release, and after anchor removal:
 
 ```sh
-REX3_CORPUS_IO_DIR=target cargo test -p iris --lib --features gputrace,rex-jit,rexdiag rex3_corpus_filesystem_security -- --ignored --nocapture
+REX3_CORPUS_IO_DIR=target cargo test -p iris-ng1 --lib --features gputrace,rex-jit,rexdiag rex3_corpus_filesystem_security -- --ignored --nocapture
 ```
 
 The **resident Newport raster** has CPU-only limit, status and GFIFO gate
@@ -609,19 +613,19 @@ full-plane map, then writes the selected plane and requires exactly one new
 map. The board CPU framebuffer remains stale throughout.
 
 ```sh
-cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag resident_ -- --test-threads=1
-cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag dev::ng1::rex3_flat_fill::tests -- --test-threads=1
-cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag dev::ng1::wgpu::line::tests -- --test-threads=1
-cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag dev::ng1::wgpu::host::tests -- --test-threads=1
-cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag mixed_host_sources_match_between_interpreter_and_jit -- --test-threads=1
-cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag test_hostr_board_ -- --test-threads=1
-cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag line_pattern_closed_form_matches_scalar_advancement -- --test-threads=1
-cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag dev::ng1::wgpu::command::tests -- --test-threads=1
-cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag direct_ng1_scanout_ -- --test-threads=1
-REX3_RESIDENT_BACKEND=vulkan cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag resident_gpu_ -- --ignored --nocapture --test-threads=1
-REX3_RESIDENT_BACKEND=vulkan cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag dev::ng1::wgpu::direct_tests -- --ignored --nocapture --test-threads=1
-REX3_RESIDENT_BACKEND=dx12 cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag resident_gpu_ -- --ignored --nocapture --test-threads=1
-REX3_RESIDENT_BACKEND=dx12 cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag dev::ng1::wgpu::direct_tests -- --ignored --nocapture --test-threads=1
+cargo test --locked -p iris -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag resident_ -- --test-threads=1
+cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag rex3_flat_fill::tests -- --test-threads=1
+cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag wgpu::line::tests -- --test-threads=1
+cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag wgpu::host::tests -- --test-threads=1
+cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag mixed_host_sources_match_between_interpreter_and_jit -- --test-threads=1
+cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag test_hostr_board_ -- --test-threads=1
+cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag line_pattern_closed_form_matches_scalar_advancement -- --test-threads=1
+cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag wgpu::command::tests -- --test-threads=1
+cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag direct_ng1_scanout_ -- --test-threads=1
+REX3_RESIDENT_BACKEND=vulkan cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag resident_gpu_ -- --ignored --nocapture --test-threads=1
+REX3_RESIDENT_BACKEND=vulkan cargo test --locked -p iris -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag wgpu::direct_tests newport_tests::resident_frame_gpu_ -- --ignored --nocapture --test-threads=1
+REX3_RESIDENT_BACKEND=dx12 cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag resident_gpu_ -- --ignored --nocapture --test-threads=1
+REX3_RESIDENT_BACKEND=dx12 cargo test --locked -p iris -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag wgpu::direct_tests newport_tests::resident_frame_gpu_ -- --ignored --nocapture --test-threads=1
 ```
 
 `rexdiag` makes the zero CPU-dispatch assertions meaningful; the no-touch
@@ -749,7 +753,7 @@ $env:REX3_RESIDENT_REPLAY = 'C:\local\newport.rec'
 $env:REX3_RESIDENT_BACKEND = 'vulkan' # repeat with dx12
 $env:REX3_RESIDENT_PROFILE = '1'
 $env:REX3_RESIDENT_REPLAY_FRAMES = '8'
-cargo test --locked -p iris --lib --features wgpu,rex-jit,rexdiag,gputrace resident_replay_aggregate_file -- --ignored --nocapture --test-threads=1
+cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag,gputrace resident_replay_aggregate_file -- --ignored --nocapture --test-threads=1
 ```
 
 The aggregate reports records and checked reads, accepted/no-op/unsupported
@@ -766,7 +770,7 @@ the anchor before invoking the generator. For example, on PowerShell:
 
 ```powershell
 $env:REX3_CORPUS_OUT = 'src\dev\ng1\testdata'
-cargo test -p iris --lib --features gputrace,rex-jit,rexdiag rex3_corpus_generate -- --ignored --nocapture
+cargo test -p iris-ng1 --lib --features gputrace,rex-jit,rexdiag rex3_corpus_generate -- --ignored --nocapture
 ```
 
 Review the generated files and rerun both CPU commands. Ordinary tests do not
@@ -777,7 +781,7 @@ anchor for its entire run and never creates or overwrites it; on Windows this
 prevents directory reparse conversion while handle-relative writes are active.
 To replay a separate recording instead, explicitly select
 the optional ignored test, e.g.
-`REX3_REPLAY=<file> cargo test -p iris --lib --features gputrace rex3_replay_file -- --ignored --nocapture`.
+`REX3_REPLAY=<file> cargo test -p iris-ng1 --lib --features gputrace rex3_replay_file -- --ignored --nocapture`.
 That single-file run is not corpus coverage.
 
 ## Continuous integration
@@ -836,10 +840,10 @@ trees.
 
 The lock-free and condition-variable protocols have [loom](https://docs.rs/loom)
 models in `loom_tests` modules beside the code they check: the GFIFO ring
-(`src/gfifo.rs`), the interrupt guard `IrqMutex` (`src/irq.rs`), PCI INTx
+(`iris-base/src/gfifo.rs`), the interrupt guard `IrqMutex` (`iris-base/src/irq.rs`), PCI INTx
 routing (`src/pci/intx.rs`) and the jitv2 compile pool's flush barrier
-(`src/cpu/jitv2/pool_barrier.rs`).
-They are built only under `--cfg loom`, where `src/sync.rs` swaps
+(`iris-cpu/src/jitv2/pool_barrier.rs`).
+They are built only under `--cfg loom`, where `iris-base/src/sync.rs` swaps
 `parking_lot`'s `Mutex` and `Condvar` for loom's, so the model drives the code
 the device runs rather than a copy of it. Run them all with:
 

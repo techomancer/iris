@@ -27,11 +27,11 @@ shutdown), `debug.md` (every monitor command) and the board's notes in
 
 | Board | Config | Monitor prefix | Model |
 |---|---|---|---|
-| Newport (REX3) | `newport` entry (Indy, Indigo2 IP22) | `rex`, plus `vc2`, `xmap`, `cmap`, `bt445`, `disp` | register-level REX3 (`src/dev/ng1/`), optional `rex-jit` |
-| GR2 XZ / Extreme | `express` entry, `model = "xz"` or `"extreme"` (Extreme on IP22 only) | `gr2`, `re3` | HQ2 command HLE + RE3 raster (`src/dev/gr2/`), optional `gr2-jit` |
-| IMPACT (MGRAS) | `impact` entry, `model = "solid"`, `"high"` or `"max"` (IP28) | `mgras`, `rss` | HQ3/GE HLE + RSS raster (`src/dev/mgras/`), optional `gr4-jit` |
-| O2 (CRIME RE, GBE) | `[machine] profile = "o2_ip32"` (the board is built in) | `re`, `gbe`, `crime`, `o2` | register-level engine on its own thread, memory through the tile TLBs (`src/dev/crime/`) |
-| VPro V6/V8/V10/V12 (Odyssey) | `vpro` entry, `model = "v12"` and so on (Octane, IRIX 6.5.10+ with the VPro driver) | `vpro` | command-FIFO interpreter + software rasteriser on a front-end and a raster thread (`src/dev/odyssey/`); `vpro pix`, `raw`, `fbdump`, `hash` for pixels, `vpro state|tex|win|mem` for state |
+| Newport (REX3) | `newport` entry (Indy, Indigo2 IP22) | `rex`, plus `vc2`, `xmap`, `cmap`, `bt445`, `disp` | register-level REX3 (`iris-ng1/src/`), optional `rex-jit` |
+| GR2 XZ / Extreme | `express` entry, `model = "xz"` or `"extreme"` (Extreme on IP22 only) | `gr2`, `re3` | HQ2 command HLE + RE3 raster (`iris-gr2/src/`), optional `gr2-jit` |
+| IMPACT (MGRAS) | `impact` entry, `model = "solid"`, `"high"` or `"max"` (IP28) | `mgras`, `rss` | HQ3/GE HLE + RSS raster (`iris-mgras/src/`), optional `gr4-jit` |
+| O2 (CRIME RE, GBE) | `[machine] profile = "o2_ip32"` (the board is built in) | `re`, `gbe`, `crime`, `o2` | register-level engine on its own thread, memory through the tile TLBs (`iris-crime/src/`) |
+| VPro V6/V8/V10/V12 (Odyssey) | `vpro` entry, `model = "v12"` and so on (Octane, IRIX 6.5.10+ with the VPro driver) | `vpro` | command-FIFO interpreter + software rasteriser on a front-end and a raster thread (`iris-odyssey/src/`); `vpro pix`, `raw`, `fbdump`, `hash` for pixels, `vpro state|tex|win|mem` for state |
 
 On IMPACT, `[machine] profile = "indigo2_ip28"` and `cpu = "r10000"` (see
 `docs/indigo2-ip28.md`). GR2 and IMPACT need one head and
@@ -181,17 +181,17 @@ emulator behaviour and gotchas go in `clanker/<board>/`.
 
 | Board | Capture | Replay as a unit test |
 |---|---|---|
-| REX3 | `rex rec FILE` ... `rex rec off` (`rex rec mark` adds a checkpoint) | `REX3_REPLAY=FILE cargo test -p iris --lib --features gputrace rex3_replay_file -- --ignored --nocapture` (`REX3_REPLAY_ENGINE=interp\|jit\|resident`, the last with `--features wgpu,gputrace` for the GPU raster; `REX3_REPLAY_NOCHECK`; record on the CPU raster) |
-| GR2 | `gr2 trace` of the case, cut to the HQ2 FIFO writes from the window setup (`0x1e5`) to the `GL_FINISH` after the draw | `GR2_REPLAY=FILE cargo test --release --lib gr2_replay_file -- --ignored` (`GR2_REPLAY_OUT`); pinned cases use `replay_trace()` in `src/dev/gr2/hq2_tests.rs` |
-| O2 | `re rec FILE` ... `re rec off` (registers and engine writes; textures and pixmaps come from `o2 peek` and `RE_REPLAY_PRELOAD`) | `RE_REPLAY=FILE RE_REPLAY_PNG=out.png cargo test --release --lib replay_a_recorded_trace -- --ignored --nocapture` (`RE_REPLAY_HALF=lo\|hi` for a double-pix window; the replay has 256 MB, so tiles above that in a larger guest draw nothing) |
-| IMPACT | `mgras rec FILE` ... `mgras rec off` | `MGRAS_REPLAY=FILE cargo test --release --lib --features gr4-jit mgras_replay_file -- --nocapture` (`MGRAS_REPLAY_BOARD=high\|max`, `MGRAS_REPLAY_NOCHECK=1`) |
-| VPro | `vpro rec FILE` ... `vpro rec off` (`vpro rec mark` adds a checkpoint; `--startup "vpro rec FILE"` from power-on for one that reproduces the screen) | `VPRO_REPLAY=FILE cargo test --release --lib odyssey::golden::replay -- --nocapture` (`VPRO_REPLAY_OUT=out.png`; a mid-session recording replays deterministically but its marks are informational, see `src/dev/odyssey/testdata/README.md`) |
+| REX3 | `rex rec FILE` ... `rex rec off` (`rex rec mark` adds a checkpoint) | `REX3_REPLAY=FILE cargo test -p iris-ng1 --lib --features gputrace rex3_replay_file -- --ignored --nocapture` (`REX3_REPLAY_ENGINE=interp\|jit\|resident`, the last with `--features wgpu,gputrace` for the GPU raster; `REX3_REPLAY_NOCHECK`; record on the CPU raster) |
+| GR2 | `gr2 trace` of the case, cut to the HQ2 FIFO writes from the window setup (`0x1e5`) to the `GL_FINISH` after the draw | `GR2_REPLAY=FILE cargo test --release -p iris-gr2 --lib gr2_replay_file -- --ignored` (`GR2_REPLAY_OUT`); pinned cases use `replay_trace()` in `iris-gr2/src/hq2_tests.rs` |
+| O2 | `re rec FILE` ... `re rec off` (registers and engine writes; textures and pixmaps come from `o2 peek` and `RE_REPLAY_PRELOAD`) | `RE_REPLAY=FILE RE_REPLAY_PNG=out.png cargo test --release -p iris-crime --lib replay_a_recorded_trace -- --ignored --nocapture` (`RE_REPLAY_HALF=lo\|hi` for a double-pix window; the replay has 256 MB, so tiles above that in a larger guest draw nothing) |
+| IMPACT | `mgras rec FILE` ... `mgras rec off` | `MGRAS_REPLAY=FILE cargo test --release -p iris-mgras --lib --features gr4-jit mgras_replay_file -- --nocapture` (`MGRAS_REPLAY_BOARD=high\|max`, `MGRAS_REPLAY_NOCHECK=1`) |
+| VPro | `vpro rec FILE` ... `vpro rec off` (`vpro rec mark` adds a checkpoint; `--startup "vpro rec FILE"` from power-on for one that reproduces the screen) | `VPRO_REPLAY=FILE cargo test --release -p iris-odyssey --lib golden::replay -- --nocapture` (`VPRO_REPLAY_OUT=out.png`; a mid-session recording replays deterministically but its marks are informational, see `iris-odyssey/src/testdata/README.md`) |
 
 `tools/rex3-rec.py` and `tools/mgras-rec.py` inspect and slice recordings.
 Small captures that pin a fix go in the board's `testdata/` as regression
 tests. Record the commit a capture was made at: a recording made before a
 fix can stop matching after it. For REX3 use the independently generated,
-redistributable corpus described in `src/dev/ng1/testdata/README.md`; private
+redistributable corpus described in `iris-ng1/src/testdata/README.md`; private
 captures and derived pixels must not be copied there.
 
 Guest-side benchmarks lie when the board is the bottleneck: board-bound

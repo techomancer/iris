@@ -5,7 +5,7 @@ Status: **open, not fixed** (found 2026-11-20). The test that shows it,
 is `#[ignore]`d until the fix lands. A candidate fix is below; it was tried
 locally and not committed.
 
-Code: `src/dev/kona/back/tiles.rs`, added 2026-11-10 in `30fc7236` ("kona: add
+Code: `iris-kona/src/back/tiles.rs`, added 2026-11-10 in `30fc7236` ("kona: add
 the pixel store, raster stage, tile scheduler and display"). The lines involved
 are unchanged since.
 

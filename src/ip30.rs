@@ -38,7 +38,7 @@ use crate::traits::{BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, BUS_ER
 
 /// Widget numbers on the Octane's Crossbow.
 pub const WIDGET_XBOW: u8 = 0x0;
-pub const WIDGET_HEART: u8 = 0x8;
+pub use iris_base::widget::WIDGET_HEART;
 pub const WIDGET_BRIDGE: u8 = 0xf;
 /// The ports the Crossbow switches, 9 to 15.
 pub const SWITCHED_WIDGETS: Range<u8> = 9..16;
@@ -48,22 +48,8 @@ pub const SWITCHED_WIDGETS: Range<u8> = 9..16;
 pub const HEART_HOST: crate::xtalk::XtalkHost =
     crate::xtalk::XtalkHost { widget: WIDGET_HEART, int_packet: 0x80, int_packet_mask: !0, vectors: 64 };
 
-/// Widget `w`'s small window: 16 MiB at `0x1000_0000 + (w << 24)`.
-pub const fn widget_small_base(w: u8) -> u64 {
-    0x1000_0000 | (w as u64) << 24
-}
-pub const WIDGET_SMALL_SIZE: u64 = 0x0100_0000;
-/// Widget `w`'s large window (widgets 8 to 15): 64 GiB at `w << 36`.
-pub const fn widget_large_base(w: u8) -> u64 {
-    (w as u64) << 36
-}
-pub const WIDGET_LARGE_SIZE: u64 = 1 << 36;
-/// Widget `w`'s 2 GiB window, the first 2 GiB of its XIO space, at
-/// `0x8_0000_0000 + w × 2 GiB` (`docs/octane-ip30-address-map.md`).
-pub const fn widget_long_base(w: u8) -> u64 {
-    0x8_0000_0000 + (w as u64) * WIDGET_LONG_SIZE
-}
-pub const WIDGET_LONG_SIZE: u64 = 0x8000_0000;
+// The widget windows, which the boards on the widgets also need.
+pub use iris_base::widget::{widget_large_base, widget_long_base, widget_small_base, WIDGET_LARGE_SIZE, WIDGET_LONG_SIZE, WIDGET_SMALL_SIZE};
 /// Where SDRAM space ends: the first large window.
 pub const SDRAM_SPACE_END: u64 = crate::dev::heart_mem::SDRAM_END;
 const _: () = assert!(SDRAM_SPACE_END == widget_large_base(8));
@@ -86,9 +72,7 @@ pub fn memory_map(banks_mb: &[u32]) -> crate::memory_map::MemoryMap {
     ])
 }
 
-/// Where the CPU was at the end of its last batch, for the unmapped log.
-/// The machine's batch hook stores it.
-pub static LAST_PC: [AtomicU64; crate::cpu::smp::MAX_CPUS] = [const { AtomicU64::new(0) }; crate::cpu::smp::MAX_CPUS];
+pub use iris_base::smp::LAST_PC;
 
 /// What answers an address nothing claims: a bus error, noted with the PC
 /// for the monitor's `ip30 unmapped`.

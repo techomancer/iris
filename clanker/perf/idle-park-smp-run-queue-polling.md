@@ -28,7 +28,7 @@ within seconds. Without `idle-pause` an idle guest burns one host core per CPU.
    while the CPU was in the clock handler. The handler progressed 1000
    instructions per tick.
 
-**Rules** (`src/cpu/idle_park.rs`).
+**Rules** (`iris-cpu/src/idle_park.rs`).
 
 - On a multiprocessor every slice ends the park: the peer slice (100 µs
   doubling to 800 µs, `IRIS_IDLE_PEER_US`, counted as `wake_peer`) while
@@ -89,7 +89,7 @@ a compiled loop keeps its back-edges inside the region (with the interrupt
 check), so the samples see only region exits: one or two PCs for the whole
 idle path, under `CLUSTER_MIN_DISTINCT`.
 
-**Rules** (`src/cpu/idle_park.rs`, the run loop in `mips_exec.rs`:
+**Rules** (`iris-cpu/src/idle_park.rs`, the run loop in `mips_exec.rs`:
 `probe_next`, `probing`).
 
 - A full ring dominated by a stationary kernel cluster of too few distinct
@@ -158,7 +158,7 @@ every all-idle park ended after its 1 ms slice, and under jitv2 each wake
 ran its batches interpreted. Idle host CPU 130–137% (jitv2), 98–119%
 (interpreter).
 
-**Rules** (`src/cpu/idle_park.rs`).
+**Rules** (`iris-cpu/src/idle_park.rs`).
 
 - While every CPU is idle, work reaches a CPU only after some CPU has run an
   interrupt handler or work of its own. That CPU *kicks* the others

@@ -1,5 +1,5 @@
 [workspace]
-members = ["iris-gui", "iris-time", "iris-hostcall", "iris-checks", "iris-prom", "iris-gui/frontends/appkit", "iris-gui/frontends/uikit", "iris-gui/frontends/gtk4", "iris-gui/frontends/win32"]
+members = ["iris-base", "iris-mem", "iris-cpu", "iris-display", "iris-gr2", "iris-kona", "iris-crime", "iris-mgras", "iris-odyssey", "iris-ng1", "iris-gui", "iris-time", "iris-hostcall", "iris-checks", "iris-prom", "iris-gui/frontends/appkit", "iris-gui/frontends/uikit", "iris-gui/frontends/gtk4", "iris-gui/frontends/win32"]
 # iris-hostgl is built only through `--features hostgl`, never by a plain or
 # `--workspace` build: it links the host's OpenGL (OpenGL.framework, libGL), which hosts
 # such as RISC-V boards do not have.
@@ -12,26 +12,26 @@ edition = "2021"
 default-run = "iris"
 
 [features]
-developer = ["gputrace"]
+developer = ["gputrace", "iris-base/developer", "iris-mem/developer", "iris-display/developer", "iris-gr2/developer", "iris-odyssey/developer", "iris-ng1/developer", "iris-cpu/developer"]
 # Graphics bus taps: REX3 annotated trace (`rex trace`) and replayable
-# recording (`rex rec`, src/dev/ng1/rex3_rec.rs), and the GR2 and IMPACT
+# recording (`rex rec`, iris-ng1/src/rex3_rec.rs), and the GR2 and IMPACT
 # annotated traces (`gr2 trace`, `mgras trace`). Without it
 # every bus access and FIFO entry goes straight to the device, with not even
 # the relaxed load that checks whether a trace runs. On with `developer`; opt
 # in for plain and `lightning` builds with `--features gputrace`.
-gputrace = []
+gputrace = ["iris-gr2/gputrace", "iris-crime/gputrace", "iris-mgras/gputrace", "iris-odyssey/gputrace", "iris-ng1/gputrace"]
 # Per-LL-address LL/SC reservation histogram, queryable with `ll stats`.
 # Deliberately NOT part of `developer`: `developer` is mutually exclusive with
 # `lightning`, and the thing this exists to diagnose (a kernel LL/SC loop that
 # never lands its store, i.e. threads that sleep forever) so far only
 # reproduces at full JIT speed. Cheap enough to carry in a `lightning` build —
 # a fixed-size direct-mapped table, no allocation, no hashing.
-llstats = []
+llstats = ["iris-cpu/llstats"]
 # Perfetto tracing: per-thread event rings drained by a writer thread into a
 # .pftrace file for ui.perfetto.dev (src/perfetto/, docs/perfetto.md).
 # Without it the pf_* macros compile to nothing. Controlled at run time with
 # `perfetto start|stop|status|cats` on the monitor or `--perfetto FILE`.
-perfetto = []
+perfetto = ["iris-base/perfetto", "iris-display/perfetto", "iris-gr2/perfetto", "iris-crime/perfetto", "iris-mgras/perfetto", "iris-odyssey/perfetto", "iris-ng1/perfetto", "iris-cpu/perfetto"]
 # REX3 per-GO activity bits and dispatch counters (`rex status`, `perf
 # snapshot`): the DIAG_LOOP_EXECUTE_GO / DIAG_LOOP_DRAW_BLOCK flips and the
 # jit_go_count / interp_go_count / simd_fill_rows increments.
@@ -50,13 +50,13 @@ perfetto = []
 # bits are once per mutex acquisition rather than per primitive, so they stay
 # live either way. jit_go_count is load-bearing in tests: several JIT tests
 # assert on it to prove they compared compiled code, not the interpreter.
-rexdiag = []
+rexdiag = ["iris-ng1/rexdiag"]
 # VPro texture packing check: records how each upload into board memory
 # packed its texels and checks every texture level descriptor against the
 # upload that wrote its memory; `vpro status` reports disagreements. A
 # diagnostic with a small cost per upload and per texture bind, so off by
 # default and independent of `developer`: `lightning,vprodiag` builds.
-vprodiag = []
+vprodiag = ["iris-odyssey/vprodiag"]
 # Stale-code detector: verify, at execution time, that the instruction word an
 # engine is about to run still matches what memory holds at that VA.
 #
@@ -70,12 +70,12 @@ vprodiag = []
 # decode against a re-read. Expensive (a memory read per instruction), so it is
 # its own feature rather than part of `developer`, and like `llstats` it is kept
 # `lightning`-compatible so it can run at the speed a timing bug needs.
-fetchverify = []
+fetchverify = ["iris-cpu/fetchverify"]
 # Synthetic deterministic clock for CP0 Compare calibration: dt_ns derived from
 # (instructions executed) * 10ns instead of host Instant::now(). Required for
 # the snapshot determinism validator (Phase 3.3). Default OFF preserves the
 # wallclock-anchored timer that interactive desktop builds expect.
-ci_clock = []
+ci_clock = ["iris-base/ci_clock", "iris-cpu/ci_clock"]
 # MIPS opcode fusion: branch/jump+NOP delay slot, LUI+ORI/ADDIU (32-bit
 # immediate materialization), and ADDU/SUBU/ADDIU+load/store (address-calc
 # then dereference) each collapse into a single decode/dispatch. Real perf
@@ -84,14 +84,14 @@ ci_clock = []
 # — so a PC/VirtFetch/PhysFetch breakpoint set on that instruction's address
 # silently never fires. Incompatible with reliable interactive debugging;
 # implied by `lightning` (same "give up debuggability for speed" tradeoff).
-opcodefusion = []
+opcodefusion = ["iris-cpu/opcodefusion"]
 # Lightning: pedal-to-the-metal build — disables breakpoint checks and traceback buffer updates.
 # Incompatible with interactive debugging. For end-user / benchmarking builds only.
-lightning = ["opcodefusion"]
+lightning = ["opcodefusion", "iris-crime/lightning", "iris-cpu/lightning"]
 # O(1) TLB fast path: 512KB inline vmap indexed by VA[31:13] replaces linear scan
 # for 32-bit and sign-extended 64-bit VAs. On by default; without it every
 # lookup falls through to the MRU scan.
-tlbvmap = []
+tlbvmap = ["iris-cpu/tlbvmap"]
 # Line editing for the terminal console (src/console_edit.rs): history with the
 # up and down arrows, Ctrl-R search, cursor keys, kept for the session. Without it,
 # or when stdin is not a terminal, the console reads plain lines. On by default;
@@ -106,7 +106,7 @@ tui = ["dep:ratatui"]
 http-media = ["dep:ureq"]
 # TLB translation statistics: per-AccessType counters for nanotlb, vmap, and
 # MRU scan paths including entries-walked totals.  Print at emulator exit.
-tlbstats = []
+tlbstats = ["iris-cpu/tlbstats"]
 # jitstats: instrumentation for the JIT inline load/store path
 # (docs/nutlb-design.md, docs/jit-inline-memory.md). Counts, per load/store,
 # how far an access gets through the checks compiled code would emit —
@@ -117,7 +117,7 @@ tlbstats = []
 # for TCG/DRC-class performance, and nutlb + tcache exist to enable it. These
 # counters say which cases are worth emitting and where the fallbacks land.
 # Diagnostic only; adds a probe to every cached access.
-jitstats = []
+jitstats = ["iris-cpu/jitstats"]
 # TLB consistency checker: after every TLBWI/TLBWR, walk the whole JTLB and
 # verify there are no duplicate/overlapping entries, that the shadow array
 # matches the architectural entries, that each MRU list visits every valid
@@ -126,7 +126,7 @@ jitstats = []
 # Exists because bogus "duplicate TLB entry" IRIX panics turned out to be
 # emulator TLB-management bugs; this catches them at the moment they occur
 # instead of many instructions later at a confusing kernel panic.
-tlbcheck = []
+tlbcheck = ["iris-cpu/tlbcheck"]
 # Per-instruction decode and execution frequency counters (all ~205 MIPS
 # III/IV opcodes), printed at emulator exit with a MIPS III/IV usage rollup,
 # plus diffable instr_used.txt/instr_counts.txt dumps. Diagnostic only —
@@ -138,24 +138,24 @@ tlbcheck = []
 # (InstrKind/classify_instr) always compiles, independent of this flag —
 # jitv2::opcode_support depends on it unconditionally for its own
 # emitter-coverage gating. See mips_instr_stats.rs.
-instr_stats = []
+instr_stats = ["iris-cpu/instr_stats"]
 # Secondary cache variants are currently refused by src/lib.rs pending fixes.
 # The intended model below describes the disabled implementation.
 # Secondary cache present. Without this flag the CPU reports SC=1 (no secondary cache)
 # and the L2 is bypassed entirely. Use alone for external R4600SC-style cache sized via
 # EEPROM, or together with r5ksc_triton for Triton on-die L2.
-r5ksc = []
+r5ksc = ["iris-cpu/r5ksc"]
 # Triton integrated L2: on-die 1MB/32B cache reported via CONFIG.SC=0, controlled via
 # CONFIG.SE (bit 12 enable/disable), and sized via CONFIG.SS (bits 23:22).
 # Implies r5ksc (Triton always has secondary cache present).
-r5ksc_triton = ["r5ksc"]
+r5ksc_triton = ["r5ksc", "iris-cpu/r5ksc_triton"]
 # Idle detection + in-place CPU park: when the guest sits in its interrupt-enabled
 # idle loop, sleep the CPU thread until the next timer tick / device interrupt
 # rather than spinning the host core (see clanker/perf/idle-pause-work.md). Wallclock-
 # anchored timing; the IRIS_NO_IDLE env var disables it at runtime when compiled
 # in. OFF by default (the CPU thread spins) — opt in with --features idle-pause;
 # off keeps deterministic-clock and raw-benchmark builds simple.
-idle-pause = []
+idle-pause = ["iris-base/idle-pause", "iris-cpu/idle-pause"]
 # Transparent cache (docs/tcache-design.md): keep the whole cache tag/state
 # machine — line states, LRU, dirty bits, VCE, CACHE-instruction semantics —
 # but stop storing line *data* for cacheable RAM. Reads and writes go straight
@@ -164,52 +164,51 @@ idle-pause = []
 # exception and are still filled — they cache work, not memory.
 # Always on with jitv2 (which implies it); can also be enabled alone for an
 # interpreter build. ppmem (docs/ppmem-design.md) is unconditional.
-tcache = []
+tcache = ["iris-cpu/tcache"]
 # tcache self-check: after every cacheable access, assert that ppmem's window is
 # authoritative for transparent addresses — no BACKED L1D line over a
 # transparent address, and no DIRTY L2 line whose data disagrees with RAM.
 # Panics at the exact diverging access instead of letting corruption surface as
 # a guest crash much later. Very slow; diagnostic only.
-tcache_verify = ["tcache"]
+tcache_verify = ["tcache", "iris-cpu/tcache_verify"]
 # Cache parity/ECC injection and the Cache Error exception, for SGI's IDE
 # cache diagnostics (dcache1, icache1, scache1): Status.CE forcing the ECC
 # register into stored check bits, Index_Load_Tag loading check bits into CP0
 # ECC, and the Cache Error a mismatch raises. Nothing but a diagnostic ever
 # observes any of it, and it costs a check on every D-cache miss and a Status
 # sync on every exception, so it is off by default.
-cache-ecc = []
-# Decoded-instruction cache for the shadow cache (src/cpu/decode_cache.rs).
+cache-ecc = ["iris-cpu/cache-ecc"]
+# Decoded-instruction cache for the shadow cache (iris-cpu/src/decode_cache.rs).
 # Always built now; this flag does nothing and is kept so command lines that
 # still pass `--features decode-cache` keep working.
-decode-cache = []
-default = ["tlbvmap", "rexdiag", "lineedit", "tui", "embedded-proms", "http-media"]
+decode-cache = ["iris-cpu/decode-cache"]
+default = ["tlbvmap", "rexdiag", "lineedit", "tui", "embedded-proms", "http-media", "wgpu"]
 # The SGI PROMs iris carries (data/proms), each a deflate file inflated when its machine
 # starts. Off, nothing is built in and every machine needs a `prom` file.
 embedded-proms = []
 # Conservative Newport framebuffer damage tracking and partial GL uploads.
 # Off by default so the REX3 processor retains its original hot path.
-rex-dirty-upload = []
 # Cranelift-based JIT compiler for REX3 graphics draw shaders.
-rex-jit = ["cranelift-codegen", "cranelift-frontend", "cranelift-jit", "cranelift-module", "cranelift-native"]
+rex-jit = ["cranelift-codegen", "cranelift-frontend", "cranelift-jit", "cranelift-module", "cranelift-native", "iris-base/rex-jit", "iris-ng1/rex-jit"]
 # Host-GPU rasterisation on wgpu: board memory on the GPU, primitives binned
 # into 8x8 tiles and rasterised by compute kernels (src/wgpu, and
 # src/dev/<board>/wgpu for each board). See clanker/plans/wgpu-raster.md.
-wgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu", "dep:ash"]
+wgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu", "dep:ash", "iris-display/wgpu", "iris-mgras/wgpu", "iris-odyssey/wgpu", "iris-ng1/wgpu"]
 # Cranelift-based JIT for IMPACT (GR4) raster shaders: RSS/TE1 pixel
-# pipelines monomorphised on a 64-bit key (src/dev/mgras/rss_jit).
-gr4-jit = ["cranelift-codegen", "cranelift-frontend", "cranelift-jit", "cranelift-module", "cranelift-native"]
+# pipelines monomorphised on a 64-bit key (iris-mgras/src/rss_jit).
+gr4-jit = ["cranelift-codegen", "cranelift-frontend", "cranelift-jit", "cranelift-module", "cranelift-native", "iris-base/gr4-jit", "iris-mgras/gr4-jit"]
 # Cranelift-based JIT for GR2 (XZ / Extreme) RE3 spans: SHADED / FLAT
-# span pipelines monomorphised on a packed key (src/dev/gr2/re3_jit).
-gr2-jit = ["cranelift-codegen", "cranelift-frontend", "cranelift-jit", "cranelift-module", "cranelift-native"]
+# span pipelines monomorphised on a packed key (iris-gr2/src/re3_jit).
+gr2-jit = ["cranelift-codegen", "cranelift-frontend", "cranelift-jit", "cranelift-module", "cranelift-native", "iris-base/gr2-jit", "iris-gr2/gr2-jit"]
 # Cranelift-based JIT for the O2's (CRIME) fragment kernels: one 8x8-block
-# kernel per pipeline key (src/dev/crime/re/jit).
-crm-jit = ["cranelift-codegen", "cranelift-frontend", "cranelift-jit", "cranelift-module", "cranelift-native"]
+# kernel per pipeline key (iris-crime/src/re/jit).
+crm-jit = ["cranelift-codegen", "cranelift-frontend", "cranelift-jit", "cranelift-module", "cranelift-native", "iris-base/crm-jit", "iris-crime/crm-jit"]
 # Every graphics JIT: `--features gpujit` for `rex-jit,gr4-jit,gr2-jit,crm-jit`.
 gpujit = ["rex-jit", "gr4-jit", "gr2-jit", "crm-jit"]
 # JIT v2: physical-page PIC region compiler (see clanker/jitv2/jit-v2-design.md).
 # Unconditionally-correct-at-publish redesign, replacing the speculative v1
 # tiered JIT (removed). Whole-page compilation implies transparent caching.
-jitv2 = ["tcache", "cranelift-codegen", "cranelift-frontend", "cranelift-jit", "cranelift-module", "cranelift-native", "target-lexicon", "region", "wasmtime-jit-icache-coherence"]
+jitv2 = ["tcache", "cranelift-codegen", "cranelift-frontend", "cranelift-jit", "cranelift-module", "cranelift-native", "target-lexicon", "region", "wasmtime-jit-icache-coherence", "iris-base/jitv2", "iris-mem/jitv2", "iris-display/jitv2", "iris-crime/jitv2", "iris-cpu/jitv2"]
 # jitv2 opcode fusion: LUI+ORI/ADDIU (32-bit immediate materialization) and
 # branch/jump+NOP delay-slot collapsing, jitv2's counterparts to the
 # interpreter's `opcodefusion` feature. OFF by default (unlike the
@@ -222,12 +221,12 @@ jitv2 = ["tcache", "cranelift-codegen", "cranelift-frontend", "cranelift-jit", "
 # debuggability/complexity cost for the perf it buys in the jitv2 pipeline
 # specifically; opt in with --features jitv2_opcodefusion once it's earned
 # more confidence.
-jitv2_opcodefusion = ["jitv2"]
+jitv2_opcodefusion = ["jitv2", "iris-cpu/jitv2_opcodefusion"]
 # jitv2 whole-page compile (§13, clanker/jitv2/jit-v2-design.md): whole-page
 # compilation is now the standard and only JIT v2 design. Kept as a compatibility
 # alias for `jitv2` so downstream scripts and builds specifying `--features j2wp`
 # continue to work.
-j2wp = ["jitv2"]
+j2wp = ["jitv2", "iris-cpu/j2wp"]
 # jitv2 dev tool: temporary in-process lockstep verifier. On every dispatch,
 # classifies the current instruction (alu/branch/load-store/fpu) and, for the
 # categories currently wired up (ALU, load/store, CP1), inline-compiles just
@@ -245,7 +244,7 @@ j2wp = ["jitv2"]
 # verifies memory through. `lightning`/`opcodefusion` are refused outright in
 # src/lib.rs: Cargo features are additive, so an incompatible one can only be
 # rejected, never unset.
-jitv2_lockstep = ["jitv2", "developer"]
+jitv2_lockstep = ["jitv2", "developer", "iris-cpu/jitv2_lockstep"]
 # jitv2 diagnostic: detect self-modifying code landing on the physical page the
 # CPU is currently fetching/compiling from. Every data write, after translation,
 # compares its physical frame against `core.cur_code_pfn` (the pfn mirror of
@@ -259,7 +258,7 @@ jitv2_lockstep = ["jitv2", "developer"]
 # every write, so it is off by default. **Run it with `j2 inline_mem off`**: the
 # inline store fast path writes the ppmem RAM window directly and bypasses
 # `write_data_impl`, so stores that take it are invisible to this check.
-jitv2_smc_check = ["jitv2"]
+jitv2_smc_check = ["jitv2", "iris-cpu/jitv2_smc_check"]
 # PCAP/bridged networking backend: instead of the built-in software NAT gateway,
 # bridge the guest's raw Ethernet frames onto a real host interface via libpcap.
 # Lets the guest appear as a real L2 host on the physical LAN. Requires a pcap
@@ -279,7 +278,7 @@ pcap = ["dep:pcap"]
 # and only for a number a service is registered for; everything else goes to
 # IRIX untouched. Off by default -- a guest that never issues one cannot tell
 # the difference.
-hostcall = ["dep:iris-hostcall"]
+hostcall = ["dep:iris-hostcall", "iris-cpu/hostcall"]
 # Host OpenGL for IRIX programs (iris-hostgl/): host call 3000, answered by
 # replaying the replacement libGL's command stream on the host GPU. The IRIX
 # side libraries are the iris-guest-tools project
@@ -288,9 +287,20 @@ hostcall = ["dep:iris-hostcall"]
 # says so.
 # Off by default, and iris-hostgl is outside the workspace members, so
 # nothing builds it unless this feature is asked for.
-hostgl = ["hostcall", "dep:iris-hostgl"]
+hostgl = ["hostcall", "dep:iris-hostgl", "iris-mgras/hostgl"]
 
 [dependencies]
+# The bottom layer: traits, irq, timers, perfetto, smp, GL math (see iris-base/Cargo.toml).
+iris-base = { path = "iris-base" }
+iris-mem = { path = "iris-mem" }
+iris-cpu = { path = "iris-cpu" }
+iris-display = { path = "iris-display" }
+iris-gr2 = { path = "iris-gr2" }
+iris-kona = { path = "iris-kona" }
+iris-crime = { path = "iris-crime" }
+iris-mgras = { path = "iris-mgras" }
+iris-odyssey = { path = "iris-odyssey" }
+iris-ng1 = { path = "iris-ng1" }
 quanta = { version = "0.13", default-features = false }
 clap = { version = "4", features = ["derive"] }
 termtree = "1.0"
@@ -332,7 +342,7 @@ des = "0.8"
 getrandom = "0.3"
 parking_lot = "0.12"
 spin = "0.9"
-# The VPro fragment pipeline's four-pixel lanes (src/dev/odyssey/pipe/lanes.rs).
+# The VPro fragment pipeline's four-pixel lanes (iris-odyssey/src/pipe/lanes.rs).
 fearless_simd = "0.4.1"
 gdbstub = { version = "0.7", features = ["std"] }
 gdbstub_arch = "0.3"
@@ -364,8 +374,8 @@ ratatui = { version = "0.30", optional = true, features = ["unstable-rendered-li
 # `http-media`'s client: ring-backed rustls with the bundled Mozilla roots, no gzip.
 ureq = { version = "3.5", optional = true, default-features = false, features = ["rustls"] }
 
-# What iOS has no version of: OpenGL windows and contexts (src/ui.rs,
-# src/headless_gl.rs), file dialogs (src/ui.rs), and the shared memory and
+# What iOS has no version of: OpenGL windows and contexts (src/ui.rs),
+# file dialogs (src/ui.rs), and the shared memory and
 # cross-process events of the Ultra64 bridge (src/dev/ultra64.rs).
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 glutin = "0.32"
@@ -413,6 +423,17 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 libc = "0.2"
 
 [dev-dependencies]
+# test_board and the stepped clock for the lib tests.
+iris-base = { path = "iris-base", features = ["test-support"] }
+iris-mem = { path = "iris-mem", features = ["test-support"] }
+iris-cpu = { path = "iris-cpu", features = ["test-support"] }
+iris-display = { path = "iris-display", features = ["test-support"] }
+iris-gr2 = { path = "iris-gr2", features = ["test-support"] }
+iris-kona = { path = "iris-kona", features = ["test-support"] }
+iris-crime = { path = "iris-crime", features = ["test-support"] }
+iris-mgras = { path = "iris-mgras", features = ["test-support"] }
+iris-odyssey = { path = "iris-odyssey", features = ["test-support"] }
+iris-ng1 = { path = "iris-ng1", features = ["test-support"] }
 # Integration tests (`tests/`) are separate crates and do not inherit the
 # package's normal dependencies; serde_json is needed to parse the monitor's
 # and CI socket's JSON replies.
@@ -441,15 +462,26 @@ opt-level = 1
 [profile.dev.package.blake3]
 opt-level = 3
 
+# Thin LTO across the workspace crates (see HACKING.md, "Crates"): each crate is
+# optimised as one unit, and thin LTO still inlines across them. Measured on
+# the bench suite against the old single-crate fat-LTO build: as fast or faster
+# with the interpreter and jitv2, while a one-file edit relinks in about 2.5
+# minutes instead of 13. LTO off loses up to 25% on memory-bound kernels.
 [profile.release]
-lto = "fat"
+lto = "thin"
 codegen-units = 1
 panic = "abort"
 debug = 1
 
-# Developer profile: release optimizations + debug symbols, but thin LTO and
-# 16 codegen units. Fat LTO is one serial LLVM job (~9 min per edit on 64
-# cores); thin LTO runs in parallel (1-2.5 min) and costs ~4% guest speed.
+# iris (devices, machines, the front end) is the crate most edits rebuild, and
+# its hot code is behind bus vtables anyway. 16 codegen units build it in a
+# fraction of the time of 1. The interpreter is compiled here too
+# (`iris_cpu::build` is #[inline]): it measured faster here than in iris-cpu.
+[profile.release.package.iris]
+codegen-units = 16
+
+# Developer profile: release optimizations + full debug symbols, 16 codegen
+# units in every crate. Builds a little faster than release.
 # Measure with --release, not this profile.
 # Profiles do not enable Cargo features. Select the developer feature explicitly
 # for dev-only tooling: cargo build --profile developer --features developer.

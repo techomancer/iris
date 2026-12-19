@@ -23,20 +23,11 @@ use crate::dev::mace::Mace;
 use crate::traits::{BusDevice, BusRead8, BusRead16, BusRead32, BusRead64, BUS_OK, BUS_ERR};
 
 // ── IP32 physical map ───────────────────────
-/// RAM base.
-///
-/// **Not zero.** The PROM's SizeMEM writes its probe patterns at `base + 0`,
-/// `+0x01fffff8`, `+0x02000000` and `+0x07fffff8`, and the physical address
-/// those land on is 0x40000000 — visible as the target of the `sd` at
-/// 0xbfc05c9c. This is the "RAM at a non-zero base address" the O2 is known
-/// for, and it collides with what NetBSD's `macereg.h` calls `MACE_PCI_NATIVE_VIEW`;
-/// main memory wins that address, so the PCI window is not mapped here.
-pub const RAM_BASE: u32 = 0x4000_0000;
-/// CRIME: memory controller, interrupt controller and video DMA.
-pub const CRIME_BASE: u32 = 0x1400_0000;
-pub const CRIME_SIZE: u32 = 0x0000_1000;
 /// GBE, the graphics back end, which scans the frame buffer out of RAM
 /// (`crate::dev::o2gfx::Gbe`).
+// The addresses CRIME decodes itself are defined with it.
+pub use crate::dev::crime::addr::{CRIME_BASE, CRIME_RE_BASE, CRIME_RE_SIZE, CRIME_SIZE, LOW_ALIAS_SIZE, RAM_BASE, RAM_WINDOW_SIZE};
+
 pub const GBE_BASE: u32 = 0x1600_0000;
 pub const GBE_SIZE: u32 = 0x0010_0000;
 /// VICE, the video and image compression engine.
@@ -87,10 +78,6 @@ pub const MACE_UST_MSC_SIZE: u32 = 0x0001_0000;
 pub const MACEPCI_BASE: u32 = MACE_BASE + 0x0008_0000;
 pub const MACEPCI_SIZE: u32 = 0x0001_0000;
 
-/// CRIME's rendering-engine block (`crate::dev::o2gfx::CrimeRe`). NetBSD's
-/// `crmfb` maps exactly `0x15000000, 0x6000` for this.
-pub const CRIME_RE_BASE: u32 = 0x1500_0000;
-pub const CRIME_RE_SIZE: u32 = 0x0000_6000;
 
 /// Low memory aliases the base of RAM.
 ///
@@ -152,7 +139,6 @@ pub(crate) const PCI0_SLOTS: &[(u8, MachineSlotKind, Option<&str>)] = &[
     (IP32_OPTION_SLOT, MachineSlotKind::PCI_SLOT, Some("pci_slot")),
 ];
 
-pub const RAM_WINDOW_SIZE: u32 = 8 * 128 * 1024 * 1024;
 /// CRIME's no-ECC alias of the memory window: the same memory as
 /// [`RAM_BASE`], read without ECC checking, at CPU physical 0x00_8000_0000.
 /// IRIX maps pages it reads uncached here (`/dev/mem`, `/dev/kmem`). The bus
@@ -167,8 +153,6 @@ pub const NO_ECC_BASE: u64 = 0x8000_0000;
 /// (`MipsExecutor::phys_alias_bypass`).
 pub const PCI_MEM_64_BASE: u64 = 0x2_0000_0000;
 pub const PCI_MEM_64_SIZE: u64 = 0x1_0000_0000;
-/// How much of memory also answers from address 0: the first 256 MB.
-pub const LOW_ALIAS_SIZE: u32 = 0x1000_0000;
 
 /// Where an O2 can answer with memory. The no-ECC alias is left out: the CPU
 /// folds it onto [`RAM_BASE`], so no other code sees an address in it.

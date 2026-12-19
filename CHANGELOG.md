@@ -19,6 +19,9 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Builds
 
+- The emulator is split into workspace crates (CPU, memory, display, each graphics board) and release builds use
+  thin LTO: a release rebuild after an edit takes about 2.5 minutes instead of about 13, with the same or better
+  guest speed.
 - An iPad app (`iris-gui/frontends/uikit`) with the Mac app's features where iPadOS allows: the library, summary,
   settings, New Machine, saved states, discs, disk browser, serial console, networking check, benchmark and help;
   touch, trackpad, mouse and keyboard input with a keys bar, and mouse capture with the iPad pointer locked; disk images picked from the Files app; a running machine
@@ -69,6 +72,12 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Graphics
 
+- The window now draws through wgpu by default (the `wgpu` feature is on in default builds). OpenGL remains as
+  a fallback: iris uses it when the host has no usable wgpu device, or when asked with `renderer = "gl"`. All machines.
+- Newport composes its screen like every other board: on the window's GPU with `renderer = "wgpu"`, in
+  software otherwise (now two to four times faster). The GL compositor, the `disp compositor` monitor command,
+  the `rex-dirty-upload` feature and iris-gui's OpenGL capture option (`debug.gui_gl_capture`, now ignored)
+  are gone. Indy and Indigo2.
 - Double-buffered Newport programs no longer flash a partially drawn frame when a page flip overlaps the display copy. Indy and Indigo2.
 - Host GL (`hostgl` builds) now answers on the Octane, O2, Fuel, Tezro, Origin and Onyx too. Before, only the
   Indy and Indigo2 had it, and guest `hostgl` programs on the other machines failed with errno 22 (EINVAL).

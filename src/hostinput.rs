@@ -502,23 +502,8 @@ fn hotspot_plausible(c: &HwCursor, (hx, hy): (i32, i32)) -> bool {
     (-8..size + 8).contains(&hx) && (-8..size + 8).contains(&hy)
 }
 
-/// Save tight `0xAABBGGRR` pixels (row length `w`) as an RGB PNG, cropped to
-/// `crop` (x, y, w, h) when given.
-pub fn save_png(path: &str, px: &[u32], w: usize, h: usize, crop: Option<(usize, usize, usize, usize)>) -> Result<(usize, usize), String> {
-    let (cx, cy, cw, ch) = crop.unwrap_or((0, 0, w, h));
-    if cw == 0 || ch == 0 || cx + cw > w || cy + ch > h {
-        return Err(format!("crop {cx},{cy} {cw}x{ch} is outside the {w}x{h} screen"));
-    }
-    let mut rgb = Vec::with_capacity(cw * ch * 3);
-    for y in cy..cy + ch {
-        for &p in &px[y * w + cx..y * w + cx + cw] {
-            rgb.extend_from_slice(&[p as u8, (p >> 8) as u8, (p >> 16) as u8]);
-        }
-    }
-    crate::disp::write_png(std::path::Path::new(path), cw as u32, ch as u32, png::ColorType::Rgb, &rgb)
-        .map_err(|e| format!("{path}: {e}"))?;
-    Ok((cw, ch))
-}
+pub use crate::disp::save_png;
+
 
 fn parse_button(s: Option<&&str>) -> Result<u8, String> {
     Ok(match s.copied().unwrap_or("left") {

@@ -14,10 +14,10 @@ pub struct PerfMonitor {
     /// `CyclesPtr`/`Hot::cycles`'s doc comments. Obtained from
     /// `MipsCpu::cycles_ptr()`, which has the same "stable from construction
     /// onward" guarantee `interrupts_ptr` does.
-    cycles: crate::cpu::mips_core::CyclesPtr,
+    cycles: crate::traits::CyclesPtr,
     /// Every processor's cycle word on a machine with more than one (the
     /// first is `cycles`); empty on a one-processor machine.
-    cpus: Vec<crate::cpu::mips_core::CyclesPtr>,
+    cpus: Vec<crate::traits::CyclesPtr>,
     fasttick: Arc<AtomicU64>,
     rex3: Option<Arc<Rex3>>,
     hal2: Option<Arc<Hal2>>,
@@ -26,7 +26,7 @@ pub struct PerfMonitor {
 impl PerfMonitor {
     pub fn new(
         cpu_running: Arc<AtomicBool>,
-        cycles: crate::cpu::mips_core::CyclesPtr,
+        cycles: crate::traits::CyclesPtr,
         fasttick: Arc<AtomicU64>,
         rex3: Option<Arc<Rex3>>,
         hal2: Option<Arc<Hal2>>,
@@ -40,7 +40,7 @@ impl PerfMonitor {
     /// spinning beside a busy one.
     pub fn with_cpus(
         cpu_running: Arc<AtomicBool>,
-        cpus: Vec<crate::cpu::mips_core::CyclesPtr>,
+        cpus: Vec<crate::traits::CyclesPtr>,
         fasttick: Arc<AtomicU64>,
     ) -> Arc<Self> {
         assert!(!cpus.is_empty(), "a machine has a processor");
@@ -143,7 +143,7 @@ impl PerfMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cpu::mips_core::CyclesPtr;
+    use crate::traits::CyclesPtr;
 
     fn snapshot(m: &PerfMonitor) -> String {
         let mut out = Vec::new();

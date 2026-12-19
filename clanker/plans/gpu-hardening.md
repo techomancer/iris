@@ -19,9 +19,9 @@ below are folded in.
 
 | Board | GPU raster | Framebuffer owner in wgpu mode | Backend gate | Direct present (`iris`) | Direct present (iris-gui) | End-to-end guest measurement |
 |---|---|---|---|---|---|---|
-| Newport (REX3) | `src/dev/ng1/wgpu/` (resident) | GPU; CPU sees only attributed readback | Vulkan, D3D12 only (`src/wgpu/gate.rs`) | yes, default | no; `gpu_present = "readback"` only | Atlantis, Showcase, desktop (TESTING.md) |
-| IMPACT (MGRAS) | `src/dev/mgras/wgpu/` | GPU pages plus a CPU mirror for readers | Vulkan, D3D12 only (`src/wgpu/gate.rs`) | yes (`renderer = "wgpu"`) | no; `gpu_present = "readback"` only | none; parity tests only |
-| VPro (Odyssey) | `src/dev/odyssey/wgpu/` | GPU at every framebuffer boundary (M13) | Vulkan, D3D12 only (`src/wgpu/gate.rs`) | yes (`wgpu-ui.md`) | no; `gpu_present = "readback"` only | none; parity tests and replay only |
+| Newport (REX3) | `iris-ng1/src/wgpu/` (resident) | GPU; CPU sees only attributed readback | Vulkan, D3D12 only (`iris-display/src/wgpu/gate.rs`) | yes, default | no; `gpu_present = "readback"` only | Atlantis, Showcase, desktop (TESTING.md) |
+| IMPACT (MGRAS) | `iris-mgras/src/wgpu/` | GPU pages plus a CPU mirror for readers | Vulkan, D3D12 only (`iris-display/src/wgpu/gate.rs`) | yes (`renderer = "wgpu"`) | no; `gpu_present = "readback"` only | none; parity tests only |
+| VPro (Odyssey) | `iris-odyssey/src/wgpu/` | GPU at every framebuffer boundary (M13) | Vulkan, D3D12 only (`iris-display/src/wgpu/gate.rs`) | yes (`wgpu-ui.md`) | no; `gpu_present = "readback"` only | none; parity tests and replay only |
 | Express (GR2) | none; `gr2-jit` (M16 no-go) | CPU | n/a | no | no | span benchmarks only |
 | O2 (CRIME/GBE) | none; binned multithreaded CPU raster with built-in and `crm-jit` kernels (`d2388417`) | guest RAM | n/a | no | no | Quake replay, desktop (CPU raster) |
 | InfiniteReality (KONA) | none | CPU pixel store | n/a | no | no | none |
@@ -37,7 +37,7 @@ Facts behind the gaps:
   app (`iris-gui/frontends/uikit`, upstream `7453c95c`) is Metal-only and
   builds `iris` without `wgpu`, so no GPU raster reaches it. Until phase 4
   admits Metal, the iPad (and the Mac) draw every board on the CPU.
-- `src/wgpu/device.rs` requests the adapter's own buffer limits. Lower
+- `iris-display/src/wgpu/device.rs` requests the adapter's own buffer limits. Lower
   limits on integrated or software adapters are untested against full
   Newport planes and 128 MiB VPro boards.
 - IMPACT restore breadth left open in M12: guest context eviction, a
@@ -73,8 +73,8 @@ What the 35 upstream commits up to `3ec0f7dd` change for this plan:
 - **iPad app** (`7453c95c`, interpreter only, no `wgpu`): see "Facts behind
   the gaps". Phase 3's shell list does not include UIKit until phase 4
   admits Metal.
-- **Unchanged by upstream**: `src/wgpu/`, `src/dev/mgras/wgpu/`,
-  `src/dev/odyssey/wgpu/` and the CI workflow. The rebase conflicts were all
+- **Unchanged by upstream**: `iris-display/src/wgpu/`, `iris-mgras/src/wgpu/`,
+  `iris-odyssey/src/wgpu/` and the CI workflow. The rebase conflicts were all
   in configuration and docs (`config.rs`, `main.rs`'s iOS `cfg` around the
   window, `ip30_machine.rs`'s board threads, `FEATURES.md`, `CHANGELOG.md`).
 
@@ -117,7 +117,7 @@ every row passes the same lifecycle test list.
 
 Decisions (user): Newport's fault policy for all three boards; per-frame
 readback only by explicit opt-in; no Metal override (no macOS host to test);
-the gate lives in `src/wgpu/gate.rs`.
+the gate lives in `iris-display/src/wgpu/gate.rs`.
 
 The contract as it now stands:
 
@@ -180,7 +180,7 @@ Closed into phase 2 (2026-12-01):
   for DMA, None for PIO's `rd_line`) and syncs the block's rows through that
   line across the transfer's columns. The drawing itself always matched.
 - Silent skips: every GPU test opens its device through
-  `src/wgpu/test_gpu.rs` (`gpu`, `or_skip`), including the IMPACT board
+  `iris-display/src/wgpu/test_gpu.rs` (`gpu`, `or_skip`), including the IMPACT board
   tests, which used to panic with no adapter (`record::tests::gpu_board`).
 
 ### 2. GPU tests in CI

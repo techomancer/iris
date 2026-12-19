@@ -31,12 +31,12 @@ At diagnosis there were **three** fastclear implementations, and they did not ag
 
 | Path | CID honoured? |
 |---|---|
-| `execute_go` processor select ([rex3.rs:3862](../../src/dev/ng1/rex3.rs)) — `fastclear() && no_cid && no_host` | ✅ yes |
+| `execute_go` processor select ([rex3.rs:3862](../../iris-ng1/src/rex3.rs)) — `fastclear() && no_cid && no_host` | ✅ yes |
 | `rex3_simd::try_fastclear_block` (`src/rex3_simd.rs` at the time, since deleted) | ❌ **no** |
-| rex-jit `emit_pixel_write` ([compiler.rs:543](../../src/dev/ng1/rex3_jit/compiler.rs)) — `dm1.fastclear() && !is_hostw` | ❌ **no** |
+| rex-jit `emit_pixel_write` ([compiler.rs:543](../../iris-ng1/src/rex3_jit/compiler.rs)) — `dm1.fastclear() && !is_hostw` | ❌ **no** |
 
 `try_fastclear_block` runs as a pre-loop bailout at the top of `draw_block`
-([rex3.rs:1772](../../src/dev/ng1/rex3.rs)), *before* `execute_go` selects a pixel processor. It
+([rex3.rs:1772](../../iris-ng1/src/rex3.rs)), *before* `execute_go` selects a pixel processor. It
 gates on fastclear, patterns, host mode and BLOCK adrmode — but never on CIDMATCH — then
 fills the whole block with `fastclear_color` and returns `true`.
 

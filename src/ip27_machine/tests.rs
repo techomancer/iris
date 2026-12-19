@@ -370,7 +370,7 @@ fn the_deskside_takes_an_ir2_ir2e_or_ir3_pipe_with_one_or_two_raster_managers() 
     }
     assert_eq!(MachineProfile::Onyx2Ip27.graphics_boards(), [GraphicsBoard::Ir2, GraphicsBoard::Ir2e, GraphicsBoard::Ir3]);
     for other in [MachineProfile::OctaneIp30, MachineProfile::Origin2000Ip27, MachineProfile::Origin200Ip29, MachineProfile::IndyIp24, MachineProfile::Indigo2Ip22] {
-        assert!(other.graphics_boards().iter().all(|b| b.kona().is_none()), "{other:?}");
+        assert!(other.graphics_boards().iter().all(|b| crate::dev::kona::KonaProduct::of_board(*b).is_none()), "{other:?}");
     }
     let mut cfg = MachineConfig::default();
     cfg.machine.profile = MachineProfile::Onyx2Ip27;

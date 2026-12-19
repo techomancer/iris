@@ -1,6 +1,6 @@
 # Express (GR2)
 
-Source: `src/dev/gr2/`. Part of [Graphics boards](README.md).
+Source: `iris-gr2/src/`. Part of [Graphics boards](README.md).
 Paths are relative to that directory unless they start with another one.
 
 The machines these boards ship in, and how to select them, are in
@@ -73,7 +73,7 @@ commands run through `Hq2Engine::execute` (`hq2.rs`). GL tokens run through
 staged and pushed in batches.
 
 The GL side (`gl.rs`, `gl_light.rs`) keeps the GL state, assembles primitives,
-transforms and clips them through the shared GL core (`src/dev/gl/`), and emits
+transforms and clips them through the shared GL core (`iris-base/src/gl/`), and emits
 RE3 spans. Iris blends in its RE3 span routine (`RE3_OP_BLEND`, `RE3_OP_ALPHA`). Where the real board blends is not documented. The board has no alpha test. The guest's GL library rasterizes alpha-tested primitives on the CPU and sends the surviving fragments, which Iris draws through `gl_fragment`.
 
 The RE3 thread (`re3_loop`) applies register writes in order. An IR write runs

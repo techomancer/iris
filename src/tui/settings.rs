@@ -99,7 +99,6 @@ pub const SETTINGS: &[Setting] = &[
     s("debug.log", "\"heart\"", &[], "none"),
     s("debug.startup", "[\"help\"]", &[], "none: a list of monitor commands, [\"cmd\", ...]"),
     s("debug.no_idle", "true", B, ""),
-    s("debug.gui_gl_capture", "true", B, ""),
     s("load_elf", "\"a.elf\"", &[], "none"),
     s("cheritest_dump_hook", "true", B, ""),
 ];

@@ -1,7 +1,7 @@
 # The VPro (Odyssey) model — architecture review after the merge
 
 **Status:** review, 2026-11-02. **Range:** `c11cb062..bf5f78b9` (six commits
-by James Braid, 2026-10-29 to 2026-11-02), `src/dev/odyssey/` 38,826 lines
+by James Braid, 2026-10-29 to 2026-11-02), `iris-odyssey/src/` 38,826 lines
 in 39 source files, 293 unit tests, plus `golden/` (2,405 lines) and
 `testdata/`. **Origin:** a port of `hw/misc/sgi-odyssey.c` and the shared
 `hw/display/sgi/` code in jamesbraid/qemu-sgi-origami; every file header
@@ -140,7 +140,7 @@ Worth copying to IMPACT and GR2.
 
 ## 4. T&L: overlap with GR2 and MGRAS
 
-The three boards share `src/dev/gl/` (1,169 lines: `math.rs` matrices,
+The three boards share `iris-base/src/gl/` (1,169 lines: `math.rs` matrices,
 `vertex.rs` clip planes, polygon clipping, viewport mapping; `light.rs`
 the OpenGL 1.1 lighting equation and fog). The VPro uses it for:
 

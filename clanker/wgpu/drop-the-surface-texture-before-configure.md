@@ -16,7 +16,7 @@ In Queue::present
 
 ## Cause
 
-`Presenter::present` (`src/wgpu/present.rs`) answered a `Suboptimal`
+`Presenter::present` (`iris-display/src/wgpu/present.rs`) answered a `Suboptimal`
 texture by calling `Surface::configure` while still holding that texture.
 wgpu rejects the configure, so the surface keeps its old size; the next
 acquire is `Suboptimal` again and the failure repeats on every frame.

@@ -19,7 +19,7 @@ env:
   LIBCHDMAN_PREBUILT_FALLBACK: "1"
   # The sanitizer changes every crate's build, so this job has its own cache key.
   RUSTFLAGS: -Zsanitizer=thread
-  # The release profile is fat LTO with panic=abort. Tests need unwinding, and
+  # The release profile is thin LTO with panic=abort. Tests need unwinding, and
   # LTO would only slow a build that nothing else reads.
   CARGO_PROFILE_RELEASE_PANIC: unwind
   CARGO_PROFILE_RELEASE_LTO: "off"

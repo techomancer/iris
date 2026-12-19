@@ -115,7 +115,7 @@ Details and evidence in `ignore/odsy/docs/measured.md` sections 4 and 5.
 ## Shape (2026-11-03, user direction)
 
 No plane layer, no object layer, no inferred buffers. Three parts, as the
-MGRAS model has them (`src/dev/mgras/pixmem.rs`, `frame.rs`):
+MGRAS model has them (`iris-mgras/src/pixmem.rs`, `frame.rs`):
 
 1. **Memory** (`vram.rs`): one byte array; addresses, strides and pixel sizes
    exactly as commands give them.

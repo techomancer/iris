@@ -27,7 +27,7 @@
 //!
 //! Ported from hw/misc/sgi-bedrock.c in jamesbraid/qemu-sgi-origami.
 
-use crate::cpu::mips_core::CyclesPtr;
+use crate::traits::CyclesPtr;
 use crate::cpu::mips_exec::CpuDevice;
 use crate::cpu::smp::{ParkSlot, HOLD_RENDEZVOUS};
 use crate::dev::bedrock::{Bedrock, Population};

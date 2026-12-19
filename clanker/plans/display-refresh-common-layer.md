@@ -6,7 +6,7 @@ Newport's GPU-authoritative (resident) display is on the common layer too
 `present_resident_gpu_frame` and request tickets are gone; frame and
 screenshot requests are tickets on `HeadHandle` for every board, so a
 request made during a compose waits for the next frame. Phase 1
-(the common layer, `src/display/`, 18 unit tests) is done. Phase 2: GR2,
+(the common layer, `iris-display/src/display/`, 18 unit tests) is done. Phase 2: GR2,
 IMPACT, VPro and Newport are migrated and checked at the PROM (Indy XZ,
 IP28 High IMPACT, Octane V12, Indy Newport; `--ci`, screenshot through the
 monitor). The O2's display is migrated too, with its timing interrupts raised by
@@ -37,9 +37,9 @@ uses the refresh rate the guest programmed.
 | O2 | `O2-Display` (`ip32_machine.rs:921`); interrupts on `O2-Service` | display: host sleep, composes every frame; VT interrupts and beam position from guest CPU cycles x dot clock (`o2gfx.rs:253`) | CRIME inputs 16-19 at four programmable lines | memory |
 | InfiniteReality | `kona-display` (`kona/back/display/clock.rs:121`) | `park_timeout`, with a quiesce handshake for snapshots | video interrupt packet | memory |
 
-Shared pieces already present: `GfxDisplay` (`src/gfx_display.rs`, hand-off
+Shared pieces already present: `GfxDisplay` (`iris-display/src/gfx_display.rs`, hand-off
 points only), `Renderer` (defined in `ng1/rex3.rs:35`, Newport arguments in
-its signature, used by every board), `Rex3Screen` (`src/disp.rs`, the frame
+its signature, used by every board), `Rex3Screen` (`iris-display/src/disp.rs`, the frame
 container for all boards), `DisplayStop`, and the status bar and debug
 overlay, of which each thread owns a copy. Every loop repeats the same body:
 status snapshot, idle heartbeat (every 6th frame), `renderer.present`,
@@ -146,7 +146,7 @@ one channel.
 
 ### 3.1 The refresh thread
 
-New module `src/display/` (clock, head registration, frame types, present
+New module `iris-display/src/display/` (clock, head registration, frame types, present
 targets). One thread, `Display-Refresh`, per machine, created with the
 machine and alive until it is dropped; it is not respawned on device
 stop/start. It keeps time on the host monotonic clock with absolute
@@ -294,7 +294,7 @@ frame steps are scheduled relative to a deadline, not run back to back.
 `[display] sync = "free" | "host" | "auto"` selects it; `auto` locks only
 when the rates match.
 
-`Renderer` moves out of `ng1/rex3.rs` into `src/display/` and loses its
+`Renderer` moves out of `ng1/rex3.rs` into `iris-display/src/display/` and loses its
 Newport-specific arguments.
 
 ### 3.4 Heads, windows and stereo output
@@ -365,7 +365,7 @@ their identity and classification (documented in `debug.md` when added).
 
 Each phase lands on its own and leaves every board working.
 
-1. **Common layer, no behaviour change.** `src/display/`: scheduler,
+1. **Common layer, no behaviour change.** `iris-display/src/display/`: scheduler,
    `Head`, `VideoTiming`, `Target`, the shared loop body (status bar,
    heartbeat, screenshots, requests, stop, quiesce). Unit tests drive it
    with a manual clock and a fake head: edge order, catch-up, mode change,
@@ -478,7 +478,7 @@ Taken (2026-11-14):
 - **InfiniteReality migrates with the others.** There is no IRIX image for
   it yet, so its check is the PROM prompt on screen.
 - **Newport migrates now**, not after the GPU presenter work. The wgpu
-  present path (`src/wgpu/present.rs`, `WgpuRenderer`, the test-only
+  present path (`iris-display/src/wgpu/present.rs`, `WgpuRenderer`, the test-only
   resident frame path and its M2 tests) is patched to run on the new
   thread in the same change, so the contributor can continue on the new
   framework. Update `GPUTodo.md` with what moved.
@@ -491,13 +491,13 @@ Nothing is open.
 
 What is in the tree, where it differs from section 3:
 
-- `src/display/mod.rs`: `Refresh` (the thread, `Display-Refresh`),
+- `iris-display/src/display/mod.rs`: `Refresh` (the thread, `Display-Refresh`),
   `HeadHandle` (screen, renderer slot, `DisplayStop`, screenshot / frame /
   capture requests, `damage()`, `set_timing()`, `beam()`, `want()`,
   `start()` / `stop()`), the `Head` trait (`capture`, `vblank_start`,
   `vblank_end`, `changed`, `compose`, `live_planes`, `gfifo_pending`),
   `VideoTiming`, `Composed`, `Want`. `Refresh::manual(clock)` runs the same
-  schedule with no thread on a clock the test moves (`src/display/tests.rs`).
+  schedule with no thread on a clock the test moves (`iris-display/src/display/tests.rs`).
 - The machine's `Refresh` hangs off `StatusSource` (`status.refresh()`),
   because the status source is the one thing every board of a machine is
   already given. A board creates its handle in its constructor
@@ -508,7 +508,7 @@ What is in the tree, where it differs from section 3:
   `fb_rgb`, or Newport display state for the renderer's compositor) or
   `Composed::Gpu { frame, width, height }`. The eye argument comes with
   the stereo phase.
-- `Renderer` lives in `src/display/renderer.rs` (re-exported from
+- `Renderer` lives in `iris-display/src/display/renderer.rs` (re-exported from
   `ng1::rex3`); its signature is unchanged so far.
 - The thread fills `screen.rgba` only when a reader asked (screenshot,
   `request_frame`, capture), not on every frame as GR2 and IMPACT did.

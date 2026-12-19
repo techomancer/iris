@@ -143,7 +143,7 @@ build. Before `lightning` a reject was silent, and looked like slow code.
 
 ## Verifying a change here
 
-- `cargo test --features jitv2 --lib jitv2`, then again with
+- `cargo test -p iris-cpu --features jitv2 --lib jitv2`, then again with
   `IRIS_GPRCACHE=31 IRIS_GPRCACHE_EVERYWHERE=1`, which puts every
   instruction of every test region behind the cache (the default caches only
   in loops, which few equivalence tests have).

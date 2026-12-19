@@ -1,0 +1,82 @@
+[package]
+name = "iris-cpu"
+version = "0.1.0"
+edition = "2021"
+description = "IRIS MIPS processors (R4400 through R16000): the core, TLB, caches, the interpreter, the jitv2 compiler and the CPU's monitor commands"
+license = "BSD-3-Clause"
+publish = false
+
+# Each mirrors the `iris` feature of the same name (see FEATURES.md); `iris`
+# turns them on with its own. The pf_* and dlog_dev! macros are judged in the
+# calling crate, so `perfetto` and `developer` are needed here as well.
+[features]
+perfetto = ["iris-base/perfetto"]
+developer = ["iris-base/developer", "iris-mem/developer"]
+ci_clock = ["iris-base/ci_clock"]
+idle-pause = ["iris-base/idle-pause"]
+lightning = ["opcodefusion"]
+opcodefusion = []
+llstats = []
+fetchverify = []
+tlbvmap = []
+tlbstats = []
+jitstats = []
+tlbcheck = []
+instr_stats = []
+r5ksc = []
+r5ksc_triton = ["r5ksc"]
+tcache = []
+tcache_verify = ["tcache"]
+cache-ecc = []
+decode-cache = []
+jitv2 = ["tcache", "dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-jit", "dep:cranelift-module", "dep:cranelift-native", "dep:target-lexicon", "dep:region", "dep:wasmtime-jit-icache-coherence", "iris-base/jitv2", "iris-mem/jitv2"]
+jitv2_opcodefusion = ["jitv2"]
+j2wp = ["jitv2"]
+jitv2_lockstep = ["jitv2", "developer"]
+jitv2_smc_check = ["jitv2"]
+hostcall = ["dep:iris-hostcall"]
+# Test helpers (mock buses, pass-through TLB) for iris's tests.
+test-support = ["iris-base/test-support", "iris-mem/test-support"]
+
+[dependencies]
+iris-base = { path = "../iris-base" }
+iris-mem = { path = "../iris-mem" }
+iris-hostcall = { path = "../iris-hostcall", optional = true }
+log = "0.4"
+bitfield = "0.19"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.0.3"
+blake3 = "1"
+parking_lot = "0.12"
+spin = "0.9"
+clap = { version = "4", features = ["derive"] }
+crossbeam-queue = "0.3"
+gdbstub = { version = "0.7", features = ["std"] }
+gdbstub_arch = "0.3"
+cranelift-codegen    = { version = "0.134", optional = true }
+cranelift-frontend   = { version = "0.134", optional = true }
+cranelift-jit        = { version = "0.134", optional = true }
+cranelift-module     = { version = "0.134", optional = true }
+cranelift-native     = { version = "0.134", optional = true }
+target-lexicon       = { version = "0.13",  optional = true }
+region               = { version = "3.0",   optional = true }
+wasmtime-jit-icache-coherence = { version = "=47.0.3", optional = true, package = "wasmtime-internal-jit-icache-coherence" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Memory", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_SystemInformation", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Media", "Win32_System_Console"] }
+
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+iris-base = { path = "../iris-base", features = ["test-support"] }
+iris-mem = { path = "../iris-mem", features = ["test-support"] }
+
+# The jitv2 arena ring and pool barrier use loom's atomics under --cfg loom in
+# library code, so it is a normal dependency there (`cargo loom` runs the models).
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }

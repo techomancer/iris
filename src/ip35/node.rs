@@ -135,7 +135,7 @@ pub(crate) fn connect_cpus(chip: &Bedrock, cpus: &[Arc<dyn CpuDevice>]) -> Resul
         }
     }
     for (n, cpu) in cpus.iter().enumerate() {
-        phys.connect_cpu(&**cpu, true)?;
+        crate::cpu::connect_cpu(phys, &**cpu, true)?;
         chip.set_cpu_interrupts(n, cpu.interrupts_ptr());
     }
     Ok(())

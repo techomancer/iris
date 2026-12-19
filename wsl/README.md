@@ -11,7 +11,7 @@ use a WSL checkout at `~/iris-wsl-build`; adjust paths for your own checkout.
 | `capture-app-crash.ps1` | Tee stderr to `premiere-debug.log` + on-screen capture checklist |
 | `run-iris-windows.bat` | IRIS CLI with full performance features (lightning+rex-jit+idle-pause) |
 | `run-iris-gui-windows.bat` | iris-gui launcher (configure machines in the UI) |
-| `run-iris-gui-premiere.bat` | **Premiere GUI:** `premiere` feature (lightning+idle-pause) + `IRIS_GUI_GL=1` |
+| `run-iris-gui-premiere.bat` | **Premiere GUI:** `premiere` feature (lightning+idle-pause) |
 | `run-iris-ci.bat` | Headless CI with `iris-windows.toml` (TCP `127.0.0.1:19851`) |
 | `run-iris.bat` | IRIS CLI via WSL (iris-ci, Linux tools) |
 | `run-iris-gui.bat` | iris-gui via WSL |
@@ -34,7 +34,7 @@ These settings are part of this repository and share the core configuration sche
 |------|------|
 | **Launch scripts** | `run-iris-premiere.bat` / `run-iris-windows.bat` build with `lightning,rex-jit,idle-pause`; **feature stamp** rebuild via `ensure-build.bat` |
 | **Premiere GUI** | `cargo build -p iris-gui --features premiere` — embedded `lightning` + `idle-pause`; `run-iris-gui-premiere.bat` |
-| **GUI prefs** | Debug tab settings (`gui_gl_capture`, `no_idle`, `log`) persisted in the machine's own TOML; **File → Prepare for premiere…** flushes it to disk and reports the path to run the CLI `--config` against, from that machine's folder |
+| **GUI prefs** | Debug tab settings (`no_idle`, `log`) persisted in the machine's own TOML; **File → Prepare for premiere…** flushes it to disk and reports the path to run the CLI `--config` against, from that machine's folder |
 | **Idle refresh** | Status-bar-only heartbeat skips full compositor + partial egui upload — [clanker/perf/gui-idle-refresh.md](../clanker/perf/gui-idle-refresh.md) |
 | **Audio** | Every sound device plays through the `iris-audio` crate (WASAPI on Windows); the GUI's audio settings write an `audio` device: host, prebuffer, host buffer (`latency_ms`), channels and a WAV file to play into |
 | **jitv2 (experimental)** | `--features jitv2` — whole-page compiler, on at runtime once compiled in (no env-var toggle); use `jitv2_lockstep` for diagnostics or `jitv2_opcodefusion` separately (they conflict); `[jitv2] threads` sets the compile pool (unset: one thread per guest CPU, at most 4, capped by the host's usable CPUs) |
@@ -121,15 +121,6 @@ The `premiere` feature enables `lightning` + `idle-pause` on the embedded iris c
 | `run-iris-premiere.bat` (CLI) | **Max 3D/X11** — native OpenGL + vsync |
 | `run-iris-gui-premiere.bat` | In-process demo with GL capture |
 | `run-iris-gui-windows.bat` | Daily config (lighter build) |
-
-### Optional: GPU capture in iris-gui
-
-```powershell
-$env:IRIS_GUI_GL = "1"
-.\target\release\iris-gui.exe
-```
-
-Uses `GlCompositor` on the refresh thread instead of the CPU path. Still slower than native CLI OpenGL, but better for GUI-only workflows.
 
 ---
 
@@ -227,7 +218,7 @@ A GUI machine's folder is `<name>` under:
 |-------|--------|
 | **iris-gui** | `<data dir>/iris/machines/<name>/<name>.toml` (one folder per machine, with its own `disks/`, `nvram.bin`, `nveeprom.bin`); `gui.json` keeps only GUI preferences and the active machine name |
 | **iris CLI** | Any TOML via `--config`, including a GUI machine's own `<name>.toml` — run from inside that machine's folder so its relative paths resolve |
-| **Debug settings** | `[debug]` TOML section (`gui_gl_capture`, `no_idle`, `log`) — GUI Debug tab edits it; maps to `IRIS_GUI_GL`/`IRIS_NO_IDLE` at Start, and `log` turns trace points on |
+| **Debug settings** | `[debug]` TOML section (`no_idle`, `log`) — GUI Debug tab edits it; maps to `IRIS_NO_IDLE` at Start, and `log` turns trace points on |
 | **iris-ci** | Nothing (socket client only) |
 
 ### Recommended: one canonical TOML
@@ -274,10 +265,9 @@ GUI edits  →  %APPDATA%\iris\machines\iris-windows\iris-windows.toml
 
 ### Debug parity (GUI vs CLI)
 
-Mirror the GUI **Debug** tab (`gui_gl_capture`, `no_idle`, `log`) in your launch script if you need the same at CLI (`--log all` for `log`):
+Mirror the GUI **Debug** tab (`no_idle`, `log`) in your launch script if you need the same at CLI (`--log all` for `log`):
 
 ```powershell
-$env:IRIS_GUI_GL = "1"
 $env:IRIS_NO_IDLE = "1"
 ```
 

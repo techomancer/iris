@@ -1,6 +1,6 @@
 # GR2 microcode fingerprints name the IRIX release
 
-Status: rule / measure (2026-12-01). `src/dev/gr2/microcode.rs`.
+Status: rule / measure (2026-12-01). `iris-gr2/src/microcode.rs`.
 
 The HQ2 microcode RAM and the GE7 program are hashed (FNV-1a, words as four
 big-endian bytes) as the CPU writes them; a write to word 0 / GE pc 0 starts

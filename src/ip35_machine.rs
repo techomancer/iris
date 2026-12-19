@@ -446,7 +446,7 @@ fn build_bricks(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>], l1s: &
             }),
         )
     } else {
-        let product = board.model.kona().ok_or_else(|| format!("{} is not a board of the Onyx 3000", board.model))?;
+        let product = crate::dev::kona::KonaProduct::of_board(board.model).ok_or_else(|| format!("{} is not a board of the Onyx 3000", board.model))?;
         let pipe = attach_ir3(bedrock, &bridge, cfg, KonaConfig::new(product, board.raster_managers.into())?, &board, &status, widget)?;
         eprintln!("iris: {} on the G-brick at widget {widget} of {brick}", product.spec().label);
         // A link reset of the pipe's port resets the widget's Crosstalk registers, not the board.

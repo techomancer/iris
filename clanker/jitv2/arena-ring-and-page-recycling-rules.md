@@ -1,7 +1,7 @@
 # The arena ring and page recycling only work if these orders are kept
 
 Status: **rule**, written 2026-11-24 with the code
-(`src/cpu/jitv2/arena_ring.rs`, `Jitv2::recycle_slot`). The design is in
+(`iris-cpu/src/jitv2/arena_ring.rs`, `Jitv2::recycle_slot`). The design is in
 `plans/jitv2-double-buffered-arena.md`; `HACKING.md` section 8 describes it.
 
 ## Retiring an arena

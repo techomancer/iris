@@ -1,6 +1,6 @@
 # VPro threads, the lock-free state and the two queues
 
-Status: reference (iris `src/dev/odyssey/{interface,fifo,worker,raster_unit,mod}.rs`,
+Status: reference (iris `iris-odyssey/src/{interface,fifo,worker,raster_unit,mod}.rs`,
 2026-10-30; the display and memory parts updated 2026-11-04 for board
 memory: no planes, objects or dirty rows).
 
@@ -190,7 +190,7 @@ held behind a long draw. A run always runs at least one store.
 
 The PROM's and IRIX's textports send hundreds of thousands of FIFO words per
 scrolled line, so a store must cost little. Stores go into iris's shared
-`GFifo` (`src/gfifo.rs`, 64K entries; `fifo.rs` wraps it). The processor
+`GFifo` (`iris-base/src/gfifo.rs`, 64K entries; `fifo.rs` wraps it). The processor
 pushes without the front lock and wakes the worker only when it sleeps. With
 two processors (`[machine] cpus = 2`) a second producer pushes the same way:
 the ring's own lock orders them, with no lock of ours above it. A push that

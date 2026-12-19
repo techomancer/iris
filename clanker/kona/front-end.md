@@ -1,6 +1,6 @@
 # KONA front end: the Host Interface Processor and its queue
 
-Status: reference (iris `src/dev/kona/`, 2026-11-08). The InfiniteReality
+Status: reference (iris `iris-kona/src/`, 2026-11-08). The InfiniteReality
 pipe's host interface and the back end it drives. The Onyx2 machine fits it
 with a `kona` `[[devices]]` entry.
 

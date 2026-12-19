@@ -1,6 +1,6 @@
 # The raster JIT (`gr4-jit`) and its Cranelift pitfalls
 
-`src/dev/mgras/rss_jit` compiles RSS/TE1 pixel pipelines. The rules below
+`iris-mgras/src/rss_jit` compiles RSS/TE1 pixel pipelines. The rules below
 are what it took to make shaders exact and fast. Read them before changing
 an emitter.
 
@@ -10,7 +10,7 @@ an emitter.
   and evaluates the same f64/f32 expressions in the same order. Setup is
   shared Rust code (`Rss::tri_setup`, `Rss::gl_line_setup`, `Te1::sampler`).
   Change the interpreter and the emitter together, then run
-  `cargo test --release --features gr4-jit --lib rss_jit`.
+  `cargo test --release -p iris-mgras --features gr4-jit --lib rss_jit`.
 - Rust and Cranelift differ in these places, and the emitters spell Rust out:
   - `f64::round` rounds halves away from zero, while `nearest` rounds them
     to even (`E::round`).
@@ -18,14 +18,14 @@ an emitter.
     `fmin`/`fmax` propagate NaN.
   - `as` conversions saturate (`fcvt_to_*_sat`).
 - No libm and no float in the pixel path: everything a fragment computes
-  is defined in `src/dev/mgras/fixed.rs`, and the JIT emits the same
+  is defined in `iris-mgras/src/fixed.rs`, and the JIT emits the same
   integer operations. Change one and you must change the other. Component and byte scaling come from tables
   filled by the interpreter's own divisions. Shaders make no calls.
 - Booleans from `icmp`/`fcmp` are 0/1 bytes. `bnot`, `bor_not` and
   `band_not` on them give 0xFE/0xFF, which branch as true. That made every
   texture skip. Negate a comparison by flipping its condition code.
 
-- Colour is 12.16 fixed point end to end (`src/dev/mgras/fixed.rs`):
+- Colour is 12.16 fixed point end to end (`iris-mgras/src/fixed.rs`):
   iterators, texels widened to 12 bits, 8-bit bilinear weights, the 8-bit
   mip fraction, texture environment, fog and blending, then a shift down
   on write. Depth is a z.12 integer DDA. Texture coordinates are integer
