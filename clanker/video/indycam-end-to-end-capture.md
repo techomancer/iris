@@ -35,7 +35,7 @@ file /tmp/grab.rgb   # → SGI image data, RLE, 3-D, 640 x 480, 3 channels
 Each of these silently broke the previous one's success. The order is the
 order they fail in if you walk the IRIX vino driver's init path.
 
-1. **`vino_gio_alias` offset** (`src/physical.rs`, commit `d1808b9`).
+1. **`vino_gio_alias` offset** (`iris-mem/src/physical.rs`, commit `d1808b9`).
    GIO64-aperture reads at `0x1F080000` were being routed to `0x1E080000`
    (gio-error region) instead of `0x00080000`. Wrapping-add offset was
    `0xFF000000` (= `-0x01000000`); had to be `0xE1000000` (=
@@ -79,7 +79,7 @@ order they fail in if you walk the IRIX vino driver's init path.
    CDMC register space had to grow from 9 slots to 15 to expose this
    register.
 
-8. **HPC1 region (`0x1FB00000..0x1FB80000`) black-holed** (`src/physical.rs`,
+8. **HPC1 region (`0x1FB00000..0x1FB80000`) black-holed** (`iris-mem/src/physical.rs`,
    commit `2db20fb`). iris doesn't emulate HPC1. The CPU-bus-error path
    that catches accesses there is tolerated during boot but escalates to
    a hard kernel panic during vino capture-pipeline setup (`PANIC: IRIX

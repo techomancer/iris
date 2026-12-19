@@ -73,7 +73,7 @@ disk and fix the first divergence. Unmodelled accesses stay visible through
 - Graphics credits are not counted. Iris keeps the register values IRIX writes;
   the FIFO level, the FIFO-low interrupt and `GFifo`'s busy answer are the only
   throttle. VPro already works this way. When `PiGfx` leaves
-  `src/dev/odyssey/` for the Hub, the test-only credit paths go with it.
+  `iris-odyssey/src/` for the Hub, the test-only credit paths go with it.
 - KONA's board state saves and restores through the chunk store. The Octane
   refuses a save with IMPACT, VPro or two CPUs, and the IP27 machines refuse
   with a reason too, until multi-CPU IP27 and IP35 state round-trip.

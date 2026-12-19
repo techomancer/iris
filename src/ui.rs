@@ -12,11 +12,8 @@ use glow::HasContext;
 use crate::dev::ps2::Ps2Controller;
 use crate::dev::ng1::rex3::Renderer;
 use crate::gfx_display::GfxDisplay;
-use crate::disp::Rex3Screen;
+use crate::disp::Screen;
 use crate::status::{STATUS_BAR_HEIGHT, STRIP_STRIDE};
-use crate::compositor::{Compositor, SwCompositor};
-use crate::gl_compositor::GlCompositor;
-use crate::debug_overlay::DebugOverlay;
 use crate::hptimer::{TimerManager, TimerReturn};
 use crate::workstation::DiscChanger;
 use glutin::config::ConfigTemplateBuilder;
@@ -107,12 +104,73 @@ enum ResizeRequest {
     ToggleFullscreen,
 }
 
-// Which context we actually got. GlCompositor and the texelFetch/integer-sampler
-// shaders need GL 3.2 core (usampler2D, #version 150). If the driver can't give us
-// that, we drop to a plain GL 2.1-compatible context and switch to SwCompositor +
-// a legacy (#version 120) copy-only shader — no integer textures, no texelFetch.
+// Which context we actually got. The texelFetch/integer-sampler shaders need
+// GL 3.2 core (#version 150). If the driver can't give us that, we drop to a
+// plain GL 2.1-compatible context and a legacy (#version 120) copy-only shader:
+// no texelFetch, only filtered sampling.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum GlTier { Core32, Legacy }
+
+/// The GL window's copy of the board's finished frame: a 2048 x FB_MAX_H
+/// RGBA texture, uploaded from `Screen::fb_rgb` when the picture changed.
+struct FrameTexture {
+    tex: Option<glow::Texture>,
+    /// The texture holds the picture of this size.
+    current: Option<(usize, usize)>,
+    /// The last upload changed the picture.
+    changed: bool,
+}
+
+impl FrameTexture {
+    fn new() -> Self {
+        Self { tex: None, current: None, changed: true }
+    }
+
+    /// The texture holding `screen`'s picture, uploaded unless the screen
+    /// says the picture did not change and the texture holds it already.
+    unsafe fn upload(&mut self, screen: &Screen, gl: &glow::Context) -> glow::Texture {
+        self.upload_words(&screen.fb_rgb, screen.width, screen.height, screen.status_bar_only, gl)
+    }
+
+    /// The texture holding `pixels` (rows of `FB_STRIDE`, 0xAABBGGRR),
+    /// uploaded unless `unchanged` and the texture holds that size already.
+    unsafe fn upload_words(&mut self, pixels: &[u32], width: usize, height: usize, unchanged: bool, gl: &glow::Context) -> glow::Texture {
+        if let Some(tex) = self.tex {
+            if unchanged && self.current == Some((width, height)) {
+                self.changed = false;
+                return tex;
+            }
+        }
+        let tex = *self.tex.get_or_insert_with(|| {
+            let t = gl.create_texture().unwrap();
+            gl.bind_texture(glow::TEXTURE_2D, Some(t));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA as i32,
+                2048, crate::disp::FB_MAX_H as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+            t
+        });
+        crate::pf_scope!(crate::perfetto::events::DISPLAY_UPLOAD, width * height * 4);
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, crate::disp::FB_STRIDE as i32);
+        let bytes = std::slice::from_raw_parts(pixels.as_ptr() as *const u8, pixels.len() * 4);
+        gl.tex_sub_image_2d(
+            glow::TEXTURE_2D, 0, 0, 0, width as i32, height as i32,
+            glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(bytes)),
+        );
+        gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+        self.current = Some((width, height));
+        self.changed = true;
+        tex
+    }
+
+    fn destroy(&mut self, gl: &glow::Context) {
+        if let Some(t) = self.tex.take() {
+            unsafe { gl.delete_texture(t); }
+        }
+        self.current = None;
+    }
+}
 
 struct GlRenderer {
     window:      Arc<Window>,
@@ -153,14 +211,9 @@ struct GlRenderer {
     // event thread so it can lock the window to the right aspect ratio.
     display_res: Arc<Mutex<(u32, u32)>>,
     state:       Option<GlState>,
-    compositor:  Box<dyn Compositor>,
-    use_gl_compositor: bool,
-    // Compositor swap asked for by `disp compositor <gl|sw>`, which arrives on
-    // a monitor/CI socket thread. Swapping means `glDeleteTextures` on the old
-    // compositor, and GL calls belong to the refresh thread that owns the
-    // context — so the request is only recorded here and serviced at the top of
-    // `present()`. See clanker/gui/gl-teardown-must-run-on-the-refresh-thread.md.
-    pending_compositor: Option<bool>,
+    frame:       FrameTexture,
+    /// The head's overlay, blended over the frame when it shows one.
+    overlay:     FrameTexture,
     current_w:     usize,
     current_h:     usize,
     current_win_w: usize,
@@ -368,7 +421,7 @@ impl GlRenderer {
                 .expect("fallback program must link");
 
             // If integer program failed, reuse fallback as integer_program too (same draw path,
-            // just won't do texelFetch). compositor_status() will reflect this.
+            // just won't do texelFetch). status() will reflect this.
             let integer_program = int_prog.unwrap_or(fb_prog);
 
             let viewport_info_loc = gl.get_uniform_location(integer_program, "viewport_info");
@@ -533,35 +586,10 @@ impl GlRenderer {
         let y0 = ((win_h - disp_h - sb_h) * 0.5).floor();
         (x0, y0, x0 + disp_w, y0 + disp_h, scale)
     }
-
-    /// Service a pending `disp compositor` swap. Refresh thread only: this is
-    /// where the old compositor's GL objects are actually deleted.
-    fn apply_pending_compositor(&mut self, gl: &glow::Context) {
-        let Some(use_gl) = self.pending_compositor.take() else { return };
-        if use_gl == self.use_gl_compositor { return; }
-        self.use_gl_compositor = use_gl;
-        self.compositor.destroy(gl);
-        self.compositor = if use_gl {
-            Box::new(GlCompositor::new())
-        } else {
-            Box::new(SwCompositor::new())
-        };
-        // The new compositor has a texture of its own: its mip chain is
-        // none yet.
-        self.main_mip_current = false;
-    }
 }
 
 impl Renderer for GlRenderer {
-    fn present(
-        &mut self,
-        screen:        &mut Rex3Screen,
-        overlay:       &mut DebugOverlay,
-        bar: &[u32],
-        need_readback: bool,
-        live_fb_rgb:   Option<&[u32]>,
-        live_fb_aux:   Option<&[u32]>,
-    ) {
+    fn present(&mut self, screen: &Screen, bar: &[u32]) {
         // ensure_init(): runs the one-time GL setup (shader compile, VAO/
         // VBO creation, etc.) on whichever thread's first `present()` call
         // reaches it — the context genuinely does need to be created here
@@ -586,17 +614,6 @@ impl Renderer for GlRenderer {
         let width  = screen.width;
         let height = screen.height;
         if width == 0 || height == 0 { return; }
-
-        // Apply any pending `disp compositor` swap now, on the thread that owns
-        // the GL context. Done before the frame's `state` borrow so the old
-        // compositor's textures are deleted with a live, current context.
-        if self.pending_compositor.is_some() {
-            // Move the context out of `self.state` for the call: destroy() needs
-            // `&mut self` (it replaces `self.compositor`) and `&gl` at once.
-            let state = self.state.take().unwrap();
-            self.apply_pending_compositor(&state.gl);
-            self.state = Some(state);
-        }
 
         let state = self.state.as_mut().unwrap();
         let gl    = &state.gl;
@@ -671,41 +688,19 @@ impl Renderer for GlRenderer {
         let main_quad_y_bottom = (win_h_f - qy1) as i32;
 
         unsafe {
-            // ── Compositor runs first — it sets its own FBO/viewport ─────────
-            let src      = screen.compositor_source_from(live_fb_rgb, live_fb_aux);
-            let main_tex = self.compositor.compose(&src, gl);
+            // The board's finished frame, uploaded unless it is the picture
+            // the texture holds already.
+            let main_tex = self.frame.upload(screen, gl);
             // A picture that changed needs its mip chain built again.
-            if self.compositor.picture_changed() {
+            if self.frame.changed {
                 self.main_mip_current = false;
             }
 
-            // Restore full-window viewport/scissor — compositor FBO left them dirty.
             gl.viewport(0, 0, win_w_i, win_h_i);
             gl.enable(glow::SCISSOR_TEST);
             gl.scissor(0, 0, win_w_i, win_h_i);
             gl.clear_color(0.0, 0.0, 0.0, 1.0);
             gl.clear(glow::COLOR_BUFFER_BIT);
-
-            // A prebuilt frame (GR2) is already final in `screen.rgba`; reading
-            // the GL framebuffer back would only replace it (it came back black).
-            let readback_bytes = if need_readback && !screen.prebuilt {
-                width * height * std::mem::size_of::<u32>()
-            } else {
-                0
-            };
-            crate::pf_counter!(crate::perfetto::events::REX3_READBACK_BYTES, readback_bytes);
-            if readback_bytes != 0 {
-                crate::pf_scope!(crate::perfetto::events::REX3_READBACK, readback_bytes);
-                if let Some(pixels) = self.compositor.read_pixels() {
-                    // Visible rows only: VNC capture reads every frame back.
-                    for y in 0..height {
-                        let row = y * crate::disp::FB_STRIDE;
-                        screen.rgba[row..row + width].copy_from_slice(&pixels[row..row + width]);
-                    }
-                } else {
-                    self.compositor.readback_to_screen(&mut screen.rgba, width, height, gl);
-                }
-            }
 
             // ── Pass 1: main display ─────────────────────────────────────────
             gl.scissor(0, 0, win_w_i, win_h_i);
@@ -725,12 +720,11 @@ impl Renderer for GlRenderer {
                 }
             }
 
-            // ── Pass 2: debug overlay (alpha-blended) ────────────────────────
-            if overlay.active() {
+            // ── Pass 2: the head's overlay, alpha-blended ────────────────────
+            if let Some(overlay) = screen.overlay() {
+                let ov_tex = self.overlay.upload_words(overlay, width, height, false, gl);
                 gl.enable(glow::BLEND);
                 gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-                let ov_src = screen.overlay_source();
-                let ov_tex = overlay.render(&ov_src, gl);
                 if use_integer {
                     Self::draw_tex_integer(gl, state, state.main_vbo, ov_tex,
                         width as i32, height as i32, main_quad_y_bottom, scale_i,
@@ -770,7 +764,8 @@ impl Renderer for GlRenderer {
 
     fn stop(&mut self) {
         if let Some(state) = self.state.take() {
-            self.compositor.destroy(&state.gl);
+            self.frame.destroy(&state.gl);
+            self.overlay.destroy(&state.gl);
             if let Some(t) = state.bar_tex {
                 unsafe { state.gl.delete_texture(t); }
             }
@@ -804,38 +799,18 @@ impl Renderer for GlRenderer {
         self.main_mip_current = false;
     }
 
-    fn gl_compositor(&self) -> bool {
-        self.pending_compositor.unwrap_or(self.use_gl_compositor)
+    fn status(&self) -> String {
+        format!("renderer=gl tier={:?}", self.gl_tier)
     }
 
-    fn compositor_status(&self) -> String {
-        let comp = if self.use_gl_compositor { "gl" } else { "sw" };
-        format!("compositor={} shader=integer+fallback", comp)
-    }
-
-    #[cfg(feature = "wgpu")]
-
-    // Called from the monitor/CI socket thread — NOT the context-owning refresh
-    // thread — so it must not touch GL. Record the request; `present()` applies
-    // it. The returned name is what the swap will settle on, which for a Legacy
-    // (GL 2.1) context is always "sw": GlCompositor needs 3.2 core.
-    fn switch_compositor(&mut self, use_gl: bool) -> &'static str {
-        let use_gl = use_gl && self.gl_tier == GlTier::Core32;
-        if use_gl == self.use_gl_compositor {
-            self.pending_compositor = None;
-            return if use_gl { "gl" } else { "sw" };
-        }
-        self.pending_compositor = Some(use_gl);
-        if use_gl { "gl" } else { "sw" }
-    }
 
 }
 
 /// The window drawn through wgpu (`renderer = "wgpu"`): the frame, the
-/// debug overlay and the status bar presented by `crate::wgpu::Presenter`,
-/// on the device of the board that draws on one, else on its own. Newport's
-/// CPU-owned planes are composed on that device; a board that composes its
-/// own frame hands it over finished.
+/// head's overlay and the status bar presented by `crate::wgpu::Presenter`,
+/// on the device of the board that draws on one, else on its own. Every
+/// board hands over a finished frame: in `Screen::fb_rgb`, or on this
+/// device when it can compose there (`Renderer::gpu`).
 #[cfg(feature = "wgpu")]
 struct WgpuRenderer {
     presenter: crate::wgpu::Presenter,
@@ -844,17 +819,8 @@ struct WgpuRenderer {
     event_proxy: EventLoopProxy<()>,
     scale: u32,
     display_res: Arc<Mutex<(u32, u32)>>,
-    compositor: SwCompositor,
-    /// Newport's planes composed on the presenter's device; None until the
-    /// first such frame, or when it cannot be made (then `compositor`).
-    ng1: Option<Result<crate::dev::ng1::wgpu::Ng1Scanout, ()>>,
-    /// The frame read back for screenshots and VNC, 0x00RRGGBB.
-    readback: Vec<u32>,
     /// The first presentation error, reported once.
     failed: bool,
-    /// The presenter is on the board's own device, so frames the board
-    /// composes there can be presented as they are.
-    board_device: bool,
 }
 
 #[cfg(feature = "wgpu")]
@@ -867,87 +833,27 @@ impl WgpuRenderer {
             }
         }
     }
+
+    /// Takes a pending window resize and publishes the frame size.
+    fn prepare(&mut self, width: u32, height: u32) {
+        if let Some((w, h)) = self.window_size.lock().take() {
+            self.presenter.resize(w, h);
+        }
+        *self.display_res.lock() = (width, height);
+    }
 }
 
 #[cfg(feature = "wgpu")]
 impl Renderer for WgpuRenderer {
-    fn present(
-        &mut self,
-        screen:        &mut Rex3Screen,
-        overlay:       &mut DebugOverlay,
-        bar: &[u32],
-        need_readback: bool,
-        live_fb_rgb:   Option<&[u32]>,
-        live_fb_aux:   Option<&[u32]>,
-    ) {
+    fn present(&mut self, screen: &Screen, bar: &[u32]) {
         let (width, height) = (screen.width, screen.height);
         if width == 0 || height == 0 {
             return;
         }
-        if let Some((w, h)) = self.window_size.lock().take() {
-            self.presenter.resize(w, h);
-        }
-        *self.display_res.lock() = (width as u32, height as u32);
-        let prebuilt = screen.prebuilt;
-        // Newport's planes: composed on the GPU, presented from there, read
-        // back only for screenshots and VNC (`need_readback`).
-        if !prebuilt {
-            if self.ng1.is_none() {
-                self.ng1 = Some(crate::dev::ng1::wgpu::Ng1Scanout::new(self.presenter.gpu()).map_err(|e| {
-                    eprintln!("iris: Newport's compositor on the GPU is unavailable ({e}); composing on the CPU");
-                }));
-            }
-            if let Some(Ok(ng1)) = &mut self.ng1 {
-                let src = screen.compositor_source_from(live_fb_rgb, live_fb_aux);
-                let composed = if need_readback {
-                    self.readback.resize(width * height, 0);
-                    ng1.run(&src, &mut self.readback).map(|()| Ok(ng1.output()))
-                } else {
-                    Ok(ng1.compose(&src))
-                };
-                match composed {
-                    Ok(Ok(buffer)) => {
-                        if need_readback {
-                            for y in 0..height {
-                                let row = y * crate::disp::FB_STRIDE;
-                                for (d, &v) in screen.rgba[row..row + width].iter_mut().zip(&self.readback[y * width..(y + 1) * width]) {
-                                    *d = 0xff00_0000 | v.swap_bytes() >> 8;
-                                }
-                            }
-                        }
-                        let ov = if overlay.active() { Some(overlay.render_pixels(&screen.overlay_source())) } else { None };
-                        let sb = bar;
-                        let frame = crate::wgpu::Frame::Gpu { buffer: &buffer, width: width as u32, height: height as u32 };
-                        let r = self.presenter.present(frame, ov, sb, crate::disp::FB_STRIDE);
-                        self.report(r);
-                        return;
-                    }
-                    Ok(Err(e)) | Err(e) => {
-                        eprintln!("iris: Newport's compositor on the GPU failed ({e}); composing on the CPU");
-                        self.ng1 = Some(Err(()));
-                    }
-                }
-            }
-            let src = screen.compositor_source_from(live_fb_rgb, live_fb_aux);
-            self.compositor.compose_pixels(&src);
-        }
-        let ov = if overlay.active() { Some(overlay.render_pixels(&screen.overlay_source())) } else { None };
-        let sb = bar;
-        // A prebuilt frame is in `fb_rgb`, as the GL renderer takes it;
-        // `rgba` may lag it until something asks for a frame.
-        let rgba: &[u32] = if prebuilt { &screen.fb_rgb } else { self.compositor.pixels() };
-        let frame = crate::wgpu::Frame::Cpu { rgba, stride: crate::disp::FB_STRIDE, width: width as u32, height: height as u32 };
-        let r = self.presenter.present(frame, ov, sb, crate::disp::FB_STRIDE);
+        self.prepare(width as u32, height as u32);
+        let frame = crate::wgpu::Frame::Cpu { rgba: &screen.fb_rgb, stride: crate::disp::FB_STRIDE, width: width as u32, height: height as u32 };
+        let r = self.presenter.present(frame, screen.overlay(), bar, crate::disp::FB_STRIDE);
         self.report(r);
-        // Screenshots and VNC read the composed frame from `screen.rgba`; a
-        // prebuilt frame is there already.
-        if need_readback && !prebuilt {
-            let pixels = self.compositor.pixels();
-            for y in 0..height {
-                let row = y * crate::disp::FB_STRIDE;
-                screen.rgba[row..row + width].copy_from_slice(&pixels[row..row + width]);
-            }
-        }
     }
 
     fn resize(&mut self, width: usize, height: usize) {
@@ -958,35 +864,20 @@ impl Renderer for WgpuRenderer {
         let _ = self.event_proxy.send_event(());
     }
 
-    fn compositor_status(&self) -> String {
-        let comp = if matches!(self.ng1, Some(Ok(_))) { "gpu" } else { "sw" };
-        format!("renderer=wgpu compositor={comp} adapter={}", self.presenter.gpu().caps.adapter)
+    fn status(&self) -> String {
+        format!("renderer=wgpu adapter={}", self.presenter.gpu().caps.adapter)
     }
 
-    fn takes_gpu_frames(&self) -> bool {
-        self.board_device
+    fn gpu(&self) -> Option<Arc<crate::wgpu::Gpu>> {
+        Some(Arc::clone(self.presenter.gpu()))
     }
 
-
-    fn present_gpu_frame(
-        &mut self,
-        frame:   &wgpu::Buffer,
-        width:   u32,
-        height:  u32,
-        screen:  &mut Rex3Screen,
-        overlay: &mut DebugOverlay,
-        bar: &[u32],
-    ) {
+    fn present_gpu_frame(&mut self, frame: &wgpu::Buffer, width: u32, height: u32, overlay: Option<&[u32]>, bar: &[u32]) {
         if width == 0 || height == 0 {
             return;
         }
-        if let Some((w, h)) = self.window_size.lock().take() {
-            self.presenter.resize(w, h);
-        }
-        *self.display_res.lock() = (width, height);
-        let ov = if overlay.active() { Some(overlay.render_pixels(&screen.overlay_source())) } else { None };
-        let sb = bar;
-        let r = self.presenter.present(crate::wgpu::Frame::Gpu { buffer: frame, width, height }, ov, sb, crate::disp::FB_STRIDE);
+        self.prepare(width, height);
+        let r = self.presenter.present(crate::wgpu::Frame::Gpu { buffer: frame, width, height }, overlay, bar, crate::disp::FB_STRIDE);
         self.report(r);
     }
 
@@ -1210,15 +1101,6 @@ impl Ui {
         // the real resolution on the first frame and on any mode change.
         let display_res = Arc::new(Mutex::new((1280u32, 1024u32)));
 
-        // GlCompositor needs GL 3.2 core (usampler2D/texelFetch); Legacy tier falls
-        // back to SwCompositor, which only ever uploads a plain RGBA texture.
-        let use_gl_compositor = gl_tier == GlTier::Core32;
-        let compositor: Box<dyn Compositor> = if use_gl_compositor {
-            Box::new(GlCompositor::new())
-        } else {
-            Box::new(SwCompositor::new())
-        };
-
         let renderer = GlRenderer {
             window:      window.clone(),
             gl_config,
@@ -1232,9 +1114,8 @@ impl Ui {
             scale,
             display_res: display_res.clone(),
             state:       None,
-            compositor,
-            use_gl_compositor,
-            pending_compositor: None,
+            frame:       FrameTexture::new(),
+            overlay:     FrameTexture::new(),
             current_w:     0,
             current_h:     0,
             current_win_w: 0,
@@ -1284,11 +1165,7 @@ impl Ui {
             event_proxy: event_loop.create_proxy(),
             scale,
             display_res: display_res.clone(),
-            compositor: SwCompositor::new(),
-            ng1: None,
-            readback: Vec::new(),
             failed: false,
-            board_device: display.gpu().is_some_and(|g| Arc::ptr_eq(&g, &gpu)),
         };
         *display.renderer_slot().lock() = Some(Box::new(renderer));
         Ok((window, window_size, resize_request, display_res))

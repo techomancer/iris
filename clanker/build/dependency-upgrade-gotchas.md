@@ -7,7 +7,7 @@ windows-sys 0.52 / libchdman-rs 0.288` and iris-gui off `dirs 5 / if-addrs 0.13
 
 ## windows-sys: `Win32_Foundation` was arriving by accident
 
-`src/thread_affinity.rs` calls `SetThreadAffinityMask`/`GetCurrentThread`, and
+`iris-base/src/thread_affinity.rs` calls `SetThreadAffinityMask`/`GetCurrentThread`, and
 both signatures name `Foundation::HANDLE`. windows-sys gates that module behind
 the **`Win32_Foundation`** feature, which `Win32_System_Threading` does *not*
 imply — in 0.52 the generated binding even carried a
@@ -122,9 +122,9 @@ that referenced an arch-gated struct, so the latent breakage only surfaced then.
 
 Fix: the dependency now lives in
 `[target.'cfg(target_os = "windows")'.dependencies]`. Both consumers were
-already gated — `src/thread_affinity.rs` behind `#[cfg(windows)]`, and
-`src/ppmem/map_windows.rs` reached only via `#[cfg_attr(windows, path = ...)]`
-in `src/ppmem/map.rs` — so nothing off-Windows ever referenced the crate.
+already gated — `iris-base/src/thread_affinity.rs` behind `#[cfg(windows)]`, and
+`iris-mem/src/ppmem/map_windows.rs` reached only via `#[cfg_attr(windows, path = ...)]`
+in `iris-mem/src/ppmem/map.rs` — so nothing off-Windows ever referenced the crate.
 
 **Before adding another `Win32_*` feature**, confirm the crate stays out of the
 non-Windows graphs:

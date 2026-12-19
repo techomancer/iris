@@ -70,7 +70,7 @@ pub const PCI_CLASS_NVME: u32 = 0x01_0802;
 
 /// The `nvme.*` trace points: controller state changes, admin traffic, register accesses
 /// below the doorbells, and I/O traffic.
-pub const EVENTS: &[&str] = &["state", "admin", "regs", "io"];
+pub const EVENTS: &[&str] = crate::devlog::events::NVME;
 const STATE: u32 = event(EVENTS, "state");
 const ADMIN: u32 = event(EVENTS, "admin");
 const REGS: u32 = event(EVENTS, "regs");

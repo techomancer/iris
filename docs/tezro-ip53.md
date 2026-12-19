@@ -47,7 +47,7 @@ does not select a chip. The secondary cache clock and the cache tap (0xc, 0xa,
 0xb and 0x15 from the 700 MHz chip up) are not modelled; the tap appears only
 as part of the flash record's mode word. The board's table of chips, with how
 well each value is established, is in `src/ip53_machine.rs`; the parts
-themselves, with the PRId rule, are in `src/cpu/parts.rs`.
+themselves, with the PRId rule, are in `iris-cpu/src/parts.rs`.
 
 The L1 names the node board for the chip and the processor count, as
 inventories print it:

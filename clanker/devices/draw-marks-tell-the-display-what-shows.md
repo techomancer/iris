@@ -1,6 +1,6 @@
 # A draw marks its planes and box; the display composes only what shows
 
-Status: in use on IMPACT and VPro (2026-11-15). `src/display/marks.rs`,
+Status: in use on IMPACT and VPro (2026-11-15). `iris-display/src/display/marks.rs`,
 `mgras/disp.rs` `marks_show`, `odyssey/frame.rs` `Frame::shows`.
 
 ## Why
@@ -32,7 +32,7 @@ composed 550 to 600 frames of 606 to show 114 to 148 swaps.
 ## Checking it
 
 `display verify on` composes every frame a board would have left and
-compares (`src/display/verify.rs`). "missed" is a change with no mark for two
+compares (`iris-display/src/display/verify.rs`). "missed" is a change with no mark for two
 frames running; "late" is one the next frame's verdict reported, which is a
 draw caught between its stores and its mark.
 

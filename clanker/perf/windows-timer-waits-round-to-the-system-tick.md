@@ -1,6 +1,6 @@
 # On Windows a timed park rounds up to the system tick; the hptimer uses a waitable timer
 
-Status: fixed 2026-11-11 (`src/hptimer.rs`, `Waiter`).
+Status: fixed 2026-11-11 (`iris-base/src/hptimer.rs`, `Waiter`).
 
 **Symptom.** On the Windows build the Octane's IRIX ran its clock interrupt
 at 64-80 Hz instead of 1000 Hz: `cop0` on the monitor showed the IP7 fired

@@ -10,12 +10,12 @@ dcb-device-numbers.md). Hardware findings go back into the headers.
 Same shape as GR2 (clanker/gr2/DESIGN.md): CPU thread, a frontend thread, a
 backend thread and a display thread, with two FIFOs.
 
-blocks (src/dev/mgras):
+blocks (iris-mgras/src):
   mod.rs        Mgras: bus decode, shared state, threads, sync rules
   hq3.rs        HQ3 frontend: CFIFO parser, HLE tokens, host DMA,
                 formatting and context switch/ERAM storage
   ge11.rs       GE11 diagnostic port and microcode storage (no microcode execution)
-  gl.rs         GE11 OpenGL HLE; shared math/vertex/lighting in src/dev/gl
+  gl.rs         GE11 OpenGL HLE; shared math/vertex/lighting in iris-base/src/gl
   rss.rs        RSS backend: RE4 registers, 2D primitives, triangles and PP1 ops
   rss_jit/      raster JIT (`gr4-jit`): pipeline key, context, Cranelift
                 emitters; equivalence sweep in rss_jit_tests.rs
@@ -150,7 +150,7 @@ Deliberate behaviour changes (2D fixes) make old goldens fail from the
 first checkpoint after the changed drawing: check the replayed screen
 against the capture's PNGs (diff the changed pixels), then re-capture.
 Every refactor step must replay them bit-exact:
-  MGRAS_REPLAY=ignore/mgras-golden/dense.rec cargo test --release mgras_replay_file -- --nocapture
+  MGRAS_REPLAY=ignore/mgras-golden/dense.rec cargo test --release -p iris-mgras mgras_replay_file -- --nocapture
 
 phases:
   - goldens from the single-threaded model
@@ -193,7 +193,7 @@ phases:
     built in place (Arc/Box::new_zeroed), never by value: never derive
     Clone/Default on Rss/Frame or build them as struct literals.
   - OpenGL (2026-10-04): GE11 HLE in the HQ thread (gl.rs) on the shared
-    GL core (src/dev/gl: matrices/stacks, clipping, viewport, lighting,
+    GL core (iris-base/src/gl: matrices/stacks, clipping, viewport, lighting,
     fog; copied from gr2, gr2 moves onto it next). It sets up triangles
     through the RE4 area registers like SGI's diag _mg0_FillTriangle;
     rss.rs rasterizes them (GL half-open rule, colour planes rebuilt from

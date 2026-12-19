@@ -11,7 +11,7 @@ Historically, adding IMPACT (`0b1ea38`) needed no capture changes: core's
 newer `Workstation` implementations.
 
 So when a new board lands in core and implements `GfxDisplay`
-(`src/gfx_display.rs`), the GUI's framebuffer path picks it up automatically.
+(`iris-display/src/gfx_display.rs`), the GUI's framebuffer path picks it up automatically.
 What *does* need GUI-side work for a new board:
 
 - A way to select it as a `[[devices]]` entry.

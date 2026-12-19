@@ -15,7 +15,7 @@
 
 Discovered while setting up the cpu-tests R5000 cell for the findings
 pass ([[project_cpu_tests_findings]]). Not one of dani's findings —
-this is in `src/cpu/mips_cache_v2.rs`'s unit tests, found by running `cargo test`
+this is in `iris-cpu/src/mips_cache_v2.rs`'s unit tests, found by running `cargo test`
 under different R5000 feature combinations.
 
 ## What's broken

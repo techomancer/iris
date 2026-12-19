@@ -1,0 +1,27 @@
+[package]
+name = "iris-mem"
+version = "0.1.0"
+edition = "2021"
+description = "IRIS guest memory: RAM banks, the ppmem host-mapped window, the physical bus and its decode table"
+license = "BSD-3-Clause"
+publish = false
+
+[features]
+jitv2 = ["iris-base/jitv2"]
+developer = ["iris-base/developer"]
+# The test-only RAM model `mem::Memory`, for the tests of crates above this one.
+test-support = ["iris-base/test-support"]
+
+[dependencies]
+iris-base = { path = "../iris-base" }
+log = "0.4"
+parking_lot = "0.12"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Memory", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_SystemInformation", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Media", "Win32_System_Console"] }
+
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+iris-base = { path = "../iris-base", features = ["test-support"] }

@@ -13,7 +13,8 @@ ci-clock = "ci-nextest --profile ci-clock --features ci_clock,idle-pause"
 # no environment is needed; cargo keeps the loom build beside the normal one in
 # the same target directory.
 # jitv2 is on so the compile pool's models, which exist only with it, run too.
-loom = ["test", "--config", "build.rustflags=['--cfg', 'loom']", "--features", "jitv2", "--lib", "loom_tests"]
+# The models live in iris (pci), iris-base (GFIFO, irq) and iris-cpu (jitv2).
+loom = ["test", "--config", "build.rustflags=['--cfg', 'loom']", "-p", "iris", "-p", "iris-base", "-p", "iris-cpu", "--features", "jitv2", "--lib", "loom_tests"]
 
 [env]
 # Plain `cargo test` runs one thread per core and each machine test holds one of

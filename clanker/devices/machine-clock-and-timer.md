@@ -1,6 +1,6 @@
 # One machine clock and `Timer`; devices take time and deadlines from them
 
-Status: design (read `src/clock.rs` and `src/hptimer.rs` before relying on details).
+Status: design (read `iris-base/src/clock.rs` and `iris-base/src/hptimer.rs` before relying on details).
 
 **What to know.** A machine has one `Clock`, in nanoseconds. A device that
 needs guest-visible time reads it; it does not keep its own `Instant`.
@@ -79,6 +79,6 @@ when a device's keys change.
 
 Build the `TimerManager` with `TimerManager::with_clock(Clock::stepped())`,
 `step` the clock past the deadline and wait for the callback with the bounded
-`test_board::until` helper. The existing tests in `src/hptimer.rs` show an
+`test_board::until` helper. The existing tests in `iris-base/src/hptimer.rs` show an
 early fire, a replaced or cancelled deadline staying silent, `stop` keeping
 the deadline for `start`, and a callback re-arming itself.

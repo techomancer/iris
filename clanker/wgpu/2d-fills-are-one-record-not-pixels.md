@@ -33,7 +33,7 @@ wait.
   path that needs a slot gets it from there.
 
 **Check.**
-- `odyssey::tests::fills` compares fills with per-pixel paints under random
+- `iris-odyssey`'s `tests::fills` compares fills with per-pixel paints under random
   clips, id tests, operations, plane masks, buffers and id-plane
   destinations. Run it with and without `VPRO_GPU=1`. A deliberate
   plane-mask bug fails both of its tests.

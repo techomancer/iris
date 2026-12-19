@@ -643,7 +643,7 @@ mod tests {
         let cycles = std::cell::UnsafeCell::new(0u64);
         let tm = Arc::new(TimerManager::with_clock(crate::clock::Clock::counting()));
         let pit = Pit8254::new(&tm, 1_000_000, None, None, None);
-        tm.clock().set_cpu_cycles(crate::cpu::mips_core::CyclesPtr::new(cycles.get()));
+        tm.clock().set_cpu_cycles(crate::traits::CyclesPtr::new(cycles.get()));
         pit.start();
         pit.write(3, (2 << 6) | (3 << 4) | (4 << 1)); // channel 2, LSB+MSB, mode 4
         pit.write(2, 0x10);

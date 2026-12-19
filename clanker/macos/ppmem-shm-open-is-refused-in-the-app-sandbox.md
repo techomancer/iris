@@ -8,7 +8,7 @@ and shows its library, but Power On panics on the emulator thread:
 
     ppmem: failed to allocate RAM bank: ... "ppmem: shm_open: Operation not permitted (os error 1)"
 
-**Cause.** `src/ppmem/map_unix.rs` `SharedMem::new` backs each RAM bank with a
+**Cause.** `iris-mem/src/ppmem/map_unix.rs` `SharedMem::new` backs each RAM bank with a
 POSIX shared-memory object (`shm_open` + immediate `shm_unlink`), so the bank
 can be mapped at several addresses (mirrors, the JIT's generation window).
 The App Sandbox allows POSIX shm only under a name that starts with an

@@ -1030,7 +1030,7 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Worksta
     fn fasttick_count(&self) -> Arc<AtomicU64> {
         self.cpu().fasttick_count()
     }
-    fn cpu_counters(&self) -> Vec<(crate::cpu::mips_core::CyclesPtr, Arc<AtomicU64>)> {
+    fn cpu_counters(&self) -> Vec<(crate::traits::CyclesPtr, Arc<AtomicU64>)> {
         self.cpus().map(|c| (c.cycles_ptr(), c.fasttick_count())).collect()
     }
     fn get_ci_serial(&self) -> Option<Arc<CiSerialBackend>> {

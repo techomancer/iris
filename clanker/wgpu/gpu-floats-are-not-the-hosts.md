@@ -2,7 +2,7 @@
 
 Status: 2026-11-16, rule, measured on an RX 6600 XT (RADV, Vulkan 1.4) and
 an RTX 5070 (Vulkan and D3D12) with the VPro kernels in
-`src/dev/odyssey/wgpu`.
+`iris-odyssey/src/wgpu`.
 
 ## Symptom
 
@@ -29,7 +29,7 @@ those never differed.
 
 ## Rule
 
-- Divide with `div_exact` from `src/wgpu/shaders/float.wgsl`: the two
+- Divide with `div_exact` from `iris-display/src/wgpu/shaders/float.wgsl`: the two
   mantissas divided as integers, rounded to nearest even, which is what
   the host does. Use it wherever a quotient feeds a value the hashes see
   (the depth ratio, the colour weights' `W_ONE / sum`; later the texture
@@ -46,10 +46,10 @@ those never differed.
 - Match the CPU's operation order exactly (the lanes code in
   `pipe/raster.rs` and `pipe/interp.rs` is the reference) and reproduce
   Rust's saturating `as i32` (`sat_i32`) and `as f32` of an i64
-  (`i64_to_f32` in `src/wgpu/shaders/i64.wgsl`, correctly rounded) rather
+  (`i64_to_f32` in `iris-display/src/wgpu/shaders/i64.wgsl`, correctly rounded) rather
   than trusting the driver's conversions.
 - Expect denormals to flush on the GPU; nothing in the pipelines produces
   them.
 
-The parity tests (`cargo test --features wgpu --lib odyssey::wgpu`) are
+The parity tests (`cargo test --features wgpu -p iris-odyssey --lib wgpu`) are
 the check: they compare whole board memories word for word.

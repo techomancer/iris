@@ -11,7 +11,7 @@ use super::phy::{self, Phy};
 use super::dma::{Doorbells, HeldCompletion, Ring, EngineDeadline};
 use crate::clock::Clock;
 use crate::cpu::smp::MAX_CPUS;
-use crate::cpu::mips_core::CyclesPtr;
+use crate::traits::CyclesPtr;
 use crate::pci::PciDma;
 use super::Bcm5701;
 

@@ -19,7 +19,7 @@ returned nothing. The MGRAS trace shows it: `rd gio_id = 0x00050190`,
 `rd [0x00002] = 0`, `rd [0x00003] = 0`, then no more board accesses at all.
 IRIX reads the ID as a word, which is why only this probe noticed.
 
-Fix: `read_subword` in `src/dev/mgras/mod.rs` answers an 8- or 16-bit read of a
+Fix: `read_subword` in `iris-mgras/src/lib.rs` answers an 8- or 16-bit read of a
 32-bit register with the part of the word at that address (high byte first). The ID word and the plain
 register store use it; the DCB windows keep their own narrow-read handling,
 which IRIX relies on. Writes are unchanged. The GIO bus spec (2.10.1) says only

@@ -20,7 +20,7 @@ IRIS emulates twelve SGI workstation and server profiles: Indy (IP24), Indigo2
 (IP22 and IP28), O2 (IP32), Octane (IP30), Origin 200 (IP29), Origin 2000 and
 Onyx2 (IP27), Fuel (IP34), Tezro (IP53), Origin 3200 and Onyx 3000 (IP35).
 The CPU is an R4400, R5000, R10000, R12000, R14000 or R16000, selected at
-runtime from each profile's modules (`src/cpu/parts.rs`). Graphics includes
+runtime from each profile's modules (`iris-cpu/src/parts.rs`). Graphics includes
 Newport, GR2 and IMPACT on the Indy/Indigo2 family, GBE on O2, IMPACT or VPro
 on Octane, InfiniteReality on Onyx2 and Onyx 3000, and VPro on Fuel, Tezro
 and Onyx 3000. Board and guest support varies by profile; the machine guides
@@ -54,7 +54,7 @@ machine; for `Machine` it selects the Indy "Guinness" or Indigo2 "Fullhouse"
 layout, and `src/machine.rs` wires the matching IOC, SCSI controllers, NVRAM
 and PROM while `src/ip22_bus.rs` and the device models implement the address
 map, memory configuration and interrupt differences. The other machines have
-constructors of their own (section 9). `src/platform.rs` holds host timer and
+constructors of their own (section 9). `iris-base/src/platform.rs` holds host timer and
 floating-point helpers, not SGI machine profiles.
 
 The front ends do not use `Machine` directly. `main.rs`, the window
@@ -143,7 +143,7 @@ missing swap.
 
 ## 3. Devices and the bus
 
-Every piece of hardware implements some of these traits (`src/traits.rs`):
+Every piece of hardware implements some of these traits (`iris-base/src/traits.rs`):
 
 ```rust
 pub trait BusDevice: Send + Sync {
@@ -241,7 +241,7 @@ poll. A backend never calls back into the UART.
 
 ### The physical address map
 
-`Physical` (`src/physical.rs`) is the physical bus, and it belongs to no
+`Physical` (`iris-mem/src/physical.rs`) is the physical bus, and it belongs to no
 machine: a decode table, the RAM banks with ppmem's window over them, and the
 plain devices every machine needs (memory that reads zero, a black hole,
 aliases that re-dispatch a range elsewhere on the bus). A machine builds its
@@ -250,7 +250,7 @@ where its hardware decodes it. For the Indy and Indigo2 that is
 `src/ip22_bus.rs` (`Ip22Bus`): the address map, the MC's error reporting, and
 the MEMCFG remap that places the banks in the table and the window. For the
 O2 it is `src/ip32.rs` (`Ip32Bus`) with CRIME's bank logic in
-`src/dev/crime/mem.rs` (`O2Memory`), whose remap points the table at bank
+`iris-crime/src/mem.rs` (`O2Memory`), whose remap points the table at bank
 views (a bank counted from where CRIME placed it) and maps the window to
 match. The Octane is built the same way: `src/ip30.rs` (`Ip30Bus`) maps
 HEART, the Crossbow and the widget windows (switched as links come and go),
@@ -282,7 +282,7 @@ addresses and their master aborts) stays with the host's own decode, which asks
 `Physical` decodes physical addresses through a table of
 4 KB slots (one `*const dyn BusDevice` per `addr >> 12`), so finding the
 device for an access is one indexed load. The table itself is sparse and
-host-mapped (`SparseDeviceMap`, `src/ppmem/devmap.rs`): it spans a 40-bit
+host-mapped (`SparseDeviceMap`, `iris-mem/src/ppmem/devmap.rs`): it spans a 40-bit
 physical space as a 4 GB reservation, pages full of one pointer are views
 of one shared page mapped on first use, a change swaps a whole page in rather than storing into
 it (so threads dispatching through it never see a torn pointer), and a page
@@ -325,7 +325,7 @@ devices and should not appear outside them.
 
 ### Interrupts
 
-A device holds an `IrqLine` (`src/irq.rs`): a reference to the controller it
+A device holds an `IrqLine` (`iris-base/src/irq.rs`): a reference to the controller it
 reports to and its input number. It drives the line to a level whenever its
 state may have changed; the controller decides what that means (a status bit
 behind a mask, an OR of several inputs, or a cascade further up). HPC3's
@@ -340,11 +340,11 @@ the host event (a key, a frame, console input) or the timer tick that
 changed it.
 
 A device that drives its line under its own state lock uses `IrqMutex`
-(`src/irq.rs`): the guard remembers the level last written and drives the line
+(`iris-base/src/irq.rs`): the guard remembers the level last written and drives the line
 on unlock only when the level changed, and `retrigger` writes a fall and a rise
 when an acknowledge and a new event leave the level high throughout, so the
 controller sees every edge in order. A device that adopts it must drive its
-line only through the guard. Its `Mutex` and `Condvar` come from `src/sync.rs`,
+line only through the guard. Its `Mutex` and `Condvar` come from `iris-base/src/sync.rs`,
 which is `parking_lot` normally and loom under `cfg(loom)`, so the loom model
 in `irq.rs` checks the code the devices run.
 
@@ -358,7 +358,7 @@ in [docs/interrupt_map.md](docs/interrupt_map.md).
 CP0 Count is derived from host wall-clock time at a fixed rate (half the part's
 clock, `Part::count_hz`: 75 MHz on the Indy R4400, 97.5 MHz on IP28; `[clock] fixed_mhz` overrides). The Compare
 interrupt and other periodic device events come from host timers
-(`src/hptimer.rs`), not from counting instructions. A guest that runs faster
+(`iris-base/src/hptimer.rs`), not from counting instructions. A guest that runs faster
 or slower than real hardware sees the same time passing. `--features
 ci_clock` instead derives Count from retired instructions, for deterministic
 replays.
@@ -378,13 +378,13 @@ Every device that has real work to do runs on its own thread:
 | `SCC-TX/RX-*` | serial ports |
 | `VINO-DMA` | video capture (only with a video source) |
 | graphics: `REX3-Processor` / `GR2-HQ2`, `GR2-RE3` / `MGRAS-HQ3`, `MGRAS-RSS` / `MGRAS-RSS0`-`MGRAS-RSS3` | consumers of the graphics FIFOs (section 7) |
-| `Display-Refresh` | one per machine, for every graphics board: video timing, vertical retrace, composition and presentation (`src/display/`, section 7); it owns the window's GL context |
+| `Display-Refresh` | one per machine, for every graphics board: video timing, vertical retrace, composition and presentation (`iris-display/src/display/`, section 7); it owns the window's GL context |
 | `hptimer` | host timer callbacks (Compare, PIT ticks, HAL2 audio pacing) |
 | listeners | debug console, serial ports, CI socket, GDB stub, VNC |
 | `VNC-Grab`, `VNC-Pointer`, `VNC-Client`/`VNC-Read` | with `--vnc`: frame diffing, pointer steering, one pair per viewer |
 | `machine-events`, `machine-fatal` | power-off and reset requests from devices; a device's fatal error |
 | `iris-audio <backend>` | host audio output (`pulse`, `wasapi`, `coreaudio`, `file`, `null`), in the `iris-audio` crate; the sound cards write frames to it through `src/host_audio.rs` |
-| `CRIME-RE`, `CRIME-RE-N`, `crm-jit`, `O2-Service` | O2: the rendering engine's raster thread takes the interface buffer's register writes in order, sets each primitive up from the live registers and walks it into 8x8 blocks with the clipping folded into their masks; the blocks go into a ring of block records made at start-up, grouped by bin (`[graphics] tile`, 32 to 128 pixels), and the primitive into the next of 1024 slots (`src/dev/crime/re/bins.rs`). `CRIME-RE-N` workers (`[graphics] threads` - 1) each take a ready bin and own it until its queue is empty, so every pixel sees its primitives in order; slots retire in order. Workers read the render state through the primitive's version in a copy-on-write ring (`state.rs`): a register write that changes a render-state word makes the next primitive start a new version, and a version is reused only once the last primitive that took it has retired, so a run of primitives that change only their geometry shares one page. The tile TLBs are decoded into one table, rebuilt only with nothing queued; the MTE, copies and transfers drain the slots first and run on the raster thread. Fragment kernels are built into every binary for the common keys (`jit/shapes.rs`); `crm-jit` builds compile the others on the `crm-jit` thread; a compiled primitive's context sits in its slot and its render state's in its version. Nothing is allocated per primitive. `O2-Service` is the service loop (device polls, saving the PROM's flash after a `setenv`) |
+| `CRIME-RE`, `CRIME-RE-N`, `crm-jit`, `O2-Service` | O2: the rendering engine's raster thread takes the interface buffer's register writes in order, sets each primitive up from the live registers and walks it into 8x8 blocks with the clipping folded into their masks; the blocks go into a ring of block records made at start-up, grouped by bin (`[graphics] tile`, 32 to 128 pixels), and the primitive into the next of 1024 slots (`iris-crime/src/re/bins.rs`). `CRIME-RE-N` workers (`[graphics] threads` - 1) each take a ready bin and own it until its queue is empty, so every pixel sees its primitives in order; slots retire in order. Workers read the render state through the primitive's version in a copy-on-write ring (`state.rs`): a register write that changes a render-state word makes the next primitive start a new version, and a version is reused only once the last primitive that took it has retired, so a run of primitives that change only their geometry shares one page. The tile TLBs are decoded into one table, rebuilt only with nothing queued; the MTE, copies and transfers drain the slots first and run on the raster thread. Fragment kernels are built into every binary for the common keys (`jit/shapes.rs`); `crm-jit` builds compile the others on the `crm-jit` thread; a compiled primitive's context sits in its slot and its render state's in its version. Nothing is allocated per primitive. `O2-Service` is the service loop (device polls, saving the PROM's flash after a `setenv`) |
 | `NVMe` | the NVMe card's queues and disk I/O (O2 and Octane, when fitted) |
 | `virtio` | the virtio devices' queues (virtio-9p, virtio-serial) |
 | `ISP1040-0`, `ISP1040-1` | Octane SCSI request rings and disk transfers |
@@ -394,7 +394,7 @@ Every device that has real work to do runs on its own thread:
 | `bcm5701-rx`, `bcm5701-net` | Tezro BCM5701 receive pump and network backend |
 | `ioc3-eth-rx`, `ioc3-eth-net` | IOC3 ethernet receive pump (every machine with an IOC3); the network backend |
 | `odyssey-work`, `odyssey-raster`, `odyssey-pool-N` | VPro: the front end decodes the queued command-FIFO stores (the processor's stores only queue); the raster unit sets each draw up and walks its primitives into 2x2 quads; a pool of workers (`[graphics] threads`, default 2) walks, shades and stores filled triangles and stores every other fragment, one screen tile at a time; and the display composes each whole frame from board memory (64-bit words, as main memory is: a field is a bit range of its word, read by shift and mask with no byte order, `vram.rs`) as the scan-out registers describe it, counts the retrace and presents the window at 60 Hz. No board-wide lock: the front end owns its state, an access that needs the drawing is answered busy until it is done, the display FIFO (PB&J's register file) has its own lock and never waits for the drawing (`display_fifo.rs`), and the display reads board memory while it is drawn, as the board's own scan-out does; nobody tracks which rows changed. The raster thread sets primitives up and writes each as one command in a ring of 64-byte slots (`pipe/ring.rs`): a triangle's record and bounding box, a quad it shaded itself (lines, points), or a clear's rectangle; the slot's index goes on the queue of every screen tile (`[graphics] tile`, default 32 pixels) it touches. A worker takes a ready tile and owns it until its queue is empty, walking each triangle within the tile and shading and storing quad by quad, so every pixel sees its fragments in command order with no other ordering, and the depth pre-test reads depth its own tile stored. A slot is retired once all its tiles have run it. The raster thread drains the ring before any other work on board memory (a texture upload waits for the shader alone). A completion (a fence's token, a query's words) does not drain: it rides the ring and runs once the ring retires past the quads queued before it. A quad's four pixels are lanes: the walk's depth, the texture unit's positions and the colour weights run on the host's SIMD unit (`fearless_simd`, `pipe/lanes.rs`, at the level `host_simd.rs` detects once, which the JITs' targets also follow), bit for bit the scalar arithmetic. When its queue runs dry the raster thread does not drain: it keeps one count of the raster unit's pending jobs for the quads still in flight, and a front-end wait or a refused processor read asks it to store them. `IRIS_ODSY_SHADER=inline` makes the raster thread shade every quad itself, and `IRIS_ODSY_BACKEND=inline` stores on the raster thread with no pool. The texture registers a draw reads live in an array of draw state slots (`pipe/slot.rs`): the front end writes the current slot, a draw latches it and holds it until its job is given back, and a write while a queued draw holds the current slot first copies it to a free one, so the stages read their draw's registers with no lock |
-| `kona-hip`, `kona-tile-N` | InfiniteReality (KONA): the processor's stores to the pipe only queue in a ring (`src/dev/kona/mod.rs`); `kona-hip` takes them in order under the pipe lock, frames the commands and runs the back end inline, so the front end's state needs no lock of its own. A draw is set up on `kona-hip` and its job goes on the index queue of every screen tile it touches (`[graphics] tile`); `kona-tile-N` workers (`[graphics] threads`; none means `kona-hip` runs the tiles itself) each take a ready tile and own it until its queue is empty, so every pixel sees its work in command order. `kona-hip` drains the tiles before any other use of the pixel store. The display refresh thread (`Display-Refresh`, section 7) runs the board at 60 Hz and, at each retrace, completes the retrace requests made since the last one (through the display handle, not the pipe lock); it composes the whole frame from the store and the display tables when drawing finished since the last frame, a screenshot or frame is wanted, or six frames have passed |
+| `kona-hip`, `kona-tile-N` | InfiniteReality (KONA): the processor's stores to the pipe only queue in a ring (`iris-kona/src/lib.rs`); `kona-hip` takes them in order under the pipe lock, frames the commands and runs the back end inline, so the front end's state needs no lock of its own. A draw is set up on `kona-hip` and its job goes on the index queue of every screen tile it touches (`[graphics] tile`); `kona-tile-N` workers (`[graphics] threads`; none means `kona-hip` runs the tiles itself) each take a ready tile and own it until its queue is empty, so every pixel sees its work in command order. `kona-hip` drains the tiles before any other use of the pixel store. The display refresh thread (`Display-Refresh`, section 7) runs the board at 60 Hz and, at each retrace, completes the retrace requests made since the last one (through the display handle, not the pipe lock); it composes the whole frame from the store and the display tables when drawing finished since the last frame, a screenshot or frame is wanted, or six frames have passed |
 
 Both VINO DMA channels can select one physical input. The worker samples that
 input once and delivers the field to each enabled channel. Pausing the machine
@@ -489,7 +489,7 @@ The rules, in order of importance:
    counters that several threads read are `Atomic*` with explicit orderings,
    not fields behind a mutex.
 5. **Pick the lock by the critical section.** `parking_lot::Mutex` for
-   ordinary state. `locks::SpinLock` (`src/locks.rs`) for short sections that
+   ordinary state. `locks::SpinLock` (`iris-base/src/locks.rs`) for short sections that
    device threads share at high rate, where parking costs more than the wait.
    A `SpinLock` records its holder (thread and call site) and reports itself
    on stderr when a waiter has been stuck for five seconds, so a deadlock
@@ -516,19 +516,23 @@ not from the CPU's batch hook.
 
 ### State and execution
 
-- `MipsCore` (`src/cpu/mips_core.rs`) is register state only: GPRs, HI/LO,
+- `MipsCore` (`iris-cpu/src/mips_core.rs`) is register state only: GPRs, HI/LO,
   CP0, CP1, the interrupt bitmask, delay-slot state, the cycle counter. Field
   order is deliberate (hot fields together), and jitv2 bakes field offsets
   into generated code, so reordering is not free.
-- `MipsExecutor<T: Tlb, C: CpuModel>` (`src/cpu/mips_exec.rs`) combines the
+- `MipsExecutor<T: Tlb, C: CpuModel>` (`iris-cpu/src/mips_exec.rs`) combines the
   core with the TLB, the cache model and the bus. `step()` fetches and
   executes one instruction; `exec(instr)` executes one already fetched. Every
   handler sets the PC itself, including delay slots.
 - The CPU model is the `CpuModel` trait (`MIPS4`, `PRID`, `FIR`,
   `TLB_ENTRIES`, ...), implemented by each cache model. The executor is
   monomorphised over it, so every CPU is in every binary with no
-  per-model branch on the hot path. The machine's constructor picks one from
-  `[machine] cpu`.
+  per-model branch on the hot path. The machine's constructor describes its
+  processor with a `CpuSpec` and calls `iris_cpu::build::build`, which picks
+  the type from `[machine] cpu` and returns a `dyn CpuDevice`. `build` is
+  `#[inline]`, so the interpreter is compiled in `iris`, where it measured
+  faster than in `iris-cpu`. A machine's batch hook sees the processor through
+  `BatchCtx`.
 - Every uncached SB/SH goes to the bus through `BusDevice::write_narrow_from`
   with the whole source register: the byte or halfword is the low bits and
   the other lanes are undefined by hardware. The default delivers the low
@@ -544,7 +548,7 @@ not from the CPU's batch hook.
 The Octane can have two ([docs/octane-ip30-multiprocessor.md](docs/octane-ip30-multiprocessor.md)),
 the Tezro up to four, and the Origin and Onyx systems several.
 Each is its own `MipsCpu` with its own core, TLB, cache model and thread, over
-one `Physical`. `src/cpu/smp.rs` holds what they share:
+one `Physical`. `iris-base/src/smp.rs` holds what they share:
 
 - **Which CPU this is.** `set_current_cpu` marks a CPU thread and `current_cpu()`
   reads it. `BusDevice` carries no initiator; only HEART asks, for `PRID` and
@@ -568,9 +572,9 @@ one `Physical`. `src/cpu/smp.rs` holds what they share:
   a world of one (`World::solo`, in `MipsCpu::new`), so its pool's flushes and
   its own take turns the same way.
 
-The monitor reaches CPUs through `CpuMonitor` (`src/cpu/cpu_monitor.rs`), on
+The monitor reaches CPUs through `CpuMonitor` (`iris-cpu/src/cpu_monitor.rs`), on
 every machine: it routes each command and the commands themselves live in
-`src/cpu/mips_exec/monitor.rs`.
+`iris-cpu/src/mips_exec/monitor.rs`.
 
 ### ExecStatus
 
@@ -585,18 +589,18 @@ straight through.
 
 ### Memory and caches
 
-- **RAM** is real host memory (`src/ppmem/`, [docs/ppmem-design.md](docs/ppmem-design.md)):
+- **RAM** is real host memory (`iris-mem/src/ppmem/`, [docs/ppmem-design.md](docs/ppmem-design.md)):
   the guest's physical address space is a host address reservation, so
   guest physical to host address is one add. SIMM mirroring is expressed as
   repeated mappings of the same bank. RAM banks are still bus devices, so DMA
   and every other bus path work whether or not the host window could be
   reserved.
-- **Caches** (`src/cpu/mips_cache_v2.rs`): the R4400 has VIPT L1I/L1D and a
+- **Caches** (`iris-cpu/src/mips_cache_v2.rs`): the R4400 has VIPT L1I/L1D and a
   physically indexed L2, with decoded instructions cached in L2 and virtual
   coherency exceptions when VA[14:12] disagrees with the L2's recorded index.
   The R5000 has 2-way L1s and no L2. The R10000 family keeps shadow
   tag/data/ECC arrays only for CACHE instructions and diagnostics
-  (`src/cpu/mips_cache_shadow.rs`); its loads and stores go straight to
+  (`iris-cpu/src/mips_cache_shadow.rs`); its loads and stores go straight to
   memory. Every R10000 CACHE operand but Cache Barrier's is translated like a
   data address, and the secondary is indexed by the physical address. A line
   the PROM makes valid to use the cache as memory lives in the CPU's own
@@ -604,7 +608,7 @@ straight through.
   operation sends it to memory first). `tcache` keeps the cache state machine but stops
   copying line data for cacheable RAM
   ([docs/tcache-design.md](docs/tcache-design.md)); jitv2 always uses it.
-- **Address translation** (`src/cpu/mips_tlb.rs`): a one-entry fetch
+- **Address translation** (`iris-cpu/src/mips_tlb.rs`): a one-entry fetch
   `nanotlb`, the direct-mapped data-side `nutlb`
   ([docs/nutlb-design.md](docs/nutlb-design.md)) and an 8 KB `vmap` from VPN
   to TLB entry sit in front of the JTLB. All of them are invalidated on ASID
@@ -622,7 +626,7 @@ FIFO levels and status bits to stay in step. IRIS keeps that structure and
 uses it for parallelism: the CPU thread only queues work, and one or more
 board threads draw.
 
-**`GFifo`** (`src/gfifo.rs`) is the queue every board uses. Entries are
+**`GFifo`** (`iris-base/src/gfifo.rs`) is the queue every board uses. Entries are
 `(addr: u32, val: u64)` register writes. It is a fixed-size ring with
 multiple producers (the CPU thread and the MC's VDMA thread) serialised by an
 atomic spinlock, and one consumer per head; with `HEADS > 1` it is a
@@ -661,11 +665,11 @@ How each board uses it:
 
 | Board | Producer side (CPU / VDMA) | Consumers |
 |---|---|---|
-| Newport (`src/dev/ng1/`) | REX3 register writes, GO commands, HOSTRW data | CPU raster uses `REX3-Processor` and the shared display refresh; GPU-authoritative raster uses `REX3-Resident-Processor`; its fixed direct-wgpu or readback-compatibility display is composed by the shared display refresh too |
-| GR2 (`src/dev/gr2/`) | HQ2 command FIFO (`hq_fifo`) | `GR2-HQ2` interprets HQ2/GE commands at the GL level and feeds `re3_fifo`; `GR2-RE3` rasterises; the refresh thread scans out |
-| IMPACT (`src/dev/mgras/`) | HQ3 command FIFO and direct raster writes (`hq_fifo`) | `MGRAS-HQ3` runs the command and geometry front end and feeds `rss_fifo`; one RSS thread per raster engine draws (Maximum IMPACT: two, each owning alternate rows, fed by the broadcast FIFO; `IRIS_MGRAS_ENGINES` of 1, 2 or 4 overrides, and a GPU raster unit uses one); the refresh thread scans out |
-| VPro (`src/dev/odyssey/`) | the command FIFO (`fifo.rs`) | `odyssey-work` decodes, transforms and sets primitives up and hands them to the raster queue; `odyssey-raster` and its `odyssey-pool` tile workers rasterise, texture and store; the refresh thread scans out. With `[graphics] raster = "wgpu"` the raster and pool threads do not start: the front end records into batches the host GPU draws (below) |
-| InfiniteReality (`src/dev/kona/`) | the host ring of stores (`mod.rs`), taken in order by `kona-hip` | `kona-hip` frames the commands and runs the back end; `kona-tile-N` workers rasterise screen tiles; the refresh thread composes the store through the display tables and presents it |
+| Newport (`iris-ng1/src/`) | REX3 register writes, GO commands, HOSTRW data | CPU raster uses `REX3-Processor` and the shared display refresh; GPU-authoritative raster uses `REX3-Resident-Processor`; its fixed direct-wgpu or readback-compatibility display is composed by the shared display refresh too |
+| GR2 (`iris-gr2/src/`) | HQ2 command FIFO (`hq_fifo`) | `GR2-HQ2` interprets HQ2/GE commands at the GL level and feeds `re3_fifo`; `GR2-RE3` rasterises; the refresh thread scans out |
+| IMPACT (`iris-mgras/src/`) | HQ3 command FIFO and direct raster writes (`hq_fifo`) | `MGRAS-HQ3` runs the command and geometry front end and feeds `rss_fifo`; one RSS thread per raster engine draws (Maximum IMPACT: two, each owning alternate rows, fed by the broadcast FIFO; `IRIS_MGRAS_ENGINES` of 1, 2 or 4 overrides, and a GPU raster unit uses one); the refresh thread scans out |
+| VPro (`iris-odyssey/src/`) | the command FIFO (`fifo.rs`) | `odyssey-work` decodes, transforms and sets primitives up and hands them to the raster queue; `odyssey-raster` and its `odyssey-pool` tile workers rasterise, texture and store; the refresh thread scans out. With `[graphics] raster = "wgpu"` the raster and pool threads do not start: the front end records into batches the host GPU draws (below) |
+| InfiniteReality (`iris-kona/src/`) | the host ring of stores (`lib.rs`), taken in order by `kona-hip` | `kona-hip` frames the commands and runs the back end; `kona-tile-N` workers rasterise screen tiles; the refresh thread composes the store through the display tables and presents it |
 
 GR2 and IMPACT are emulated at a high level: their microcode is uploaded but
 not executed; the command and GL token stream is interpreted directly. All
@@ -695,7 +699,7 @@ thread that owns it.
 
 ### The display refresh thread
 
-One thread per machine, `Display-Refresh` (`src/display/`), drives every
+One thread per machine, `Display-Refresh` (`iris-display/src/display/`), drives every
 graphics board's display. A board implements `Head` and holds a `HeadHandle`,
 which it gets from the machine's `MachineStatus`
 (`status.refresh().head(..)`), attaches itself to, and starts and stops with
@@ -776,12 +780,32 @@ Rules for a board:
 
 The frame the screen holds is what the window shows. When a board leaves the
 frame standing (`Composed::Unchanged`), the refresh thread marks the screen's
-picture as unchanged (`screen.status_bar_only`) and the window's compositor
-keeps the texture it has: nothing is uploaded, the picture is not rendered
-again and its mip chain is not rebuilt. A board that changes the picture
-answers `Composed::Frame`, which uploads it in full. The compositor keeps
-this state itself, so a compositor that has not composed a picture yet (a
-fresh one, after `disp compositor`) composes one.
+picture as unchanged (`screen.status_bar_only`) and the window keeps the
+texture it has: nothing is uploaded and its mip chain is not rebuilt. A board
+that changes the picture answers `Composed::Frame`, which uploads it in full.
+A window that holds no picture yet uploads the frame regardless.
+
+Every board finishes its own frame. A head composes into `Screen::fb_rgb`
+(`Composed::Frame`), or, when the window presents from a wgpu device
+(`Want::gpu` names it, from `Renderer::gpu`) and the board can compose
+there, into a buffer on that device (`Composed::Gpu`). A board with its own
+device (a GPU raster) answers on the GPU only when the window is on that
+same device (`Want::gpu_is`). Newport composes its planes, XMAP modes,
+colour maps and cursor in software (`iris-ng1/src/compositor.rs`, a row at a
+time in runs of one window ID) or, under a wgpu window, with the same rules
+as a kernel on the window's device (`iris-ng1/src/wgpu`), uploading the
+planes only when the guest drew. The display state it composes from (VC2
+tables, DID runs, XMAP and CMAP snapshots) lives in `Ng1Screen`
+(`iris-ng1/src/screen.rs`) behind the board's `display` lock; the refresh
+thread takes the head's screen lock first, then that one.
+
+A head's overlay is a layer of its own. For each presented frame the
+refresh thread asks `Head::overlay` to draw into `Screen::overlay` (0xAABBGGRR
+with alpha, transparent where it shows nothing); the window blends it over
+the frame, whether the frame came in `fb_rgb` or on the GPU, so any board
+can show introspection without changing how it composes. Screenshots and
+VNC never carry it. Newport's debug overlays (`iris-ng1/src/overlay.rs`:
+`disp debug`, the CMAP swatches, `draw debug`) are the first user.
 
 IMPACT and VPro run at the rate the guest programs, so `setmon` changes the
 retrace rate: IMPACT from the VC3's table totals at the DAC PLL's pixel clock,
@@ -798,7 +822,7 @@ thread too, at their lines.
 
 ### Newport resident GPU backend
 
-The resident raster in `src/dev/ng1/wgpu/resident.rs` is the experimental
+The resident raster in `iris-ng1/src/wgpu/resident.rs` is the experimental
 GPU-authoritative production path selected by `[graphics] raster = "wgpu"`.
 Machine construction creates one validated
 Vulkan or D3D12 `Arc<Gpu>`, shares it across both Newport heads, and activates
@@ -1163,9 +1187,9 @@ their ordinary, accessible shadows.
 ### The raster unit on the host GPU (`wgpu` feature)
 
 With `[graphics] raster = "wgpu"` the VPro's raster unit runs as compute
-kernels on the host GPU (`src/wgpu` is the common layer, `src/dev/odyssey/
+kernels on the host GPU (`iris-display/src/wgpu` is the common layer, `iris-odyssey/src/
 wgpu` the board's kernels; the design is `clanker/plans/wgpu-raster.md`).
-IMPACT's raster engine does the same under `src/dev/mgras/wgpu`, with its own
+IMPACT's raster engine does the same under `iris-mgras/src/wgpu`, with its own
 records and kernels on the same common layer; the text below describes the
 VPro's.
 The front end runs every draw inside its submit and appends one *record*
@@ -1202,7 +1226,7 @@ Linux shows the count; `WGPU_BATCH_TIMING` times the passes.
 Memory is placed by who writes it and who reads it, and allocated once.
 What the CPU writes and the GPU reads once (a batch's records, boxes and
 state slots, the VPro's blit stage and texture slots) lives in host
-memory the kernels read directly over the bus (`src/wgpu/host.rs`,
+memory the kernels read directly over the bus (`iris-display/src/wgpu/host.rs`,
 `HostBuffer`: on Vulkan a buffer in host-visible memory that is not
 device-local, mapped for its whole life and handed to wgpu). A batch
 uses one of a few such sets, made with the board and reused once the
@@ -1269,8 +1293,8 @@ queues behind that drawing on the same GPU queue. The invariant for the mirror i
 one the raster thread already imposed: the front end waits before it touches
 memory itself; paths that must not wait (texture and scratch uploads) store
 through an untracked pointer and upload exactly the tiles they wrote. The
-display thread composes on the GPU as well (`src/wgpu/scanout.rs`), from
-the same buffer, and reads the frame back into `Rex3Screen`; `Frame::compose`
+display thread composes on the GPU as well (`iris-display/src/wgpu/scanout.rs`), from
+the same buffer, and reads the frame back into the head's `Screen`; `Frame::compose`
 on the CPU remains for screenshots and the replay harness.
 
 The front end reads the window-id buffer's bytes itself, without waiting
@@ -1291,22 +1315,23 @@ the window-id bytes. With the CPU unit it waits once and stores along each
 row's clip runs. Each record's state slot is built once per destination,
 clip list and id test (`Board::gpu_dest_slot`), not per pixel.
 
-With `renderer = "wgpu"` the window is drawn by `src/wgpu/present.rs`
+With `renderer = "wgpu"` the window is drawn by `iris-display/src/wgpu/present.rs`
 (`Presenter`: the surface, a pipeline of textured quads for the frame, the
-debug overlay and the status bar, and a small kernel that unpacks a frame
+overlay (blended) and the status bar, and a small kernel that unpacks a frame
 already on the device). The surface comes from the instance the board's
 `Gpu` was opened on (`GfxDisplay::gpu`). The VPro's and IMPACT's display threads then
 compose on the GPU and hand the scan-out buffer to the renderer
 (`Renderer::present_gpu_frame`) unless something wants `screen.rgba` filled
 (a screenshot, a frame request, a capturing VNC client), in which case it
-reads the frame back as before. Newport's planes are composed on the
-GPU too, by `src/dev/ng1/wgpu` (the GL and software compositors' rules as a
-kernel on the common scan-out driver, checked pixel for pixel against
-`SwCompositor`), and presented from there. The other boards' frames are
-uploaded from the CPU.
+reads the frame back as before. Newport's GPU raster (`raster = "wgpu"`)
+does the same in its direct mode, and its CPU raster composes on the
+window's device too, with `iris-ng1/src/wgpu` (the software compositor's
+rules as a kernel on the common scan-out driver, checked pixel for pixel
+against `SwCompositor`). The other boards' frames are uploaded from
+`Screen::fb_rgb`.
 
 The kernels are held to the CPU model word for word by parity tests
-(`cargo test --features wgpu --lib odyssey::wgpu`), the golden scenes with
+(`cargo test --features wgpu -p iris-odyssey --lib wgpu`), the golden scenes with
 `VPRO_GPU=1` and the replay checkpoints with `VPRO_REPLAY_GPU=1`. Two rules
 came out of that and live in `clanker/wgpu/`: a GPU's division is not
 correctly rounded and its compiler fuses multiply-adds, so the kernels
@@ -1316,7 +1341,7 @@ results, so records, slots and tables are read from their buffers in place.
 
 ### Machine status and the status bar
 
-`MachineStatus` (`src/status.rs`) is the one structure every CPU and device
+`MachineStatus` (`iris-display/src/status.rs`) is the one structure every CPU and device
 reports into. The machine builds it once and hands an `Arc` to everything
 that reports or reads; nothing on a reporting path takes a lock. It holds:
 
@@ -1352,7 +1377,7 @@ A new board takes the `Arc<MachineStatus>` in its constructor, answers
 
 ### The composed frame and the hardware cursor
 
-`GfxDisplay` (`src/gfx_display.rs`) is what the window, the CI socket, the
+`GfxDisplay` (`iris-display/src/gfx_display.rs`) is what the window, the CI socket, the
 monitor's `screen`/`ptr` commands and the VNC server see of a board, whichever
 board it is. The refresh thread leaves the composed guest frame in
 `screen().rgba` (stride 2048, `0xAABBGGRR`, no status bar) and bumps
@@ -1384,7 +1409,7 @@ at 0,0.
 
 ## 8. jitv2: the MIPS JIT
 
-`--features jitv2` adds a JIT compiler (`src/cpu/jitv2/`) that turns guest
+`--features jitv2` adds a JIT compiler (`iris-cpu/src/jitv2/`) that turns guest
 code into host code with Cranelift. The concepts:
 
 - **Unit of compilation: one physical 4 KB page.** The CPU thread tracks the
@@ -1404,7 +1429,7 @@ code into host code with Cranelift. The concepts:
   interpreter keeps running the page. Published code goes into the page's
   entry table and is picked up at the next dispatch. A forced seal, which
   needs every worker out of the arena's open page, meets them at the pool
-  barrier (`src/cpu/jitv2/pool_barrier.rs`, with a loom model); a worker gets
+  barrier (`iris-cpu/src/jitv2/pool_barrier.rs`, with a loom model); a worker gets
   the data cache geometry and constants when it is spawned, never by taking
   the pool's lock, so a flush that restarts the workers cannot wait on them. An idle
   worker parks instead of polling: the producer that pushes a request unparks
@@ -1478,7 +1503,7 @@ code into host code with Cranelift. The concepts:
   compiles to a host fence on hosts that are not x86 (the interpreter's
   `SYNC` does the same).
 - **Code lives in a ring of three arenas, and the oldest is retired without
-  stopping anything** (`src/cpu/jitv2/arena_ring.rs`, with a loom model).
+  stopping anything** (`iris-cpu/src/jitv2/arena_ring.rs`, with a loom model).
   Nothing in an arena is freed singly: a recompile leaves the old function
   behind. Workers compile into the *active* arena. When it fills, the worker
   that notices switches the pool to a *spare* (empty) one; the arena left
@@ -1636,6 +1661,110 @@ cargo run --release --features jitv2,gpujit           # with the MIPS JIT
 cargo run --profile developer --features developer    # debugging build (CPU starts paused)
 cargo run -p iris-gui --release                       # GUI front-end
 ```
+
+### Crates
+
+The emulator is being split out of the one `iris` crate into a few, so that
+an edit rebuilds less and the large pieces optimise in parallel. So far:
+
+| Crate | Holds |
+|---|---|
+| `iris-base` | the bottom layer every other part uses: the one-wire bus and its parts (`w1`), the test paths (`test_temp`, behind `test-support`), the bus and device traits (`traits`), interrupt lines (`irq`), the GFIFO, locks, the machine clock and host timers (`clock`, `hptimer`), the CPU rendezvous and parked-thread wakeups (`smp`), perfetto tracing and the `pf_*` macros, the trace sinks and the shared GL math (`gl`), device logging (`devlog`, the `dlog!` and `notice!` macros), the MIPS opcode table, disassembler and monitor expressions (`mips_isa`, `mips_dis`, `exp`), the save-state TOML helpers (`state_toml`), the Crosstalk widget windows (`widget`) |
+| `iris-mem` | guest memory: RAM banks and the ppmem host-mapped window (`ppmem`), the physical bus and its decode table (`physical`), where a machine has memory (`memory_map`, with the Indy's map), the test-only RAM model (`mem`) |
+| `iris-cpu` | the MIPS processors, R4400 through R16000: the core and CP0 (`mips_core`), TLB, the functional and shadow caches, the interpreter and its monitor commands (`mips_exec`), the processor parts and their construction (`parts`, `build`, `with_cpu!`), idle parking, jitv2, the register side of monitor expressions (`exp`) and the GDB stub's view of a CPU (`cpu_debug`) |
+| `iris-display` | the display stack every board presents through: the refresh thread and the `Head` and `Renderer` interfaces (`display`), the finished screen and the overlay layer (`disp`), the status bar and `MachineStatus` (`status`), `GfxDisplay` and the board models and raster unit a configuration names (`gfx_display`), the VC2/VC3 timing-table decode (`vc2`), and the common wgpu layer (`wgpu`: device, scan-out, window presenter, tile raster) |
+| `iris-gr2` | GR2 graphics (XZ and Extreme): the HQ2 command engine, the RE3 raster and its span JIT, VC1, XMAP5, the RAMDACs and the display |
+| `iris-kona` | the InfiniteReality (KONA) pipe: the host interface, its command stream and DMA, the flash and identity, and the back end that draws and displays |
+| `iris-crime` | the O2's graphics and memory: CRIME (memory controller, interrupts, the rendering engine and its JIT), GBE scan-out, the O2 memory window, and MACE's microsecond counter that CRIME's time is counted from |
+| `iris-mgras` | IMPACT graphics (Solid, High and Maximum IMPACT) on the Indigo2 and Octane: the host interface, the HQ3 and GE command processing, the RSS raster and its JIT, VC3 scan-out and the GPU raster unit |
+| `iris-odyssey` | VPro graphics (V6, V8, V10, V12) on the Octane: the host interface and command FIFO, the quad pipeline and raster unit, pixel DMA, scan-out and the GPU raster unit |
+| `iris-ng1` | Newport graphics (Indy and Indigo2 XL): the REX3 raster engine and its shader JIT, VC2, XMAP9, CMAP, Bt445, the composed display and the GPU-resident raster |
+| `iris` | everything else: the devices, the machines, the front end |
+
+Nothing in the crates below `iris` may depend on a machine, a board or the
+CPU's internals. `iris` re-exports each module under its old path
+(`crate::traits`, `crate::cpu::smp`, `crate::dev::gl`, `crate::physical`, ...),
+so code that moved down needs no changes where it is used.
+
+Where a lower crate needed something from above, the dependency was turned
+around rather than the code moved up:
+
+- The `devlog` catalogue lists every module, with the event tables of those
+  that have events (`devlog::events`); a device's `EVENTS` constant names its
+  table there. Patterns that name slots (`hpc3/c0`) need the machine's
+  topology, so `iris::devlog::set_slots` installs the slot expansion as a hook,
+  and `iris::devlog` keeps `start(cfg)` and the monitor's `log` command.
+- `exp` evaluates registers through its `Registers` trait, which `MipsCore`
+  implements in `iris-cpu`.
+- The jitv2 page size and the held-page generation mark memory keys its
+  counters by are `traits::CODE_PAGE_SIZE` and `traits::GEN_HELD`.
+- `cpu::connect_cpu(physical, cpu, lines)` gives a processor its view of the
+  ppmem window; it was a method of `Physical`.
+- The status bar scales its GFIFO gauge to `status::GFIFO_GAUGE_FULL`,
+  Newport's GFIFO depth; `rex3::GFIFO_DEPTH` asserts the two agree.
+- `thread_affinity` lives in `iris-base` with its own `PerfConfig`, which
+  `Machine::new` fills from the `[perf]` section.
+- `WgpuPresent` (`gpu_present`) is defined in `gfx_display`, and `config`
+  re-exports it.
+- The TOML value helpers every `save_state`/`load_state` uses
+  (`hex_u32`, `toml_u32`, `field_u32`, `StateTable`, ...) are
+  `iris_base::state_toml`; `snapshot` re-exports them.
+- Newport's colour packings and Bayer dither, which GR2 shares, are
+  `iris_base::rgb_pack`; `rex3_generic` re-exports them.
+- `save_png` (a cropped screen to PNG) is in `disp`; `hostinput`
+  re-exports it.
+- The O2 addresses CRIME decodes itself (`RAM_BASE`, the low alias, CRIME's
+  register blocks) are `crime::addr`; `ip32` re-exports them.
+- A test of how `iris` uses a board's types (the snapshot manifest keeping
+  an InfiniteReality board's chunks) lives in `iris`, with the board's data
+  built by hand. Tests of a board inside its machine (VPro's interrupts
+  reaching HEART, the Crossbow carrying its link, which boards a profile
+  offers) live in `iris` too; the board's own tests stand it up with a
+  recording interrupt controller and a flat RAM. Newport's machine and
+  front-end tests (`src/newport_tests.rs`) share the board's fixtures
+  through `iris_ng1::testing`, behind `test-support`; that feature also
+  builds the board as its own tests see it (page-isolated CPU planes, no
+  seeded shaders, no JIT warm-up profile).
+- `GraphicsBoard` and `RasterUnit` are defined in `gfx_display`, and
+  `config` re-exports them. Which InfiniteReality product a board model
+  names is `KonaProduct::of_board`.
+- The VC2 timing-table decode, which IMPACT's VC3 shares, is
+  `iris_display::vc2`; `ng1::screen` re-exports it. `BinValue` is in
+  `state_toml`, the Octane's per-processor `LAST_PC` in `smp`, and the
+  Crosstalk widget windows in `iris_base::widget`; `ip30` re-exports them.
+- The CPU needs no machine. Its default configuration and its tests use the
+  Indy's memory map, which is `iris_mem::memory_map::ip22` (`ip22_bus`
+  re-exports it); the SN processor's bus mask `CPU_PHYS_MASK` is in
+  `cpu::build`, `window_map` re-exports it. `JitCompile` is
+  `iris_cpu::JitCompile` (`config` re-exports it), the GDB stub's
+  `CpuDebug` and `StopReason` are `cpu::cpu_debug`, and the cheritest
+  dump register the CPU writes is `cpu::testdev` (`dev::testdev` re-exports
+  it). The ELF reader is `iris_base::elf`.
+- A board crate keeps the lint levels the code was written under in `iris`
+  (most `#![allow(dead_code, unused_variables, unused_imports)]`), and re-exports
+  the modules it uses from the crates below under their old `crate::`
+  paths at the top of its `lib.rs`.
+
+Three rules for code in a lower crate:
+
+- **Features pass through.** A base feature (`jitv2`, `perfetto`, `ci_clock`,
+  `developer`, `idle-pause`, the board JITs) is turned on by the `iris` feature
+  of the same name. The `pf_*` macros expand to `#[cfg(feature = "perfetto")]`
+  code, which is judged in the crate that calls them, so any crate using them
+  needs its own `perfetto` feature passed through to `iris-base`.
+- **Test helpers sit behind `test-support`.** `test_board`, the stepped clock,
+  manual timers, the IRQ probes, `NoticeAlwaysDue` and `iris-mem`'s test RAM
+  model are compiled for their crate's own tests and, through its
+  `test-support` feature (an `iris` dev-dependency), for the tests above it.
+- **Hot helpers called across crates need `#[inline]`.** Release builds use
+  thin LTO, which inlines across crates where its cost model allows; builds
+  without LTO (CI's Windows compile, the sanitizer job) do not. A call into
+  another crate is only certain to inline if the function is generic or marked
+  `#[inline]`.
+
+The source-scanning tests (no `process::exit` outside the allowed files, no
+plain `dlog!` in developer-only modules) walk the split-out crates as well as
+`src/`; add a new crate to their lists.
 
 `developer` adds intrusive debugging aids (undo buffer, instruction tracing,
 `jitcheck`, graphics traces) and cannot be combined with `lightning`, which

@@ -7,7 +7,7 @@ invalidates: [gpr-cache.md](gpr-cache.md). The per-region register cache this
 note ends by asking for is that.
 
 Measured 2026-09-19 with `zz_forwarding::zz_cl_forwarding` (a six-shape
-Cranelift probe, `src/cpu/jitv2/mod.rs`) plus real emitted code from the corpus.
+Cranelift probe, `iris-cpu/src/jitv2/mod.rs`) plus real emitted code from the corpus.
 
 > **Bottom line first — and the title oversells it.** The mechanism is real in
 > isolation, and `j2 intrun` does shrink emitted code 6-10%. But at corpus

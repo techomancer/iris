@@ -1,7 +1,7 @@
 # VPro's refresh rate is the timing tables' totals at the clock part's frequency
 
 Status: in use (2026-11-15). `DisplayFifo::table_totals`, `ClockParts`,
-`TwoWire` and `timed_mode` (`src/dev/odyssey/display_fifo.rs`); the mode
+`TwoWire` and `timed_mode` (`iris-odyssey/src/display_fifo.rs`); the mode
 reaches the refresh thread through `ScanoutMode::video_timing`
 (`Scan::vblank_start`). `vpro status` prints it.
 

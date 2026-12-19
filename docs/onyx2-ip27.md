@@ -6,7 +6,7 @@ the graphics slot at widget 8. Two nodes are joined by the direct cable. The
 machine runs on the IOC3's first serial port. With no graphics entry
 the graphics slot holds a test widget that answers its
 identification word and nothing else; a `kona` entry with `model = "ir2"`, `"ir2e"` or `"ir3"` puts an
-InfiniteReality2, 2E or 3 pipe there (the 3 is inferred), with `raster_managers` one or two (`src/dev/kona`), whose
+InfiniteReality2, 2E or 3 pipe there (the 3 is inferred), with `raster_managers` one or two (`iris-kona/src`), whose
 window is the machine's display. Its `flash` names a file that keeps the
 pipe's flash EEPROM between runs.
 

@@ -81,18 +81,19 @@ jobs:
     - name: Build
       if: ${{ !matrix.gates }}
       run: cargo build --workspace --verbose
-    # The main test sets leave `wgpu` off; the gpu job below tests it on a
-    # software adapter, and this compiles it on every platform.
+    # `wgpu` is a default feature, so the main test sets build it; the gpu job
+    # below runs its GPU tests on a software adapter, and this checks the lib
+    # with it on every platform.
     - name: Check the wgpu feature
       run: cargo check -p iris --lib --features wgpu
     # The VPro fragment pipeline's SIMD kernels against their scalar
-    # formulas, on every level the runner's CPU has (src/dev/odyssey/pipe/
+    # formulas, on every level the runner's CPU has (iris-odyssey/src/pipe/
     # lanes.rs): deterministic, so they gate everywhere. macos-26 and
     # ubuntu-24.04-arm are the runners with NEON. Gating platforms skip it:
     # their nextest step runs the same tests.
     - name: Run SIMD lane tests
       if: ${{ !matrix.gates }}
-      run: cargo test -p iris --lib the_lane_
+      run: cargo test -p iris-odyssey --lib the_lane_
     # nextest runs each test in its own process and writes the JUnit report
     # the annotations below come from. It does not run doctests; the only ones left are `ignore`d.
     # Only gating platforms fail the job; the others report a failure
@@ -193,23 +194,28 @@ jobs:
       with:
         save-if: ${{ github.ref == 'refs/heads/main' }}
     - name: Build
-      run: cargo test -p iris --lib --features wgpu --no-run
+      run: cargo test -p iris -p iris-display -p iris-mgras -p iris-odyssey --lib --features wgpu --no-run
     # The unit tests: each unit against the CPU engine, word for word.
     - name: Run the GPU unit tests
       continue-on-error: ${{ !matrix.gates }}
       shell: bash
       run: |
-        cargo test -p iris --lib --features wgpu -- --nocapture wgpu:: 2>&1 | tee units.log; exit ${PIPESTATUS[0]}
+        cargo test -p iris -p iris-display -p iris-mgras -p iris-odyssey --lib --features wgpu -- --nocapture wgpu:: 2>&1 | tee units.log; exit ${PIPESTATUS[0]}
     # The boards on their GPU raster: faults, snapshots, direct presentation.
     - name: Run the GPU board tests
       if: ${{ !cancelled() && matrix.boards }}
       continue-on-error: ${{ !matrix.gates }}
       shell: bash
-      run: >
-        cargo test -p iris --lib --features wgpu -- --nocapture
-        gpu_fault mgras_tests::wgpu_ mgras_tests::only_a_gpu_raster
-        odyssey::tests::present odyssey::tests::fault odyssey::snapshot::tests::gpu_
-        2>&1 | tee boards.log; exit ${PIPESTATUS[0]}
+      run: |
+        # Both runs go ahead whatever the first does (the shell has -e).
+        {
+          a=0; b=0
+          cargo test -p iris -p iris-mgras --lib --features wgpu -- --nocapture \
+            gpu_fault mgras_tests::wgpu_ mgras_tests::only_a_gpu_raster || a=$?
+          cargo test -p iris-odyssey --lib --features wgpu -- --nocapture \
+            gpu_fault tests::present tests::fault snapshot::tests::gpu_ || b=$?
+          exit $((a | b))
+        } 2>&1 | tee boards.log
     # Every adapter the WARP run opened must be the pinned build: should the
     # DLL fail to load, D3D12 falls back to the runner's own WARP and says so
     # only in this line.
@@ -252,9 +258,9 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         save-if: ${{ github.ref == 'refs/heads/main' }}
-    # Windows only compiles here, so skip fat LTO; Linux's hot-path check below
+    # Windows only compiles here, so skip LTO; Linux's hot-path check below
     # reads the real binary.
-    - name: Skip fat LTO
+    - name: Skip LTO
       if: runner.os == 'Windows'
       shell: bash
       run: |
@@ -263,7 +269,7 @@ jobs:
     # The shipping set: keep in step with DEFAULT_CLI_FEATURES in scripts/dist/lib.sh.
     - name: Build
       run: cargo build --release -p iris --bins --features lightning,jitv2,gpujit,idle-pause,hostgl
-    # Reads the binary built above (lightning, fat LTO); x86-64 only.
+    # Reads the binary built above (lightning, release profile); x86-64 only.
     - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39  # v2.90.3
       if: runner.os == 'Linux'
       with:
@@ -276,20 +282,6 @@ jobs:
       with:
         report_paths: target/nextest/ci/junit.xml
         annotate_only: true
-    # The tests below build iris with the feature on Linux; the GUI crate only
-    # needs to compile, and so does iris elsewhere.
-    - name: Test REX3 dirty uploads
-      if: runner.os == 'Linux'
-      run: |
-        cargo test -p iris --test rex3_dirty --features rex-dirty-upload
-        cargo test -p iris --lib --features rex-dirty-upload go_damage_classifies_planes_bounds_and_non_writes
-        cargo test -p iris --lib --features rex-dirty-upload register_traffic_is_clean_and_draws_publish_selected_plane
-    - name: Check REX3 dirty uploads in the GUI
-      if: runner.os == 'Linux'
-      run: cargo check -p iris-gui --features rex-dirty-upload
-    - name: Check opt-in REX3 dirty uploads
-      if: runner.os != 'Linux'
-      run: cargo check -p iris -p iris-gui --features rex-dirty-upload
 
   # Full-size JIT-vs-interpreter sweeps. Debug builds run them scaled down, so
   # main runs them at full size in release (no LTO: it costs 4x the build).
@@ -311,7 +303,7 @@ jobs:
       with:
         save-if: ${{ github.ref == 'refs/heads/main' }}
     - name: Run the sweeps
-      run: cargo test --release -p iris --lib --features gpujit -- rss_jit_tests re3_jit_tests
+      run: cargo test --release -p iris -p iris-gr2 -p iris-mgras --lib --features iris/gpujit -- rss_jit_tests re3_jit_tests
 
   # The distribution scripts run only in nightly and release builds, so lint
   # them here where a mistake shows up on the pull request.
