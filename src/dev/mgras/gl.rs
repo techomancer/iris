@@ -427,6 +427,12 @@ pub struct Window {
     /// PP1 window mode: the origin's low bits and the clip ID the window's
     /// pixels must carry (see rss.rs `cid_match`).
     pub pp1winmode: u32,
+    /// The read drawable (glXMakeCurrentReadSGI): its origin and DRB
+    /// pointers, as the context image's words 14-15 and CP_WINDOW's words
+    /// 13-14 give them. Both 0: the drawable drawn into (the kernel repeats
+    /// the window there when the two are one).
+    pub read_origin: u32,
+    pub read_drb: u32,
 }
 
 /// The GE's name stack, at most this deep (GL_MAX_NAME_STACK_DEPTH;
@@ -609,6 +615,9 @@ pub struct Gl {
     /// mode last written in it.
     raster_loaded: u32,
     fill_loaded: u32,
+    /// A read of another drawable left its origin loaded (`get_pixels`);
+    /// the next batch puts the window's back.
+    read_loaded: u32,
     /// Texturing: the current texture coordinates; on (TEX_ON / TEX_OFF);
     /// the GE's shadow of the context's TE registers (`te1::CONTEXT_REGS`
     /// order), TXADDR and the tables it indexes; the TE must be loaded from
@@ -675,11 +684,11 @@ impl Gl {
     pub fn describe(&self) -> String {
         let w = &self.window;
         format!(
-            "  window: valid {} origin {:#x} mode {:#x} PP1winmode {:#x} DRBpointers {:#x} masks {:x?}\n  \
+            "  window: valid {} origin {:#x} mode {:#x} PP1winmode {:#x} DRBpointers {:#x} masks {:x?} read origin {:#x} DRB {:#x}\n  \
              draw buffer bits {:#x}, swapped {}, colour mask {:#x}\n  \
              viewport x {}..{} y {}..{}, scissor {} {:?}\n  \
              colour {:?}, clear colour {:?}, lighting {} (lights {:#x}), depth test {}",
-            w.valid, w.origin, w.mode, w.pp1winmode, w.drb, w.masks, self.draw_bits, self.swapped, self.color_mask,
+            w.valid, w.origin, w.mode, w.pp1winmode, w.drb, w.masks, w.read_origin, w.read_drb, self.draw_bits, self.swapped, self.color_mask,
             self.vp.x0, self.vp.x1, self.vp.y0, self.vp.y1, self.scissor_test, self.scissor,
             self.color, self.clear_color, self.lt.on, self.lights_on, self.depth_test)
     }
@@ -1992,19 +2001,29 @@ impl Gl {
     fn get_pixels(&mut self, pio: bool, sink: &mut dyn Hq3Sink) {
         self.pixel_op = 2;
         self.begin_raster(sink);
+        let (read_origin, read_drb) = self.read_window();
+        if read_origin != self.window.origin {
+            sink.rss_write(re::XYWIN, read_origin, false);
+        }
         let stencil = self.stencil_pixels();
         let depth = stencil || (self.xfrmode >> 4) & 0xF == 2 && self.xfrmode & 0xF == 3;
         let drb = if depth {
             super::rss::ZST_PAGE
         } else {
-            let w = self.window.drb;
+            let w = read_drb;
             let (a, b) = (w & 0x3FF, (w >> 10) & 0x3FF);
             // 12-bit pairs: both buffers are halves of A's page (the read
-            // field below picks the half), whatever DRB's B page says.
-            let back = (self.read_back != 0) != (self.swapped != 0) && !self.rgb12_pair() && !self.ci_pair();
+            // field below picks the half), whatever DRB's B page says. A
+            // drawable with one buffer (a pbuffer) has no second page.
+            let back = (self.read_back != 0) != (self.swapped != 0) && !self.rgb12_pair() && !self.ci_pair() && b != 0;
             (w & !0x3FF) | if back { b } else { a }
         };
         sink.rss_write(re::DRBPOINTERS, drb, false);
+        // Reading another origin or page than the window draws into: the
+        // next batch in this bracket (a copy's draw) puts the window's back.
+        if read_origin != self.window.origin || drb != self.draw_pointers() {
+            self.read_loaded = 1;
+        }
         if stencil {
             sink.rss_write(super::rss::reg::ZST_STENCIL, 1, false);
         }
@@ -2605,6 +2624,13 @@ impl Gl {
     /// pointers with bits 9:0 set to the page drawn (A in bits 9:0, B in
     /// 19:10 of the window's value); unchanged for both buffers (PP1 draw
     /// field 3 writes both pages) and for the overlay.
+    /// The origin and DRB pointers a read (glReadPixels, the copy's source)
+    /// goes to: the read drawable's, or the window's when it names none.
+    fn read_window(&self) -> (u32, u32) {
+        let w = &self.window;
+        if w.read_origin == 0 && w.read_drb == 0 { (w.origin, w.drb) } else { (w.read_origin, w.read_drb) }
+    }
+
     fn draw_pointers(&self) -> u32 {
         let drb = self.window.drb;
         // 12-bit pairs and colour index: both buffers are in A's pages.
@@ -2634,8 +2660,15 @@ impl Gl {
     /// RSS saves the X server's first and turns Y-flip off).
     pub fn begin_raster(&mut self, sink: &mut dyn Hq3Sink) {
         if self.raster_loaded != 0 {
+            // A read of another drawable moved the origin: draw in the window again.
+            if self.read_loaded != 0 && self.window.valid != 0 {
+                self.read_loaded = 0;
+                sink.rss_write(re::XYWIN, self.window.origin, false);
+                sink.rss_write(re::DRBPOINTERS, self.draw_pointers(), false);
+            }
             return;
         }
+        self.read_loaded = 0;
         self.raster_loaded = 1;
         sink.gl_bracket(true);
         let w = self.window;

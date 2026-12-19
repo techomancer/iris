@@ -2395,6 +2395,46 @@ fn gl_read_pixels_abgr_to_host_memory() {
     gl_read_pixels_component_order(false);
 }
 
+/// glXMakeCurrentReadSGI (paint_brush draws its picture in a pbuffer and
+/// copies it into its window): GET_PIXELS reads the read drawable that
+/// KERN_WINDOW's words 13-14 name (origin, DRB pointers), and drawing
+/// still goes to the window. Words 13-14 of 0 mean the window itself.
+#[test]
+fn gl_read_pixels_from_the_read_drawable() {
+    let m = gl_board([0.0, 0.0, 0.0]);
+    {
+        let _sub = m.submit.lock();
+        m.wait_idle();
+        let rss = unsafe { &mut *m.rss.get() };
+        let p = super::pixmem::Buffer::new(0x120, super::pixmem::Kind::Wide, rss.reg(super::rss::reg::DRBSIZE));
+        // Rows count from the bottom. Window pixel (30, 40) of a pbuffer
+        // at origin (0, 0), and of one whose lower left is at (0, 112).
+        rss.mem.put(&p, 30, 40, 0xFF44_5566);
+        rss.mem.put(&p, 30, 112 + 40, 0xFF11_2233);
+    }
+    let read = |m: &Mgras| gl_read_one(m, 30, 40, 0, 0x0088_0080 | 1 << 22, 4);
+    let mut win = [0u32; 15];
+    win[1] = 0x11;
+    (win[9], win[10]) = (399, 299);
+    win[11] = 0x240;
+    // No read drawable named: the window itself, which holds the clear colour.
+    fifo_token(&m, 0xE4, &win);
+    assert_eq!(read(&m), [0, 0, 0, 0xFF], "the window is read when none is named");
+    // Another page: the pointers alone redirect the read.
+    (win[13], win[14]) = (0, 0x120);
+    fifo_token(&m, 0xE4, &win);
+    assert_eq!(read(&m), [0x66, 0x55, 0x44, 0xFF], "read from the read drawable's page");
+    // And its origin moves the block with it.
+    (win[13], win[14]) = (112 << 16, 0x120);
+    fifo_token(&m, 0xE4, &win);
+    assert_eq!(read(&m), [0x33, 0x22, 0x11, 0xFF], "read from the read drawable's origin");
+    // Drawing still goes to the window.
+    gl_color4(&m, [0.0, 1.0, 0.0, 1.0]);
+    gl_full_quad(&m);
+    assert_eq!(gl_px(&m, 30, 40), 0x00_FF00, "drawing stays in the window");
+    m.stop_engines();
+}
+
 fn gl_read_pixels_component_order(rgba: bool) {
     let m = gl_board([0.0, 0.0, 0.0]);
     gl_color4(&m, [1.0, 0.5, 0.25, 1.0]);
