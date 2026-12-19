@@ -28,14 +28,14 @@ use parking_lot::Mutex;
 
 use crate::config::{MachineConfig, MachineProfile};
 use crate::cpu::parts::{self, Part};
-use crate::cpu::mips_core::CyclesPtr;
+use crate::traits::CyclesPtr;
 use crate::cpu::mips_exec::{CpuDevice, MipsCpu, MipsCpuConfig, MipsExecutor};
 use crate::cpu::mips_cache_v2::MipsCache;
 use crate::cpu::mips_tlb::MipsTlb;
 use crate::dev::crime_mem::O2Memory;
 use crate::dev::prom_image;
 use crate::dev::ng1::rex3::Renderer;
-use crate::disp::Rex3Screen;
+use crate::disp::Screen;
 use crate::hptimer::TimerManager;
 use crate::ip32::{Ip32Bus, Ip32Options, FIRMWARE_LOAD_VA, FIRMWARE_SPAN, NO_ECC_BASE, PCI_MEM_64_BASE, PCI_MEM_64_SIZE, PROM_SIZE, RAM_BASE, RAM_WINDOW_SIZE};
 use crate::traits::{BusDevice, Device, MachineEvent, Signal};
@@ -251,8 +251,8 @@ impl O2Machine {
         let cpu_mhz = (count_hz as f64 * 2.0 / 1e6).round().max(1.0) as u32;
         let boot = Arc::new(BootState::new());
         let memory = Arc::new(crate::ip32::memory_map());
-        let cpu: Arc<dyn CpuDevice> = crate::with_cpu!(part, true, true, C =>
-            Self::build_cpu::<C>(memory.clone(), sysad, &timer_manager, arcs_fpu, count_hz, boot.clone(), (cfg.machine.prid, cfg.machine.fpu_prid, cfg.clock_ec()?), part.prid()));
+        let cpu: Arc<dyn CpuDevice> =
+            Self::build_cpu(part, memory.clone(), sysad, &timer_manager, arcs_fpu, count_hz, boot.clone(), (cfg.machine.prid, cfg.machine.fpu_prid, cfg.clock_ec()?));
         let world = Arc::new(crate::cpu::smp::World::new());
         world.set_slots(vec![cpu.park_slot()]);
         bus.ram.set_world(world.clone());
@@ -364,71 +364,71 @@ impl O2Machine {
         })
     }
 
-    fn build_cpu<C>(memory: Arc<crate::memory_map::MemoryMap>, sysad: Arc<dyn BusDevice>, tm: &Arc<TimerManager>, arcs_fpu: bool, count_hz: u64, boot: Arc<BootState>,
-                    ids: (Option<u32>, Option<u32>, Option<u32>), prid: u32) -> Arc<dyn CpuDevice>
-    where
-        C: crate::cpu::mips_cache_v2::CpuModel + MipsCache + From<Arc<dyn BusDevice>> + 'static,
-        MipsCpu<MipsTlb, C>: CpuDevice,
-    {
-        let cfg = MipsCpuConfig::for_model::<C>(memory).with_prid(prid);
-        let tlb = MipsTlb::new(cfg.tlb_entries);
-        let mut exec: MipsExecutor<MipsTlb, C> = MipsExecutor::new(sysad, tlb, &cfg);
-        exec.set_ids(ids.0, ids.1);
-        exec.set_clock_ec(ids.2);
-        exec.core.set_timer_manager(tm.clone());
-        // Count runs at half the pipeline clock on both CPUs.
-        exec.core.set_count_hz(count_hz.max(1));
-        // The no-ECC alias of memory reaches memory, not the PCI window the
-        // bus decodes at the same low 32 bits.
-        exec.phys_alias = Some((NO_ECC_BASE, RAM_WINDOW_SIZE as u64, RAM_BASE as u64));
-        // MACE's 64-bit PCI memory window is PCI, whatever its low 32 bits.
-        exec.phys_alias_bypass = Some((PCI_MEM_64_BASE, PCI_MEM_64_SIZE));
-        // CRIME's decode, like the MC's, is modelled on the low 32 bits.
-        exec.phys_mask = u32::MAX as u64;
-        exec.batch_hook = Some(Box::new(move |exec: &mut MipsExecutor<MipsTlb, C>| {
-            let pc = exec.core.pc as u32;
-            LAST_PC.store(pc, Ordering::Relaxed);
-            BATCHES.fetch_add(1, Ordering::Relaxed);
-            for (slot, v) in LAST_REGS.iter().zip(exec.core.gpr.iter()) {
-                slot.store(*v, Ordering::Relaxed);
-            }
-            LAST_REGS[32].store(exec.core.cp0_status as u64, Ordering::Relaxed);
-            LAST_REGS[33].store(exec.core.cp0_cause as u64, Ordering::Relaxed);
-            LAST_REGS[34].store(exec.core.cp0_epc, Ordering::Relaxed);
-            LAST_REGS[35].store(exec.core.cp0_badvaddr, Ordering::Relaxed);
-            // The timer, for the input stall: Count as last materialized,
-            // Compare, the pending-interrupt word and the Compare-match count.
-            LAST_REGS[36].store(exec.core.cp0_count, Ordering::Relaxed);
-            LAST_REGS[37].store(exec.core.cp0_compare, Ordering::Relaxed);
-            LAST_REGS[38].store(exec.core.hot.interrupts.load(Ordering::Relaxed), Ordering::Relaxed);
-            LAST_REGS[39].store(exec.core.fasttick_count.load(Ordering::Relaxed), Ordering::Relaxed);
-            // Instructions retired, for an idle-MIPS reading from `o2 regs`.
-            LAST_REGS[40].store(exec.core.hot.cycles, Ordering::Relaxed);
-            LAST_REGS[41].store(exec.core.cp0_config as u64, Ordering::Relaxed);
-            if !boot.post_done.load(Ordering::Relaxed) {
-                // POST is over once the firmware it loaded into RAM runs.
-                if in_loaded_firmware(pc) {
-                    boot.post_done.store(true, Ordering::Relaxed);
-                } else {
-                    return;
+    #[allow(clippy::too_many_arguments)]
+    fn build_cpu(part: &'static crate::cpu::parts::Part, memory: Arc<crate::memory_map::MemoryMap>, sysad: Arc<dyn BusDevice>, tm: &Arc<TimerManager>, arcs_fpu: bool, count_hz: u64, boot: Arc<BootState>,
+                    ids: (Option<u32>, Option<u32>, Option<u32>)) -> Arc<dyn CpuDevice> {
+        let tm = tm.clone();
+        crate::cpu::build::build(crate::cpu::build::CpuSpec {
+            o2: true,
+            ids: (ids.0, ids.1),
+            clock_ec: ids.2,
+            core: Some(Box::new(move |core| {
+                core.set_timer_manager(tm);
+                // Count runs at half the pipeline clock on both CPUs.
+                core.set_count_hz(count_hz.max(1));
+            })),
+            // The no-ECC alias of memory reaches memory, not the PCI window the
+            // bus decodes at the same low 32 bits.
+            phys_alias: Some((NO_ECC_BASE, RAM_WINDOW_SIZE as u64, RAM_BASE as u64)),
+            // MACE's 64-bit PCI memory window is PCI, whatever its low 32 bits.
+            phys_alias_bypass: Some((PCI_MEM_64_BASE, PCI_MEM_64_SIZE)),
+            // CRIME's decode, like the MC's, is modelled on the low 32 bits.
+            phys_mask: Some(u32::MAX as u64),
+            batch_hook: Some(Box::new(move |exec| {
+                let pc = exec.core().pc as u32;
+                LAST_PC.store(pc, Ordering::Relaxed);
+                BATCHES.fetch_add(1, Ordering::Relaxed);
+                for (slot, v) in LAST_REGS.iter().zip(exec.core().gpr.iter()) {
+                    slot.store(*v, Ordering::Relaxed);
                 }
-            }
-            let fw = in_firmware(pc);
-            if fw != boot.inside.load(Ordering::Relaxed) {
-                boot.inside.store(fw, Ordering::Relaxed);
-                if arcs_fpu {
-                    const CU1: u32 = 1 << 29;
-                    if fw {
-                        boot.cu1_saved.store(exec.core.cp0_status & CU1, Ordering::Relaxed);
-                        exec.core.cp0_status |= CU1;
+                LAST_REGS[32].store(exec.core().cp0_status as u64, Ordering::Relaxed);
+                LAST_REGS[33].store(exec.core().cp0_cause as u64, Ordering::Relaxed);
+                LAST_REGS[34].store(exec.core().cp0_epc, Ordering::Relaxed);
+                LAST_REGS[35].store(exec.core().cp0_badvaddr, Ordering::Relaxed);
+                // The timer, for the input stall: Count as last materialized,
+                // Compare, the pending-interrupt word and the Compare-match count.
+                LAST_REGS[36].store(exec.core().cp0_count, Ordering::Relaxed);
+                LAST_REGS[37].store(exec.core().cp0_compare, Ordering::Relaxed);
+                LAST_REGS[38].store(exec.core().hot.interrupts.load(Ordering::Relaxed), Ordering::Relaxed);
+                LAST_REGS[39].store(exec.core().fasttick_count.load(Ordering::Relaxed), Ordering::Relaxed);
+                // Instructions retired, for an idle-MIPS reading from `o2 regs`.
+                LAST_REGS[40].store(exec.core().hot.cycles, Ordering::Relaxed);
+                LAST_REGS[41].store(exec.core().cp0_config as u64, Ordering::Relaxed);
+                if !boot.post_done.load(Ordering::Relaxed) {
+                    // POST is over once the firmware it loaded into RAM runs.
+                    if in_loaded_firmware(pc) {
+                        boot.post_done.store(true, Ordering::Relaxed);
                     } else {
-                        exec.core.cp0_status = (exec.core.cp0_status & !CU1) | boot.cu1_saved.load(Ordering::Relaxed);
+                        return;
                     }
-                    exec.resync_privilege_state();
                 }
-            }
-        }));
-        Arc::new(MipsCpu::new(exec))
+                let fw = in_firmware(pc);
+                if fw != boot.inside.load(Ordering::Relaxed) {
+                    boot.inside.store(fw, Ordering::Relaxed);
+                    if arcs_fpu {
+                        const CU1: u32 = 1 << 29;
+                        if fw {
+                            boot.cu1_saved.store(exec.core().cp0_status & CU1, Ordering::Relaxed);
+                            exec.core().cp0_status |= CU1;
+                        } else {
+                            exec.core().cp0_status = (exec.core().cp0_status & !CU1) | boot.cu1_saved.load(Ordering::Relaxed);
+                        }
+                        exec.resync_privilege_state();
+                    }
+                }
+            })),
+            ..crate::cpu::build::CpuSpec::new(part, sysad, memory)
+        })
     }
 
     pub fn start(&mut self) {
@@ -929,7 +929,7 @@ impl crate::display::Head for O2Display {
     /// GBE's picture straight out of RAM into the screen
     /// (`Gbe::render_direct`); black at the last size while the display is
     /// off.
-    fn compose(&self, screen: &mut Rex3Screen, _want: crate::display::Want) -> crate::display::Composed {
+    fn compose(&self, screen: &mut Screen, _want: crate::display::Want) -> crate::display::Composed {
         let mut scan = self.scan.lock();
         let Scan { window, size, memo, black } = &mut *scan;
         let stride = crate::disp::FB_STRIDE;
@@ -951,8 +951,7 @@ impl crate::display::Head for O2Display {
                 (w, h, new)
             }
         };
-        let new = new || (w, h) != *size || !screen.prebuilt;
-        screen.prebuilt = true;
+        let new = new || (w, h) != *size || screen.width == 0;
         screen.width = w;
         screen.height = h;
         *size = (w, h);
@@ -963,7 +962,7 @@ impl crate::display::Head for O2Display {
 impl crate::gfx_display::GfxDisplay for O2Display {
     fn renderer_slot(&self) -> &Mutex<Option<Box<dyn Renderer>>> { self.head.renderer_slot() }
     fn display_stop(&self) -> &crate::gfx_display::DisplayStop { self.head.display_stop() }
-    fn screen(&self) -> &Mutex<Rex3Screen> { self.head.screen() }
+    fn screen(&self) -> &Mutex<Screen> { self.head.screen() }
     fn request_screenshot(&self) { self.head.request_screenshot(); }
     fn screenshot_pending(&self) -> bool { self.head.screenshot_pending() }
     fn request_frame(&self) { self.head.request_frame(); }

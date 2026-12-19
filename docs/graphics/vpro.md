@@ -1,6 +1,6 @@
 # VPro (Odyssey)
 
-Source: `src/dev/odyssey/`. Part of [Graphics boards](README.md).
+Source: `iris-odyssey/src/`. Part of [Graphics boards](README.md).
 
 Iris models VPro on Octane, Fuel, Tezro and the Onyx 3000 V-brick, with the
 variants restricted by each machine profile. A front-end ASIC does the
@@ -135,7 +135,7 @@ choices, listed at the top of that file.
 With `[graphics] raster = "wgpu"` (`--raster wgpu`; needs a build with the
 `wgpu` feature, backend from `[graphics] gpu_backend`) the raster and pool threads do not start. The
 front end appends a fixed-size record per primitive to a batch
-(`src/dev/odyssey/wgpu/`), with the state it was issued under in a slot. A batch
+(`iris-odyssey/src/wgpu/`), with the state it was issued under in a slot. A batch
 is two dispatches: a bin pass gives each screen tile a bitmask over the
 primitives, and a raster pass runs one workgroup per busy tile, which walks its
 mask in order and stores pixels itself. Board memory lives in a GPU buffer.

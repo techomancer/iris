@@ -1,8 +1,10 @@
 # The host window on wgpu (iris `ui.rs`)
 
-Status: steps 1-4 done 2026-11-07. Left: the GL renderer and
-`gl_compositor.rs` stay as the default until the wgpu window has run on
-macOS and Windows; then the default can move and GL become optional. The iris-gui front end
+Status: steps 1-4 done 2026-11-07. 2026-12-18: `gl_compositor.rs` is gone;
+every board, Newport included, hands the window a finished frame (see
+`clanker/plans/crate-split.md` step 3a), so the GL window is a texture
+upload; the overlay is a layer of its own in both windows. wgpu is the
+default window since 2026-12-18, with GL as the fallback. The iris-gui front end
 stays on its software compose and readback; this is the plain `iris`
 window only.
 
@@ -22,7 +24,7 @@ WGSL too, and iris stops needing GL at all.
 
 ## Shape
 
-- **Common, `src/wgpu/present.rs`.** `Presenter`: a `wgpu::Surface` on the
+- **Common, `iris-display/src/wgpu/present.rs`.** `Presenter`: a `wgpu::Surface` on the
   winit window, its configuration (resized on the event thread's request,
   recreated on `Outdated`/`Lost`), and one render pipeline that draws a
   frame quad letterboxed into the window: nearest sampling at integer
@@ -63,13 +65,13 @@ WGSL too, and iris stops needing GL at all.
 
 1. `Gpu` keeps instance and adapter; `GfxDisplay::gpu()`; VPro returns its
    unit's `Gpu`.
-2. `src/wgpu/present.rs` with the CPU frame source; `WgpuRenderer` in
+2. `iris-display/src/wgpu/present.rs` with the CPU frame source; `WgpuRenderer` in
    `ui.rs` behind `[ui] renderer`; every board runs on it (CPU frames).
 3. GPU frame source; the VPro display presents its scan-out buffer without
    a readback when the renderer supports it.
 4. Newport's compositor in WGSL (`gl_compositor.rs`'s shader, as a
    `ScanoutShaders` kernel over the REX3 planes uploaded per frame), and
-   the GL renderer becomes optional. Done as `src/dev/ng1/wgpu`
+   the GL renderer becomes optional. Done as `iris-ng1/src/wgpu`
    (`Ng1Scanout`), matching `SwCompositor` on every pixel of 12 random
    frames (`the_gpu_compose_matches_the_software_compositor`); seen live on
    an Indy's PROM. The planes go up whole each frame (16 MB); REX3's damage

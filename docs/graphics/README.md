@@ -79,7 +79,7 @@ library does the stage in software on the workstation's processor.
 ## What Iris does
 
 Iris does not run any board's geometry microcode. Where a board has geometry
-hardware, Iris does that stage in Rust at the level of the board's own command or token stream, using the shared GL core in `src/dev/gl/`. On VPro it does this by recognising the uploaded vertex programs. Where the CPU did the stage, Iris does
+hardware, Iris does that stage in Rust at the level of the board's own command or token stream, using the shared GL core in `iris-base/src/gl/`. On VPro it does this by recognising the uploaded vertex programs. Where the CPU did the stage, Iris does
 nothing: the guest's own library code runs as ordinary guest code.
 
 | Stage | Express | Newport | IMPACT | O2 | VPro | InfiniteReality |
@@ -134,12 +134,12 @@ Solid arrows are queues. Dotted arrows are reads of board memory, mostly unlocke
 
 ## What the boards share
 
-- **The FIFO** is a `GFifo` (`src/gfifo.rs`). When the host ring is full, the bus answers `BUS_BUSY` and the CPU retries the store. This stands in for the hardware's flow control; where the real board stalls is not modelled.
+- **The FIFO** is a `GFifo` (`iris-base/src/gfifo.rs`). When the host ring is full, the bus answers `BUS_BUSY` and the CPU retries the store. This stands in for the hardware's flow control; where the real board stalls is not modelled.
 - **Each stage's thread owns its state.** Other threads touch it only when the queues in front are idle. No lock covers the whole board; individual registers and snapshots have their own.
 - **Reads that depend on queued work wait** until the queues drain. Registers
   the driver polls while the board works, such as status and FIFO level, answer at once, except that an IMPACT or O2 status poll waits up to 100 us for a busy board (the O2's wait is 20 ms once a poll has found it busy), and an O2 status read answers busy until every memory transfer queued before it is done.
 - **The display thread reads the frame buffer without a lock.** It takes locks on the tables it copies and on the screen it publishes. Scan-out reads the frame buffer independently of drawing, so a pixel written during a refresh can appear in that frame or the next. Iris tolerates this. That the hardware does not synchronise the two is inferred.
-- **`GfxDisplay`** (`src/gfx_display.rs`) is how the window, VNC and screenshots see the boards.
+- **`GfxDisplay`** (`iris-display/src/gfx_display.rs`) is how the window, VNC and screenshots see the boards.
 - **Each board has a monitor command** to show state, read pixels and take screenshots. Newport, IMPACT, VPro and O2 have a recorder for command streams, which lets them be tested without a guest. Express has no recorder; it replays captured HQ2 traces, and InfiniteReality replays recordings made elsewhere. The annotated traces, and the Newport and O2 recorders, need a build with the `gputrace` feature, which `developer` turns on. The IMPACT and VPro recorders work in every build.
 
 ## Adding a board

@@ -98,7 +98,7 @@ twin's network used to die ~20 minutes after boot
 every mode (default, profile, vprofile, slopes, vslopes, fine, points,
 pointsdc, pointsal), `pttest` (results/purple-lf/pt), `fogtest` and `fogtest 8`, glprim smooth-point variants
 (ptvar). The fits are in the notes above; the board data the unit tests
-use is in `src/dev/mgras/testdata/real_high_impact_*.txt`.
+use is in `iris-mgras/src/testdata/real_high_impact_*.txt`.
 
 **Data** (on the share, `results/`): purple/ (the real suite),
 emu-cpu/, gepeek-*.txt, bdinfo-*.txt, dettex/ (sweeps, dumps), blend/.

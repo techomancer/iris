@@ -10,7 +10,7 @@ Both versions were reverted; `src/dev/hal2.rs` is back on `TimerManager` via
 
 ## Why the sleep-based version failed
 
-`hptimer` (`src/hptimer.rs`) **spins** for waits under ~200 µs so 44.1 kHz
+`hptimer` (`iris-base/src/hptimer.rs`) **spins** for waits under ~200 µs so 44.1 kHz
 audio ticks stay on schedule. `thread::sleep` on Windows — even with
 `timeBeginPeriod(1)` from `Hal2::start()` — cannot reliably sleep for 23 µs;
 effective wakeups land near **1 ms**, so DMA was drained ~40× too slowly. The

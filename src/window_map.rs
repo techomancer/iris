@@ -15,7 +15,7 @@ use std::sync::Arc;
 /// The 40-bit physical address of an SN processor.
 pub(crate) const PA_MASK: u64 = (1u64 << 40) - 1;
 /// XKPHYS bits 58:57 ride along with the physical address into the bus.
-pub(crate) const CPU_PHYS_MASK: u64 = PA_MASK | (3u64 << 57);
+pub(crate) use iris_cpu::build::CPU_PHYS_MASK;
 
 struct Unclaimed;
 impl BusDevice for Unclaimed {}

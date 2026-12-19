@@ -26,7 +26,7 @@ This is the same failure the device threads had, and the same fix
 
 The producer now wakes the worker directly.
 
-- `CompileWake` (`src/cpu/jitv2/jitv2.rs`) holds the worker threads' handles.
+- `CompileWake` (`iris-cpu/src/jitv2/jitv2.rs`) holds the worker threads' handles.
   Each worker registers its own handle when it starts; `CompileQueue::stop`
   clears the registry, so a restarted pool does not accumulate dead handles.
 - `CompileLane` wraps the request queue together with the pool's wake-up

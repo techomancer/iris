@@ -1,6 +1,6 @@
 # Newport (REX3)
 
-Source: `src/dev/ng1/`. Part of [Graphics boards](README.md).
+Source: `iris-ng1/src/`. Part of [Graphics boards](README.md).
 Paths are relative to that directory unless they start with another one.
 
 Newport is the graphics board of the Indy (IP24) and the Indigo2 XL (IP22). Its
@@ -49,9 +49,10 @@ flowchart LR
   LK -- "none" --> GEN["generic pipeline<br/>runtime mode"]
   SHD --> FB[("fb_rgb, fb_aux")]
   GEN --> FB
-  FB --> REF["display thread: Display-Refresh<br/>Rex3Screen::refresh"]
+  FB --> REF["display thread: Display-Refresh<br/>Ng1Screen::refresh"]
   TAB["RO1, XMAP9, CMAP, Bt445; VC2 timing"] --> REF
-  REF --> PRES["installed renderer<br/>or software compositor"]
+  REF --> COMP["software compositor<br/>finished frame"]
+  COMP --> PRES["window, VNC, screenshots"]
 ```
 
 ## From a store to the drawing engine
@@ -178,13 +179,10 @@ values (24-bit RGB draws with RWPACKED, as NetBSD's Xorg makes; IRIX leaves it
 clear and writes packed BGR) are decoded at the raster boundary, including resident GPU state slots;
 register and snapshot values retain the hardware encoding.
 Each bit of a pixel is one plane. The auxiliary plane carries the
-overlay, popup and CID planes (`CompositorSource`, `src/compositor.rs`).
-
-`rex-dirty-upload`, off by default, tracks damage in tiles (`rex3_dirty.rs`), so a
-frame uploads only the parts that changed.
+overlay, popup and CID planes (`CompositorSource`, `iris-ng1/src/compositor.rs`).
 
 What appears on screen is set by the VC2 timing, the XMAP9 mode table, the CMAP
-and the RAMDAC. `Rex3Screen::refresh` (`src/disp.rs`) copies the VC2 RAM and
+and the RAMDAC. `Ng1Screen::refresh` (`iris-ng1/src/screen.rs`) copies the VC2 RAM and
 registers, the CMAP, the Bt445 palette and the XMAP9 modes into the screen's own
 copies, and only where the source is dirty. The window-ID buffer is built from the
 DID entries in `decode_did`.
@@ -204,14 +202,16 @@ screenshot or frame is wanted, or a run of frames has gone by with nothing to do
 (`IDLE_HEARTBEAT_FRAMES`). An idle frame still asserts VBLANK and latches the
 cursor Y, so guest timing does not depend on the host.
 
-CPU raster uses the installed renderer to compose the CPU-owned planes and
-draw the result with the status bar. Resident direct mode composes on the
-board's wgpu device and hands that buffer to the same-device presenter.
-Requested screenshots and VNC frames use explicitly composed output; direct
-presentation does not update stale CPU planes. Resident readback mode first
-observes both complete planes, then uses the ordinary renderer. With no
-renderer, as with `--ci`, the software compositor builds a requested CPU frame
-for CPU raster (`SwCompositor::compose_pixels`, `src/compositor.rs`).
+With the CPU raster the display thread composes the planes into the
+finished frame, as the other boards do: on the window's GPU when the window
+is drawn with wgpu (the planes are uploaded only when the guest drew), and
+in software (`iris-ng1/src/compositor.rs`) for the GL window, iris-gui,
+screenshots and VNC. The monitor's debug overlays are a separate layer the
+window blends over the frame; screenshots and VNC do not show them. Resident direct mode composes on the
+board's wgpu device and hands that buffer to the same-device presenter;
+requested screenshots and VNC frames read it back, and direct presentation
+does not update stale CPU planes. Resident readback mode first observes both
+complete planes, then composes them in software like the CPU raster.
 
 ## Monitor commands
 
@@ -228,7 +228,7 @@ The `rex` family:
 turns on. A `developer` build also has `draw debug`, and `log rex3` logs each draw (what `block debug` wrote to `block.log`).
 
 The device commands: `vc2 status|ramdump`, `xmap status|dump`,
-`cmap status|dump`, `bt445 status|identity`, `disp status|debug|compositor`.
+`cmap status|dump`, `bt445 status|identity`, `disp status|debug`.
 
 ## Tests and benchmarks
 

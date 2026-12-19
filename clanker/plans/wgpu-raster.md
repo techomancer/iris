@@ -7,13 +7,13 @@ boards support GPU scan-out. GR2 still has no GPU raster unit. See
 current paths. The milestones below describe the original rollout.
 
 Progress record, 2026-11-06, branch `wgpu-raster`, in progress. Milestone 0 landed:
-the common layer in `src/wgpu` (device, shader assembly, batch recorder,
+the common layer in `iris-display/src/wgpu` (device, shader assembly, batch recorder,
 bin and raster kernels, GPU memory with readback) with an end-to-end test
 board that matches a CPU reference word for word on the RX 6600 XT.
-Milestone 1a landed: the VPro raster unit itself (`src/dev/odyssey/wgpu`:
+Milestone 1a landed: the VPro raster unit itself (`iris-odyssey/src/wgpu`:
 records, slots, the triangle, fragment and clear kernels over the model's
 word rule, the generic back end) matches the CPU pipeline word for word in
-eight parity tests (`cargo test --features wgpu --lib odyssey::wgpu`),
+eight parity tests (`cargo test --features wgpu -p iris-odyssey --lib wgpu`),
 after two GPU facts were guarded (`clanker/wgpu/`). Milestone 1b landed:
 the unit is in the board (`[graphics] raster = "wgpu"`; `VPRO_GPU=1` for
 the test boards, `VPRO_REPLAY_GPU=1` for the replay), with the CPU `Vram`
@@ -63,7 +63,7 @@ prototype measured that).
   same board, chosen at machine build (const generic or trait, below),
   never a per-draw fallback.
 
-## The common layer (`src/wgpu`, landed)
+## The common layer (`iris-display/src/wgpu`, landed)
 
 | Piece | What it is |
 |---|---|
@@ -111,7 +111,7 @@ Rules the kernels rely on:
   as register words, decoded by the board's WGSL functions, so the
   kernel adapts to the front end without the common layer knowing it.
   Each board has its own shader set; shared helpers (edge functions,
-  fixed-point, Bayer tables) go in `src/wgpu/shaders` as library
+  fixed-point, Bayer tables) go in `iris-display/src/wgpu/shaders` as library
   fragments when two boards want them.
 - One raster shader per primitive kind is the aim (triangle, line, point,
   rect or span, pixel list). Until the bin pass can carry a per-record
@@ -192,7 +192,7 @@ the same inputs into records and slots instead.
   budget and `wait_room` become the batch's `Full` and a bound on
   in-flight batches.
 
-### What landed (milestone 1a, `src/dev/odyssey/wgpu`)
+### What landed (milestone 1a, `iris-odyssey/src/wgpu`)
 
 - `Rec` (256 bytes): a triangle (the three edge functions as i64 at the
   centre of plane pixel (0, 0) plus their steps, the owning-edge bits,
@@ -214,7 +214,7 @@ the same inputs into records and slots instead.
   both targets; `clear_pixel`), `vpro.wgsl` (the hooks: the walk's
   bounds, exact edges, `owned`, depth, stipple, flat or
   perspective-correct weights, the alpha test). Shared:
-  `src/wgpu/shaders/i64.wgsl` and `float.wgsl`.
+  `iris-display/src/wgpu/shaders/i64.wgsl` and `float.wgsl`.
 - `GpuRaster`: `push(rec, &slot)` with slot reuse and flush on `Full`,
   `flush`, `wait` (= `raster_wait`), `write_words`, `read_words`, `hash`
   in `address_bytes` order.
@@ -363,7 +363,7 @@ display's once the scanout runs on the GPU.
 
 ### Milestone 3a (landed): the scan-out on the GPU
 
-`src/wgpu/scanout.rs` is the common driver: one lane per screen pixel
+`iris-display/src/wgpu/scanout.rs` is the common driver: one lane per screen pixel
 calls the board's `scanout_pixel`, into a frame buffer on the GPU read
 back through `Staging`. The VPro kernel (`odyssey/wgpu/shaders/
 scanout.wgsl`) is `Frame::pixel` and `cursor_row`: the window-id byte,
@@ -520,7 +520,7 @@ the CPU and emits a record per primitive instead of drawing.
   and the gr4-jit sweep (two boards, random state, word-for-word
   pages, CID and stipple positions) rerun against the GPU board.
 
-### What landed (2026-11-08, `src/dev/mgras/wgpu`)
+### What landed (2026-11-08, `iris-mgras/src/wgpu`)
 
 The raster FIFO stays the boundary, and the CPU keeps everything up to
 drawing: `Rss` (registers, `execute()`, the transfer and stipple state
@@ -543,7 +543,7 @@ sampler `Te1::sampler` resolves and the polygon stipple rows.
   `(qk + qs p) >> 32`, i64 products and shifts per lane (`wide.wgsl`,
   which also carries the texture unit's 64/128-bit arithmetic). The first
   version evaluated the f64 walk in exact software doubles
-  (`src/wgpu/shaders/f64.wgsl`, kept as a tested library), about ten
+  (`iris-display/src/wgpu/shaders/f64.wgsl`, kept as a tested library), about ten
   times the per-lane work.
 - **Memory.** Pixel pages (binding 0, 48 MiB, atomics: four overlay cells
   share a word), clip-ID planes (binding 1, atomics), TRAM (binding 2,
@@ -562,9 +562,9 @@ sampler `Te1::sampler` resolves and the polygon stipple rows.
   display see current memory. A host GL composite uploads the rows it
   wrote. TRAM reads (glGetTexImage, page saves) read the CPU's TRAM,
   which is authoritative.
-- **Checks.** `cargo test --release --features wgpu --lib mgras::wgpu`
+- **Checks.** `cargo test --release -p iris-mgras --features wgpu --lib wgpu::`
   (`--test-threads 2..4`): two engines from the JIT sweep's generators
-  (`src/dev/mgras/test_gen.rs`, shared with `rss_jit_tests`), one
+  (`iris-mgras/src/test_gen.rs`, shared with `rss_jit_tests`), one
   interpreting, one with the unit, compared word for word every step over
   all pixel memory and clip IDs plus the stipple positions: fills, X
   lines, character stipple, transfers (put, fragment, depth, stencil),

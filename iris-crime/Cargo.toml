@@ -1,0 +1,35 @@
+[package]
+name = "iris-crime"
+version = "0.1.0"
+edition = "2021"
+description = "IRIS O2 graphics and memory: CRIME (memory controller, interrupts, rendering engine and its JIT), GBE scan-out, the O2's memory window, and MACE's microsecond counter"
+license = "BSD-3-Clause"
+publish = false
+
+# Each mirrors the `iris` feature of the same name; `iris` turns them on with
+# its own (the pf_* macros are judged in the calling crate).
+[features]
+perfetto = ["iris-base/perfetto", "iris-display/perfetto"]
+jitv2 = ["iris-base/jitv2", "iris-mem/jitv2"]
+gputrace = []
+# Leaves out the register first-touch log.
+lightning = []
+crm-jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-jit", "dep:cranelift-module", "iris-base/crm-jit"]
+test-support = ["iris-base/test-support", "iris-display/test-support", "iris-mem/test-support"]
+
+[dependencies]
+iris-base = { path = "../iris-base" }
+iris-display = { path = "../iris-display" }
+iris-mem = { path = "../iris-mem" }
+crossbeam-queue = "0.3"
+crossbeam-utils = "0.8"
+png = "0.18"
+toml = "1.0.3"
+cranelift-codegen  = { version = "0.134", optional = true }
+cranelift-frontend = { version = "0.134", optional = true }
+cranelift-jit      = { version = "0.134", optional = true }
+cranelift-module   = { version = "0.134", optional = true }
+
+[dev-dependencies]
+iris-base = { path = "../iris-base", features = ["test-support"] }
+iris-mem = { path = "../iris-mem", features = ["test-support"] }

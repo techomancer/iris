@@ -1,0 +1,39 @@
+[package]
+name = "iris-odyssey"
+version = "0.1.0"
+edition = "2021"
+description = "IRIS VPro graphics (Odyssey: V6, V8, V10, V12) for the Octane: host interface, command FIFO, the quad pipeline and raster unit, scan-out and the GPU raster unit"
+license = "BSD-3-Clause"
+publish = false
+
+# Each mirrors the `iris` feature of the same name; `iris` turns them on with
+# its own (the pf_* and dlog_dev! macros are judged in the calling crate).
+[features]
+perfetto = ["iris-base/perfetto", "iris-display/perfetto"]
+developer = ["iris-base/developer", "iris-display/developer", "gputrace"]
+gputrace = []
+vprodiag = []
+wgpu = ["dep:wgpu", "dep:bytemuck", "iris-display/wgpu"]
+test-support = ["iris-base/test-support", "iris-display/test-support", "iris-mem/test-support"]
+
+[dependencies]
+iris-base = { path = "../iris-base" }
+iris-display = { path = "../iris-display" }
+iris-mem = { path = "../iris-mem" }
+blake3 = "1"
+crossbeam-queue = "0.3"
+crossbeam-utils = "0.8"
+fearless_simd = "0.4.1"
+flate2 = "1"
+parking_lot = "0.12"
+png = "0.18"
+postcard = { version = "1", features = ["alloc"] }
+serde = { version = "1.0.228", features = ["derive"] }
+toml = "1.0.3"
+bytemuck = { version = "1", features = ["derive"], optional = true }
+wgpu = { version = "30", optional = true }
+
+[dev-dependencies]
+iris-base = { path = "../iris-base", features = ["test-support"] }
+iris-display = { path = "../iris-display", features = ["test-support"] }
+iris-mem = { path = "../iris-mem", features = ["test-support"] }

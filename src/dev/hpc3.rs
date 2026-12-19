@@ -20,9 +20,7 @@ use crate::hptimer::TimerManager;
 use crate::exp::eval_const_expr;
 
 /// The `pdma.*` trace points, one per channel in channel order: `hal0`..`hal7`, `scsi0`, `scsi1`, `enet0`, `enet1`.
-pub const PDMA_EVENTS: &[&str] = &[
-    "hal0", "hal1", "hal2", "hal3", "hal4", "hal5", "hal6", "hal7", "scsi0", "scsi1", "enet0", "enet1",
-];
+pub const PDMA_EVENTS: &[&str] = crate::devlog::events::PDMA;
 
 pub const HPC3_BASE: u32 = 0x1FB80000;
 pub const HPC3_SIZE: u32 = 0x00080000; // 512KB

@@ -2864,8 +2864,18 @@ dependencies = [
  "glutin",
  "glutin-winit",
  "iris-audio",
+ "iris-base",
+ "iris-cpu",
+ "iris-crime",
+ "iris-display",
+ "iris-gr2",
  "iris-hostcall",
  "iris-hostgl",
+ "iris-kona",
+ "iris-mem",
+ "iris-mgras",
+ "iris-ng1",
+ "iris-odyssey",
  "iris-time",
  "junit-report",
  "libc",
@@ -2918,6 +2928,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-base"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cranelift-codegen",
+ "cranelift-native",
+ "crossbeam-utils",
+ "fearless_simd",
+ "libc",
+ "log",
+ "loom",
+ "parking_lot",
+ "quanta",
+ "serde",
+ "spin",
+ "toml",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "iris-checks"
 version = "0.1.0"
 dependencies = [
@@ -2925,6 +2955,92 @@ dependencies = [
  "object 0.37.3",
  "regex",
  "rustc-demangle",
+]
+
+[[package]]
+name = "iris-cpu"
+version = "0.1.0"
+dependencies = [
+ "bitfield",
+ "blake3",
+ "clap",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "cranelift-native",
+ "crossbeam-queue",
+ "gdbstub",
+ "gdbstub_arch",
+ "iris-base",
+ "iris-hostcall",
+ "iris-mem",
+ "libc",
+ "log",
+ "loom",
+ "parking_lot",
+ "region",
+ "serde",
+ "serde_json",
+ "spin",
+ "target-lexicon",
+ "toml",
+ "wasmtime-internal-jit-icache-coherence",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "iris-crime"
+version = "0.1.0"
+dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "crossbeam-queue",
+ "crossbeam-utils",
+ "iris-base",
+ "iris-display",
+ "iris-mem",
+ "png",
+ "toml",
+]
+
+[[package]]
+name = "iris-display"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "bytemuck",
+ "clap",
+ "iris-base",
+ "libc",
+ "log",
+ "parking_lot",
+ "png",
+ "pollster",
+ "serde",
+ "wgpu",
+ "windows-sys 0.61.2",
+ "winit",
+]
+
+[[package]]
+name = "iris-gr2"
+version = "0.1.0"
+dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "crossbeam-utils",
+ "iris-base",
+ "iris-display",
+ "parking_lot",
+ "png",
+ "postcard",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -3061,6 +3177,100 @@ dependencies = [
  "iris-hostcall",
  "libc",
  "log",
+]
+
+[[package]]
+name = "iris-kona"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-queue",
+ "iris-base",
+ "iris-display",
+ "iris-mem",
+ "parking_lot",
+ "png",
+ "postcard",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "iris-mem"
+version = "0.1.0"
+dependencies = [
+ "iris-base",
+ "libc",
+ "log",
+ "parking_lot",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "iris-mgras"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "bytemuck",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "crossbeam-utils",
+ "iris-base",
+ "iris-display",
+ "iris-hostcall",
+ "parking_lot",
+ "png",
+ "postcard",
+ "serde",
+ "toml",
+ "wgpu",
+]
+
+[[package]]
+name = "iris-ng1"
+version = "0.1.0"
+dependencies = [
+ "bitfield",
+ "blake3",
+ "bytemuck",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "crossbeam-utils",
+ "iris-base",
+ "iris-display",
+ "libc",
+ "log",
+ "parking_lot",
+ "png",
+ "pollster",
+ "postcard",
+ "serde",
+ "toml",
+ "wgpu",
+]
+
+[[package]]
+name = "iris-odyssey"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "bytemuck",
+ "crossbeam-queue",
+ "crossbeam-utils",
+ "fearless_simd",
+ "flate2",
+ "iris-base",
+ "iris-display",
+ "iris-mem",
+ "parking_lot",
+ "png",
+ "postcard",
+ "serde",
+ "toml",
+ "wgpu",
 ]
 
 [[package]]

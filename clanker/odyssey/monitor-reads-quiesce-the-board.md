@@ -1,7 +1,7 @@
 # Monitor reads of VPro state quiesce the board; pixel reads go lock-free
 
 Status: design, 2026-11-02; pixel side updated 2026-11-04 for board memory, and 2026-11-07 for the GPU raster unit.
-Implemented in `src/dev/odyssey/debug.rs`.
+Implemented in `iris-odyssey/src/debug.rs`.
 
 ## The problem
 

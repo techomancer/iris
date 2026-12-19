@@ -99,7 +99,7 @@ were waived; matching pixels and reads alone do not excuse failed checkpoints.
 Recapture those five cases privately and require every hash and bus read to
 match; do not use private raw captures as repository assets.
 
-The separate [redistributable corpus](../../src/dev/ng1/testdata/README.md) now
+The separate [redistributable corpus](../../iris-ng1/src/testdata/README.md) now
 has seven newly authored zero-state programs covering overlapping blocks,
 1,200-pixel spans, 8x8/8-pixel/single-pixel operations, HOSTRW residual state,
 single-word bulk/primed DMA, SMASK0, CI8 mixed fallback, and the 1,024-draw

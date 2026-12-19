@@ -1,6 +1,6 @@
 # IMPACT (MGRAS)
 
-Source: `src/dev/mgras/`. Part of [Graphics boards](README.md).
+Source: `iris-mgras/src/`. Part of [Graphics boards](README.md).
 
 IMPACT is the graphics board of the Indigo2 IMPACT and, behind a different host
 interface (`hq4.rs`), of the Octane. The host talks to one chip, the host
@@ -8,7 +8,7 @@ interface, in a 1 MB window (2 MB on the Octane). Commands arrive as (command, d
 go to the command processor; `0x1000` and up write raster registers, with a bit
 meaning "execute". The model does not run the uploaded microcode: `MGRAS-HQ3`
 interprets the command and GL token stream directly (`hq3.rs`, `gl.rs`), using the
-shared GL core in `src/dev/gl/` for transform, lighting and clipping.
+shared GL core in `iris-base/src/gl/` for transform, lighting and clipping.
 
 What the front end passes on is what the hardware passes: register writes. The
 second ring (`rss_fifo`) carries `(register, execute)` entries and DMA payload.
@@ -87,7 +87,7 @@ which always composes.
 ## From a GL token to pixels
 
 The model does not run the geometry engines' microcode; `Gl` stands in for it
-at the level of the GL call, using the shared GL core (`src/dev/gl/`) for the
+at the level of the GL call, using the shared GL core (`iris-base/src/gl/`) for the
 math. The raster engine is handed register writes.
 
 ```mermaid

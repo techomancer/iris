@@ -312,7 +312,7 @@ it vendors — is also BSD 3-Clause, so the whole binary stays BSD 3-Clause. See
 notice.
 
 The status bar and debug overlays use SGI's Screen 16 bitmap font, copyright
-Silicon Graphics, Inc., under the MIT license. `src/vga_font.rs` is generated
+Silicon Graphics, Inc., under the MIT license. `iris-display/src/vga_font.rs` is generated
 from it by `tools/gen-screen-font.py`.
 
 The Octane's device models are ported from [Origami](https://github.com/jamesbraid/origami)'s

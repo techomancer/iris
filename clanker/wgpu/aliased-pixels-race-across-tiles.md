@@ -1,13 +1,13 @@
 # Two pixels that share a memory word race on the GPU unit; IMPACT's layouts can alias, IRIX's do not
 
-Status: rule, 2026-11-08, `src/dev/mgras/wgpu`.
+Status: rule, 2026-11-08, `iris-mgras/src/wgpu`.
 
 **Symptom.** The IMPACT GPU unit's triangle sweep failed against the
 interpreter: hundreds of words where both sides drew, in different
 colours, the GPU's saturated. The kernel computed the right colour for
 the pixel it drew.
 
-**Cause.** The generators (`src/dev/mgras/test_gen.rs`, from the JIT
+**Cause.** The generators (`iris-mgras/src/test_gen.rs`, from the JIT
 sweep) pick narrow and overlapping layouts. IMPACT has no linear
 framebuffer: pixel (x, y) is in page `ptr + (y / 16) * xtiles + x / 192`
 (`pixmem::Buffer::locate`). With `DRBsize` giving one tile a row,

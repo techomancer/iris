@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect and convert REX3 recordings (src/dev/ng1/rex3_rec.rs).
+"""Inspect and convert REX3 recordings (iris-ng1/src/rex3_rec.rs).
 
   rex3-rec.py dump IN.rec [--from N] [--to M]
       records [N, M) with register names, numbered from 1 as replay counts
@@ -18,7 +18,7 @@
       skipped), and CPU-side DCB writes are left out (their access width is
       not traced). Enough to replay a trace's drawing offline:
         REX3_REPLAY=OUT.txt REX3_REPLAY_NOCHECK=1 REX3_REPLAY_OUT=dir \\
-          cargo test --release --features gputrace --lib rex3_replay_file -- --ignored --nocapture
+          cargo test --release -p iris-ng1 --features gputrace --lib rex3_replay_file -- --ignored --nocapture
 """
 import argparse
 import collections

@@ -1,0 +1,40 @@
+[package]
+name = "iris-display"
+version = "0.1.0"
+edition = "2021"
+description = "IRIS display stack: the refresh thread every graphics board presents through, the screen and status bar, the window renderer interface, and the common wgpu layer (device, scan-out, window presenter, tile raster)"
+license = "BSD-3-Clause"
+publish = false
+
+# Each mirrors the `iris` feature of the same name; `iris` turns them on with
+# its own. The pf_* and dlog macros expand to cfg(feature) code judged in the
+# calling crate, so this crate needs its own `perfetto` and `developer`.
+[features]
+perfetto = ["iris-base/perfetto"]
+developer = ["iris-base/developer"]
+jitv2 = ["iris-base/jitv2"]
+wgpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu", "dep:ash"]
+# Test-only helpers the tests of crates above this one use.
+test-support = ["iris-base/test-support"]
+
+[dependencies]
+iris-base = { path = "../iris-base" }
+log = "0.4"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1.0.228", features = ["derive"] }
+parking_lot = "0.12"
+png = "0.18"
+winit = "0.30"
+bytemuck = { version = "1", features = ["derive"], optional = true }
+pollster = { version = "0.4", optional = true }
+wgpu = { version = "30", optional = true }
+ash = { version = "0.38", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_LibraryLoader"] }
+
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+iris-base = { path = "../iris-base", features = ["test-support"] }

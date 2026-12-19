@@ -75,7 +75,7 @@ applies, since the box is not set.
 ## On the GPU unit
 
 Since 2026-11-08 a copy the unit can take runs as the copy kernel
-(`src/dev/odyssey/wgpu/shaders/copy.wgsl`, `GpuRaster::copy`): the
+(`iris-odyssey/src/wgpu/shaders/copy.wgsl`, `GpuRaster::copy`): the
 records before it are submitted, then a gather of the source into a
 scratch buffer and a scatter into the destination (mirroring, the window's
 clip list and id test, the scale-and-bias filter, the destination's codec,

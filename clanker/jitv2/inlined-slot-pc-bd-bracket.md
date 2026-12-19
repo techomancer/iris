@@ -8,7 +8,7 @@
 
 ## What it is
 
-`emit_slot_semantics` (src/cpu/jitv2/codegen.rs) wraps every **inlined** delay
+`emit_slot_semantics` (iris-cpu/src/jitv2/codegen.rs) wraps every **inlined** delay
 slot:
 
 ```
@@ -114,7 +114,7 @@ mirror-image case, hit from the other direction.
 
 **`equiv_test` is the only suite that covers delay-slot exception BD/EPC.**
 cpu-tests and a full IRIX boot both passed the broken build. Run
-`cargo test --release --features jitv2 --lib jitv2::` before believing any
+`cargo test -p iris-cpu --release --features jitv2 --lib jitv2::` before believing any
 change to `emit_slot_semantics`, the exception path, or anything touching
 `core.pc`/`core.in_delay_slot`.
 

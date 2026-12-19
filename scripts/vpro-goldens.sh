@@ -15,7 +15,7 @@
 # variables below reach the tests inside it. Paths given to the tests must be
 # visible there.
 #
-# The README beside the data, src/dev/odyssey/testdata/README.md, says when
+# The README beside the data, iris-odyssey/src/testdata/README.md, says when
 # to re-take each net and how to judge a change by its tolerance.
 
 set -euo pipefail
@@ -29,25 +29,25 @@ cargo_test() { # ENV... -- FILTER [TEST-HARNESS-ARGS...]
     local filter=$1
     shift
     # shellcheck disable=SC2086
-    $run env "${envs[@]}" cargo test --release --lib "$filter" -- "$@"
+    $run env "${envs[@]}" cargo test --release -p iris-odyssey --lib "$filter" -- "$@"
 }
 
 cmd=${1:-check}
 case $cmd in
 check)
-    cargo_test -- odyssey::golden
+    cargo_test -- golden
     ;;
 tolerance)
-    cargo_test VPRO_GOLDEN=tolerance -- odyssey::golden
+    cargo_test VPRO_GOLDEN=tolerance -- golden
     ;;
 bless)
-    cargo_test VPRO_GOLDEN_BLESS=1 -- odyssey::golden::bless --ignored --nocapture
+    cargo_test VPRO_GOLDEN_BLESS=1 -- golden::bless --ignored --nocapture
     ;;
 replay)
-    cargo_test VPRO_REPLAY_REQUIRE=1 -- odyssey::golden::replay::recorded_sessions --nocapture
+    cargo_test VPRO_REPLAY_REQUIRE=1 -- golden::replay::recorded_sessions --nocapture
     ;;
 replay-bless)
-    cargo_test VPRO_REPLAY_BLESS=1 -- odyssey::golden::replay::replay_bless --ignored --nocapture
+    cargo_test VPRO_REPLAY_BLESS=1 -- golden::replay::replay_bless --ignored --nocapture
     ;;
 *)
     sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'

@@ -4,7 +4,7 @@
 A key list is one fragment-pipeline key per line, as `re jit keys FILE`
 writes them (the key's Rust `Debug` text, e.g. `Tri(TriKey { out: ... })`).
 For each distinct key this writes one kernel into
-src/dev/crime/re/jit/shapes.rs: the Rust block kernel in `native.rs`
+iris-crime/src/re/jit/shapes.rs: the Rust block kernel in `native.rs`
 instantiated with the key as a constant, so rustc folds away every stage the
 key leaves out. The emulator loads them into its kernel store at start-up,
 and Cranelift compiles only the keys not among them.
@@ -14,7 +14,7 @@ expression once `Key`'s and `Nar`'s variants are in scope, so the
 constants in the generated file are exactly the keys the emulator saw.
 
 Usage:
-    tools/gen_crm_kernels.py KEYS... [-o src/dev/crime/re/jit/shapes.rs]
+    tools/gen_crm_kernels.py KEYS... [-o iris-crime/src/re/jit/shapes.rs]
 
 Several lists are merged and de-duplicated. With `--keep`, the keys already
 in the output file are kept as well.
@@ -25,7 +25,7 @@ import re
 import sys
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parent.parent / "src/dev/crime/re/jit/shapes.rs"
+OUT = Path(__file__).resolve().parent.parent / "iris-crime/src/re/jit/shapes.rs"
 KINDS = {"Tri": "crm_native_tri", "Line": "crm_native_line", "Paint": "crm_native_paint"}
 
 

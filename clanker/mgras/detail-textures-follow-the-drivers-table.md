@@ -46,7 +46,7 @@ down to 15), levels above -2.
 The driver only enables detail on a mipmapped base with a 128 or 256
 square detail image; use `--mipmap` and `--detail 128|256`.
 
-**Checks.** `cargo test --features gr4-jit,wgpu mgras` sweeps detail
+**Checks.** `cargo test -p iris-mgras --features gr4-jit,wgpu` sweeps detail
 through the interpreter, JIT and GPU (`test_gen` turns it on for a quarter
 of the textured states); `te1::tests::detail_adds_the_scaled_detail_image`
 pins the model to the measured combine and cutoff. `sh dettexsweep.sh DIR

@@ -152,7 +152,7 @@ pub fn show(ui: &mut Ui, cfg: &mut MachineConfig, running: bool) {
                         }
                     });
             });
-            if let Some(mut board) = cfg.graphics_entry().filter(|b| b.model.kona().is_some()) {
+            if let Some(mut board) = cfg.graphics_entry().filter(|b| iris::dev::kona::KonaProduct::of_board(b.model).is_some()) {
                 let before = board.flash.clone();
                 text(ui, &t!("extra-graphics-flash"), &mut board.flash);
                 if board.flash != before {

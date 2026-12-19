@@ -376,9 +376,6 @@ config-build-mips-subtitle =
 
 config-debug-lightning = This is a Lightning build, so breakpoints, the GDB stub and tracebacks are off.
 config-debug-gdb-port = GDB stub port
-config-debug-capture = Capture
-config-debug-gl-capture = OpenGL capture
-config-debug-gl-capture-tip = Faster for GL demos in the GUI.
 config-debug-audio-subtitle =
 config-debug-no-idle = Keep the CPU running when idle
 config-debug-log = Trace points

@@ -310,12 +310,12 @@ fn build_cpu(
     let module = spec.module;
     // `[clock] fixed_mhz` overrides the module's Count rate.
     let count_hz = cfg.clock.count_hz(module.part).max(1);
-    let cpu = crate::with_cpu!(module.part, true, false, C => {
-        let mut exec = crate::cpu::build::build_cpu::<C>(bus, cached, memory, module, timers, count_hz, node.first_cpu + slice, smp);
-        exec.set_ids(cfg.machine.prid, cfg.machine.fpu_prid);
-        Arc::new(MipsCpu::new(*exec)) as Arc<dyn CpuDevice>
+    use crate::cpu::build::{build, CpuSpec};
+    let cpu = build(CpuSpec {
+        ids: (cfg.machine.prid, cfg.machine.fpu_prid),
+        ..CpuSpec::sn(bus, cached, memory, module, timers, count_hz, node.first_cpu + slice, smp)
     });
-    physical.connect_cpu(&*cpu, true)?;
+    crate::cpu::connect_cpu(&physical, &*cpu, true)?;
     Ok(cpu)
 }
 

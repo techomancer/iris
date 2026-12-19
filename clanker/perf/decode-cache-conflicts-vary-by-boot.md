@@ -18,7 +18,7 @@ Host profiles (`sample`) of the slow boots show `decode_into` and
 
 ## Cause
 
-`src/cpu/decode_cache.rs` keeps decoded instructions for `PAGES = 64`
+`iris-cpu/src/decode_cache.rs` keeps decoded instructions for `PAGES = 64`
 physical pages, direct-mapped on a multiplicative hash of the page number.
 Which text pages collide depends on where IRIX placed the program's, libc's
 and its own text in physical memory, and that changes with boot timing on an

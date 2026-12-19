@@ -78,8 +78,6 @@ hostgl = ["hostcall", "iris/hostgl"]
 # gains Start/Stop for a .pftrace to open at ui.perfetto.dev.
 # Build with: cargo build -p iris-gui --features perfetto
 perfetto = ["iris/perfetto"]
-# Opt-in Newport framebuffer damage tracking and partial GL uploads.
-rex-dirty-upload = ["iris/rex-dirty-upload"]
 # Experimental GPU-authoritative raster backends in the embedded core.
 wgpu = ["iris/wgpu", "iris-gui-core/wgpu"]
 

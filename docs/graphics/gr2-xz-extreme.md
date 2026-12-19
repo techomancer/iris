@@ -1,6 +1,6 @@
 # GR2 XZ and Extreme graphics
 
-IRIS implements the Express-family graphics path in `src/dev/gr2/` for the Indy
+IRIS implements the Express-family graphics path in `iris-gr2/src/` for the Indy
 XZ, both Indigo2 XZ boards and the Indigo2 Extreme.
 
 ## Boards

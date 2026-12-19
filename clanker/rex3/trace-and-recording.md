@@ -7,7 +7,7 @@ wrappers call bus_* directly and none of this is compiled.
 Same monitor syntax as gr2/mgras:
   rex trace <file> [gfifo,cpu|all]   rex trace off|flush
   rex rec <file>[.txt]               rex rec mark|off      (`--startup "rex rec <file>"` from power-on)
-  REX3_REPLAY=<file> cargo test -p iris --lib --features gputrace rex3_replay_file -- --ignored --nocapture
+  REX3_REPLAY=<file> cargo test -p iris-ng1 --lib --features gputrace rex3_replay_file -- --ignored --nocapture
     (REX3_REPLAY_ENGINE=interp|jit|resident, REX3_REPLAY_TRACE, REX3_REPLAY_NOCHECK)
 `rex buslog` is gone; the GF trace lines replace rex3.log (bulk-transfer
 lines keep the same word-count/first/last text).
@@ -23,7 +23,7 @@ Where the cost is:
     MC-DMA threads: that is what makes record order == GFIFO order with two
     producers. The processor thread must never take `rec` (the checkpoint
     path waits for it to drain while holding the lock). Lock order rec -> trace.
-  - TraceWriter (src/trace_writer.rs) does the file I/O on its own thread;
+  - TraceWriter (iris-base/src/trace_writer.rs) does the file I/O on its own thread;
     producers only append to memory.
 
 Recordings open with an S record (save_state + context bits snapshots skip
@@ -46,7 +46,7 @@ checkpoint mismatch; inspect its summaries for the affected offsets. A test
 build selecting `jit` may still use the interpreter; prove compiled GO
 dispatch with counters when claiming compiled replay.
 
-The required [synthetic corpus](../../src/dev/ng1/testdata/README.md) is
+The required [synthetic corpus](../../iris-ng1/src/testdata/README.md) is
 independently generated from zeroed power-on boards, not private recordings.
 Its strict CPU test validates the manifest, reads and every checkpoint and
 requires actual Cranelift dispatch; the hardware-gated GPU test asserts

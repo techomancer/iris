@@ -73,7 +73,7 @@ below apply to the Octane, O2 and Indy/Indigo2 only.
 
 ### InfiniteReality ("KONA", Onyx2)
 
-- **Structure:** `src/dev/kona/`, about 41k lines. The front end is ported from QEMU; the back end is new.
+- **Structure:** `iris-kona/src/`, about 41k lines. The front end is ported from QEMU; the back end is new.
 - **Front end:** processor stores go into a 64K `GFifo`, and a full ring returns `BUS_BUSY`. `regs::classify` sorts each access into one of three kinds:
   - Queues: the store joins the command stream.
   - Now: served at once from the register file under the short `front` lock.
@@ -83,7 +83,7 @@ below apply to the Octane, O2 and Indy/Indigo2 only.
   - `kona-tile-N` workers share a slot ring.
   - `kona-display` composes at 60 Hz.
 - **Locks:** pipe before front. Interrupt packets go out after `front` drops.
-- **Back end:** textport, X 2D, GL transform, lighting and clipping (on the shared `src/dev/gl` core), 1/8-pixel set-up, 2D/3D/detail texture, fog, multisample, accumulation, select/feedback, queries.
+- **Back end:** textport, X 2D, GL transform, lighting and clipping (on the shared `iris-base/src/gl` core), 1/8-pixel set-up, 2D/3D/detail texture, fog, multisample, accumulation, select/feedback, queries.
 - **Shared GL core:** `38095afd` adds texgen to it. Only KONA calls texgen, so no other board's output changes.
 - **Snapshot code exists, but no machine calls it.** The change still bumps `SCHEMA_VERSION` 6→7 (see findings).
 
