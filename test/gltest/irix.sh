@@ -1,9 +1,9 @@
 #!/bin/sh
 # Build the GL tests on IRIX with MIPSpro cc (stock IRIX has no bash).
-# Usage: sh irix.sh [target...]   targets: gltest glprim pixtest blendtest glstate seltest xgetpix xresize xclick cicopy gepeek toktest dettex bdinfo rdist linetest fogtest pttest ximgtest quanttest lodtest xcover aatest (default: all)
+# Usage: sh irix.sh [target...]   targets: gltest glprim pixtest blendtest glstate seltest xgetpix xresize xclick cicopy gepeek toktest dettex bdinfo rdist linetest fogtest pttest ximgtest quanttest lodtest xcover aatest readdraw (default: all)
 
 targets="$*"
-[ -z "$targets" ] && targets="gltest glprim pixtest blendtest glstate seltest xgetpix xresize xclick cicopy gepeek toktest dettex bdinfo rdist linetest fogtest pttest ximgtest quanttest lodtest xcover aatest"
+[ -z "$targets" ] && targets="gltest glprim pixtest blendtest glstate seltest xgetpix xresize xclick cicopy gepeek toktest dettex bdinfo rdist linetest fogtest pttest ximgtest quanttest lodtest xcover aatest readdraw"
 
 status=0
 for t in $targets; do
@@ -31,6 +31,7 @@ for t in $targets; do
         lodtest) src=lodtest.c; libs="-lX11 -lGL -lm" ;;
         xcover) src=xcover.c; libs="-lX11" ;;
         aatest) src=aatest.c; libs="-lX11 -lGL" ;;
+        readdraw) src=readdraw.c; libs="-lX11 -lGL" ;;
         *) echo "unknown target $t"; exit 2 ;;
     esac
     echo "cc -o $t $src"

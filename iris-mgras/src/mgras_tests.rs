@@ -2406,29 +2406,50 @@ fn gl_read_pixels_from_the_read_drawable() {
         let _sub = m.submit.lock();
         m.wait_idle();
         let rss = unsafe { &mut *m.rss.get() };
-        let p = super::pixmem::Buffer::new(0x120, super::pixmem::Kind::Wide, rss.reg(super::rss::reg::DRBSIZE));
-        // Rows count from the bottom. Window pixel (30, 40) of a pbuffer
-        // at origin (0, 0), and of one whose lower left is at (0, 112).
-        rss.mem.put(&p, 30, 40, 0xFF44_5566);
-        rss.mem.put(&p, 30, 112 + 40, 0xFF11_2233);
+        let size = rss.reg(super::rss::reg::DRBSIZE);
+        let a = super::pixmem::Buffer::new(0x120, super::pixmem::Kind::Wide, size);
+        let b = super::pixmem::Buffer::new(0x160, super::pixmem::Kind::Wide, size);
+        // Rows count from the bottom. Window pixel (30, 40) of a drawable
+        // at origin (0, 0), and of one whose lower left is at (0, 112), in
+        // its A page and its B page.
+        rss.mem.put(&a, 30, 40, 0xFF44_5566);
+        rss.mem.put(&a, 30, 112 + 40, 0xFF11_2233);
+        rss.mem.put(&b, 30, 112 + 40, 0xFF77_8899);
     }
     let read = |m: &Mgras| gl_read_one(m, 30, 40, 0, 0x0088_0080 | 1 << 22, 4);
     let mut win = [0u32; 15];
     win[1] = 0x11;
     (win[9], win[10]) = (399, 299);
-    win[11] = 0x240;
-    // No read drawable named: the window itself, which holds the clear colour.
+    // The window: single-buffered at 0x240 (B is A).
+    win[11] = 0x240 << 10 | 0x240;
+    // The kernel repeats the window when the context reads where it draws.
+    (win[13], win[14]) = (win[0], win[11]);
     fifo_token(&m, 0xE4, &win);
-    assert_eq!(read(&m), [0, 0, 0, 0xFF], "the window is read when none is named");
-    // Another page: the pointers alone redirect the read.
-    (win[13], win[14]) = (0, 0x120);
+    assert_eq!(read(&m), [0, 0, 0, 0xFF], "the window is read when it is the read drawable");
+    // A pbuffer: one buffer, whose B pointer the kernel fills with A.
+    (win[13], win[14]) = (0, 0x120 << 10 | 0x120);
     fifo_token(&m, 0xE4, &win);
-    assert_eq!(read(&m), [0x66, 0x55, 0x44, 0xFF], "read from the read drawable's page");
-    // And its origin moves the block with it.
-    (win[13], win[14]) = (112 << 16, 0x120);
+    for (sel, name) in [([0, 0, 0x404], "GL_FRONT"), ([0, 0, 0x405], "GL_BACK")] {
+        fifo_token(&m, 0x44, &sel);
+        assert_eq!(read(&m), [0x66, 0x55, 0x44, 0xFF], "{name} of a pbuffer");
+    }
+    // A double-buffered 24-bit read drawable at (0, 112): GL_BACK sends
+    // [2, 0] and GL_FRONT [0, 2]; the read drawable's own bank, not the
+    // window's, picks the selector.
+    (win[13], win[14]) = (112 << 16, 0x160 << 10 | 0x120);
     fifo_token(&m, 0xE4, &win);
-    assert_eq!(read(&m), [0x33, 0x22, 0x11, 0xFF], "read from the read drawable's origin");
-    // Drawing still goes to the window.
+    let (pa, pb) = ([0x33, 0x22, 0x11, 0xFF], [0x99, 0x88, 0x77, 0xFF]);
+    for (draw_bank, read_bank) in [(1, 1), (0, 1), (1, 0), (0, 0)] {
+        fifo_token(&m, 0x98, &[draw_bank, read_bank]);
+        // Bank 1: the drawable draws (its back buffer is) B.
+        let (back, front) = if read_bank == 1 { (pb, pa) } else { (pa, pb) };
+        fifo_token(&m, 0x44, &[2, 0, 0x405]);
+        assert_eq!(read(&m), back, "GL_BACK, draw bank {draw_bank}, read bank {read_bank}");
+        fifo_token(&m, 0x44, &[0, 2, 0x404]);
+        assert_eq!(read(&m), front, "GL_FRONT, draw bank {draw_bank}, read bank {read_bank}");
+    }
+    // Drawing still goes to the window, in the page its own bank names.
+    fifo_token(&m, 0x98, &[0, 1]);
     gl_color4(&m, [0.0, 1.0, 0.0, 1.0]);
     gl_full_quad(&m);
     assert_eq!(gl_px(&m, 30, 40), 0x00_FF00, "drawing stays in the window");
@@ -3725,14 +3746,14 @@ fn gl_12bit_pairs_read_from_their_halves() {
     write(&m, 32, CFIFO, ((0x37 << 8) | 0) as u64);
     gl_color4(&m, [0.0, 0.0, 1.0, 1.0]);
     gl_full_quad(&m);
+    // libGLcore's selectors for a 12-bit double-buffered visual: GL_FRONT
+    // [0, 1], GL_BACK [1, 0]. Bank 0 (swapped): the back buffer is A, blue.
     let rgba8 = 0x0041_0080;
-    fifo_token(&m, 0x44, &[0, 0, 0x404]);
+    fifo_token(&m, 0x44, &[0, 1, 0x404]);
     let front = gl_read_one(&m, 50, 50, 0, rgba8, 3);
-    fifo_token(&m, 0x44, &[0, 0, 0x405]);
+    fifo_token(&m, 0x44, &[1, 0, 0x405]);
     let back = gl_read_one(&m, 50, 50, 0, rgba8, 3);
-    let mut got = [front, back];
-    got.sort();
-    assert_eq!(got, [vec![0, 0, 0xFF], vec![0xFF, 0, 0]], "one buffer red, the other blue");
+    assert_eq!([front, back], [vec![0xFF, 0, 0], vec![0, 0, 0xFF]], "front red in B's half, back blue in A's");
     // Depth of the same window: the ZST word, not a pair's half. Format
     // (2, 3), 32 bits full scale on the host.
     fifo_token(&m, 0x66, &[1]);
