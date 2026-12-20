@@ -729,7 +729,17 @@ fn a_restored_machine_continues(name: &str, cfg: impl FnOnce(&Path) -> MachineCo
     crate::display_stop_tests::big_stack(move || {
         let dir = TempPath::dir(&format!("ip35-snapshot-{name}"));
         // Memory on, as the PROM turns it on before it touches it.
-        let memory_on = |m: &Machine<Bedrock, Flash>| assert_eq!(md_regs(m).write64(8, 0x33), BUS_OK);
+        let memory_on = |m: &Machine<Bedrock, Flash>| {
+            for node in &m.nodes {
+                let md = test_support::Unit(node.chip.registers(), crate::dev::bedrock::regs::md::BASE);
+                assert_eq!(md.write64(8, 0x33), BUS_OK);
+            }
+            // Node 1 numbered 1, as the PROM numbers it.
+            if let Some(node) = m.nodes.get(1) {
+                use crate::dev::bedrock::regs::lb;
+                assert_eq!(node.chip.registers().write64(lb::BASE + lb::REV_ID::OFFSET, 1 << 32), BUS_OK);
+            }
+        };
         crate::sn::tests::a_restored_machine_continues(cfg(&dir), &dir, test_support::machine, memory_on);
     });
 }
@@ -754,14 +764,9 @@ fn a_restored_origin3200_continues() {
     a_restored_machine_continues("origin3200", |d| config(d, 1));
 }
 
-/// Two C-bricks are two nodes, which a snapshot does not cover yet: the machine says so before
-/// it saves anything.
+/// Two C-bricks joined by NUMAlink save and restore: both Bedrocks, flashes and L1s, and each
+/// node's memory in list 0, node 0 first.
 #[test]
-fn a_two_node_origin3200_refuses_a_snapshot() {
-    let dir = TempPath::dir("ip35-snapshot-two-nodes");
-    with_machine(config(&dir, 2), |m| {
-        use crate::workstation::Workstation;
-        let why = m.snapshot_refusal().expect("two nodes refuse");
-        assert!(why.contains("not supported yet"), "{why}");
-    });
+fn a_restored_two_node_origin3200_continues() {
+    a_restored_machine_continues("origin3200-2", |d| config(d, 2));
 }

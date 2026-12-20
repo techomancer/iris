@@ -52,7 +52,6 @@ A disk installed on an Onyx2 boots; the machine cannot install without a pipe.
 - The pipe's interrupt packets and DMA reach the Hub at the widget the guest
   programs into it (widget 9 with two nodes, 10 with one), behind that
   widget's Crossbow link.
-- Snapshots cover a one-node Onyx2 without a pipe, as on the
-  [Origin 2000](origin2000-ip27.md). With a pipe, or two nodes, a save or load
-  is refused: the pipe can save its own state, but it is not yet part of the
+- Snapshots cover an Onyx2 of one or two nodes without a pipe, as on the
+  [Origin 2000](origin2000-ip27.md). With a pipe a save or load is refused: the pipe can save its own state, but it is not yet part of the
   machine's snapshot.

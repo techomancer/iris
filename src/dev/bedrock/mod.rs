@@ -601,9 +601,10 @@ fn load_option(v: &toml::Value, key: &str) -> Result<Option<u64>, String> {
 /// RAM. MD's directory, protection and check-byte stores are sparse and hold only what software
 /// wrote, so they travel in MD's table rather than in lists of their own.
 impl crate::sn::NodeSnapshot for Bedrock {
-    /// A chip joined to a peer refuses: the far node's link state is not saved yet.
+    /// Nothing refuses: a vector request runs inside the store that launches it, and what the
+    /// decode derives from both ends is rebuilt by each end's load.
     fn snapshot_refusal(&self) -> Option<String> {
-        self.decode.connected().then(|| format!("{}: a Bedrock with a NUMAlink peer cannot be saved yet", self.name))
+        None
     }
 
     fn save_node(&self) -> toml::Value {

@@ -431,23 +431,27 @@ fn a_machine_starts_its_board_devices_in_order_and_stops_them_in_reverse() {
 }
 
 /// A snapshot is refused with the reason, in both directions, rather than saved from a machine
-/// that cannot be restored from it yet: one of two nodes, or one whose node chips keep no state.
+/// that cannot be restored from it yet: an InfiniteReality pipe keeps no saved state, on a
+/// two-node Onyx2 or on an Onyx 3000.
 #[test]
 fn a_snapshot_is_refused_with_a_reason() {
-    use crate::config::MachineProfile;
+    use crate::config::{GraphicsBoard, MachineProfile};
     use crate::test_temp::TempPath;
     let dir = TempPath::dir("sn-snapshot");
     let mut onyx2 = crate::ip27::test_support::config(MachineProfile::Onyx2Ip27, &dir, 2);
     onyx2.monitor_port = Some(0);
-    let origin3200 = crate::ip35::test_support::config(&dir, 2);
+    onyx2.set_graphics(Some(crate::devices::BoardConfig::new(GraphicsBoard::Ir2)));
+    let mut onyx3000 = headless(&dir, MachineProfile::Onyx3000Ip35);
+    onyx3000.set_graphics(Some(crate::devices::BoardConfig::new(GraphicsBoard::Ir3)));
+    onyx3000.onyx3000.l1_port = Some(0);
     fn refused<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + NodeSnapshot + 'static>(m: &mut Machine<C, F>, product: &str, reason: &str) {
         for result in [Workstation::save_snapshot(m, "s"), Workstation::load_snapshot(m, "s")] {
             let why = result.unwrap_err();
             assert!(why.contains(product) && why.contains("not supported yet") && why.contains(reason), "{why}");
         }
     }
-    with_machine(onyx2, crate::ip27::test_support::machine, |m| refused(m, "Onyx2", "more than one node"));
-    with_machine(origin3200, crate::ip35::test_support::machine, |m| refused(m, "Origin 3200", "more than one node"));
+    with_machine(onyx2, crate::ip27::test_support::machine, |m| refused(m, "Onyx2", "InfiniteReality pipe"));
+    with_machine(onyx3000, crate::ip35::test_support::machine, |m| refused(m, "Onyx 3000", "InfiniteReality pipe"));
 }
 
 /// A dropped machine frees every processor and node chip, the second node numbered one so each
@@ -543,11 +547,12 @@ pub(crate) fn first_difference(at: &str, a: &toml::Value, b: &toml::Value) -> Op
     }
 }
 
-/// Run the one-node machine `cfg` describes (built by `build`, in `dir`) on the counting PROM some
-/// way, save, restore into a fresh machine: every processor, the node's memory and back doors, the
-/// node flash and every device's state come back exactly, and both machines agree as they run on.
-/// Both machines listen, so `cfg`'s serial ports must take any free port. `prepare` does what the real PROM would have done first, such as turning memory on. Call it on
-/// a big stack.
+/// Run the machine `cfg` describes (built by `build`, in `dir`) on the counting PROM some
+/// way, save, restore into a fresh machine: every processor, each node's memory and back doors,
+/// each node flash and every device's state come back exactly, and both machines agree as they run
+/// on. With two nodes `prepare` should give node 1 a number of its own, so its processor's stores
+/// cross the link to node 0's memory and the run after the load checks the decode. Both machines listen, so `cfg`'s serial ports must take any free port. `prepare` does what
+/// the real PROM would have done first, such as turning memory on. Call it on a big stack.
 pub(crate) fn a_restored_machine_continues<C, F>(
     mut cfg: MachineConfig,
     dir: &std::path::Path,
@@ -560,11 +565,10 @@ where
 {
     use crate::workstation::Workstation;
     cfg.prom = counting_prom(dir);
-    let cpus = cfg.machine.cpus.unwrap_or(1);
     let saves = dir.join("saves");
     let run = |m: &Machine<C, F>, n: u64| {
         for _ in 0..4 {
-            for c in &m.node_cpus[0] {
+            for c in m.cpus() {
                 c.step_n_inline(n).unwrap();
             }
         }
@@ -572,11 +576,11 @@ where
     let ring = |m: &Machine<C, F>| m.nodes[0].chip.memory()[0].1[(0x1000 + 4 * 100) / 4];
     let all = |m: &Machine<C, F>| {
         let mut h = blake3::Hasher::new();
-        for (_, words) in m.nodes[0].chip.memory() {
+        for (_, words) in m.nodes.iter().flat_map(|n| n.chip.memory()) {
             // SAFETY: a byte view of the same words.
             h.update(unsafe { std::slice::from_raw_parts(words.as_ptr() as *const u8, words.len() * 4) });
         }
-        (m.node_cpus[0].iter().map(|c| c.save_state()).collect::<Vec<_>>(), h.finalize())
+        (m.cpus().map(|c| c.save_state()).collect::<Vec<_>>(), h.finalize())
     };
     let board = |m: &Machine<C, F>| m.capture().unwrap().state("board").unwrap().clone();
     let mut a = build(&cfg).unwrap();
@@ -587,8 +591,11 @@ where
     crate::snapshot::save_in(&mut a, &saves, "s").unwrap();
     let manifest = crate::snapshot::Snapshot::new(saves.join("s")).read_manifest().unwrap().unwrap();
     assert_eq!(manifest.machine.as_deref(), Some(cfg.machine.profile.name()));
-    assert_eq!(manifest.cpus, usize::from(cpus));
-    assert!(saves.join("s/flash.bin").exists(), "the node flash's contents");
+    assert_eq!(manifest.cpus, a.cpus().count());
+    for n in 0..a.nodes.len() {
+        let file = if n == 0 { "flash.bin".to_string() } else { format!("flash{n}.bin") };
+        assert!(saves.join("s").join(&file).exists(), "node {n}'s flash contents, {file}");
+    }
     let saved = (all(&a), board(&a));
     let mut b = build(&cfg).unwrap();
     let snap = crate::snapshot::read(&b, &saves, "s").unwrap();
@@ -602,5 +609,9 @@ where
     }
     run(&a, 25_000);
     run(&b, 25_000);
-    assert_eq!(all(&a), all(&b));
+    let (x, y) = (all(&a), all(&b));
+    for (n, (p, q)) in x.0.iter().zip(&y.0).enumerate() {
+        assert_eq!(first_difference(&format!("cpu{n}"), p, q), None, "both machines agree as they run on");
+    }
+    assert_eq!(x.1, y.1, "both machines' memory agrees as they run on");
 }

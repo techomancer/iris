@@ -640,15 +640,27 @@ fn pipe_dma_rate() {
 /// come back with the node.
 #[test]
 fn a_restored_origin_2000_continues_from_the_saved_state() {
-    test_support::a_restored_machine_continues(ORIGIN_2000_PROFILE, 1);
+    test_support::a_restored_machine_continues(ORIGIN_2000_PROFILE, 1, 1);
 }
 
 #[test]
 fn a_restored_two_processor_origin_2000_continues_from_the_saved_state() {
-    test_support::a_restored_machine_continues(ORIGIN_2000_PROFILE, 2);
+    test_support::a_restored_machine_continues(ORIGIN_2000_PROFILE, 1, 2);
 }
 
 #[test]
 fn a_restored_onyx2_continues_from_the_saved_state() {
-    test_support::a_restored_machine_continues(ONYX2_PROFILE, 1);
+    test_support::a_restored_machine_continues(ONYX2_PROFILE, 1, 1);
+}
+
+/// Two nodes joined by the CrayLink save and restore: both Hubs, both node flashes, both
+/// Crossbows, and each node's memory and back doors in the lists node 0 first.
+#[test]
+fn a_restored_two_node_origin_2000_continues_from_the_saved_state() {
+    test_support::a_restored_machine_continues(ORIGIN_2000_PROFILE, 2, 2);
+}
+
+#[test]
+fn a_restored_two_node_onyx2_continues_from_the_saved_state() {
+    test_support::a_restored_machine_continues(ONYX2_PROFILE, 2, 1);
 }

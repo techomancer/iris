@@ -1404,9 +1404,9 @@ device state, and RAM stored as content-addressed chunks under `saves/.cas/`.
 A snapshot refuses to load onto a different CPU model or host architecture. See
 [snapshot coverage](STORAGE.md#snapshots-and-rollback) and `clanker/snapshot/`.
 
-The Indy, Indigo2, O2, Octane, Origin 200, Fuel, Tezro, and a one-node Origin
-2000, Onyx2, Origin 3200 or Onyx 3000 without an InfiniteReality pipe have
-snapshots. A snapshot loads only with the processor count it was taken with.
+The Indy, Indigo2, O2, Octane, Origin 200, Fuel, Tezro, Origin 2000 and Origin
+3200 have snapshots, with one node or two, and so do the Onyx2 and Onyx 3000
+without an InfiniteReality pipe. A snapshot loads only with the processor count it was taken with.
 Loading an Origin 200, Origin 2000, Onyx2, Fuel, Tezro, Origin 3200 or Onyx
 3000 snapshot rewrites its node flash, controller store (where there is one)
 and NVRAM files. A save
