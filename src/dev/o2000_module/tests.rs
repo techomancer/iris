@@ -812,3 +812,77 @@ fn an_adapter_sees_a_grant_while_a_peer_holds_the_bus() {
     rig.stop(0);
     assert_eq!(rig.r(3, DATA), GRANT);
 }
+
+// ---- snapshot ----------------------------------------------------------------
+
+/// Every node's data register, read in node order: the grant each adapter takes now.
+fn grants(rig: &Rig) -> Vec<u8> {
+    (0..ADAPTERS).map(|node| rig.r(node, DATA)).collect()
+}
+
+/// A module in the middle of things (an NMI pulse on its output with the rising edge not yet
+/// handed to the machine, console input announced to processor 2, a written UST byte, a one-wire
+/// read half streamed, adapters that have taken different grants) saves, loads into a fresh
+/// powered-on module on a clock at another reading and saves again to the same state. Both then
+/// end the pulse at the same moment, stream the same one-wire bytes and publish the same grants.
+#[test]
+fn save_load_save_round_trips_and_resumes_the_scheduler() {
+    let src = Rig::new();
+    src.module.attach_parts("K000000001", 0x5145_4d55_5900, None).unwrap();
+    src.events();
+    src.ust_write(1, 0x5a);
+    src.assert_cmd(0, "sel 2a", "ok ");
+    for b in b"hi" {
+        src.module.elsc().serial_input(*b);
+    }
+    src.assert_cmd(2, "nmi", "ok ");
+    src.step_ms(1020);
+    src.ow_start_read(3, &MODULE_ROM, 0xf0, 0);
+    assert_eq!(src.ow_read_byte(3), 0x8d);
+    assert_eq!(src.ow_read_byte(3), MODULE_PAGES[0]);
+    src.clock.advance_ns(1_500_000);
+    let _ = src.r(0, DATA);
+    src.clock.advance_ns(300_000);
+    let _ = src.r(2, DATA);
+    {
+        let s = src.module.shared.state.lock();
+        assert!(s.pulse_deadline.is_some() && s.console_input_pending && !s.events.is_empty());
+        assert_ne!(s.taken[0], s.taken[1]);
+    }
+    let saved = src.module.save_state();
+
+    let dst = Rig::new();
+    dst.module.attach_parts("K000000001", 0x5145_4d55_5900, None).unwrap();
+    dst.step_ms(4321);
+    Device::stop(&*dst.module);
+    dst.module.load_state(&saved).unwrap();
+    Device::start(&*dst.module);
+    assert_eq!(dst.module.save_state(), saved);
+    assert_eq!(src.module.save_state(), saved, "saving changed the source");
+    assert_eq!(dst.info(), src.info());
+
+    // With nothing touching either module, the loaded pulse timer ends the pulse on time: the
+    // undelivered rising edge, then the fall, which fires before anything re-arms the timers. The
+    // pulse's end reinitialises the controller, which drops the console input on both.
+    src.step_ms(150);
+    dst.step_ms(150);
+    let events = src.events();
+    assert_eq!(events, [ModuleOutput::Nmi(true), ModuleOutput::Nmi(false)]);
+    assert_eq!(dst.events(), events);
+    // The rest of the one-wire stream and the UST byte.
+    for i in 1..8 {
+        assert_eq!(dst.ow_read_byte(3), src.ow_read_byte(3), "one-wire byte {i}");
+    }
+    assert_eq!(dst.ust_read(1), 0x5a);
+    assert_eq!(src.ust_read(1), 0x5a);
+    // The grants each node takes, step by step.
+    for step in 0..200 {
+        src.clock.advance_ns(700_000);
+        dst.clock.advance_ns(700_000);
+        let g = grants(&src);
+        assert_eq!(grants(&dst), g, "step {step}");
+        assert_eq!(dst.events(), src.events(), "step {step}");
+    }
+    assert_eq!(dst.module.save_state(), src.module.save_state());
+    assert_eq!(dst.info(), src.info());
+}

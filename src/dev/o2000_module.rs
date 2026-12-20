@@ -22,7 +22,8 @@
 //! that the UST control port at I2C `0x20` is a one-byte port (as a PCF8574 is) reading all ones
 //! from power-on, then the last byte written, with a general call accepted.
 //!
-//! Migration and snapshot state are not saved yet.
+//! Migration state is not saved yet; a snapshot saves the module as one part (see the `Saveable`
+//! impl).
 //!
 //! Ported from hw/misc/sgi-sn0-module-management.c in jamesbraid/qemu-sgi-origami.
 
@@ -35,7 +36,8 @@ use crate::dev::w1::{self, crc::crc16, sgi::BoardRecord};
 use crate::devlog::LogModule;
 use crate::dlog;
 use crate::hptimer::{Timer, TimerManager};
-use crate::traits::{Device, Resettable};
+use crate::snapshot::{field, field_bool, field_bytes, field_u32, field_u64, field_u64s, field_u8, StateTable};
+use crate::traits::{Device, Resettable, Saveable};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -666,6 +668,7 @@ pub struct Origin2000Module {
     elsc: Arc<Elsc>,
     nvram: Arc<ElscNvram>,
     adapters: [Arc<Pcf8584>; ADAPTERS],
+    ust: Arc<UstControl>,
 }
 
 impl Origin2000Module {
@@ -691,16 +694,16 @@ impl Origin2000Module {
         let elsc = Elsc::new(elsc_cfg, nvram.clone(), tm, BusBusy::default());
         elsc.set_module_ops(Arc::new(Link(shared.clone())));
         *shared.elsc.lock() = Arc::downgrade(&elsc);
-        let ust: Arc<dyn I2cTarget> = Arc::new(UstControl(Mutex::new(0xff)));
+        let ust = Arc::new(UstControl(Mutex::new(0xff)));
         let adapters = std::array::from_fn(|index| {
             let mut bus = I2cBus::new();
             bus.add(elsc.clone());
             bus.add(nvram.clone());
-            bus.add(ust.clone());
+            bus.add(ust.clone() as Arc<dyn I2cTarget>);
             bus.add(Arc::new(Port { shared: shared.clone(), index }));
             Arc::new(Pcf8584::shared(bus, BusBusy::default(), owner.clone(), index as u32))
         });
-        Arc::new(Self { shared, elsc, nvram, adapters })
+        Arc::new(Self { shared, elsc, nvram, adapters, ust })
     }
 
     /// Node `index`'s adapter, to map in its Hub.
@@ -805,6 +808,248 @@ impl Resettable for Origin2000Module {
         if direct {
             self.elsc.power_up_at_start();
         }
+    }
+}
+
+// ---- snapshot ------------------------------------------------------------
+
+const OUTPUTS: [ModuleOutput; 5] = [
+    ModuleOutput::Power(false),
+    ModuleOutput::Power(true),
+    ModuleOutput::Reset,
+    ModuleOutput::Nmi(false),
+    ModuleOutput::Nmi(true),
+];
+
+const ADAPTER_KEYS: [&str; ADAPTERS] = ["adapter0", "adapter1", "adapter2", "adapter3"];
+
+/// A machine time as a signed distance from `now`, stored as the bits of an `i64`, as the
+/// controller stores its own deadlines.
+fn from_now(t: u64, now: u64) -> u64 {
+    (t as i64).wrapping_sub(now as i64) as u64
+}
+
+fn to_time(off: u64, now: u64) -> u64 {
+    now.checked_add_signed(off as i64).unwrap_or(0)
+}
+
+/// An output line's last level: 0 never driven, 1 low, 2 high.
+fn line_code(line: Option<bool>) -> u8 {
+    line.map_or(0, |on| 1 + on as u8)
+}
+
+fn line_of(code: u8, key: &str) -> Result<Option<bool>, String> {
+    match code {
+        0 => Ok(None),
+        1 => Ok(Some(false)),
+        2 => Ok(Some(true)),
+        _ => Err(format!("{key}: {code} is not a line level")),
+    }
+}
+
+/// The scheduler's fields as loaded, parsed in full before anything changes.
+struct Loaded {
+    service_deadline: u64,
+    service_armed: bool,
+    service_polled: bool,
+    message_deadline: Option<u64>,
+    pulse_deadline: Option<u64>,
+    recovery_ticks: u32,
+    processor_code: usize,
+    pending_messages: u8,
+    console_processor: usize,
+    console_input_pending: bool,
+    controller_request: bool,
+    controller_granted: bool,
+    serial_request: bool,
+    serial_granted: bool,
+    slave_active: bool,
+    publication_enabled: bool,
+    power_on: bool,
+    pulse_active: bool,
+    pulse_nmi: bool,
+    grant: u8,
+    grant_seq: u64,
+    taken: [u64; ADAPTERS],
+    reinit: bool,
+    events: Vec<ModuleOutput>,
+    reset_line: Option<bool>,
+    nmi_line: Option<bool>,
+    power_line: Option<bool>,
+}
+
+impl Loaded {
+    /// Deadlines stay as distances from the machine clock until [`Self::apply`].
+    fn parse(v: &toml::Value) -> Result<Self, String> {
+        let deadline = |armed: &str, key: &str| -> Result<Option<u64>, String> {
+            Ok(if field_bool(v, armed)? { Some(field_u64(v, key)?) } else { None })
+        };
+        let processor_code = field_u64(v, "processor_code")? as usize;
+        let console_processor = field_u64(v, "console_processor")? as usize;
+        if processor_code >= PROCESSOR_CODES || console_processor >= PROCESSOR_CODES {
+            return Err(format!(
+                "processor_code {processor_code} or console_processor {console_processor} is outside the eight codes"
+            ));
+        }
+        let recovery_ticks = field_u32(v, "recovery_ticks")?;
+        if recovery_ticks > RECOVERY_TICKS {
+            return Err(format!("recovery_ticks: {recovery_ticks}, more than {RECOVERY_TICKS}"));
+        }
+        let events = field_bytes(v, "events")?
+            .into_iter()
+            .map(|c| OUTPUTS.get(usize::from(c)).copied().ok_or_else(|| format!("events: {c} is not a known value")))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            service_deadline: field_u64(v, "service_deadline")?,
+            service_armed: field_bool(v, "service_armed")?,
+            service_polled: field_bool(v, "service_polled")?,
+            message_deadline: deadline("message_armed", "message_deadline")?,
+            pulse_deadline: deadline("pulse_armed", "pulse_deadline")?,
+            recovery_ticks,
+            processor_code,
+            pending_messages: field_u8(v, "pending_messages")?,
+            console_processor,
+            console_input_pending: field_bool(v, "console_input_pending")?,
+            controller_request: field_bool(v, "controller_request")?,
+            controller_granted: field_bool(v, "controller_granted")?,
+            serial_request: field_bool(v, "serial_request")?,
+            serial_granted: field_bool(v, "serial_granted")?,
+            slave_active: field_bool(v, "slave_active")?,
+            publication_enabled: field_bool(v, "publication_enabled")?,
+            power_on: field_bool(v, "power_on")?,
+            pulse_active: field_bool(v, "pulse_active")?,
+            pulse_nmi: field_bool(v, "pulse_nmi")?,
+            grant: field_u8(v, "grant")?,
+            grant_seq: field_u64(v, "grant_seq")?,
+            taken: field_u64s::<ADAPTERS>(v, "taken")?,
+            reinit: field_bool(v, "reinit")?,
+            events,
+            reset_line: line_of(field_u8(v, "reset_line")?, "reset_line")?,
+            nmi_line: line_of(field_u8(v, "nmi_line")?, "nmi_line")?,
+            power_line: line_of(field_u8(v, "power_line")?, "power_line")?,
+        })
+    }
+
+    fn apply(self, s: &mut State) {
+        let now = s.clock.now();
+        s.at = None;
+        s.service_deadline = to_time(self.service_deadline, now);
+        s.service_armed = self.service_armed;
+        s.service_polled = self.service_polled;
+        s.message_deadline = self.message_deadline.map(|d| to_time(d, now));
+        s.pulse_deadline = self.pulse_deadline.map(|d| to_time(d, now));
+        s.recovery_ticks = self.recovery_ticks;
+        s.processor_code = self.processor_code;
+        s.pending_messages = self.pending_messages;
+        s.console_processor = self.console_processor;
+        s.console_input_pending = self.console_input_pending;
+        s.controller_request = self.controller_request;
+        s.controller_granted = self.controller_granted;
+        s.serial_request = self.serial_request;
+        s.serial_granted = self.serial_granted;
+        s.slave_active = self.slave_active;
+        s.publication_enabled = self.publication_enabled;
+        s.power_on = self.power_on;
+        s.pulse_active = self.pulse_active;
+        s.pulse_nmi = self.pulse_nmi;
+        s.grant = self.grant;
+        s.grant_seq = self.grant_seq;
+        s.taken = self.taken;
+        s.reinit = self.reinit;
+        s.events = self.events;
+        s.reset_line = self.reset_line;
+        s.nmi_line = self.nmi_line;
+        s.power_line = self.power_line;
+    }
+}
+
+/// The module for a snapshot, as one part: the scheduler (grant ring, its tick's next instant,
+/// which may lie in the past while no adapter polls, the message and pulse deadlines, each as a
+/// distance from the machine clock; requests and grants; power and the pulse; the output lines'
+/// levels and the outputs not yet handed to the machine), the UST control byte and the midplane
+/// one-wire net's transfer state, with the controller (`elsc`), its NVRAM (`nvram`) and the four
+/// adapters (`adapter0` to `adapter3`) as tables of their own.
+///
+/// Not saved: the configuration and the clock, the one-wire net's parts (attached by the machine
+/// from its configuration; a load checks they are the same), the running flag, and the deadline
+/// of the timer being handled (empty between calls).
+impl Saveable for Origin2000Module {
+    fn save_state(&self) -> toml::Value {
+        let mut t = {
+            let s = self.shared.state.lock();
+            let now = s.clock.now();
+            let events: Vec<u8> =
+                s.events.iter().map(|&e| OUTPUTS.iter().position(|&x| x == e).unwrap() as u8).collect();
+            let mut t = StateTable::new();
+            t.u64("service_deadline", from_now(s.service_deadline, now))
+                .bool("service_armed", s.service_armed)
+                .bool("service_polled", s.service_polled)
+                .bool("message_armed", s.message_deadline.is_some())
+                .u64("message_deadline", s.message_deadline.map_or(0, |d| from_now(d, now)))
+                .bool("pulse_armed", s.pulse_deadline.is_some())
+                .u64("pulse_deadline", s.pulse_deadline.map_or(0, |d| from_now(d, now)))
+                .u32("recovery_ticks", s.recovery_ticks)
+                .u64("processor_code", s.processor_code as u64)
+                .u8("pending_messages", s.pending_messages)
+                .u64("console_processor", s.console_processor as u64)
+                .bool("console_input_pending", s.console_input_pending)
+                .bool("controller_request", s.controller_request)
+                .bool("controller_granted", s.controller_granted)
+                .bool("serial_request", s.serial_request)
+                .bool("serial_granted", s.serial_granted)
+                .bool("slave_active", s.slave_active)
+                .bool("publication_enabled", s.publication_enabled)
+                .bool("power_on", s.power_on)
+                .bool("pulse_active", s.pulse_active)
+                .bool("pulse_nmi", s.pulse_nmi)
+                .u8("grant", s.grant)
+                .u64("grant_seq", s.grant_seq)
+                .u64s("taken", &s.taken)
+                .bool("reinit", s.reinit)
+                .u8s("events", &events)
+                .u8("reset_line", line_code(s.reset_line))
+                .u8("nmi_line", line_code(s.nmi_line))
+                .u8("power_line", line_code(s.power_line));
+            t
+        };
+        t.u8("ust_control", *self.ust.0.lock())
+            .value("onewire", self.shared.onewire.lock().save_state())
+            .value("nvram", self.nvram.save_state())
+            .value("elsc", self.elsc.save_state());
+        for (key, adapter) in ADAPTER_KEYS.iter().zip(&self.adapters) {
+            t.value(key, adapter.save_state());
+        }
+        t.build()
+    }
+
+    /// Called with the machine stopped, its clock restored and the module powered on (its timers
+    /// stopped), the one-wire parts attached as when it was saved. The module's own fields are
+    /// checked before anything changes. Order: the NVRAM, then the adapters (their share of the
+    /// bus, which the scheduler's catch-up reads), then the controller, whose load tells the
+    /// scheduler its bus and console state through the module link, then the scheduler's own
+    /// state, which replaces what those calls left, and its timers.
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let loaded = Loaded::parse(v)?;
+        let ust = field_u8(v, "ust_control")?;
+        let onewire = field(v, "onewire")?;
+        self.shared.onewire.lock().validate_state(onewire).map_err(|e| format!("onewire: {e}"))?;
+
+        self.nvram.load_state(field(v, "nvram")?).map_err(|e| format!("nvram: {e}"))?;
+        for (key, adapter) in ADAPTER_KEYS.iter().zip(&self.adapters) {
+            adapter.load_state(field(v, key)?).map_err(|e| format!("{key}: {e}"))?;
+        }
+        self.elsc.load_state(field(v, "elsc")?).map_err(|e| format!("elsc: {e}"))?;
+
+        let mut s = self.shared.state.lock();
+        loaded.apply(&mut s);
+        let tick = s.service_armed.then_some(s.service_deadline);
+        for (timer, due) in self.shared.timers.iter().zip([s.message_deadline, s.pulse_deadline, tick]) {
+            timer.set_due(due);
+        }
+        drop(s);
+        *self.ust.0.lock() = ust;
+        self.shared.onewire.lock().load_state(onewire).map_err(|e| format!("onewire: {e}"))?;
+        Ok(())
     }
 }
 

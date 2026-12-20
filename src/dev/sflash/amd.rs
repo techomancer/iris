@@ -299,6 +299,61 @@ fn query(index: usize) -> u8 {
         .unwrap_or(0)
 }
 
+/// The command modes in a fixed order, a snapshot's encoding of [`Mode`].
+const MODES: [Mode; 9] = [
+    Mode::Array,
+    Mode::Unlock1,
+    Mode::Unlock2,
+    Mode::Program,
+    Mode::Erase1,
+    Mode::Erase2,
+    Mode::Erase3,
+    Mode::Query,
+    Mode::Identify,
+];
+
+/// The command engine's state for a snapshot: the mode a sequence has reached, the sectors an
+/// erase has selected, its deadlines as machine clock readings (a load sets the clock back to
+/// the saved reading first) and the status toggle. The geometry is the part's, not saved.
+impl AmdCore {
+    pub fn save(&self) -> toml::Value {
+        let mode = MODES.iter().position(|m| *m == self.mode).expect("every mode is listed") as u8;
+        let selected: Vec<u8> = self.selected[..self.geometry.sectors].iter().map(|&b| u8::from(b)).collect();
+        crate::snapshot::StateTable::new()
+            .u8("mode", mode)
+            .u8s("selected", &selected)
+            .u64("setup_end_at", self.setup_end_at)
+            .u64s("erase_done_at", &self.erase_done_at.into_iter().collect::<Vec<_>>())
+            .bool("toggle", self.toggle)
+            .bool("failed", self.failed)
+            .build()
+    }
+
+    pub fn load(&mut self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field_bool, field_bytes, field_u64, field_u64_vec, field_u8};
+        let mode = *MODES.get(usize::from(field_u8(v, "mode")?)).ok_or("mode: not a command mode")?;
+        let selected = field_bytes(v, "selected")?;
+        if selected.len() != self.geometry.sectors {
+            return Err(format!("selected: {} sectors, the part has {}", selected.len(), self.geometry.sectors));
+        }
+        let erase_done_at = match field_u64_vec(v, "erase_done_at")?.as_slice() {
+            [] => None,
+            [at] => Some(*at),
+            _ => return Err("erase_done_at: more than one".into()),
+        };
+        self.reset();
+        self.mode = mode;
+        for (s, &b) in self.selected.iter_mut().zip(&selected) {
+            *s = b != 0;
+        }
+        self.setup_end_at = field_u64(v, "setup_end_at")?;
+        self.erase_done_at = erase_done_at;
+        self.toggle = field_bool(v, "toggle")?;
+        self.failed = field_bool(v, "failed")?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Cases ported from upstream QEMU's tests/qtest/pflash-cfi02-test.c.

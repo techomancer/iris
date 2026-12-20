@@ -58,7 +58,8 @@ use crate::ip27::{attach_controller, load_io_prom, pci_devices, ModuleController
 use crate::sn::BoardIo;
 use crate::traits::MachineEvents;
 use crate::irq::InterruptController;
-use crate::traits::{BusDevice, Device, Resettable, BUS_ERR};
+use crate::traits::{BusDevice, Device, Resettable, Saveable, BUS_ERR};
+use crate::dev::baseio_flash::BaseioFlash;
 use crate::xtalk::Upstream;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -202,12 +203,16 @@ impl ModuleController for ModuleManagement {
     fn device(&self) -> Arc<dyn Device> {
         self.module.clone()
     }
+    fn saveable(&self) -> Option<&dyn Saveable> {
+        Some(&*self.module)
+    }
 }
 
 /// The MediaIO daughtercard on the BaseIO-G's Bridge: an IOC3 with both serial ports, PS/2 and
 /// parallel but no Ethernet, clock or one-wire part. The RAD1 raises no interrupt (its driver
 /// registers none).
-fn attach_mediaio(timers: &Arc<TimerManager>, cfg: &MachineConfig, bridge: &Bridge, io: &mut BoardIo) -> Result<(), String> {
+/// Returns the MediaIO's parts for the board's snapshot.
+fn attach_mediaio(timers: &Arc<TimerManager>, cfg: &MachineConfig, bridge: &Bridge, io: &mut BoardIo) -> Result<Vec<SnapshotPart>, String> {
     let pci = bridge.bus();
     let mio = Arc::new(Ioc3::new(timers, &crate::dev::ioc3::MIO, [0; 6], ByteBus::None));
     pci.attach(DevFn { device: MEDIAIO_IOC3_DEVICE, function: 0 }, mio.clone());
@@ -227,13 +232,14 @@ fn attach_mediaio(timers: &Arc<TimerManager>, cfg: &MachineConfig, bridge: &Brid
     rad.register_locks();
     io.devices.push(rad.clone());
     io.monitor.push(rad.clone());
+    let parts: Vec<SnapshotPart> = vec![("mediaio_ioc3", mio.clone()), ("mediaio_rad1", rad.clone())];
     let board = std::mem::replace(&mut io.reset, Box::new(|| {}));
     io.reset = Box::new(move || {
         board();
         mio.power_on();
         rad.reset();
     });
-    Ok(())
+    Ok(parts)
 }
 
 /// The module controller: one for the module, in front of every node's
@@ -264,12 +270,29 @@ fn board_records(records: &[(BoardRecord<'static>, u64)]) -> w1::Bus {
 
 /// The BaseIO's Bridge, as `upstream` reaches its host: revision, the board `records` on its
 /// one-wire line and, when the machine names an I/O PROM, the boot flash.
-fn build_baseio(cfg: &MachineConfig, upstream: crate::xtalk::Upstream, records: &[(BoardRecord<'static>, u64)]) -> Result<Arc<Bridge>, String> {
+/// The BaseIO's Bridge and the boot flash behind it, if it has one.
+fn build_baseio(cfg: &MachineConfig, upstream: crate::xtalk::Upstream, records: &[(BoardRecord<'static>, u64)]) -> Result<(Arc<Bridge>, Option<Arc<BaseioFlash>>), String> {
     let bridge = Bridge::new(upstream, &PIN_WIRING);
     bridge.set_revision(BRIDGE_REVISION);
     bridge.set_microlan(board_records(records));
-    load_io_prom(&bridge, cfg)?;
-    Ok(bridge)
+    let flash = load_io_prom(&bridge, cfg)?;
+    Ok((bridge, flash))
+}
+
+/// Add the deskside's own parts to the board's snapshot: `leaves` load before the Bridge,
+/// `after` once it has (the Crossbows its interrupts pass through).
+fn add_snapshot_parts(io: &mut BoardIo, leaves: Vec<SnapshotPart>, after: Vec<SnapshotPart>) {
+    let Some(snapshot) = io.snapshot.as_mut() else { return };
+    let at = snapshot.parts.iter().position(|(name, _)| *name == "bridge").unwrap_or(snapshot.parts.len());
+    snapshot.parts.splice(at..at, leaves);
+    snapshot.parts.extend(after);
+}
+
+type SnapshotPart = (&'static str, Arc<dyn Saveable + Send + Sync>);
+
+/// The baseio flash as a part, when the machine has one.
+fn flash_part(flash: Option<Arc<BaseioFlash>>) -> Vec<SnapshotPart> {
+    flash.into_iter().map(|f| ("baseio_flash", f as Arc<dyn Saveable + Send + Sync>)).collect()
 }
 
 /// A Crossbow hosted by `hosts` (node boards and their widgets) with the other `widgets` (a bit
@@ -351,21 +374,25 @@ fn origin2000(
     heartbeat: Arc<AtomicU64>,
 ) -> Result<BoardIo, String> {
     const ORIGIN2000_BASEIO_WIDGET: u8 = 8;
-    let mut bridge = None;
-    for (node, hub_widget) in nodes.iter().zip([9, 10]) {
+    const XBOWS: [&str; 2] = ["xbow", "xbow1"];
+    let (mut bridge, mut flash, mut xbows) = (None, None, Vec::new());
+    for ((node, hub_widget), name) in nodes.iter().zip([9, 10]).zip(XBOWS) {
         let first = bridge.is_none();
         let xbow = build_crossbow(&[(node, hub_widget)], if first { 1 << ORIGIN2000_BASEIO_WIDGET } else { 0 });
         node.chip.io.connect_widget(0, xbow.clone());
         node.chip.io.connect_widget(hub_widget, xbow.attach_widget(hub_widget, node.chip.widget_port()));
         if first {
-            let b = build_baseio(cfg, xbow.upstream(vec![node.chip.host_port(hub_widget)]), &[(BASEIO_RECORD, BASEIO_SERIAL)])?;
+            let (b, f) = build_baseio(cfg, xbow.upstream(vec![node.chip.host_port(hub_widget)]), &[(BASEIO_RECORD, BASEIO_SERIAL)])?;
             xbow.serve_bridge(ORIGIN2000_BASEIO_WIDGET, &b);
             node.chip.io.connect_widget(ORIGIN2000_BASEIO_WIDGET, xbow.attach_widget(ORIGIN2000_BASEIO_WIDGET, b.clone()));
-            bridge = Some(b);
+            (bridge, flash) = (Some(b), f);
         }
+        xbows.push((name, xbow as Arc<dyn Saveable + Send + Sync>));
     }
     let bridge = bridge.ok_or("a deskside has at least one node")?;
-    pci_devices(timers, cfg, bridge, &crate::dev::ioc3::BASEIO, controller, heartbeat)
+    let mut io = pci_devices(timers, cfg, bridge, &crate::dev::ioc3::BASEIO, controller, heartbeat)?;
+    add_snapshot_parts(&mut io, flash_part(flash), xbows);
+    Ok(io)
 }
 
 /// The Onyx2 (4P1G5 midplane): every node board is a host of the one Crossbow, which carries the
@@ -386,7 +413,7 @@ fn onyx2(
     let xbow = build_crossbow(&hubs.iter().map(|&(n, w)| (n, w)).collect::<Vec<_>>(), 1 << ONYX2_BASEIO_WIDGET | 1 << GRAPHICS_WIDGET);
     let owner_widget = hubs[hubs.len() - 1].1;
     let upstream = || xbow.upstream(hubs.iter().map(|(n, w)| n.chip.host_port(*w)).collect());
-    let bridge = build_baseio(cfg, upstream(), &[(BASEIO_G_RECORD, BASEIO_G_SERIAL), (MIO_RECORD, MIO_SERIAL)])?;
+    let (bridge, flash) = build_baseio(cfg, upstream(), &[(BASEIO_G_RECORD, BASEIO_G_SERIAL), (MIO_RECORD, MIO_SERIAL)])?;
     xbow.serve_bridge(ONYX2_BASEIO_WIDGET, &bridge);
 
     let status = crate::status::MachineStatus::without_ticks(heartbeat.clone());
@@ -432,7 +459,14 @@ fn onyx2(
     }
     let pci_bridge = bridge.clone();
     let mut io = pci_devices(timers, cfg, bridge, &crate::dev::ioc3::BASEIO6G, controller, heartbeat)?;
-    attach_mediaio(timers, cfg, &pci_bridge, &mut io)?;
+    let mut leaves = flash_part(flash);
+    leaves.extend(attach_mediaio(timers, cfg, &pci_bridge, &mut io)?);
+    add_snapshot_parts(&mut io, leaves, vec![("xbow", xbow.clone())]);
+    if pipe.is_some() {
+        if let Some(s) = io.snapshot.as_mut() {
+            s.refusal.get_or_insert_with(|| "its InfiniteReality pipe has no saved state wired in".into());
+        }
+    }
     status.set_scsi_wide(true);
     io.status = Some(status);
     if let Some(p) = pipe {
