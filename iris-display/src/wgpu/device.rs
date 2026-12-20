@@ -310,6 +310,11 @@ impl Gpu {
     /// Open the GPU `opts` asks for. Fails with the reasons each candidate
     /// backend gave when none works.
     pub fn new(opts: &GpuOptions) -> Result<Arc<Gpu>, String> {
+        // A test run that leaves the GPU to another job (CI's plain test
+        // jobs): every device open fails, so each GPU test skips.
+        if iris_env::TEST_GPU.get().is_some_and(|m| m.eq_ignore_ascii_case("skip")) {
+            return Err("IRIS_TEST_GPU=skip".into());
+        }
         #[cfg(windows)]
         load_warp_override();
         // wgpu's own `WGPU_BACKEND` (a comma list: vulkan, metal, dx12, gl)

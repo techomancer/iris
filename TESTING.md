@@ -82,7 +82,8 @@ fault, snapshot and direct-presentation rules. They need a GPU or a software
 adapter (WARP, lavapipe). Without one they print `skipped` and pass, so set
 `IRIS_TEST_GPU=require` when a missing adapter should fail them instead, and
 `IRIS_TEST_GPU=software` to run the unit tests on the software adapter even
-where a hardware one exists.
+where a hardware one exists. `IRIS_TEST_GPU=skip` skips them even where there
+is a GPU; CI's plain test jobs set it and leave them to the GPU job.
 
 ```sh
 IRIS_TEST_GPU=require cargo test -p iris -p iris-display -p iris-mgras --features wgpu --lib -- wgpu:: gpu_fault mgras_tests::wgpu_
@@ -98,7 +99,12 @@ that comes with Windows: on Windows' own, most IMPACT unit tests crash the test
 process and two VPro unit tests run for many minutes. Unpack the package
 anywhere outside the test binary's folder and point `IRIS_WGPU_WARP_DLL` at its x64
 `d3d10warp.dll`. The IMPACT unit tests also need more than the default 2 MiB
-test-thread stack on WARP:
+test-thread stack on WARP.
+
+The IMPACT and VPro raster kernels do not compile with FXC, the old D3D12
+shader compiler. x86-64 Windows builds link DXC statically (wgpu's
+`static-dxc`), so D3D12 always has it; ARM64 Windows has no static DXC and
+needs `WGPU_DX12_COMPILER=dxc` with a `dxcompiler.dll` on the `PATH`.
 
 ```sh
 IRIS_WGPU_WARP_DLL='C:\warp\build\native\bin\x64\d3d10warp.dll' IRIS_TEST_GPU=software \

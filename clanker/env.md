@@ -255,7 +255,7 @@ and empty are off, anything else on. Numbers are decimal or `0x` hex.
 | `IRIS_TEST_BENCH_SECS` | text | Benchmarks: seconds to run (a decimal, e.g. 0.5) |
 | `IRIS_TEST_CAPTURE` | text | Host audio tests: capture to this file |
 | `IRIS_TEST_CPU_ELF` | text | cpu-tests: the ELF to run |
-| `IRIS_TEST_GPU` | text | GPU tests: require (fail without a GPU), software (accept a software adapter); default: skip without one |
+| `IRIS_TEST_GPU` | text | GPU tests: require (fail without a GPU), software (accept a software adapter), skip (open none); default: skip without one |
 | `IRIS_TEST_HOT_PATH_BINARY` | text | Hot-path check: the binary to inspect |
 | `IRIS_TEST_HTTP_URL` | text | HTTP disk test: the image URL |
 | `IRIS_TEST_IP30_PROM` | text | Octane tests: this PROM file instead of the built-in one |

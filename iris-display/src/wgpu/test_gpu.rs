@@ -10,6 +10,8 @@
 //! D3D12, lavapipe or SwiftShader on Vulkan) even where a hardware one
 //! exists. Boards opened through their configuration (`gate::open_raster_gpu`)
 //! take what `auto` finds, which on a CI runner is the software adapter.
+//! `IRIS_TEST_GPU=skip` makes every device open fail, so the GPU tests skip
+//! even on a host that has a GPU (CI jobs that leave them to the GPU job).
 
 use std::sync::Arc;
 
