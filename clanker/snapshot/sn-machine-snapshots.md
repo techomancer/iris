@@ -1,6 +1,6 @@
 # SN machine snapshots: what is saved, what is refused, and the next stages
 
-Status: stage 1 (Origin 200, one node) built 2026-12-20. Stages 2 and 3 open.
+Status: stage 1 built 2026-12-20: Origin 200, and one-node Origin 2000 and Onyx2 without a pipe. Stages 2 and 3 open.
 
 ## Layout
 
@@ -23,8 +23,11 @@ I/O hands over an `sn::IoSnapshot` in `BoardIo::snapshot` (`None` = refused).
 
 - More than one node (stage 3).
 - `BoardIo::snapshot` is `None` (every IP35 builder) or carries a refusal
-  (IP27 `pci_devices` refuses when `ModuleController::saveable` is `None`:
-  the Origin 2000 / Onyx2 `ModuleManagement` has none yet).
+  (IP27 `pci_devices` refuses when `ModuleController::saveable` is `None`;
+  both controllers save now). Onyx2 with a Kona pipe: refused in `onyx2()`.
+- The deskside parts are added in `ip27_machine::add_snapshot_parts`: BaseIO
+  flash (AmdCore save/load) and MediaIO IOC3/RAD1 before the Bridge, Crossbows
+  after it. No `sync_links` as on the Octane: the Bridge asks the Xbow live.
 - Bedrock and the IP35 flash refuse in their `NodeSnapshot`.
 - Hub PI: the PROM's liveness poll holding a slice (`Pi::snapshot_blocker`).
 - Any machine: `snapshot::write` refuses a CPU state whose `cache.held_lines`
@@ -44,8 +47,8 @@ I/O hands over an `sn::IoSnapshot` in `BoardIo::snapshot` (`None` = refused).
 
 ## Next
 
-- Stage 1 remainder: Origin 2000 single node needs `Origin2000Module` (MSC,
-  MMSC, adapters) saved and the BaseIO flash (AMD core mode; read-only part).
-  Onyx2 graphics (Kona) has `save_chunks` but nothing wires it in.
+- Onyx2 graphics (Kona) has `save_chunks` but nothing wires it in.
+- `Origin2000Module::power_on` does not reset the UST control byte to 0xff,
+  though its doc says the port reads all ones from power-on (found 2026-12-20).
 - Stage 2: IP35 (Bedrock units, its flash, L1, PIC, IOC4, BCM5701).
 - Stage 3: multi-node (concatenate lists per node; peers' NI link state).

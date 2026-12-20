@@ -22,7 +22,7 @@ fn bridge_on(cfg: &MachineConfig, m: &Machine<Hub, NodeFlash>, hosts: &[(usize, 
     let boards: Vec<_> = hosts.iter().map(|&(n, w)| (&m.nodes[n], w)).collect();
     let xbow = build_crossbow(&boards, 1 << baseio);
     let up = xbow.upstream(boards.iter().map(|(n, w)| n.chip.host_port(*w)).collect());
-    let bridge = build_baseio(cfg, up, &[]).unwrap();
+    let (bridge, _) = build_baseio(cfg, up, &[]).unwrap();
     xbow.serve_bridge(baseio, &bridge);
     bridge
 }
@@ -633,4 +633,22 @@ fn pipe_dma_rate() {
         }
         println!("pipe DMA through the Hub: {best:.1} MiB/s");
     });
+}
+
+/// One node of an Origin 2000 or an Onyx2 (no pipe), with one or two processors, saves and
+/// restores: the module controller, the Crossbow, the BaseIO flash and, on the Onyx2, the MediaIO
+/// come back with the node.
+#[test]
+fn a_restored_origin_2000_continues_from_the_saved_state() {
+    test_support::a_restored_machine_continues(ORIGIN_2000_PROFILE, 1);
+}
+
+#[test]
+fn a_restored_two_processor_origin_2000_continues_from_the_saved_state() {
+    test_support::a_restored_machine_continues(ORIGIN_2000_PROFILE, 2);
+}
+
+#[test]
+fn a_restored_onyx2_continues_from_the_saved_state() {
+    test_support::a_restored_machine_continues(ONYX2_PROFILE, 1);
 }

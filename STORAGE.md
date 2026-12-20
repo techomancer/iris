@@ -234,17 +234,20 @@ adds **zero bytes** to disk for any RAM region that didn't change — same
 storage model as Docker layers. A snapshot records which CPU it was taken on
 (R4400/R5000/R10000) and refuses to restore onto a different CPU model.
 
-Snapshots work on the Indy, Indigo2 (IP22 and IP28), O2, Octane and Origin
-200, and so does `iris-ci rollback`. The Origin 2000, Onyx2, Fuel, Tezro,
-Origin 3200 and Onyx 3000 refuse a save or load with the reason: their node or
-module hardware has no saved state yet. The O2 and the Octane save in this format too.
+Snapshots work on the Indy, Indigo2 (IP22 and IP28), O2, Octane, Origin 200,
+and a one-node Origin 2000 or Onyx2 without an InfiniteReality pipe, and so
+does `iris-ci rollback`. A two-node Origin 2000 or Onyx2, an Onyx2 with a pipe,
+and the Fuel, Tezro, Origin 3200 and Onyx 3000 refuse a save or load with the
+reason: their node hardware or pipe has no saved state yet. The O2 and the Octane save in this format too.
 An Octane snapshot covers one or two processors and may include IMPACT or VPro
 V6/V8/V10/V12 graphics; it loads only into an Octane with the same number of
 processors. With virtio-serial, a save or load is refused with the reason.
-An Origin 200 snapshot covers one or two processors the same way, with the
-node's memory, the Hub, the node flash, the module controller and its store,
-the Timekeeper and the I/O devices; loading it rewrites the configured `flash`,
-`controller_store` and NVRAM files with what it holds.
+An Origin 200, Origin 2000 or Onyx2 snapshot covers one or two processors the
+same way, with the node's memory, the Hub, the node flash, the module
+controller and its store, the Timekeeper and the I/O devices (on the
+desksides also the Crossbow, the BaseIO flash and the Onyx2's MediaIO);
+loading it rewrites the configured `flash`, `controller_store` and NVRAM files
+with what it holds.
 
 A save is refused while a processor runs from its cache, as a PROM does early
 in power-on before it has started memory: a snapshot does not carry cache

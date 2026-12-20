@@ -337,8 +337,9 @@ fn build_cpu(
 }
 
 /// Load the BaseIO card's boot flash with the I/O PROM the machine's table names, else the
-/// one built into iris (a build without `embedded-proms` leaves the flash empty).
-pub(crate) fn load_io_prom(bridge: &Bridge, cfg: &MachineConfig) -> Result<(), String> {
+/// one built into iris (a build without `embedded-proms` leaves the flash empty), and return
+/// the part it attached.
+pub(crate) fn load_io_prom(bridge: &Bridge, cfg: &MachineConfig) -> Result<Option<Arc<crate::dev::baseio_flash::BaseioFlash>>, String> {
     let table = cfg.machine.profile.table_name().unwrap_or_default();
     let configured = cfg.ip27_section().and_then(|s| s.io_prom.as_deref());
     // "(embedded)" and an unset `io_prom` both mean the built-in PROM; a named file must exist.
@@ -348,14 +349,15 @@ pub(crate) fn load_io_prom(bridge: &Bridge, cfg: &MachineConfig) -> Result<(), S
         // Unset, and not built in: leave the flash empty, as before.
         None => match crate::dev::embedded_prom::get(crate::dev::embedded_prom::EmbeddedProm::Io6) {
             Ok(built_in) => built_in,
-            Err(_) if configured.is_none() => return Ok(()),
+            Err(_) if configured.is_none() => return Ok(None),
             Err(e) => return Err(format!("machine.io_prom: {e}")),
         },
     };
     let flash = crate::dev::baseio_flash::BaseioFlash::new(&file)
         .map_err(|e| format!("machine.io_prom {}: {e}", named.unwrap_or("(embedded)")))?;
-    bridge.attach_flash(0, Arc::new(flash), crate::dev::baseio_flash::SIZE as u32);
-    Ok(())
+    let flash = Arc::new(flash);
+    bridge.attach_flash(0, flash.clone(), crate::dev::baseio_flash::SIZE as u32);
+    Ok(Some(flash))
 }
 
 /// The two ISP1040s behind the I/O board's Bridge.

@@ -150,6 +150,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 - A two-processor Octane saves and restores snapshots (monitor `save` and `load`, iris-ci `save`, `restore` and
   `rollback`); a snapshot loads only with the processor count it was taken with. Octane.
 - The Origin 200 saves and restores snapshots, with one or two processors. Origin 200.
+- A one-node Origin 2000, and a one-node Onyx2 without a graphics pipe, save and restore snapshots, with one or two
+  processors. Origin 2000, Onyx2.
 - A snapshot saved while the PROM still ran from processor cache is refused at the save with the reason; before, the
   save succeeded and its load was refused. All MIPS machines.
 - Saved states, and the iPad's resume, load again for a machine whose uncompressed CHD the guest wrote to; they were

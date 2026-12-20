@@ -93,6 +93,22 @@ impl BusDevice for BaseioFlash {
     }
 }
 
+/// The command engine's mode: the image is the I/O PROM the machine was built with, and the
+/// part never changes it.
+impl crate::traits::Saveable for BaseioFlash {
+    fn save_state(&self) -> toml::Value {
+        self.core.lock().save()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        self.core.lock().load(v)?;
+        // What a read returns may have changed.
+        #[cfg(feature = "jitv2")]
+        self.code.1.fetch_add(1, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +154,32 @@ mod tests {
         // A stray cycle in the array mode is refused too, and nothing sticks.
         assert_eq!(f.write16(0x40, 0x55), BUS_ERR);
         assert_eq!(f.read16(0).data, 0xabcd);
+    }
+
+    /// A part saved in autoselect loads into a fresh one still answering the codes, and a reset
+    /// returns both to the array; a save of the loaded part matches.
+    #[test]
+    fn save_load_save_round_trips_autoselect() {
+        use crate::traits::Saveable;
+        let image = [0xab, 0xcd, 0xef, 0x01];
+        let a = BaseioFlash::new(&image).unwrap();
+        cycles(&a, &[(0xaaaa, 0xaa), (0x5554, 0x55), (0xaaaa, 0x90)]);
+        let saved = a.save_state();
+        let b = BaseioFlash::new(&image).unwrap();
+        b.load_state(&saved).unwrap();
+        assert_eq!(b.save_state(), saved);
+        for f in [&a, &b] {
+            assert_eq!(f.read16(0).data, MANUFACTURER);
+            cycles(f, &[(0, 0xf0)]);
+            assert_eq!(f.read16(0).data, 0xabcd);
+        }
+        // Half an unlock carries over too.
+        cycles(&a, &[(0xaaaa, 0xaa)]);
+        b.load_state(&a.save_state()).unwrap();
+        cycles(&b, &[(0x5554, 0x55), (0xaaaa, 0x90)]);
+        assert_eq!(b.read16(2).data, DEVICE);
+        let mut bad = saved.clone();
+        bad.as_table_mut().unwrap().insert("mode".into(), toml::Value::String("0x63".into()));
+        assert!(b.load_state(&bad).unwrap_err().contains("mode"));
     }
 }

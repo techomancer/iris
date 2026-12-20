@@ -77,4 +77,8 @@ console works without setup. `io_prom` names an image to use instead.
   is then reached through its own number. Each processor's ppmem window shows
   both nodes' memory at the same addresses, whatever their bank sizes and
   numbers, so both nodes run at the same speed.
-- Snapshots are not supported.
+- Snapshots (monitor `save` and `load`, iris-ci `save`, `restore` and
+  `rollback`) cover a one-node machine with one or two processors; a two-node
+  one is refused. A save is refused while the PROM runs from processor cache,
+  early in power-on. Loading a snapshot rewrites the `flash`,
+  `controller_store` and NVRAM files with what it holds.
