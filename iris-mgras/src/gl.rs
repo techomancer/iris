@@ -166,7 +166,9 @@ pub(super) mod tok {
     /// glReadPixels into host memory (libGLcore GetPixels*): 1 word; the
     /// read block comes from RSS_REG_SHADOW, the host DMA follows.
     pub const GET_PIXELS: u32 = 0x0DB;
-    /// glReadBuffer: words, the third the GL enum (0x404 front, 0x405 back).
+    /// glReadBuffer: 3 words, the read selectors before and after an odd
+    /// number of swaps (see `Gl::read_selector`), then the GL enum (0x404
+    /// front, 0x405 back).
     pub const READ_BUFFER: u32 = 0x044;
     /// End of a pixel operation: the raster registers saved by SAVE_RSS
     /// come back.
@@ -221,8 +223,8 @@ pub(super) mod tok {
     /// left, 8 back right; 0 none), then 2 words not decoded (1, 0 seen).
     pub const DRAW_BUFFER: u32 = 0x049;
     /// Kernel token (MgrasValidateBanks, at every swap and window
-    /// validation): the bank GL draws into from now on, main buffers then
-    /// the second set (see `Gl::set_draw_bank`).
+    /// validation): the bank GL draws into from now on, the window's then
+    /// the read drawable's (see `Gl::set_draw_bank`).
     pub const VALIDATE_BANKS: u32 = 0x098;
     /// IRIS GL through IGLOO (libGLcore mgras_igloo.c): swaptmesh,
     /// lmcolor(LMC_COLOR) on / off, n3f (a normal, 3 floats).
@@ -600,7 +602,17 @@ pub struct Gl {
     /// The pixel block (block_xystarti / endi, window coordinates) the
     /// driver last set through RSS_REG_SHADOW / SET, and glReadBuffer back.
     pub pixel_block: [u32; 2],
+    /// glReadBuffer: GL_BACK (for READ_BUFFER tokens without selectors),
+    /// and the selectors libGLcore sends, from the read drawable's visual,
+    /// before an odd number of swaps and after (`read_selector`), with
+    /// `read_sel_known` once a token carried them.
     read_back: u32,
+    read_sel: [u32; 2],
+    read_sel_known: u32,
+    /// The bank the read drawable draws into, as the kernel names it with
+    /// the draw bank (VALIDATE_BANKS' second word, a context image's word
+    /// 17); `banks_known` covers both.
+    read_bank: u32,
     /// Between SAVE_RSS and RESTORE_RSS: a GL pixel operation, whose
     /// register lists belong inside the raster bracket. 2 denotes a
     /// framebuffer read, whose DMA bytes need GE component ordering.
@@ -685,10 +697,11 @@ impl Gl {
         let w = &self.window;
         format!(
             "  window: valid {} origin {:#x} mode {:#x} PP1winmode {:#x} DRBpointers {:#x} masks {:x?} read origin {:#x} DRB {:#x}\n  \
-             draw buffer bits {:#x}, swapped {}, colour mask {:#x}\n  \
+             draw buffer bits {:#x}, swapped {}, read selectors {:?} (sent {}) read bank {}, colour mask {:#x}\n  \
              viewport x {}..{} y {}..{}, scissor {} {:?}\n  \
              colour {:?}, clear colour {:?}, lighting {} (lights {:#x}), depth test {}",
-            w.valid, w.origin, w.mode, w.pp1winmode, w.drb, w.masks, w.read_origin, w.read_drb, self.draw_bits, self.swapped, self.color_mask,
+            w.valid, w.origin, w.mode, w.pp1winmode, w.drb, w.masks, w.read_origin, w.read_drb, self.draw_bits, self.swapped,
+            self.read_sel, self.read_sel_known, self.read_bank, self.color_mask,
             self.vp.x0, self.vp.x1, self.vp.y0, self.vp.y1, self.scissor_test, self.scissor,
             self.color, self.clear_color, self.lt.on, self.lights_on, self.depth_test)
     }
@@ -1221,7 +1234,7 @@ impl Gl {
                 self.set_state(|g| g.stipple_rows = rows, sink);
             }
             tok::FLUSH => self.end_raster(sink),
-            tok::VALIDATE_BANKS => self.set_draw_bank(w0, sink),
+            tok::VALIDATE_BANKS => self.set_draw_bank(w0, d.get(1).copied().unwrap_or(w0), sink),
             tok::DRAW_BUFFER => {
                 self.end_raster(sink);
                 self.draw_bits = w0;
@@ -1272,7 +1285,14 @@ impl Gl {
                 sink.rss_write(super::rss::reg::XFER_Z, z, false);
             }
             tok::INDEX_MASK => self.set_state(|g| g.index_mask = w0 & 0xFFF, sink),
-            tok::READ_BUFFER => self.read_back = (d.get(2) == Some(&0x405)) as u32,
+            tok::READ_BUFFER => {
+                // [selector unswapped, selector swapped, GL enum]; older
+                // one-word forms carry only the enum.
+                let src = if d.len() >= 3 { d[2] } else { w0 };
+                self.read_back = (src == 0x405) as u32;
+                self.read_sel_known = (d.len() >= 3) as u32;
+                self.read_sel = [w0 & 7, d.get(1).copied().unwrap_or(0) & 7];
+            }
             tok::SAVE_RSS => {
                 self.pixel_op = 1;
                 self.pixel_planes = d.get(3).copied().unwrap_or(0);
@@ -2011,12 +2031,14 @@ impl Gl {
             super::rss::ZST_PAGE
         } else {
             let w = read_drb;
-            let (a, b) = (w & 0x3FF, (w >> 10) & 0x3FF);
-            // 12-bit pairs: both buffers are halves of A's page (the read
-            // field below picks the half), whatever DRB's B page says. A
-            // drawable with one buffer (a pbuffer) has no second page.
-            let back = (self.read_back != 0) != (self.swapped != 0) && !self.rgb12_pair() && !self.ci_pair() && b != 0;
-            (w & !0x3FF) | if back { b } else { a }
+            let a = w & 0x3FF;
+            // A drawable with one buffer has no second page: the kernel
+            // repeats A there (B 0 is the same, from older images).
+            let b = match (w >> 10) & 0x3FF {
+                0 => a,
+                b => b,
+            };
+            (w & !0x3FF) | if self.read_selector() & 2 != 0 { b } else { a }
         };
         sink.rss_write(re::DRBPOINTERS, drb, false);
         // Reading another origin or page than the window draws into: the
@@ -2029,8 +2051,8 @@ impl Gl {
         }
         if !depth && (self.rgb12_pair() || self.ci_pair()) {
             // 12-bit pairs: the read field picks the half.
-            let b = (self.read_back != 0) != (self.swapped != 0);
-            sink.rss_write(re::PP1FILLMODE, (self.pp1_base() & !(0x1F << 21)) | (b as u32) << 21, false);
+            let b = self.read_selector() & 1;
+            sink.rss_write(re::PP1FILLMODE, (self.pp1_base() & !(0x1F << 21)) | b << 21, false);
         }
         // GET_PIXELS' word is the transfer control the host starts it
         // with: 0x4009 a DMA read, 0x400A a PIO read through the char
@@ -2602,11 +2624,37 @@ impl Gl {
     /// A. Counting swaps instead loses the phase for good on any swap the
     /// GE does not see, and every other frame then lands in the shown
     /// buffer.
-    pub fn set_draw_bank(&mut self, bank: u32, sink: &mut dyn Hq3Sink) {
+    /// The second bank, `read_bank`, is the read drawable's (the draw
+    /// bank again when the context reads where it draws).
+    pub fn set_draw_bank(&mut self, bank: u32, read_bank: u32, sink: &mut dyn Hq3Sink) {
         crate::pf_instant!(crate::perfetto::events::MGRAS_DRAW_BANK, bank);
         self.end_raster(sink);
         self.swapped = (bank & 1 == 0) as u32;
+        self.read_bank = read_bank & 1;
         self.banks_known = 1;
+    }
+
+    /// Where a colour read goes, from glReadBuffer: bit 0 the high half of
+    /// a 12-bit pair (the PP1 read field), bit 1 the B page (DRBpointers
+    /// bits 19:10). libGLcore's READ_BUFFER selectors say this for the
+    /// read drawable's visual, one before an odd number of swaps of the
+    /// read drawable and one after (24-bit GL_BACK [2, 0], 12-bit and
+    /// colour index [1, 0], GL_FRONT the reverse, single-buffered [0, 0];
+    /// stereo uses all four; 4 is added when the visual has aux buffers).
+    /// The read drawable's swap state is its bank, as the draw bank is the
+    /// window's. Without selectors: GL_BACK against the window's swaps, in
+    /// the page or the half the context draws its buffers in.
+    fn read_selector(&self) -> u32 {
+        if self.read_sel_known != 0 {
+            let swapped = if self.banks_known != 0 { self.read_bank == 0 } else { self.swapped != 0 };
+            return self.read_sel[swapped as usize] & 3;
+        }
+        let back = (self.read_back != 0) != (self.swapped != 0);
+        match (back, self.rgb12_pair() || self.ci_pair()) {
+            (false, _) => 0,
+            (true, true) => 1,
+            (true, false) => 2,
+        }
     }
 
     /// The buffers drawn into, from DRAW_BUFFER (libGLcore's
@@ -2620,10 +2668,6 @@ impl Gl {
         (self.draw_words != 0).then(|| if self.swapped != 0 { self.draw_bits_swapped } else { self.draw_bits & 0x7F })
     }
 
-    /// The DRBpointers value for the colour buffer drawn into: the window's
-    /// pointers with bits 9:0 set to the page drawn (A in bits 9:0, B in
-    /// 19:10 of the window's value); unchanged for both buffers (PP1 draw
-    /// field 3 writes both pages) and for the overlay.
     /// The origin and DRB pointers a read (glReadPixels, the copy's source)
     /// goes to: the read drawable's, or the window's when it names none.
     fn read_window(&self) -> (u32, u32) {
@@ -2631,6 +2675,10 @@ impl Gl {
         if w.read_origin == 0 && w.read_drb == 0 { (w.origin, w.drb) } else { (w.read_origin, w.read_drb) }
     }
 
+    /// The DRBpointers value for the colour buffer drawn into: the window's
+    /// pointers with bits 9:0 set to the page drawn (A in bits 9:0, B in
+    /// 19:10 of the window's value); unchanged for both buffers (PP1 draw
+    /// field 3 writes both pages) and for the overlay.
     fn draw_pointers(&self) -> u32 {
         let drb = self.window.drb;
         // 12-bit pairs and colour index: both buffers are in A's pages.

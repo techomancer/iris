@@ -78,6 +78,20 @@ microcode and the revision checks in libGLcore may take other paths.
     modelled.
   - vissweep: 4,4,4,4 db pbuffer passes on the board, fails here.
 
+- Read drawables (glXMakeCurrentReadSGI, `test/gltest/readdraw.c`,
+  2026-12-19, results/readdraw/ on the share): every window visual
+  (12,12,12, 8,8,8,8, 5,5,5,1, 4,4,4,4; double and single) passes on the
+  board and on the twin. The read follows the READ_BUFFER selectors and
+  the read drawable's own bank (VALIDATE_BANKS word 1); using the window's
+  bank instead fails 10 checks per double-buffered visual. Pbuffers:
+  glXChooseFBConfigSGIX asked for RGB sizes and window+pbuffer drawables
+  returns a 12,12,12 config whose pbuffer is BadAlloc on both; asked for
+  the pbuffer bit alone it gives usable ones. A single-buffered pbuffer
+  (0x5a, 8,8,8,8) passes on both. A double-buffered one
+  (0x54, 5,5,5,1) does not swap like a window on the board; the twin
+  follows the same pattern but reads black in round 0 and returns
+  distorted colours (00c6ff for 00ffff): open.
+
 **Piglit** (`lists/vpro.list`, 2026-11-08/09): the board 130 pass, 41
 fail, 24 crash, 224 skip; the emulated twin (results/emu2, before the fog
 and flat-line fixes) 116 pass, 54 fail. Passing on the board, failing

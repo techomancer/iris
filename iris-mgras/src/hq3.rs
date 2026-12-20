@@ -957,8 +957,9 @@ impl Hq3Engine {
                     sink.trace(format!("context {:#x}: window changed", img[0]));
                 }
                 self.apply_window(img[2], img[3], masks, img[13], img[4], img[14], img[15], sink);
-                // Words 16-17: the banks drawn into (MgrasValidateBanks).
-                self.gl.set_draw_bank(img[16], sink);
+                // Words 16-17: the banks the window and the read drawable
+                // draw into (MgrasValidateBanks).
+                self.gl.set_draw_bank(img[16], img[17], sink);
                 sink.set_flags(host::FLAG_CONTEXT_LOADED);
             }
             return;

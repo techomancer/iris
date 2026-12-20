@@ -65,7 +65,9 @@ registers), `bdinfo` (the board-info record gfxinfo reads), `lodtest` (which
 mip level or blend a board picks per texel-to-pixel ratio), `aatest` (the
 coverage a board gives antialiased lines, by slope and sub-pixel offset;
 `aasweep.sh`) and `xcover` (a grid of small windows over a GL window, for
-many-rectangle clipping; `cidtest.sh`). `imgsweep.sh` saves one GL readback per glprim case for
+many-rectangle clipping; `cidtest.sh`), `readdraw` (reads and copies
+from another drawable through glXMakeCurrentReadSGI: a second window or
+a pbuffer, front and back, across swap phases). `imgsweep.sh` saves one GL readback per glprim case for
 comparing two machines (`imgsweep-compare.sh`; the O2 against the real one:
 `clanker/testing/o2-image-sweep-against-the-real-o2.md`). `irix.sh`
 builds them with MIPSpro. A real IMPACT to compare with:
