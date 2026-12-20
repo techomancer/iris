@@ -23,7 +23,8 @@
 use crate::cpu::parts;
 use crate::devlog::LogModule;
 use crate::dlog;
-use crate::traits::{BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, Device, Resettable, BUS_ERR, BUS_OK};
+use crate::snapshot::{field_u64_vec, StateTable};
+use crate::traits::{BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, Device, Resettable, Saveable, BUS_ERR, BUS_OK};
 use parking_lot::Mutex;
 use std::io;
 use std::path::Path;
@@ -162,15 +163,46 @@ const GEOMETRY: Geometry = Geometry {
     log: LogModule::Hub,
 };
 
+/// The longest run of command cycles that leaves the part outside array
+/// mode: autoselect (three cycles, the run shortened to them each time it is
+/// entered) followed by the five cycles before a sector erase's last.
+const MAX_COMMAND_CYCLES: usize = 8;
+
 struct State {
     data: Vec<u8>,
     core: AmdCore,
     backing: Option<FlashBacking>,
+    /// The command cycles (offset, byte) the engine took since it was last in
+    /// array mode. Replaying them on a reset engine reaches the same command
+    /// state, which is how a snapshot carries it.
+    commands: [(usize, u8); MAX_COMMAND_CYCLES],
+    command_count: usize,
 }
 
 impl State {
     fn new(data: Vec<u8>, backing: Option<FlashBacking>) -> Self {
-        Self { data, core: AmdCore::new(GEOMETRY), backing }
+        Self { data, core: AmdCore::new(GEOMETRY), backing, commands: [(0, 0); MAX_COMMAND_CYCLES], command_count: 0 }
+    }
+
+    fn reset(&mut self) {
+        self.core.reset();
+        self.command_count = 0;
+    }
+
+    /// Note a cycle the engine took without returning to array mode.
+    fn note_command(&mut self, off: usize, v: u8) {
+        if v == 0x90 {
+            // Autoselect: the three cycles that enter it reach it from array mode too.
+            let n = self.command_count;
+            self.commands.copy_within(n.saturating_sub(2)..n, 0);
+            self.command_count = n.min(2);
+        }
+        if self.command_count == MAX_COMMAND_CYCLES {
+            // Not reachable with this engine; forget rather than overrun.
+            self.command_count = 0;
+        }
+        self.commands[self.command_count] = (off, v);
+        self.command_count += 1;
     }
 
     fn read(&mut self, off: usize) -> u8 {
@@ -191,7 +223,8 @@ impl State {
     fn write(&mut self, off: usize, v: u8) {
         // An unsupported cycle is logged by the engine and leaves the part in
         // array mode; the bus answers either way.
-        if let Ok(Effect::Program { offset, value }) = self.core.write16(off, u16::from(v)) {
+        let result = self.core.write16(off, u16::from(v));
+        if let Ok(Effect::Program { offset, value }) = result {
             self.data[offset] &= value as u8;
             self.persist(offset, 1);
         }
@@ -202,6 +235,12 @@ impl State {
             self.data[start..start + SECTOR_SIZE].fill(0xff);
             self.persist(start, SECTOR_SIZE);
             self.core.finish_erase(true);
+        }
+        // A program's data cycle, an erase, a reset (F0) and a refused cycle
+        // all leave the engine in array mode; any other cycle moves it on.
+        match result {
+            Ok(Effect::None) if v != 0xf0 && erase.is_none() => self.note_command(off, v),
+            _ => self.command_count = 0,
         }
     }
 }
@@ -242,6 +281,24 @@ impl NodeFlash {
         self.st.lock().data.clone()
     }
 
+    /// Put back the bytes [`Self::contents`] took for a snapshot, and rewrite
+    /// the backing file with them: after a restore the file holds what the
+    /// guest's flash holds.
+    pub fn restore_contents(&self, bytes: &[u8]) -> Result<(), String> {
+        if bytes.len() != SIZE {
+            return Err(format!("saved node flash is {} bytes, the part holds {SIZE}", bytes.len()));
+        }
+        let mut st = self.st.lock();
+        st.data.copy_from_slice(bytes);
+        let State { data, backing, .. } = &mut *st;
+        if let Some(b) = backing {
+            b.write_range(0, data).map_err(|e| format!("node flash: rewriting the backing file: {e}"))?;
+        }
+        drop(st);
+        self.wrote();
+        Ok(())
+    }
+
     /// The chip, byte addressed from its first byte.
     pub fn chip(self: &Arc<Self>) -> Arc<dyn BusDevice> {
         Arc::new(Chip(self.clone()))
@@ -256,7 +313,7 @@ impl NodeFlash {
 impl Resettable for NodeFlash {
     /// The chip returns to array reads; its contents survive.
     fn power_on(&self) {
-        self.st.lock().core.reset();
+        self.st.lock().reset();
     }
 }
 
@@ -267,6 +324,62 @@ impl Device for NodeFlash {
     fn stop(&self) {}
     fn is_running(&self) -> bool {
         false
+    }
+}
+
+/// The part for a snapshot: its command state, as the cycles since it was
+/// last in array mode. The array's bytes are the machine's to store as a file
+/// of their own, through [`NodeFlash::contents`], and come back through
+/// [`NodeFlash::restore_contents`], which also rewrites the backing file, as
+/// the Octane's flash does. Program and erase finish inside their write, so
+/// nothing else is ever in flight.
+impl Saveable for NodeFlash {
+    fn save_state(&self) -> toml::Value {
+        let st = self.st.lock();
+        let cycles: Vec<u64> =
+            st.commands[..st.command_count].iter().map(|&(off, v)| (off as u64) << 8 | u64::from(v)).collect();
+        StateTable::new().u64s("command_cycles", &cycles).build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let cycles = field_u64_vec(v, "command_cycles")?;
+        if cycles.len() > MAX_COMMAND_CYCLES {
+            return Err(format!("command_cycles: {} cycles, at most {MAX_COMMAND_CYCLES}", cycles.len()));
+        }
+        let mut st = self.st.lock();
+        st.reset();
+        for c in cycles {
+            let (off, byte) = ((c >> 8) as usize, c as u8);
+            if off >= SIZE || !matches!(st.core.write16(off, u16::from(byte)), Ok(Effect::None)) {
+                st.reset();
+                return Err(format!("command_cycles: {byte:#04x} at {off:#x} is not a step of a command"));
+            }
+            st.note_command(off, byte);
+        }
+        drop(st);
+        self.wrote();
+        Ok(())
+    }
+}
+
+impl crate::sn::NodeSnapshot for NodeFlash {
+    fn snapshot_refusal(&self) -> Option<String> {
+        None
+    }
+    fn save_node(&self) -> toml::Value {
+        self.save_state()
+    }
+    fn load_node(&self, v: &toml::Value) -> Result<(), String> {
+        self.load_state(v)
+    }
+    fn contents(&self) -> Option<Vec<u8>> {
+        Some(NodeFlash::contents(self))
+    }
+    fn contents_len(&self) -> Option<usize> {
+        Some(SIZE)
+    }
+    fn restore_contents(&self, bytes: &[u8]) -> Result<(), String> {
+        NodeFlash::restore_contents(self, bytes)
     }
 }
 
@@ -501,6 +614,50 @@ mod tests {
             command(&f, off, v);
         }
         assert_eq!(w.read8(5).data, 0x42, "the narrow writes started no command");
+    }
+
+    /// A part halfway through a command (unlocked for a program) saves, loads
+    /// into a fresh part and saves again to the same state; the restored bytes
+    /// land in its backing file, and the program's data cycle then does the
+    /// same on both. A part in autoselect comes back reading the codes.
+    #[test]
+    fn save_load_save_round_trips_a_command_in_progress() {
+        let src = NodeFlash::new(vec![0xff; SIZE]).unwrap();
+        program(&src, 0x10, 0x3c);
+        for (off, v) in [(0x5555, 0xaa), (0x2aaa, 0x55), (0x5555, 0xa0)] {
+            command(&src, off, v);
+        }
+        let saved = src.save_state();
+
+        let dir = crate::test_temp::TempPath::dir("node-flash-snap");
+        let path = dir.join("flash.raw");
+        let dst = NodeFlash::with_file(vec![0xff; SIZE], &path).unwrap();
+        dst.power_on();
+        dst.restore_contents(&src.contents()).unwrap();
+        dst.load_state(&saved).unwrap();
+        assert_eq!(dst.save_state(), saved);
+        assert_eq!(std::fs::read(&path).unwrap()[0x10], 0x3c);
+        for f in [&src, &dst] {
+            command(f, 0x20, 0x81);
+        }
+        assert_eq!(dst.contents(), src.contents());
+        assert_eq!(dst.chip().read8(0x20).data, 0x81);
+        assert_eq!(std::fs::read(&path).unwrap()[0x20], 0x81);
+        assert_eq!(dst.save_state(), src.save_state());
+
+        // Autoselect entered twice over stays three cycles long and comes back.
+        for _ in 0..2 {
+            for (off, v) in [(0x5555, 0xaa), (0x2aaa, 0x55), (0x5555, 0x90)] {
+                command(&src, off, v);
+            }
+        }
+        let saved = src.save_state();
+        let again = NodeFlash::new(vec![0xff; SIZE]).unwrap();
+        again.power_on();
+        again.load_state(&saved).unwrap();
+        assert_eq!(again.save_state(), saved);
+        assert_eq!(again.chip().read8(1).data, DEVICE);
+        assert!(again.load_state(&StateTable::new().u64s("command_cycles", &[0x5555 << 8 | 0x55]).build()).is_err());
     }
 
     #[test]

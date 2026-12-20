@@ -54,6 +54,7 @@ use crate::traits::{
 };
 use crate::traits::MachineEvent;
 use crate::traits::MachineEvents;
+use crate::traits::Saveable;
 use std::sync::{Arc, OnceLock, Weak};
 
 /// What differs between Hubs: the node's processors, memory, revision fields
@@ -672,6 +673,56 @@ impl Resettable for Hub {
             self.decode.set_number(0);
             self.decode.set_alias(0, calias_bytes(pi::CALIAS_RESET));
         });
+    }
+}
+
+/// The four units' registers as the node's state; the node's memory and the MD's ECC and
+/// directory back doors as the snapshot's memory lists 0, 1 and 2. After a load the decode
+/// follows the loaded node number and alias, as the stores that set them made it.
+impl crate::sn::NodeSnapshot for Hub {
+    fn snapshot_refusal(&self) -> Option<String> {
+        self.pi.snapshot_blocker()
+    }
+
+    fn save_node(&self) -> toml::Value {
+        crate::snapshot::StateTable::new()
+            .value("pi", self.pi.save_state())
+            .value("md", self.md.save_state())
+            .value("io", self.io.save_state())
+            .value("ni", self.ni.save_state())
+            .build()
+    }
+
+    fn load_node(&self, v: &toml::Value) -> Result<(), String> {
+        let load = |key: &str, unit: &dyn Saveable| unit.load_state(crate::snapshot::field(v, key)?).map_err(|e| format!("{key}: {e}"));
+        load("ni", &*self.ni)?;
+        load("io", &self.io)?;
+        load("md", &self.md)?;
+        // Last: the PI drives the processors' interrupt lines from what it loads.
+        load("pi", &*self.pi)?;
+        let (number, alias) = (self.ni.number(), calias_bytes(self.pi.calias()));
+        self.decode.remap(&|| {
+            self.decode.set_number(number);
+            self.decode.set_alias(0, alias);
+        });
+        Ok(())
+    }
+
+    fn memory_lens(&self) -> Vec<usize> {
+        let backdoor = self.md.backdoor_len();
+        vec![self.decode.physical().total_words(), backdoor, backdoor]
+    }
+
+    fn memory(&self) -> Vec<(usize, std::borrow::Cow<'_, [u32]>)> {
+        let banks = self.decode.physical().bank_words().into_iter().map(|w| (0, w.into()));
+        let [ecc, directory] = self.md.backdoor_words();
+        banks.chain([(1, ecc.into()), (2, directory.into())]).collect()
+    }
+
+    fn restore_memory(&self, lists: &[&[u32]]) -> Result<(), String> {
+        let [memory, ecc, directory] = lists else { return Err(format!("{} memory lists, a Hub node keeps 3", lists.len())) };
+        self.decode.physical().restore_bank_words(memory)?;
+        self.md.restore_backdoors([ecc, directory])
     }
 }
 

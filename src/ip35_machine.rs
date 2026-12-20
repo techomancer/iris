@@ -302,6 +302,7 @@ fn build_baseio(
         fasttick: None,
         cpus: None,
         gpu_faults: Vec::new(),
+        snapshot: None,
     }
     .with_cards(&cards))
 }

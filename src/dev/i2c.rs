@@ -152,6 +152,27 @@ impl I2cBus {
         }
     }
 
+    /// The open transfer for a snapshot: the selected targets by their place
+    /// on the bus, and whether it is a general call.
+    pub fn selection(&self) -> (Vec<usize>, bool) {
+        let place = |t: &Arc<dyn I2cTarget>| {
+            self.targets.iter().position(|u| std::ptr::addr_eq(Arc::as_ptr(u), Arc::as_ptr(t))).unwrap()
+        };
+        (self.current.iter().map(place).collect(), self.broadcast)
+    }
+
+    /// Put back a [`Self::selection`] with no start, send or finish reaching
+    /// a target: each target restores its own side of the transfer.
+    pub fn restore_selection(&mut self, places: &[usize], broadcast: bool) -> Result<(), String> {
+        let current = places
+            .iter()
+            .map(|&i| self.targets.get(i).cloned().ok_or_else(|| format!("no target {i} on the bus")))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.current = current;
+        self.broadcast = broadcast;
+        Ok(())
+    }
+
     /// End the transfer.
     pub fn end(&mut self) {
         for t in self.current.drain(..) {

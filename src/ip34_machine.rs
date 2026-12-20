@@ -166,7 +166,7 @@ fn build_baseio(
     for head in [HEAD_E, HEAD_F] {
         resolved.bind_pci(&format!("xio{head}/pci0"), xbridge.bus(head).clone())?;
     }
-    let scratch = crate::scsi::attach_without_daynaport(cfg, table, product, &resolved, &buses)?;
+    let (scratch, _) = crate::scsi::attach_without_daynaport(cfg, table, product, &resolved, &buses)?;
     let cards = Arc::new(resolved.build_cards(cfg, timers)?);
     let console = connect_l1_board(
         cfg,
@@ -205,6 +205,7 @@ fn build_baseio(
         fasttick: None,
         cpus: None,
         gpu_faults: Vec::new(),
+        snapshot: None,
     }
     .with_cards(&cards))
 }

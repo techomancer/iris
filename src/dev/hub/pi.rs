@@ -843,5 +843,137 @@ impl Resettable for Pi {
     }
 }
 
+/// A deadline for a snapshot: empty when none is armed.
+fn due_list(due: Option<u64>) -> Vec<u64> {
+    due.into_iter().collect()
+}
+
+fn due_of(v: &toml::Value, key: &str) -> Result<Option<u64>, String> {
+    match crate::snapshot::field_u64_vec(v, key)?.as_slice() {
+        [] => Ok(None),
+        [due] => Ok(Some(*due)),
+        _ => Err(format!("{key}: more than one deadline")),
+    }
+}
+
+fn bools<const N: usize>(a: &[AtomicBool; N]) -> [u64; N] {
+    std::array::from_fn(|i| u64::from(a[i].load(Ordering::Acquire)))
+}
+
+fn words<const N: usize>(a: &[AtomicU64; N]) -> [u64; N] {
+    std::array::from_fn(|i| a[i].load(Ordering::Acquire))
+}
+
+impl Pi {
+    /// Why the PI cannot be saved now: the PROM's liveness poll is holding a
+    /// slice. The hold lasts moments, while the PROM starts.
+    pub fn snapshot_blocker(&self) -> Option<String> {
+        let s = self.state.lock();
+        s.held.iter().any(Option::is_some).then(|| "the PROM's processor liveness check is holding a processor; save again once the PROM has started".into())
+    }
+
+    /// PI_CALIAS_SIZE as stored, which the Hub's decode follows.
+    pub(super) fn calias(&self) -> u64 {
+        self.calias.load(Ordering::Acquire)
+    }
+}
+
+/// Deadlines and the counter's origin are machine clock readings, which a
+/// load sets back to the saved reading before the devices load. The liveness
+/// poll's progress is kept; a snapshot is not taken while it holds a slice
+/// ([`Pi::snapshot_blocker`]).
+impl crate::traits::Saveable for Pi {
+    fn save_state(&self) -> toml::Value {
+        let s = self.state.lock();
+        crate::snapshot::StateTable::new()
+            .u8("cpus", self.cpus)
+            .u64s("pend", &words(&self.pend))
+            .u64s("mask", &words(&self.mask))
+            .u64("rt_origin", self.rt_origin.load(Ordering::Acquire))
+            .u64("rt_seen", self.rt_seen.load(Ordering::Acquire))
+            .u64s("rt_pending", &bools(&self.rt_pending))
+            .u64s("rt_enable", &bools(&self.rt_enable))
+            .u64s("prof_pending", &bools(&self.prof_pending))
+            .u64s("prof_enable", &bools(&self.prof_enable))
+            .u64("region_present", self.region_present.load(Ordering::Acquire))
+            .u64("calias", self.calias.load(Ordering::Acquire))
+            .u64s("cpu_enable", &bools(&self.cpu_enable))
+            .u64("rt_local_ctrl", self.rt_local_ctrl.load(Ordering::Acquire))
+            .u64s("rt_compare", &s.rt_compare)
+            .u64s("due_a", &due_list(s.due[0]))
+            .u64s("due_b", &due_list(s.due[1]))
+            .u64("prof_compare", s.prof_compare)
+            .u64s("prof_due", &due_list(s.prof_due))
+            .u64("err_pend", s.err_pend)
+            .u64s("err_mask", &s.err_mask)
+            .u64s("err_stack_addr", &s.err_stack_addr)
+            .u64("err_stack_size", s.err_stack_size)
+            .u64s("err_status0", &s.err_status0)
+            .value("gfx", s.gfx.save())
+            .bool("poll_armed", s.poll_armed)
+            .u64s("seen", &s.seen.map(u64::from))
+            .bool("published", s.published)
+            .build()
+    }
+
+    /// Called with the machine stopped and the PI powered on.
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field, field_bool, field_u64, field_u64s, field_u8};
+        let cpus = field_u8(v, "cpus")?;
+        if cpus != self.cpus {
+            return Err(format!("the snapshot's node has {cpus} processors, this one {}", self.cpus));
+        }
+        let flags = |key| field_u64s::<2>(v, key).map(|f| f.map(|b| b != 0));
+        let state = State {
+            rt_compare: field_u64s(v, "rt_compare")?,
+            due: [due_of(v, "due_a")?, due_of(v, "due_b")?],
+            prof_compare: field_u64(v, "prof_compare")?,
+            prof_due: due_of(v, "prof_due")?,
+            err_pend: field_u64(v, "err_pend")?,
+            err_mask: field_u64s(v, "err_mask")?,
+            err_stack_addr: field_u64s(v, "err_stack_addr")?,
+            err_stack_size: field_u64(v, "err_stack_size")?,
+            err_status0: field_u64s(v, "err_status0")?,
+            gfx: PiGfx::load(field(v, "gfx")?).map_err(|e| format!("gfx: {e}"))?,
+            poll_armed: field_bool(v, "poll_armed")?,
+            held: [None; 2],
+            seen: flags("seen")?,
+            published: field_bool(v, "published")?,
+            hold_due: None,
+        };
+        let (pend, mask) = (field_u64s::<PENDING_BANKS>(v, "pend")?, field_u64s::<4>(v, "mask")?);
+        let (rt_pending, rt_enable) = (flags("rt_pending")?, flags("rt_enable")?);
+        let (prof_pending, prof_enable) = (flags("prof_pending")?, flags("prof_enable")?);
+        let cpu_enable = flags("cpu_enable")?;
+        self.rt_origin.store(field_u64(v, "rt_origin")?, Ordering::Release);
+        self.rt_seen.store(field_u64(v, "rt_seen")?, Ordering::Relaxed);
+        self.region_present.store(field_u64(v, "region_present")?, Ordering::Release);
+        self.calias.store(field_u64(v, "calias")?, Ordering::Release);
+        self.rt_local_ctrl.store(field_u64(v, "rt_local_ctrl")?, Ordering::Release);
+        for (enable, on) in self.cpu_enable.iter().zip(cpu_enable) {
+            enable.store(on, Ordering::Release);
+        }
+        // Drive the processors' lines from the loaded registers, as one change.
+        self.change(|| {
+            for (bank, w) in self.pend.iter().zip(pend) {
+                bank.store(w, Ordering::Release);
+            }
+            for (m, w) in self.mask.iter().zip(mask) {
+                m.store(w, Ordering::Release);
+            }
+            for slot in 0..2 {
+                self.rt_pending[slot].store(rt_pending[slot], Ordering::Release);
+                self.rt_enable[slot].store(rt_enable[slot], Ordering::Release);
+                self.prof_pending[slot].store(prof_pending[slot], Ordering::Release);
+                self.prof_enable[slot].store(prof_enable[slot], Ordering::Release);
+            }
+        });
+        let mut s = self.state.lock();
+        *s = state;
+        self.schedule(&s);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests;

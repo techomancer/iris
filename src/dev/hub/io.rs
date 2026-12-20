@@ -454,6 +454,54 @@ impl Io {
     }
 }
 
+impl Bte {
+    fn words(&self) -> [u64; 6] {
+        [self.length, self.source, self.dest, self.control, self.notify, self.interrupt]
+    }
+
+    fn of([length, source, dest, control, notify, interrupt]: [u64; 6]) -> Self {
+        Self { length, source, dest, control, notify, interrupt }
+    }
+}
+
+/// The registers and the big windows' translation entries. A block transfer
+/// runs inside the store that starts it, so none is in flight at a stop.
+impl crate::traits::Saveable for Io {
+    fn save_state(&self) -> toml::Value {
+        let s = self.state.lock();
+        let bwin: Vec<u32> = self.windows.bwin.iter().map(|e| e.load(Ordering::Acquire)).collect();
+        crate::snapshot::StateTable::new()
+            .u64s("words", &[
+                s.widget_control, s.link_status, s.xtalk_timeout, s.xtalk_prescale, s.local_access,
+                s.outbound_access, s.inbound_access, s.device_error_mask, s.int_dest,
+            ])
+            .u64s("gfx_init", &s.gfx_init)
+            .u64s("scratch", &s.scratch)
+            .u64s("bte0", &s.bte[0].words())
+            .u64s("bte1", &s.bte[1].words())
+            .u32s("bwin", &bwin)
+            .build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field_u32s, field_u64s};
+        let [widget_control, link_status, xtalk_timeout, xtalk_prescale, local_access, outbound_access, inbound_access,
+            device_error_mask, int_dest] = field_u64s::<9>(v, "words")?;
+        let bwin = field_u32s::<BIG_WINDOWS>(v, "bwin")?;
+        *self.state.lock() = State {
+            widget_control, link_status, xtalk_timeout, xtalk_prescale,
+            gfx_init: field_u64s(v, "gfx_init")?,
+            local_access, outbound_access, inbound_access, device_error_mask, int_dest,
+            scratch: field_u64s(v, "scratch")?,
+            bte: [Bte::of(field_u64s(v, "bte0")?), Bte::of(field_u64s(v, "bte1")?)],
+        };
+        for (entry, w) in self.windows.bwin.iter().zip(bwin) {
+            entry.store(w, Ordering::Release);
+        }
+        Ok(())
+    }
+}
+
 impl Resettable for Io {
     fn power_on(&self) {
         *self.state.lock() = State::new();

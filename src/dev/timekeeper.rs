@@ -11,7 +11,8 @@
 //!
 //! Ported from hw/rtc/m48t35.c in jamesbraid/qemu-sgi-origami.
 
-use crate::traits::{BusDevice, BusRead8, Device, Resettable, BUS_ERR, BUS_OK};
+use crate::traits::{BusDevice, BusRead8, Device, Resettable, Saveable, BUS_ERR, BUS_OK};
+use crate::snapshot::{field_bool, field_bytes, field_u64, field_u64s, StateTable};
 use parking_lot::Mutex;
 use crate::dev::battery_clock::{self, unix_now, YearBase};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,7 @@ pub mod reg {
 pub const CONTROL: usize = reg::CONTROL;
 const CENTURY: i64 = 36525 * 86400;
 const MAGIC: &[u8; 8] = b"M48TREF1";
+const NS_PER_SEC: i64 = 1_000_000_000;
 fn bcd(v: i64) -> u8 {
     ((v / 10) * 16 + v % 10) as u8
 }
@@ -125,6 +127,9 @@ struct State {
     frozen: Option<i64>,
     staged: Option<(Calendar, bool)>,
     file: Option<PathBuf>,
+    /// The machine clock's reading when the part's seconds started counting.
+    /// Signed: a snapshot loaded early in a clock's life puts it before zero.
+    born_ns: i64,
 }
 impl State {
     fn running(&self, host: i64) -> i64 {
@@ -151,7 +156,6 @@ pub struct Timekeeper {
     st: Mutex<State>,
     /// The machine clock, and its reading when the part was made.
     clock: Clock,
-    born_ns: u64,
 }
 impl Timekeeper {
     /// The part seeded with the host's date, running on the machine `clock`.
@@ -240,7 +244,7 @@ impl Timekeeper {
             second,
         }
         .seconds();
-        let born_ns = clock.now();
+        let born_ns = clock.now() as i64;
         Ok(Self {
             initial_epoch: epoch,
             st: Mutex::new(State {
@@ -250,13 +254,13 @@ impl Timekeeper {
                 frozen: None,
                 staged: None,
                 file: None,
+                born_ns,
             }),
             clock,
-            born_ns,
         })
     }
-    fn host(&self, _st: &State) -> i64 {
-        (self.clock.now().saturating_sub(self.born_ns) / 1_000_000_000) as i64
+    fn host(&self, st: &State) -> i64 {
+        (self.clock.now() as i64 - st.born_ns).div_euclid(NS_PER_SEC)
     }
     #[cfg(test)]
     fn advance_for_test(&self, seconds: i64) {
@@ -493,6 +497,67 @@ impl Resettable for Timekeeper {
         st.cells[CONTROL] &= !0xc0;
     }
 }
+/// The part for a snapshot: every cell, and the clock as the offset of its
+/// seconds from the machine clock plus how far into the current second the
+/// machine clock was, so a restored clock runs on from the very moment of the
+/// save. A read freeze, a stop and a staged clock write in progress are kept.
+/// Loading also rewrites the configured NVRAM file and its clock reference,
+/// so the file holds what the guest's part holds.
+///
+/// Not saved: the backing file's path (the machine's configuration) and the
+/// initial date the part was built with, which only an unwritten image falls
+/// back to when a file is opened.
+impl Saveable for Timekeeper {
+    fn save_state(&self) -> toml::Value {
+        let st = self.st.lock();
+        let elapsed = self.clock.now() as i64 - st.born_ns;
+        let (staged, (cal, staged_stop)) = match st.staged {
+            Some(s) => (true, s),
+            None => (false, (Calendar::from_seconds(0), false)),
+        };
+        StateTable::new()
+            .u8s("cells", &st.cells)
+            .u64("offset", st.offset as u64)
+            .u64("elapsed_ns", elapsed as u64)
+            .bool("stopped", st.stopped.is_some())
+            .u64("stopped_at", st.stopped.unwrap_or(0) as u64)
+            .bool("frozen", st.frozen.is_some())
+            .u64("frozen_at", st.frozen.unwrap_or(0) as u64)
+            .bool("staged", staged)
+            .u64s("staged_calendar", &[cal.year, cal.month, cal.day, cal.hour, cal.minute, cal.second].map(|v| v as u64))
+            .bool("staged_stop", staged_stop)
+            .build()
+    }
+
+    /// Called with the machine stopped, its clock restored, and the part powered on.
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let cells = field_bytes(v, "cells")?;
+        if cells.len() != SIZE {
+            return Err(format!("cells: {} bytes, expected {SIZE}", cells.len()));
+        }
+        let offset = field_u64(v, "offset")? as i64;
+        let elapsed = field_u64(v, "elapsed_ns")? as i64;
+        let stopped = field_bool(v, "stopped")?.then_some(field_u64(v, "stopped_at")? as i64);
+        let frozen = field_bool(v, "frozen")?.then_some(field_u64(v, "frozen_at")? as i64);
+        let staged = if field_bool(v, "staged")? {
+            let [year, month, day, hour, minute, second] = field_u64s::<6>(v, "staged_calendar")?.map(|v| v as i64);
+            Some((Calendar { year, month, day, hour, minute, second }, field_bool(v, "staged_stop")?))
+        } else {
+            None
+        };
+        {
+            let mut st = self.st.lock();
+            st.cells.copy_from_slice(&cells);
+            st.offset = offset;
+            st.born_ns = (self.clock.now() as i64).wrapping_sub(elapsed);
+            st.stopped = stopped;
+            st.frozen = frozen;
+            st.staged = staged;
+        }
+        self.flush_nvram().map_err(|e| format!("Timekeeper: rewriting the NVRAM file: {e}"))
+    }
+}
+
 impl Device for Timekeeper {
     fn start(&self) {}
     fn step(&self, _cycles: u64) {}
@@ -597,6 +662,59 @@ mod tests {
         assert!(Timekeeper::backed(&path, YearBase::From(1968), at(2068, 1, 1, 0, 0, 0), Clock::stepped()).is_err());
         assert!(!path.exists());
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    /// A snapshot carries every cell, the running clock to the nanosecond, a
+    /// read freeze and a staged clock write: save, load into a fresh part on a
+    /// clock at another time, and save again gives the same state, the guest
+    /// reads the same bytes, the two clocks tick over together, and the
+    /// configured NVRAM file is rewritten with the loaded cells.
+    #[test]
+    fn save_load_save_round_trips_and_rewrites_the_file() {
+        let clock = Clock::stepped();
+        let src = Timekeeper::at_on(clock.clone(), YearBase::From(1968), 2026, 3, 4, 5, 6, 7).unwrap();
+        src.write8(0x100, 0x5a);
+        src.write8(0x7ff0, 0xa5);
+        clock.step(700_000_000);
+        src.write8(CONTROL as u64, 0x40);
+        src.write8(CONTROL as u64, 0xc0);
+        src.write8(reg::MINUTES as u64, 0x30);
+        let saved = src.save_state();
+
+        let dir = std::env::temp_dir().join(format!("iris-timekeeper-snap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("nvram");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(dir.join("nvram.clock"));
+        let clock2 = Clock::stepped();
+        clock2.step(3_300_000_000);
+        let dst = Timekeeper::at_on(clock2.clone(), YearBase::From(1968), 2040, 1, 1, 0, 0, 0).unwrap();
+        dst.set_nvram_file(&path).unwrap();
+        dst.power_on();
+        dst.load_state(&saved).unwrap();
+        assert_eq!(dst.save_state(), saved);
+        assert_eq!(std::fs::read(&path).unwrap()[0x100], 0x5a);
+        assert_eq!(std::fs::read(&path).unwrap()[0x7ff0], 0xa5);
+
+        let cells = |t: &Timekeeper| -> Vec<u8> { (0x7ff0..SIZE as u64).map(|a| t.read8(a).data).collect() };
+        assert_eq!(cells(&dst), cells(&src));
+        assert_eq!(dst.read8(0x100).data, 0x5a);
+        // Close the write window: the staged minute lands on both.
+        src.write8(CONTROL as u64, 0);
+        dst.write8(CONTROL as u64, 0);
+        assert_eq!(cells(&dst), cells(&src));
+        assert_eq!(src.read8(reg::MINUTES as u64).data, 0x30);
+        // 0.7 s into the second at the save: 0.2 s more stays, 0.1 s more ticks.
+        clock.step(200_000_000);
+        clock2.step(200_000_000);
+        assert_eq!(cells(&dst), cells(&src));
+        let before = src.read8(reg::SECONDS as u64).data;
+        clock.step(100_000_000);
+        clock2.step(100_000_000);
+        assert_ne!(src.read8(reg::SECONDS as u64).data, before);
+        assert_eq!(cells(&dst), cells(&src));
+        drop(dst);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     const WEEKDAY: u64 = reg::CLOCK_WRITE as u64;

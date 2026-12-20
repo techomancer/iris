@@ -416,7 +416,7 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
         resolved.bind_pci(&format!("xio{IO9_WIDGET}/pci{head}"), io9.bus(head).clone())?;
     }
     resolved.bind_pci(&format!("xio{IO9_WIDGET}/pci0/{TI_BRIDGE_DEVICE}/pci0"), ti.secondary().clone())?;
-    let scratch = crate::scsi::attach_without_daynaport(cfg, table, product, &resolved, &buses)?;
+    let (scratch, _) = crate::scsi::attach_without_daynaport(cfg, table, product, &resolved, &buses)?;
     let cards = Arc::new(resolved.build_cards(cfg, timers)?);
     eprintln!("iris: {}", cfg.graphics_board().map_or("no graphics", GraphicsBoard::label));
     let console = connect_l1_board(
@@ -470,6 +470,7 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
         scratch,
         displays: vpro.iter().map(|(_, v)| v.display()).collect(),
         gpu_faults: vpro.iter().map(|(_, v)| v.gpu_fault()).collect(),
+        snapshot: None,
         status: Some(status),
         fasttick: Some(fasttick),
         // The Ethernet holds a reply until the processor that sent the

@@ -379,27 +379,13 @@ impl HeartRam {
     /// Each installed bank's words in bank order, as the host keeps them.
     /// Read with the CPU and every DMA master stopped.
     pub fn bank_words(&self) -> Vec<&[u32]> {
-        self.phys.banks().iter().map(|bank| {
-            // SAFETY: the bank's mapping is `size()` bytes, page-aligned, and
-            // lives as long as `self`.
-            unsafe { std::slice::from_raw_parts(bank.host_ptr() as *const u32, bank.size() / 4) }
-        }).collect()
+        self.phys.bank_words()
     }
 
     /// Put back what [`Self::bank_words`] gave, concatenated. Each bank's
     /// compiled code is retired: the bytes under it changed.
     pub fn restore_bank_words(&self, words: &[u32]) -> Result<(), String> {
-        let total: usize = self.phys.banks().iter().map(|b| b.size() / 4).sum();
-        if words.len() != total {
-            return Err(format!("saved memory is {} MiB, this Octane has {} MiB", words.len() >> 18, total >> 18));
-        }
-        let mut at = 0;
-        for bank in self.phys.banks() {
-            let n = bank.size() / 4;
-            bank.restore_words(&words[at..at + n]);
-            at += n;
-        }
-        Ok(())
+        self.phys.restore_bank_words(words)
     }
 }
 
