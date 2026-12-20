@@ -576,6 +576,19 @@ impl Device for Bedrock {
     }
 }
 
+/// IP35 snapshots come later: the Bedrock's units keep no saved state yet.
+impl crate::sn::NodeSnapshot for Bedrock {
+    fn snapshot_refusal(&self) -> Option<String> {
+        Some("the Bedrock node chip has no saved state".into())
+    }
+    fn save_node(&self) -> toml::Value {
+        toml::Value::Table(Default::default())
+    }
+    fn load_node(&self, _v: &toml::Value) -> Result<(), String> {
+        Err("the Bedrock node chip has no saved state".into())
+    }
+}
+
 impl Resettable for Bedrock {
     /// Every unit's reset. Memory keeps its contents.
     fn power_on(&self) {

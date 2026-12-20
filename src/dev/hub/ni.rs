@@ -446,6 +446,39 @@ impl Ni {
     }
 }
 
+/// The registers and route tables. A vector request runs inside the store
+/// that launches it, so none is in flight at a stop.
+impl crate::traits::Saveable for Ni {
+    fn save_state(&self) -> toml::Value {
+        let s = self.state.lock();
+        crate::snapshot::StateTable::new()
+            .u64s("words", &[
+                s.status, s.vector, s.vector_data, s.vector_status, s.return_vector, s.vector_read_data,
+                s.port_parms, s.port_error, s.io_protect, s.protection, s.diag_parms,
+            ])
+            .u64s("scratch", &s.scratch)
+            .u64s("ageing", &s.ageing)
+            .u8s("meta_route", &s.meta_route)
+            .u8s("local_route", &s.local_route)
+            .build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field_u64s, field_u8s};
+        let [status, vector, vector_data, vector_status, return_vector, vector_read_data, port_parms, port_error,
+            io_protect, protection, diag_parms] = field_u64s::<11>(v, "words")?;
+        *self.state.lock() = State {
+            status, vector, vector_data, vector_status, return_vector, vector_read_data, port_parms, port_error,
+            io_protect, protection, diag_parms,
+            scratch: field_u64s(v, "scratch")?,
+            ageing: field_u64s(v, "ageing")?,
+            meta_route: field_u8s(v, "meta_route")?,
+            local_route: field_u8s(v, "local_route")?,
+        };
+        Ok(())
+    }
+}
+
 impl Resettable for Ni {
     fn power_on(&self) {
         *self.state.lock() = State::new(self.revision);

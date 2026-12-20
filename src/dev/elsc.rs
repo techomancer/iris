@@ -30,8 +30,9 @@
 //!
 //! Timers run on the machine's timer manager, one kind each, and expire at their own
 //! deadlines. A request is attributed to the CPU thread that made it
-//! ([`crate::cpu::smp::current_cpu`]); other threads count as CPU 0. Migration
-//! state is not saved yet.
+//! ([`crate::cpu::smp::current_cpu`]); other threads count as CPU 0. A snapshot
+//! keeps the controller's state and its timers' deadlines (see the `Saveable`
+//! implementation); its NVRAM is a device of its own.
 //!
 //! Not modelled: the second Origin 200 module's controller and the master's
 //! forwarding to it, sensors, the electrical effect of the supply margins, the
@@ -47,7 +48,8 @@ use crate::dev::serial_host::{null_serial_backend, SerialBackend};
 use crate::devlog::LogModule;
 use crate::dlog;
 use crate::hptimer::{Timer, TimerManager};
-use crate::traits::{Device, Resettable};
+use crate::snapshot::{field_bool, field_bytes, field_u32, field_u64, field_u64s, field_u8, field_u8s, StateTable};
+use crate::traits::{Device, Resettable, Saveable};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -2476,5 +2478,323 @@ impl I2cTarget for Elsc {
     }
 }
 
+// ---- snapshot ------------------------------------------------------------
+
+const ACTIONS: [Action; 5] = [Action::None, Action::Reset, Action::Cycle, Action::Shutdown, Action::PowerUp];
+const STATUSES: [Status; 7] =
+    [Status::None, Status::PdRemote, Status::PowerOff, Status::PowerUp, Status::Reset, Status::Nmi, Status::Heartbeat];
+const MESSAGES: [Message; 4] = [Message::None, Message::PdRemote, Message::PdCycle, Message::Rst];
+const SELECTS: [Select; 3] = [Select::Auto, Select::None, Select::Explicit];
+const HEARTBEATS: [Heartbeat; 4] = [Heartbeat::Idle, Heartbeat::Waiting, Heartbeat::Warned, Heartbeat::Cycling];
+const OUTPUTS: [ModuleOutput; 5] = [
+    ModuleOutput::Power(false),
+    ModuleOutput::Power(true),
+    ModuleOutput::Reset,
+    ModuleOutput::Nmi(false),
+    ModuleOutput::Nmi(true),
+];
+
+/// A value's place in its list of variants, as a snapshot stores it.
+fn code_of<T: PartialEq + Copy>(all: &[T], v: T) -> u8 {
+    all.iter().position(|&x| x == v).unwrap() as u8
+}
+
+fn variant<T: Copy>(all: &[T], code: u8, key: &str) -> Result<T, String> {
+    all.get(usize::from(code)).copied().ok_or_else(|| format!("{key}: {code} is not a known value"))
+}
+
+/// A machine time as a signed distance from `now`, so the guest's timers resume where they stopped
+/// whatever the clock reads at the load. Stored as the bits of an `i64`.
+fn from_now(t: u64, now: u64) -> u64 {
+    (t as i64).wrapping_sub(now as i64) as u64
+}
+
+fn to_time(off: u64, now: u64) -> u64 {
+    now.checked_add_signed(off as i64).unwrap_or(0)
+}
+
+/// The controller for a snapshot: the request and response being framed, the grant ring, power,
+/// the heartbeat watchdog, the AUX line and its console queue, the deferred action, the stored
+/// flags, the display, the outputs not yet handed to the machine, and every timer's deadline as a
+/// distance from the machine clock (the grant ring's next tick too, which may lie in the past
+/// while no adapter polls).
+///
+/// Not saved: the configuration and the NVRAM (a device with its own state), the module, serial
+/// backend and wake callback (host wiring), and what lives only inside one call under the lock and
+/// is empty between calls: the serial command being run (`serial_running`, `serial_raw`,
+/// `serial_reply`, `serial_action`), the module's queued actions, the AUX bytes not yet sent and
+/// the timer being handled.
+impl Saveable for Elsc {
+    fn save_state(&self) -> toml::Value {
+        let st = self.state.lock();
+        let now = st.clock.now();
+        let mut armed = 0u64;
+        let mut timers = [0u64; TIMERS];
+        for (i, d) in st.deadlines.iter().enumerate() {
+            if let Some(d) = d {
+                armed |= 1 << i;
+                timers[i] = from_now(*d, now);
+            }
+        }
+        let events: Vec<u8> = st.events.iter().map(|&e| code_of(&OUTPUTS, e)).collect();
+        let rx_queue: Vec<u8> = st.rx_queue.iter().copied().collect();
+        StateTable::new()
+            .u64("timers_armed", armed)
+            .u64s("timers", &timers)
+            .u8s("rx", &st.rx)
+            .u8s("tx", &st.tx)
+            .u64("txpos", st.txpos as u64)
+            .u32("resp_owner", st.resp_owner as u32)
+            .u32("arb_code", st.arb_code)
+            .u8("arb_signal", st.arb_signal)
+            .bool("arb_running", st.arb_next.is_some())
+            .u64("arb_next", st.arb_next.map_or(0, |t| from_now(t, now)))
+            .bool("arb_polled", st.arb_polled)
+            .bool("grant_pending", st.pending_grant.is_some())
+            .u8("grant", st.pending_grant.unwrap_or(0))
+            .bool("module_off", st.module_off)
+            .bool("power_sequence", st.power_sequence)
+            .u32("cycle_seconds", st.cycle_seconds)
+            .bool("cold_power_on", st.cold_power_on)
+            .u32("hbt_interval", st.hbt_interval)
+            .u32("hbt_delay", st.hbt_delay)
+            .u8("hbt_stage", code_of(&HEARTBEATS, st.hbt_stage))
+            .bool("nmi_pulse_active", st.nmi_pulse_active)
+            .u8s("rx_queue", &rx_queue)
+            .bool("serial_command", st.serial_command)
+            .u8s("serial_line", &st.serial_line)
+            .u8("serial_term", st.serial_term)
+            .bool("serial_pending", st.serial_pending)
+            .bool("serial_echo", st.serial_echo)
+            .bool("supervisor", st.supervisor)
+            .bool("slave_addressed", st.slave_addressed)
+            .u8("deferred_action", code_of(&ACTIONS, st.deferred_action))
+            .bool("deferred_committed", st.deferred_committed)
+            .bool("deferred_scheduled", st.deferred_scheduled)
+            .u8("tas_lock", st.tas_lock)
+            .bool("fan_high", st.fan_high)
+            .bool("fsc_present", st.fsc_present)
+            .bool("short_timeouts", st.short_timeouts)
+            .u8("unimp_logged", st.unimp_logged)
+            .bool("slave_link", st.slave_link)
+            .u8("slave_temp", st.slave_temp)
+            .u8("slave_report", st.slave_report)
+            .u8("message", code_of(&MESSAGES, st.message))
+            .u8("message_mask", st.message_mask)
+            .u8("sel_mode", code_of(&SELECTS, st.sel_mode))
+            .u8("sel_processor", st.sel_processor)
+            .u8("see_processor", st.see_processor)
+            .u32("console_sender", st.console_sender as u32)
+            .u8s("display", &st.display)
+            .u8("status", code_of(&STATUSES, st.status))
+            .u8s("margins", &st.margins)
+            .u8s("events", &events)
+            .bool("release_bus", st.release_bus)
+            .build()
+    }
+
+    /// Called with the machine stopped, its clock restored and the controller powered on (its
+    /// timers stopped). Every field is replaced; the timers take the loaded deadlines and run
+    /// again when the machine starts the controller.
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let armed = field_u64(v, "timers_armed")?;
+        let timers = field_u64s::<TIMERS>(v, "timers")?;
+        let rx = field_bytes(v, "rx")?;
+        if rx.len() > MAX_FRAME + 1 {
+            return Err(format!("rx: {} bytes, more than a frame", rx.len()));
+        }
+        let tx = field_bytes(v, "tx")?;
+        let txpos = field_u64(v, "txpos")? as usize;
+        if txpos > tx.len() {
+            return Err(format!("txpos: {txpos} is past the {}-byte response", tx.len()));
+        }
+        let rx_queue = field_bytes(v, "rx_queue")?;
+        if rx_queue.len() > RX_QUEUE_SIZE {
+            return Err(format!("rx_queue: {} bytes, more than {RX_QUEUE_SIZE}", rx_queue.len()));
+        }
+        let serial_line = field_bytes(v, "serial_line")?;
+        if serial_line.len() > MAX_TEXT {
+            return Err(format!("serial_line: {} bytes, more than {MAX_TEXT}", serial_line.len()));
+        }
+        let events = field_bytes(v, "events")?
+            .into_iter()
+            .map(|c| variant(&OUTPUTS, c, "events"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let hbt_stage = variant(&HEARTBEATS, field_u8(v, "hbt_stage")?, "hbt_stage")?;
+        let deferred_action = variant(&ACTIONS, field_u8(v, "deferred_action")?, "deferred_action")?;
+        let message = variant(&MESSAGES, field_u8(v, "message")?, "message")?;
+        let sel_mode = variant(&SELECTS, field_u8(v, "sel_mode")?, "sel_mode")?;
+        let status = variant(&STATUSES, field_u8(v, "status")?, "status")?;
+        let display = field_u8s::<DISPLAY_CHARS>(v, "display")?;
+        let margins = field_u8s::<SUPPLIES>(v, "margins")?;
+
+        let mut st = self.state.lock();
+        let now = st.clock.now();
+        for (i, d) in st.deadlines.iter_mut().enumerate() {
+            *d = (armed & 1 << i != 0).then(|| to_time(timers[i], now));
+        }
+        st.at = None;
+        st.rx = rx;
+        st.tx = tx;
+        st.txpos = txpos;
+        st.resp_owner = field_u32(v, "resp_owner")? as i32;
+        st.arb_code = field_u32(v, "arb_code")?;
+        st.arb_signal = field_u8(v, "arb_signal")?;
+        st.arb_next = if field_bool(v, "arb_running")? { Some(to_time(field_u64(v, "arb_next")?, now)) } else { None };
+        st.arb_polled = field_bool(v, "arb_polled")?;
+        st.pending_grant = field_bool(v, "grant_pending")?.then_some(field_u8(v, "grant")?);
+        st.module_off = field_bool(v, "module_off")?;
+        st.power_sequence = field_bool(v, "power_sequence")?;
+        st.cycle_seconds = field_u32(v, "cycle_seconds")?;
+        st.cold_power_on = field_bool(v, "cold_power_on")?;
+        st.hbt_interval = field_u32(v, "hbt_interval")?;
+        st.hbt_delay = field_u32(v, "hbt_delay")?;
+        st.hbt_stage = hbt_stage;
+        st.nmi_pulse_active = field_bool(v, "nmi_pulse_active")?;
+        st.rx_queue = rx_queue.into();
+        st.serial_command = field_bool(v, "serial_command")?;
+        st.serial_line = serial_line;
+        st.serial_term = field_u8(v, "serial_term")?;
+        st.serial_pending = field_bool(v, "serial_pending")?;
+        st.serial_echo = field_bool(v, "serial_echo")?;
+        st.supervisor = field_bool(v, "supervisor")?;
+        st.slave_addressed = field_bool(v, "slave_addressed")?;
+        st.serial_running = false;
+        st.serial_raw = false;
+        st.serial_reply.clear();
+        st.serial_action = Action::None;
+        st.deferred_action = deferred_action;
+        st.deferred_committed = field_bool(v, "deferred_committed")?;
+        st.deferred_scheduled = field_bool(v, "deferred_scheduled")?;
+        st.tas_lock = field_u8(v, "tas_lock")?;
+        st.fan_high = field_bool(v, "fan_high")?;
+        st.fsc_present = field_bool(v, "fsc_present")?;
+        st.short_timeouts = field_bool(v, "short_timeouts")?;
+        st.unimp_logged = field_u8(v, "unimp_logged")?;
+        st.slave_link = field_bool(v, "slave_link")?;
+        st.slave_temp = field_u8(v, "slave_temp")?;
+        st.slave_report = field_u8(v, "slave_report")?;
+        st.message = message;
+        st.message_mask = field_u8(v, "message_mask")?;
+        st.sel_mode = sel_mode;
+        st.sel_processor = field_u8(v, "sel_processor")?;
+        st.see_processor = field_u8(v, "see_processor")?;
+        st.console_sender = field_u32(v, "console_sender")? as i32;
+        st.outbox.clear();
+        st.display = display;
+        st.status = status;
+        st.margins = margins;
+        // The power-on's banner was for the AUX line of the machine being replaced.
+        st.out.clear();
+        st.events = events;
+        st.release_bus = field_bool(v, "release_bus")?;
+        // An Origin 2000 module learns the loaded bus and console state, as a queue reset tells it.
+        if let Some(m) = &st.module {
+            m.slave_active(st.slave_addressed);
+        }
+        st.console_update();
+        for (timer, due) in self.timers.iter().zip(st.deadlines) {
+            timer.set_due(due);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::tests::{frame, Aux, TestClock};
+    use super::*;
+
+    fn controller(clock: &TestClock) -> (Arc<Elsc>, Arc<Aux>) {
+        let cfg = ElscConfig { start_delay_ms: 2000, ..ElscConfig::default() };
+        let nvram = Arc::new(ElscNvram::origin200(None).unwrap());
+        let elsc = Elsc::new(cfg, nvram, clock.tm(), BusBusy::default());
+        let aux = Arc::new(Aux::default());
+        elsc.set_serial_backend(aux.clone());
+        elsc.power_on();
+        Device::start(&*elsc);
+        (elsc, aux)
+    }
+
+    fn request(e: &Elsc, text: &str) {
+        assert!(I2cTarget::start(e, I2C_ADDR, false));
+        for b in frame(text.as_bytes()) {
+            I2cTarget::send(e, b);
+        }
+        assert!(I2cTarget::start(e, I2C_ADDR, true));
+    }
+
+    fn read_all(e: &Elsc) -> Vec<u8> {
+        let n = I2cTarget::recv(e);
+        let mut out = vec![n];
+        out.extend((0..=n).map(|_| I2cTarget::recv(e)));
+        I2cTarget::finish(e);
+        out
+    }
+
+    /// A controller in the middle of things (a start-up power-up counting down, a heartbeat
+    /// armed, console input queued, an operator command half typed, a response half read)
+    /// saves, loads into a fresh controller on a clock at another time and saves again to the
+    /// same state, then answers, times out and powers up exactly as the original does.
+    #[test]
+    fn save_load_save_round_trips_and_resumes_the_timers() {
+        let clock = TestClock::default();
+        let (src, src_aux) = controller(&clock);
+        clock.advance_ms(300);
+        request(&src, "hbt 10");
+        let hbt_reply = read_all(&src);
+        src.serial_input(b'a');
+        src.serial_input(b'b');
+        src.serial_input(CTRL_T);
+        src.serial_input(b'v');
+        request(&src, "ver");
+        let head = [I2cTarget::recv(&*src), I2cTarget::recv(&*src)];
+        let saved = src.save_state();
+
+        let clock2 = TestClock::default();
+        clock2.advance_ms(777);
+        let (dst, dst_aux) = controller(&clock2);
+        Device::stop(&*dst);
+        dst.load_state(&saved).unwrap();
+        Device::start(&*dst);
+        assert_eq!(dst.save_state(), saved);
+        assert_eq!(dst.describe(), src.describe());
+        assert!(text_of(&hbt_reply).starts_with("ok"), "{hbt_reply:?}");
+        let _ = (src_aux.take(), dst_aux.take());
+
+        // The rest of the half-read response.
+        let rest = |e: &Elsc| -> Vec<u8> {
+            let n = head[0];
+            let tail: Vec<u8> = (2..=n as usize + 1).map(|_| I2cTarget::recv(e)).collect();
+            I2cTarget::finish(e);
+            tail
+        };
+        assert_eq!(rest(&dst), rest(&src));
+        // The typed line completes the same way.
+        for e in [&src, &dst] {
+            e.serial_input(b'e');
+            e.serial_input(b'r');
+            e.serial_input(b'\r');
+            e.poll();
+        }
+        assert_eq!(dst_aux.take(), src_aux.take());
+        request(&src, "get");
+        request(&dst, "get");
+        assert_eq!(read_all(&dst), read_all(&src));
+        // The start-up power-up 1.7 s on, then the heartbeat's 16 s.
+        for ms in [1600, 200, 15_000, 2000, 10_000] {
+            clock.advance_ms(ms);
+            clock2.advance_ms(ms);
+            assert_eq!(dst.take_events(), src.take_events(), "after {ms} ms more");
+            assert_eq!(dst.describe(), src.describe());
+        }
+        assert_eq!(dst_aux.take(), src_aux.take());
+    }
+
+    fn text_of(resp: &[u8]) -> String {
+        String::from_utf8_lossy(&resp[1..resp.len() - 1]).into_owned()
+    }
+}

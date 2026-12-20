@@ -43,6 +43,11 @@ Command Monitor on the first serial port, and an installed IRIX 6.5.30 disk
 boots to a serial login. `serial_log` copies the console to a file, adding to
 an existing log unless `serial_log_overwrite` is set.
 
+The monitor's `save` and `load` (and `iris-ci save`, `restore` and `rollback`)
+take and restore snapshots of one- and two-processor machines; see
+[snapshots](../STORAGE.md#snapshots-and-rollback). Loading one rewrites the
+`flash`, `controller_store` and NVRAM files with the contents it holds.
+
 ## Limits
 
 - One node, with one or two processors. A second module and the GIGAchannel cabinet
@@ -69,6 +74,7 @@ an existing log unless `serial_log_overwrite` is set.
   disables it there.
 - The node flash and the uncached Hub-special views have no JIT page
   generation, so a jitv2 build does not compile code from them.
-- Snapshots are not supported.
+- A snapshot cannot be saved in the first moments after power-on, while the
+  PROM runs from processor cache; a save then is refused with the reason.
 
 Unmodelled register accesses are visible with `log hub on` in the monitor.

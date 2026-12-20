@@ -19,7 +19,8 @@
 //! The chip's slave half (the general call, and the programmed own address)
 //! is handled inside this file, not as a target on the bus.
 //!
-//! Migration and snapshot state are not saved yet.
+//! A snapshot keeps the registers, the open transfer and which targets it
+//! selected; the targets save their own state.
 //!
 //! Ported from hw/i2c/pcf8584.c in jamesbraid/qemu-sgi-origami.
 
@@ -27,7 +28,8 @@ use crate::dev::i2c::{BusBusy, I2cBus, Service};
 use crate::devlog::LogModule;
 use crate::dlog;
 use crate::irq::IrqLine;
-use crate::traits::{BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, Resettable, BUS_ERR, BUS_OK};
+use crate::snapshot::{field_bool, field_u64_vec, field_u8, StateTable};
+use crate::traits::{BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, Resettable, Saveable, BUS_ERR, BUS_OK};
 use parking_lot::Mutex;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -130,6 +132,22 @@ impl BusOwner {
 
     fn owned_by(&self, id: u32) -> bool {
         self.0.lock().owner == Some(id)
+    }
+
+    /// Put back `id`'s part of a snapshot: whether it held the bus and whether
+    /// its START was waiting. Each adapter on the bus puts back its own.
+    fn restore(&self, id: u32, owns: bool, waiting: bool) {
+        let mut held = self.0.lock();
+        if owns {
+            held.owner = Some(id);
+        } else if held.owner == Some(id) {
+            held.owner = None;
+        }
+        if waiting {
+            held.waiting |= 1 << id;
+        } else {
+            held.waiting &= !(1 << id);
+        }
     }
 
     /// Some adapter has the bus open.
@@ -686,5 +704,143 @@ impl Pcf8584 {
     }
 }
 
+/// The adapter for a snapshot: its registers, the transfer it has open and
+/// the bus targets that transfer selected (by their place on the bus), its
+/// own slave half, the interrupt level, and on a shared bus whether it held
+/// the bus or had a START waiting for it. The targets are devices of their
+/// own and save their side of the transfer themselves.
+///
+/// Not saved: the bus's targets, the busy flag and the interrupt line (host
+/// wiring; the busy flag is set again from the loaded transfer).
+impl Saveable for Pcf8584 {
+    fn save_state(&self) -> toml::Value {
+        let st = self.state.lock();
+        let (selected, broadcast) = st.bus.selection();
+        let selected: Vec<u64> = selected.into_iter().map(|i| i as u64).collect();
+        StateTable::new()
+            .u8("own_address", st.own_address)
+            .u8("clock", st.clock)
+            .u8("vector", st.vector)
+            .u8("data", st.data)
+            .u8("control", st.control)
+            .u8("status", st.status)
+            .bool("transfer", st.transfer)
+            .bool("recv", st.recv)
+            .bool("start_pending", st.start_pending)
+            .bool("start_address_staged", st.start_address_staged)
+            .u8("start_address", st.start_address)
+            .u8("cur_addr7", st.cur_addr7)
+            .bool("rx_current", st.rx_current)
+            .bool("rx_directed", st.rx_directed)
+            .bool("irq_level", st.irq_level)
+            .bool("start_waiting", st.waiting.is_some())
+            .u8("waiting_address", st.waiting.unwrap_or(0))
+            .bool("owns_bus", st.owns())
+            .u64s("selected", &selected)
+            .bool("broadcast", broadcast)
+            .build()
+    }
+
+    /// Called with the machine stopped and the adapter powered on.
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let selected: Vec<usize> = field_u64_vec(v, "selected")?.into_iter().map(|i| i as usize).collect();
+        let level = {
+            let mut st = self.state.lock();
+            st.bus.restore_selection(&selected, field_bool(v, "broadcast")?)?;
+            st.own_address = field_u8(v, "own_address")?;
+            st.clock = field_u8(v, "clock")?;
+            st.vector = field_u8(v, "vector")?;
+            st.data = field_u8(v, "data")?;
+            st.control = field_u8(v, "control")?;
+            st.status = field_u8(v, "status")?;
+            st.transfer = field_bool(v, "transfer")?;
+            st.recv = field_bool(v, "recv")?;
+            st.start_pending = field_bool(v, "start_pending")?;
+            st.start_address_staged = field_bool(v, "start_address_staged")?;
+            st.start_address = field_u8(v, "start_address")?;
+            st.cur_addr7 = field_u8(v, "cur_addr7")?;
+            st.rx_current = field_bool(v, "rx_current")?;
+            st.rx_directed = field_bool(v, "rx_directed")?;
+            st.irq_level = field_bool(v, "irq_level")?;
+            st.waiting = field_bool(v, "start_waiting")?.then_some(field_u8(v, "waiting_address")?);
+            let owns = field_bool(v, "owns_bus")?;
+            if let Some((owner, id)) = &st.shared {
+                owner.restore(*id, owns, st.waiting.is_some());
+            }
+            self.busy.store(st.bus_busy(), Ordering::Relaxed);
+            st.irq_level
+        };
+        // The line follows the loaded level, driven with no lock held as an access drives it.
+        let irq = self.irq.lock().clone();
+        irq.set(level);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    use crate::dev::elsc_nvram::{self, ElscNvram};
+    use crate::traits::Saveable;
+
+    const DATA: u64 = 0;
+    const CTRL: u64 = A0_STRIDE;
+
+    fn rig() -> (Pcf8584, Arc<ElscNvram>, BusBusy) {
+        let nvram = Arc::new(ElscNvram::new(elsc_nvram::CONFIG_AUTO_POWER, 0, elsc_nvram::CLOCK_FULL));
+        let mut bus = I2cBus::new();
+        bus.add(nvram.clone());
+        let busy = BusBusy::default();
+        let pcf = Pcf8584::new(bus, busy.clone());
+        pcf.power_on();
+        nvram.power_on();
+        (pcf, nvram, busy)
+    }
+
+    /// An adapter with a write transfer open to the controller NVRAM saves, loads into a fresh
+    /// adapter (its target loaded too) and saves again to the same state; the transfer then
+    /// carries on and ends identically on both, and the registers read the same.
+    #[test]
+    fn save_load_save_round_trips_an_open_transfer() {
+        let (src, src_nv, src_busy) = rig();
+        src.write_register(CTRL, ctl::PIN);
+        src.write_register(DATA, 0x3b);
+        src.write_register(CTRL, ctl::PIN | ctl::ES1);
+        src.write_register(DATA, 0x1c);
+        src.write_register(CTRL, ctl::PIN | ctl::ESO | ctl::ACK);
+        src.write_register(DATA, 0x53 << 1);
+        src.write_register(CTRL, ctl::PIN | ctl::ESO | ctl::STA | ctl::ACK);
+        src.write_register(DATA, 0x45);
+        src.write_register(DATA, 0x77);
+        assert!(src_busy.load(Ordering::Relaxed));
+        let saved = src.save_state();
+        let saved_nv = src_nv.save_state();
+
+        let (dst, dst_nv, dst_busy) = rig();
+        dst_nv.load_state(&saved_nv).unwrap();
+        dst.load_state(&saved).unwrap();
+        assert_eq!(dst.save_state(), saved);
+        assert!(dst_busy.load(Ordering::Relaxed));
+
+        for p in [&src, &dst] {
+            p.write_register(DATA, 0x88);
+        }
+        assert_eq!(dst.read_register(CTRL), src.read_register(CTRL));
+        for p in [&src, &dst] {
+            p.write_register(CTRL, ctl::PIN | ctl::ESO | ctl::STO | ctl::ACK);
+        }
+        assert_eq!(dst.read_register(CTRL), src.read_register(CTRL));
+        assert!(!dst_busy.load(Ordering::Relaxed));
+        assert_eq!(dst_nv.peek(0x346), 0x88);
+        assert_eq!(dst_nv.contents(), src_nv.contents());
+        // The configuration registers came back too.
+        for p in [&src, &dst] {
+            p.write_register(CTRL, ctl::PIN);
+        }
+        assert_eq!(dst.read_register(DATA), 0x3b);
+        assert_eq!(dst.save_state(), src.save_state());
+    }
+}

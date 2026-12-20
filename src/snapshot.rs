@@ -760,9 +760,21 @@ pub fn save_in<W: Workstation + ?Sized>(m: &mut W, saves: &Path, name: &str) -> 
     Ok(())
 }
 
+/// A processor whose cache holds lines of memory, as a PROM's cache-as-RAM phase does: the
+/// snapshot would not carry them, and its load would be refused, so the save is refused now.
+fn held_cache_lines(image: &Image) -> Option<String> {
+    image.states.iter().find_map(|(name, state)| {
+        let n = state.get("cache")?.get("held_lines")?.as_integer()?;
+        Some(format!("{name} holds {n} cache lines of memory (the PROM is running from its cache); save again once it has started memory"))
+    })
+}
+
 fn write<W: Workstation + ?Sized>(m: &W, saves: &Path, name: &str, parent: Option<String>) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     let (layout, image) = (m.snapshot_layout(), m.capture()?);
+    if let Some(why) = held_cache_lines(&image) {
+        return Err(why);
+    }
     let snap = Snapshot::new(saves.join(name));
     snap.ensure_dir().map_err(io)?;
     let marker = snap.dir.join(INCOMPLETE[0]);
@@ -1206,6 +1218,23 @@ mod tests {
         assert!(m2.machine.is_none(), "an Indy/Indigo2 manifest names no machine");
         assert_eq!(m2.cpus, 1);
         assert!(v.get("cpus").is_none(), "one processor writes no key, so the manifest is as before");
+    }
+
+    /// A processor holding cache lines of memory, which a snapshot does not carry, refuses the
+    /// save, naming the processor; one holding none does not.
+    #[test]
+    fn a_processor_running_from_its_cache_refuses_the_save() {
+        let state = |held: Option<i64>| {
+            let mut cache = toml::map::Map::new();
+            if let Some(n) = held {
+                cache.insert("held_lines".into(), Value::Integer(n));
+            }
+            Value::Table([("cache".to_string(), Value::Table(cache))].into_iter().collect())
+        };
+        let image = |states: Vec<(String, Value)>| Image { states, ..Default::default() };
+        assert_eq!(held_cache_lines(&image(vec![("cpu".into(), state(None)), ("cpu1".into(), state(None))])), None);
+        let why = held_cache_lines(&image(vec![("cpu".into(), state(None)), ("cpu1".into(), state(Some(1024)))])).unwrap();
+        assert!(why.contains("cpu1 holds 1024 cache lines"), "{why}");
     }
 
     /// A snapshot loads only with the processor count it was taken with.

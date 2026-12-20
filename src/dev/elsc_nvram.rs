@@ -11,7 +11,8 @@ use crate::dev::i2c::I2cTarget;
 use crate::devlog::LogModule;
 use crate::dlog;
 use crate::nv_storage;
-use crate::traits::Resettable;
+use crate::snapshot::{field_bool, field_bytes, field_u64, StateTable};
+use crate::traits::{Resettable, Saveable};
 use parking_lot::Mutex;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -269,6 +270,43 @@ impl Resettable for ElscNvram {
     }
 }
 
+/// The store for a snapshot: its bytes and the transfer state (block, address counter, and
+/// whether a write's word address is still to come). Loading also replaces the backing file, so
+/// it holds what the guest's store holds. Not saved: the file's path, which is configuration.
+impl Saveable for ElscNvram {
+    fn save_state(&self) -> toml::Value {
+        let st = self.state.lock();
+        StateTable::new()
+            .u8s("mem", &st.mem)
+            .u64("block", st.block as u64)
+            .u64("cur", st.cur as u64)
+            .bool("want_word", st.want_word)
+            .build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let mem: [u8; BYTES] = field_bytes(v, "mem")?
+            .try_into()
+            .map_err(|m: Vec<u8>| format!("mem: {} bytes, expected {BYTES}", m.len()))?;
+        let block = field_u64(v, "block")? as usize;
+        let cur = field_u64(v, "cur")? as usize;
+        if block >= BLOCKS || cur >= BYTES {
+            return Err(format!("block {block} or address {cur:#x} is outside the store"));
+        }
+        let mut st = self.state.lock();
+        st.mem = mem;
+        st.block = block;
+        st.cur = cur;
+        st.want_word = field_bool(v, "want_word")?;
+        st.dirty = false;
+        if let Some(path) = &st.path {
+            nv_storage::save(&path.to_string_lossy(), &st.mem)
+                .map_err(|e| format!("controller NVRAM: rewriting {}: {e}", path.display()))?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +475,32 @@ mod tests {
         assert_eq!(nv.peek(MODULE), 5);
         // The fresh-store values it was not given this time do not apply.
         assert_eq!(nv.peek(CLOCK), CLOCK_FULL);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Save mid-transfer, load into a fresh file-backed store and save again: the same state,
+    /// the file rewritten with the loaded bytes, and the transfer carries on where it stopped.
+    #[test]
+    fn save_load_save_round_trips_and_rewrites_the_file() {
+        let mut src = fresh();
+        src.write(0x345, &[0x11, 0x22]);
+        // A read left open after its first byte: the counter sits on the next one.
+        src.begin_write(0x345, 0x45);
+        assert!(src.bus.start_selected(0x53, true, false));
+        assert_eq!(src.bus.recv(), 0x11);
+        let saved = src.nvram.save_state();
+
+        let path = scratch_path("snap");
+        let _ = std::fs::remove_file(&path);
+        let dst = Arc::new(ElscNvram::open(&path, 0, 0, 0).unwrap());
+        dst.power_on();
+        dst.load_state(&saved).unwrap();
+        assert_eq!(dst.save_state(), saved);
+        assert_eq!(dst.contents(), src.nvram.contents());
+        assert_eq!(std::fs::read(&path).unwrap(), src.nvram.contents().to_vec());
+        // The next byte of the open read comes from where the counter was.
+        assert_eq!(src.nvram.recv(), 0x22);
+        assert_eq!(dst.recv(), 0x22);
         let _ = std::fs::remove_file(&path);
     }
 

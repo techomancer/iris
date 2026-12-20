@@ -416,6 +416,19 @@ impl Flash {
         })
     }
 }
+/// IP35 snapshots come later: the node flash keeps no saved state yet.
+impl crate::sn::NodeSnapshot for Flash {
+    fn snapshot_refusal(&self) -> Option<String> {
+        Some("the IP35 node flash has no saved state".into())
+    }
+    fn save_node(&self) -> toml::Value {
+        toml::Value::Table(Default::default())
+    }
+    fn load_node(&self, _v: &toml::Value) -> Result<(), String> {
+        Err("the IP35 node flash has no saved state".into())
+    }
+}
+
 impl Resettable for Flash {
     fn power_on(&self) {
         self.reset();

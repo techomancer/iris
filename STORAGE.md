@@ -234,13 +234,21 @@ adds **zero bytes** to disk for any RAM region that didn't change — same
 storage model as Docker layers. A snapshot records which CPU it was taken on
 (R4400/R5000/R10000) and refuses to restore onto a different CPU model.
 
-Snapshots work on the Indy, Indigo2 (IP22 and IP28), O2 and Octane, and so
-does `iris-ci rollback`. The
-Origin, Onyx, Fuel and Tezro machines refuse a save or load, since their node
-hardware has no saved state yet. The O2 and the Octane save in this format too.
+Snapshots work on the Indy, Indigo2 (IP22 and IP28), O2, Octane and Origin
+200, and so does `iris-ci rollback`. The Origin 2000, Onyx2, Fuel, Tezro,
+Origin 3200 and Onyx 3000 refuse a save or load with the reason: their node or
+module hardware has no saved state yet. The O2 and the Octane save in this format too.
 An Octane snapshot covers one or two processors and may include IMPACT or VPro
 V6/V8/V10/V12 graphics; it loads only into an Octane with the same number of
 processors. With virtio-serial, a save or load is refused with the reason.
+An Origin 200 snapshot covers one or two processors the same way, with the
+node's memory, the Hub, the node flash, the module controller and its store,
+the Timekeeper and the I/O devices; loading it rewrites the configured `flash`,
+`controller_store` and NVRAM files with what it holds.
+
+A save is refused while a processor runs from its cache, as a PROM does early
+in power-on before it has started memory: a snapshot does not carry cache
+contents. Save again once the PROM has reached its menu or loaded the OS.
 
 Schema 10 stores XZ and Extreme as exact named `state`, `vram` and `zbuf`
 parts. The state includes partial HQ2/GL commands, RE3 continuation, FIN2

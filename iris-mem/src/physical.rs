@@ -609,6 +609,37 @@ impl Physical {
         &self.banks
     }
 
+    /// Each bank's words in bank order, as the host keeps them, for a
+    /// snapshot. Read with every CPU and DMA master stopped.
+    pub fn bank_words(&self) -> Vec<&[u32]> {
+        self.banks.iter().map(|bank| {
+            // SAFETY: the bank's mapping is `size()` bytes, page-aligned, and
+            // lives as long as `self`.
+            unsafe { std::slice::from_raw_parts(bank.host_ptr() as *const u32, bank.size() / 4) }
+        }).collect()
+    }
+
+    /// Words in all banks together.
+    pub fn total_words(&self) -> usize {
+        self.banks.iter().map(|b| b.size() / 4).sum()
+    }
+
+    /// Put back what [`Self::bank_words`] gave, concatenated. Each bank's
+    /// compiled code is retired: the bytes under it changed.
+    pub fn restore_bank_words(&self, words: &[u32]) -> Result<(), String> {
+        let total = self.total_words();
+        if words.len() != total {
+            return Err(format!("saved memory is {} MiB, this machine has {} MiB", words.len() >> 18, total >> 18));
+        }
+        let mut at = 0;
+        for bank in &self.banks {
+            let n = bank.size() / 4;
+            bank.restore_words(&words[at..at + n]);
+            at += n;
+        }
+        Ok(())
+    }
+
     /// Reset all banks to zero (power-on state).
     pub fn reset_memory(&self) {
         use crate::traits::Resettable;

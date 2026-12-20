@@ -22,18 +22,19 @@ pub use bus::{DiskActivity, DiskCounts, ScsiBus, ScsiIdentities, ScsiTarget, Tar
 use crate::block_node::{Background, ChangerNode, Removable, BlockNode};
 
 /// Attach the SCSI devices of a machine whose Ethernet is built in, and return its scratch
-/// image. A `daynaport` entry is refused, naming `machine`.
+/// image and its disks as a snapshot manifest records them. A `daynaport` entry is refused,
+/// naming `machine`.
 pub fn attach_without_daynaport(
     cfg: &crate::config::MachineConfig,
     table: &str,
     machine: &str,
     resolved: &crate::topology::DevicePlacement,
     buses: &[&ScsiBus],
-) -> Result<Option<std::path::PathBuf>, String> {
+) -> Result<(Option<std::path::PathBuf>, Vec<crate::snapshot::DiskRef>), String> {
     let attached = attach_from_config(cfg, Some(table), resolved, buses)?;
     match attached.daynaports.first() {
         Some(d) => Err(format!("{}: kind = \"daynaport\" is not available on the {machine}", crate::config::scsi_label(d.controller, d.id))),
-        None => Ok(attached.scratch),
+        None => Ok((attached.scratch, crate::snapshot::DiskRef::from_tables(&attached.tables, false))),
     }
 }
 

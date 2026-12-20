@@ -52,6 +52,41 @@ pub struct PiGfx {
 }
 
 impl PiGfx {
+    /// The slots' registers and flow-control state for a snapshot. `int_epoch`
+    /// is a machine clock tick, which a load sets back to the saved reading.
+    pub fn save(&self) -> toml::Value {
+        let flags = |f: &[bool; PI_GFX_SLOTS]| f.map(u64::from);
+        crate::snapshot::StateTable::new()
+            .u64s("page", &self.page)
+            .u32s("credit", &self.credit)
+            .u32s("bias", &self.bias)
+            .u32s("int_count", &self.int_count)
+            .u32s("int_compare", &self.int_compare)
+            .u64s("starved", &flags(&self.starved))
+            .u64s("stopped", &flags(&self.stopped))
+            .u64s("int_running", &flags(&self.int_running))
+            .u64s("int_epoch", &self.int_epoch)
+            .build()
+    }
+
+    /// The state [`Self::save`] wrote; `stall_logged` is the host's and starts clear.
+    pub fn load(v: &toml::Value) -> Result<Self, String> {
+        use crate::snapshot::{field_u32s, field_u64s};
+        let flags = |key| field_u64s::<PI_GFX_SLOTS>(v, key).map(|f| f.map(|b| b != 0));
+        Ok(Self {
+            page: field_u64s(v, "page")?,
+            credit: field_u32s(v, "credit")?,
+            bias: field_u32s(v, "bias")?,
+            int_count: field_u32s(v, "int_count")?,
+            int_compare: field_u32s(v, "int_compare")?,
+            starved: flags("starved")?,
+            stall_logged: [false; PI_GFX_SLOTS],
+            stopped: flags("stopped")?,
+            int_running: flags("int_running")?,
+            int_epoch: field_u64s(v, "int_epoch")?,
+        })
+    }
+
     /// The counter above the bias re-arms the slot's graphics interrupt.
     fn rearm(&mut self, slot: usize) {
         if self.credit[slot] > self.bias[slot] {

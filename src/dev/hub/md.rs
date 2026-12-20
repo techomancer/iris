@@ -337,6 +337,76 @@ impl Md {
     }
 }
 
+impl Backdoor {
+    /// The stored bytes as words, for the snapshot's memory store.
+    fn words(&self) -> Vec<u32> {
+        self.data.lock().chunks_exact(4).map(|w| u32::from_ne_bytes([w[0], w[1], w[2], w[3]])).collect()
+    }
+
+    fn restore(&self, words: &[u32]) -> Result<(), String> {
+        let mut data = self.data.lock();
+        if words.len() * 4 != data.len() {
+            return Err(format!("{} bytes saved, the node holds {}", words.len() * 4, data.len()));
+        }
+        for (d, w) in data.chunks_exact_mut(4).zip(words) {
+            d.copy_from_slice(&w.to_ne_bytes());
+        }
+        Ok(())
+    }
+}
+
+impl Md {
+    /// The ECC and directory back doors' storage, in that order: a quarter of the node's
+    /// memory each, mostly zero, so a snapshot keeps them in its chunk store with the memory.
+    pub fn backdoor_words(&self) -> [Vec<u32>; 2] {
+        [self.ecc.words(), self.directory.words()]
+    }
+
+    pub fn restore_backdoors(&self, [ecc, directory]: [&[u32]; 2]) -> Result<(), String> {
+        self.ecc.restore(ecc).map_err(|e| format!("ECC back door: {e}"))?;
+        self.directory.restore(directory).map_err(|e| format!("directory back door: {e}"))
+    }
+
+    /// Words in each back door, as [`Self::backdoor_words`] gives them.
+    pub fn backdoor_len(&self) -> usize {
+        self.ecc.data.lock().len() / 4
+    }
+}
+
+/// The registers and the MicroLAN slot; the back doors go with the memory
+/// ([`Md::backdoor_words`]). The slot's deadline is a machine clock reading,
+/// which a load sets back to the saved reading.
+impl crate::traits::Saveable for Md {
+    fn save_state(&self) -> toml::Value {
+        let s = self.state.lock();
+        let mut t = crate::snapshot::StateTable::new();
+        t.u64("config", s.config).u64("perf_cnt0", s.perf_cnt0).u64("mlan", s.mlan).bool("level", s.level)
+            .u64s("deadline", &s.deadline.into_iter().collect::<Vec<_>>());
+        if let Some(bus) = &s.bus {
+            t.value("onewire", bus.save_state());
+        }
+        t.build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field_bool, field_u64, field_u64_vec};
+        let mut s = self.state.lock();
+        if let Some(bus) = s.bus.as_mut() {
+            bus.load_state(crate::snapshot::field(v, "onewire")?).map_err(|e| format!("onewire: {e}"))?;
+        }
+        s.config = field_u64(v, "config")?;
+        s.perf_cnt0 = field_u64(v, "perf_cnt0")?;
+        s.mlan = field_u64(v, "mlan")?;
+        s.level = field_bool(v, "level")?;
+        s.deadline = match field_u64_vec(v, "deadline")?.as_slice() {
+            [] => None,
+            [at] => Some(*at),
+            _ => return Err("deadline: more than one".into()),
+        };
+        Ok(())
+    }
+}
+
 impl Resettable for Md {
     /// A slot started before reset must not complete after it.
     fn power_on(&self) {

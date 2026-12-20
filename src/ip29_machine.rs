@@ -29,7 +29,7 @@ use crate::hptimer::TimerManager;
 use crate::ip27::{attach_controller, pci_devices, ModuleController, NodeSpec};
 use crate::sn::BoardIo;
 use crate::sn::NodeBoard;
-use crate::traits::{Device, MachineEvents, Resettable};
+use crate::traits::{Device, MachineEvents, Resettable, Saveable};
 use crate::xtalk::Upstream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
@@ -64,6 +64,7 @@ fn board_record() -> w1::Bus {
 /// The Origin 200's module controller, on its own node's I2C controller.
 struct Origin200Controller {
     elsc: Arc<Elsc>,
+    store: Arc<ElscNvram>,
     i2c: Arc<Pcf8584>,
 }
 
@@ -74,12 +75,12 @@ impl Origin200Controller {
         let elsc = Elsc::new(ElscConfig::default(), store.clone(), timers, busy.clone());
         let mut bus = I2cBus::new();
         bus.add(elsc.clone());
-        bus.add(store);
+        bus.add(store.clone());
         let i2c = Arc::new(Pcf8584::new(bus, busy));
         hub.attach_i2c(i2c.clone());
         // Power it on once, here: reset() leaves it running, as on the Origin 2000.
         elsc.power_on();
-        Ok(Arc::new(Self { elsc, i2c }))
+        Ok(Arc::new(Self { elsc, store, i2c }))
     }
 }
 
@@ -96,6 +97,26 @@ impl ModuleController for Origin200Controller {
     }
     fn device(&self) -> Arc<dyn Device> {
         self.elsc.clone()
+    }
+    fn saveable(&self) -> Option<&dyn Saveable> {
+        Some(self)
+    }
+}
+
+/// The ELSC, its configuration store and the node's I2C adapter.
+impl Saveable for Origin200Controller {
+    fn save_state(&self) -> toml::Value {
+        crate::snapshot::StateTable::new()
+            .value("elsc", self.elsc.save_state())
+            .value("store", self.store.save_state())
+            .value("i2c", self.i2c.save_state())
+            .build()
+    }
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let load = |key: &str, part: &dyn Saveable| part.load_state(crate::snapshot::field(v, key)?).map_err(|e| format!("{key}: {e}"));
+        load("store", &*self.store)?;
+        load("elsc", &*self.elsc)?;
+        load("i2c", &*self.i2c)
     }
 }
 

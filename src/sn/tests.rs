@@ -404,7 +404,7 @@ fn a_machine_starts_its_board_devices_in_order_and_stops_them_in_reverse() {
     use crate::config::{GraphicsBoard, MachineProfile};
     use crate::test_temp::TempPath;
     use crate::workstation::Workstation;
-    fn order<C: Device + Resettable + 'static, F: Device + Resettable + 'static>(m: &mut Machine<C, F>) {
+    fn order<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + NodeSnapshot + 'static>(m: &mut Machine<C, F>) {
         let log = Arc::new(Mutex::new(Vec::new()));
         m.io.devices.insert(0, Arc::new(Marker("first", log.clone())));
         m.io.devices.push(Arc::new(Marker("last", log.clone())));
@@ -431,7 +431,7 @@ fn a_machine_starts_its_board_devices_in_order_and_stops_them_in_reverse() {
 }
 
 /// A snapshot is refused with the reason, in both directions, rather than saved from a machine
-/// whose chips and node memory have nothing to save.
+/// that cannot be restored from it yet: one of two nodes, or one whose node chips keep no state.
 #[test]
 fn a_snapshot_is_refused_with_a_reason() {
     use crate::config::MachineProfile;
@@ -440,14 +440,14 @@ fn a_snapshot_is_refused_with_a_reason() {
     let mut onyx2 = crate::ip27::test_support::config(MachineProfile::Onyx2Ip27, &dir, 2);
     onyx2.monitor_port = Some(0);
     let origin3200 = crate::ip35::test_support::config(&dir, 2);
-    fn refused<C: Device + Resettable + 'static, F: Device + Resettable + 'static>(m: &mut Machine<C, F>, product: &str) {
+    fn refused<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + NodeSnapshot + 'static>(m: &mut Machine<C, F>, product: &str, reason: &str) {
         for result in [Workstation::save_snapshot(m, "s"), Workstation::load_snapshot(m, "s")] {
             let why = result.unwrap_err();
-            assert!(why.contains(product) && why.contains("not supported yet") && why.contains("no saved state"), "{why}");
+            assert!(why.contains(product) && why.contains("not supported yet") && why.contains(reason), "{why}");
         }
     }
-    with_machine(onyx2, crate::ip27::test_support::machine, |m| refused(m, "Onyx2"));
-    with_machine(origin3200, crate::ip35::test_support::machine, |m| refused(m, "Origin 3200"));
+    with_machine(onyx2, crate::ip27::test_support::machine, |m| refused(m, "Onyx2", "more than one node"));
+    with_machine(origin3200, crate::ip35::test_support::machine, |m| refused(m, "Origin 3200", "more than one node"));
 }
 
 /// A dropped machine frees every processor and node chip, the second node numbered one so each
@@ -456,7 +456,7 @@ fn a_snapshot_is_refused_with_a_reason() {
 fn a_dropped_machine_frees_its_processors_and_nodes() {
     use crate::config::MachineProfile;
     use crate::test_temp::TempPath;
-    fn handles<C: Device + Resettable + 'static, F: Device + Resettable + 'static>(m: Machine<C, F>) -> (Vec<Weak<dyn CpuDevice>>, Vec<Weak<C>>) {
+    fn handles<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + NodeSnapshot + 'static>(m: Machine<C, F>) -> (Vec<Weak<dyn CpuDevice>>, Vec<Weak<C>>) {
         let cpus = m.cpus().map(Arc::downgrade).collect();
         let chips = m.nodes.iter().map(|n| Arc::downgrade(&n.chip)).collect();
         drop(m);

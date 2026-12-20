@@ -746,6 +746,57 @@ pub struct BoardIo {
     /// The graphics boards' GPU faults (`crate::gpu_fault`): the machine
     /// hears of the first and stops for good.
     pub gpu_faults: Vec<Arc<crate::gpu_fault::GpuFault>>,
+    /// The board's part in a snapshot; `None` refuses snapshots of the machine.
+    pub snapshot: Option<IoSnapshot>,
+}
+
+/// What a snapshot keeps of a board's I/O.
+pub struct IoSnapshot {
+    /// The devices' states under their names, loaded in this order: leaves first, the
+    /// device that drives interrupts into the node last.
+    pub parts: Vec<(&'static str, Arc<dyn Saveable + Send + Sync>)>,
+    /// The disks, as a manifest records them.
+    pub disks: Vec<crate::snapshot::DiskRef>,
+    /// The slot of each SCSI bus [`BoardIo::disks`] visits, in its order.
+    pub disk_slots: Vec<crate::slot_path::MachineSlotPath>,
+    /// Why the board cannot be saved, when a part of it keeps no state yet.
+    pub refusal: Option<String>,
+}
+
+/// A node chip's or node flash's part in a snapshot. The chip also keeps the node's
+/// memory, which goes into the snapshot's memory lists rather than its state.
+pub trait NodeSnapshot {
+    /// Why it cannot be saved now, or yet.
+    fn snapshot_refusal(&self) -> Option<String>;
+    fn save_node(&self) -> toml::Value;
+    fn load_node(&self, v: &toml::Value) -> Result<(), String>;
+    /// Words in each memory list the part fills, memory first.
+    fn memory_lens(&self) -> Vec<usize> {
+        Vec::new()
+    }
+    /// The words of each list, as (list, words) parts in list order.
+    fn memory(&self) -> Vec<(usize, std::borrow::Cow<'_, [u32]>)> {
+        Vec::new()
+    }
+    /// Put back one slice per list of [`Self::memory_lens`].
+    fn restore_memory(&self, _lists: &[&[u32]]) -> Result<(), String> {
+        Ok(())
+    }
+    /// The bytes it keeps beside its state, such as a flash part's contents, and their length.
+    fn contents(&self) -> Option<Vec<u8>> {
+        None
+    }
+    fn contents_len(&self) -> Option<usize> {
+        None
+    }
+    fn restore_contents(&self, _bytes: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The snapshot file holding node `n`'s flash contents.
+fn flash_file(n: usize) -> String {
+    if n == 0 { "flash.bin".into() } else { format!("flash{n}.bin") }
 }
 
 impl BoardIo {
@@ -764,9 +815,10 @@ impl BoardIo {
 
 /// One IP27 or IP35 machine: its node boards, L1s, processors and board I/O. Each family builds it
 /// with its own `machine` function (`ip27.rs`, `ip35.rs`).
-pub struct Machine<C: Device + Resettable + 'static, F: Device + Resettable + 'static> {
+pub struct Machine<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + NodeSnapshot + 'static> {
     /// The product's name as a sentence has it.
     pub(crate) name: &'static str,
+    profile: crate::config::MachineProfile,
     pub(crate) nodes: Vec<NodeBoard<C, F>>,
     /// Each node's L1, in node order: one per brick, none on the IP27 boards.
     pub(crate) l1s: Vec<Arc<L1>>,
@@ -789,9 +841,10 @@ pub struct Machine<C: Device + Resettable + 'static, F: Device + Resettable + 's
     /// it latched: the machine does not start or reset after it.
     fatal_rx: Option<std::sync::mpsc::Receiver<crate::traits::MachineFatal>>,
     fatal_fault: Option<crate::traits::MachineFatal>,
+    restored: crate::snapshot::Restored,
 }
 
-impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Machine<C, F> {
+impl<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + NodeSnapshot + 'static> Machine<C, F> {
     /// The machine of `nodes`, their processors and `io`, whose NAT link, status bar and monitor are
     /// wired here. `events` carries the nodes' reset and power requests to the system controller.
     #[allow(clippy::too_many_arguments)]
@@ -851,6 +904,7 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Machine
         }
         Ok(Self {
             name: cfg.machine.profile.product_name().unwrap_or_default(),
+            profile: cfg.machine.profile,
             nodes,
             l1s,
             node_cpus,
@@ -868,6 +922,7 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Machine
             lifecycle: GuestState::Idle,
             fatal_rx: Some(fatal_rx),
             fatal_fault: None,
+            restored: Default::default(),
         })
     }
 
@@ -880,6 +935,22 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Machine
         self.node_cpus.iter().flatten()
     }
 
+    /// Every processor, node and board device back to power-on, with the machine stopped.
+    fn power_on_all(&self) {
+        self.resets.powered_on();
+        for c in self.cpus() {
+            c.power_on();
+        }
+        for (n, node) in self.nodes.iter().enumerate() {
+            node.chip.power_on();
+            if let Some(l1) = self.l1s.get(n) {
+                l1.power_on();
+            }
+            node.flash.power_on();
+        }
+        (self.io.reset)();
+    }
+
     pub(crate) fn with_disks<R>(&self, f: impl FnOnce(&[&ScsiBus]) -> R) -> R {
         let mut f = Some(f);
         let mut out = None;
@@ -888,7 +959,55 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Machine
     }
 }
 
-impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Workstation for Machine<C, F> {
+/// The state holding a machine's clock, nodes and board I/O.
+const SNAPSHOT_STATE: &str = "board";
+
+/// The state of processor `n`: `cpu`, then `cpu1`, `cpu2` and on, as the Octane names them.
+fn cpu_state(n: usize) -> String {
+    if n == 0 { "cpu".into() } else { format!("cpu{n}") }
+}
+
+/// A snapshot of an SN machine: each processor's state, the node's memory and its
+/// MD back doors in the memory lists, and one state with the machine clock, each node's
+/// chip and flash and the board's I/O devices. Nothing is in flight at a stop: the Hub
+/// runs block transfers and vector requests inside the store that starts them, and
+/// every timer is a deadline on the machine clock, which the load sets back first.
+impl<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + NodeSnapshot + 'static> Machine<C, F> {
+    fn save_board(&self) -> Result<toml::Value, String> {
+        let io = self.io.snapshot.as_ref().ok_or("the board's I/O has no saved state")?;
+        let nodes = self.nodes.iter().map(|n| {
+            crate::snapshot::StateTable::new().value("chip", n.chip.save_node()).value("flash", n.flash.save_node()).build()
+        });
+        let parts = io.parts.iter().map(|(name, p)| (name.to_string(), p.save_state()));
+        Ok(crate::snapshot::StateTable::new()
+            .u64("clock_ns", self.timers.clock().now())
+            .value("nodes", toml::Value::Array(nodes.collect()))
+            .value("io", toml::Value::Table(parts.collect()))
+            .build())
+    }
+
+    /// Put back what [`Self::save_board`] gave into a machine stopped and powered on: the
+    /// clock first, so deadlines re-arm against the saved reading, then the board's devices,
+    /// then the node chips, whose loaded registers drive the processors' lines last.
+    fn load_board(&self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::field;
+        let io = self.io.snapshot.as_ref().ok_or("the board's I/O has no saved state")?;
+        self.timers.clock().restore(crate::snapshot::field_u64(v, "clock_ns")?);
+        let saved = field(v, "io")?;
+        for (name, part) in &io.parts {
+            part.load_state(field(saved, name)?).map_err(|e| format!("{name}: {e}"))?;
+        }
+        let nodes = field(v, "nodes")?.as_array().filter(|n| n.len() == self.nodes.len())
+            .ok_or("nodes: not one entry per node")?;
+        for (n, (node, saved)) in self.nodes.iter().zip(nodes).enumerate() {
+            node.flash.load_node(field(saved, "flash")?).map_err(|e| format!("node {n} flash: {e}"))?;
+            node.chip.load_node(field(saved, "chip")?).map_err(|e| format!("node {n}: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+impl<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + NodeSnapshot + 'static> Workstation for Machine<C, F> {
     fn start(&mut self) {
         if let Some(fault) = &self.fatal_fault {
             eprintln!("iris: refusing to start machine after fatal device failure: {fault}");
@@ -934,18 +1053,7 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Worksta
             eprintln!("iris: refusing to reset machine after fatal device failure: {fault}");
             return;
         }
-        self.resets.powered_on();
-        for c in self.cpus() {
-            c.power_on();
-        }
-        for (n, node) in self.nodes.iter().enumerate() {
-            node.chip.power_on();
-            if let Some(l1) = self.l1s.get(n) {
-                l1.power_on();
-            }
-            node.flash.power_on();
-        }
-        (self.io.reset)();
+        self.power_on_all();
         self.restart_peripherals();
     }
     fn restart_peripherals(&mut self) {
@@ -1011,9 +1119,60 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Worksta
     fn display(&self, n: usize) -> Option<Arc<dyn GfxDisplay>> {
         self.io.displays.get(n).cloned()
     }
-    // The chips and node memory keep no saved state, so a snapshot would not restore the machine.
     fn snapshot_refusal(&self) -> Option<String> {
-        Some(format!("snapshots of the {} are not supported yet: the node chips and node memory have no saved state", self.name))
+        let unsupported = |why: &str| Some(format!("snapshots of the {} are not supported yet: {why}", self.name));
+        if self.nodes.len() > 1 {
+            return unsupported("it has more than one node");
+        }
+        let Some(io) = &self.io.snapshot else { return unsupported("its I/O devices have no saved state") };
+        if let Some(why) = &io.refusal {
+            return unsupported(why);
+        }
+        self.nodes.iter().find_map(|n| n.chip.snapshot_refusal().or_else(|| n.flash.snapshot_refusal()))
+    }
+    fn snapshot_layout(&self) -> crate::snapshot::Layout {
+        let cpu = self.cpu();
+        let mut states: Vec<String> = (0..self.cpus().count()).map(cpu_state).collect();
+        states.push(SNAPSHOT_STATE.into());
+        crate::snapshot::Layout {
+            machine: Some(self.profile.name()),
+            disks: self.io.snapshot.as_ref().map(|s| s.disks.clone()).unwrap_or_default(),
+            nvram: Some(self.nvram.clone()),
+            cpu: (cpu.model_name().into(), cpu.cache_kind().into()),
+            cpus: self.cpus().count(),
+            states,
+            memory: self.nodes[0].chip.memory_lens(),
+            files: self.nodes.iter().enumerate().filter_map(|(n, node)| node.flash.contents_len().map(|len| (flash_file(n), len))).collect(),
+            ..Default::default()
+        }
+    }
+    fn capture(&self) -> Result<crate::snapshot::Image<'_>, String> {
+        let mut states: Vec<_> = self.cpus().enumerate().map(|(n, c)| (cpu_state(n), c.save_state())).collect();
+        states.push((SNAPSHOT_STATE.into(), self.save_board()?));
+        let files = self.nodes.iter().enumerate().filter_map(|(n, node)| node.flash.contents().map(|b| (flash_file(n), b))).collect();
+        Ok(crate::snapshot::Image { states, files, memory: self.nodes[0].chip.memory(), ..Default::default() })
+    }
+    fn apply_image(&mut self, image: &crate::snapshot::Image) -> Result<(), String> {
+        self.power_on_all();
+        for (n, c) in self.cpus().enumerate() {
+            let name = cpu_state(n);
+            c.load_state(image.state(&name)?).map_err(|e| format!("{name}: {e}"))?;
+        }
+        let lists: Vec<&[u32]> = image.memory.iter().map(|(_, w)| &**w).collect();
+        self.nodes[0].chip.restore_memory(&lists)?;
+        for (n, node) in self.nodes.iter().enumerate() {
+            if node.flash.contents_len().is_some() {
+                node.flash.restore_contents(image.file(&flash_file(n))?).map_err(|e| format!("node {n} flash: {e}"))?;
+            }
+        }
+        self.load_board(image.state(SNAPSHOT_STATE)?)
+    }
+    fn with_disk_buses(&self, f: &mut dyn FnMut(&[crate::snapshot::DiskBus]) -> Result<(), String>) -> Result<(), String> {
+        let slots = self.io.snapshot.as_ref().map(|s| s.disk_slots.clone()).unwrap_or_default();
+        self.with_disks(|buses| f(&crate::snapshot::disk_buses(slots, buses.iter().copied(), None)))
+    }
+    fn snapshots(&mut self) -> Option<&mut crate::snapshot::Restored> {
+        Some(&mut self.restored)
     }
     fn register_monitor_device(&self, device: Arc<dyn Device>) {
         self.monitor.register_device(device);
@@ -1094,7 +1253,7 @@ impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Worksta
     }
 }
 
-impl<C: Device + Resettable + 'static, F: Device + Resettable + 'static> Drop for Machine<C, F> {
+impl<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + NodeSnapshot + 'static> Drop for Machine<C, F> {
     fn drop(&mut self) {
         if let Some(slot) = self.slot.take() {
             slot.lock().0 = MachineRef::null();

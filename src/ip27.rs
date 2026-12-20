@@ -138,6 +138,23 @@ pub trait ModuleController: Send + Sync {
     fn set_wake(&self, wake: Box<dyn Fn() + Send + Sync>);
     /// The device that starts and stops the controller's timers with the machine.
     fn device(&self) -> Arc<dyn Device>;
+    /// The controller's state for a snapshot; `None` while it keeps none, which refuses
+    /// snapshots of the machine.
+    fn saveable(&self) -> Option<&dyn Saveable> {
+        None
+    }
+}
+
+/// A module controller as a snapshot part.
+struct ControllerState(Arc<dyn ModuleController>);
+
+impl Saveable for ControllerState {
+    fn save_state(&self) -> toml::Value {
+        self.0.saveable().map_or_else(|| toml::Value::Table(Default::default()), |c| c.save_state())
+    }
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        self.0.saveable().ok_or("the module controller keeps no saved state")?.load_state(v)
+    }
 }
 
 /// Run the module controller as the board's last device, handing its outputs to the machine as
@@ -403,7 +420,8 @@ pub(crate) fn pci_devices(
     let (scsi_name, name) = (cfg.machine.profile.table_name().unwrap_or_default(), cfg.machine.profile.product_name().unwrap_or_default());
     let (bus_a, bus_b) = (Isp1040::new_bus(), Isp1040::new_bus());
     let resolved = crate::topology::DevicePlacement::new(cfg)?;
-    let scratch = crate::scsi::attach_without_daynaport(cfg, scsi_name, name, &resolved, &[&bus_a, &bus_b])?;
+    let (scratch, disks) = crate::scsi::attach_without_daynaport(cfg, scsi_name, name, &resolved, &[&bus_a, &bus_b])?;
+    let disk_slots: Vec<_> = crate::topology::scsi_buses(&resolved.slots).into_iter().map(|b| b.1).collect();
     let scsi = vec![Arc::new(Isp1040::new_at(0, bus_a, timers)), Arc::new(Isp1040::new_at(1, bus_b, timers))];
     for s in &scsi {
         s.set_heartbeat(heartbeat.clone());
@@ -439,6 +457,21 @@ pub(crate) fn pci_devices(
     let reset_scsi = scsi.clone();
     let disk_scsi = scsi.clone();
     let disc_changer = Some(Arc::new(crate::workstation::DiscChangers(scsi.iter().map(|c| c.clone() as _).collect())) as Arc<dyn DiscChanger>);
+    let snapshot = crate::sn::IoSnapshot {
+        refusal: controller.saveable().is_none().then(|| "its module controller has no saved state".into()),
+        // The Bridge last: its loaded registers send the node its interrupts.
+        parts: vec![
+            ("ioc3", ioc3.clone() as Arc<dyn Saveable + Send + Sync>),
+            ("eth", eth.clone()),
+            ("scsi0", scsi[0].clone()),
+            ("scsi1", scsi[1].clone()),
+            ("timekeeper", timekeeper.clone()),
+            ("controller", Arc::new(ControllerState(controller.clone()))),
+            ("bridge", bridge.clone()),
+        ],
+        disks,
+        disk_slots,
+    };
     let reset_clock = timekeeper.clone();
     let flush = timekeeper.clone();
     let reset: Box<dyn Fn() + Send + Sync> = Box::new(move || {
@@ -468,6 +501,7 @@ pub(crate) fn pci_devices(
         fasttick: None,
         cpus: None,
         gpu_faults: Vec::new(),
+        snapshot: Some(snapshot),
     })
 }
 

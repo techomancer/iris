@@ -1404,8 +1404,10 @@ device state, and RAM stored as content-addressed chunks under `saves/.cas/`.
 A snapshot refuses to load onto a different CPU model or host architecture. See
 [snapshot coverage](STORAGE.md#snapshots-and-rollback) and `clanker/snapshot/`.
 
-The Indy, Indigo2, O2 and Octane have snapshots. A two-processor Octane's
-snapshot loads only with `cpus = 2`. An Octane with virtio-serial is refused:
+The Indy, Indigo2, O2, Octane and Origin 200 have snapshots. A two-processor
+Octane's or Origin 200's snapshot loads only with `cpus = 2`. Loading an Origin
+200 snapshot rewrites its node flash, controller store and NVRAM files. A save
+is refused while the PROM still runs from processor cache, early in power-on. An Octane with virtio-serial is refused:
 virtio-serial does not save its queues. IMPACT and VPro V6/V8/V10/V12 board state and graphics memory
 are included. XZ and Extreme snapshots include the complete GR2 command,
 drawing, display, VRAM and Z/stencil state. Loading an Octane snapshot writes
