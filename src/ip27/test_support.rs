@@ -70,14 +70,21 @@ pub(crate) fn machine(cfg: &MachineConfig) -> Result<crate::sn::Machine<crate::d
 
 pub(crate) use crate::sn::tests::{counting_prom, first_difference};
 
-/// Run a one-node `profile` machine of `cpus` processors some way, save, restore into a fresh
-/// machine, and check both agree (see `sn::tests::a_restored_machine_continues`).
-pub(crate) fn a_restored_machine_continues(profile: MachineProfile, cpus: u8) {
+/// Run a `profile` machine of `nodes` nodes, `cpus` processors each, some way, save, restore into
+/// a fresh machine, and check both agree (see `sn::tests::a_restored_machine_continues`).
+pub(crate) fn a_restored_machine_continues(profile: MachineProfile, nodes: u8, cpus: u8) {
     big_stack(move || {
-        let dir = crate::test_temp::TempPath::dir(&format!("ip27-snapshot-{}-{cpus}", profile.name()));
-        let mut cfg = config(profile, &dir, 1);
+        let dir = crate::test_temp::TempPath::dir(&format!("ip27-snapshot-{}-{nodes}x{cpus}", profile.name()));
+        let mut cfg = config(profile, &dir, nodes);
         cfg.machine.cpus = Some(cpus);
         crate::dev::serial_host::tests::free_ports(&mut cfg);
-        crate::sn::tests::a_restored_machine_continues(cfg, &dir, machine, |_| {});
+        // Node 1 numbered 1, as the PROM numbers it.
+        let renumber = |m: &crate::sn::Machine<crate::dev::hub::Hub, crate::dev::node_flash::NodeFlash>| {
+            if let Some(node) = m.nodes.get(1) {
+                use crate::traits::BusDevice;
+                assert_eq!(node.chip.write64(crate::dev::hub::regs::NI_STATUS_REV_ID::OFFSET, 1 << 8), crate::traits::BUS_OK);
+            }
+        };
+        crate::sn::tests::a_restored_machine_continues(cfg, &dir, machine, renumber);
     });
 }

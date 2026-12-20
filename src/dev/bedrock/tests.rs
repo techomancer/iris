@@ -688,9 +688,9 @@ fn a_loaded_chip_saves_decodes_and_continues_as_the_saved_one() {
     }
     assert_eq!(rig.r(pi::RT_INT_PEND_A::OFFSET), 1, "the comparator matched");
     assert_eq!(twin.cause(), rig.cause());
-    // A node joined to a peer refuses.
+    // A node joined to a peer saves too: the machine saves both ends.
     let (a, _b) = connected_pair();
-    assert!(a.chip.snapshot_refusal().is_some());
+    assert_eq!(a.chip.snapshot_refusal(), None);
 }
 
 /// A PI keeps its cached-alias register across the chip's reset, so the remap keeps mapping it.

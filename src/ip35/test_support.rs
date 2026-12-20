@@ -155,7 +155,7 @@ pub(crate) fn fuel_cpu(
     )
 }
 /// A Bedrock unit's registers, at its base in the node's register window.
-pub(crate) struct Unit(Arc<dyn BusDevice>, u64);
+pub(crate) struct Unit(pub(crate) Arc<dyn BusDevice>, pub(crate) u64);
 impl Unit {
     pub(crate) fn read64(&self, a: u64) -> BusRead64 {
         self.0.read64(self.1 + a)

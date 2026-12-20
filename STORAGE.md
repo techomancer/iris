@@ -235,22 +235,21 @@ storage model as Docker layers. A snapshot records which CPU it was taken on
 (R4400/R5000/R10000) and refuses to restore onto a different CPU model.
 
 Snapshots work on the Indy, Indigo2 (IP22 and IP28), O2, Octane, Origin 200,
-Fuel, Tezro, a one-node Origin 2000 or Onyx2 without an InfiniteReality pipe,
-and an Origin 3200 or Onyx 3000 with one C-brick and no InfiniteReality pipe,
-and so does `iris-ci rollback`. A machine with more than one node, and an Onyx2
-or Onyx 3000 with an InfiniteReality pipe, refuse a save or load with the
-reason: their node links or pipe have no saved state yet. The O2 and the Octane save in this format too.
+Fuel, Tezro, Origin 2000 and Origin 3200 with one or two nodes, and an Onyx2
+or Onyx 3000 without an InfiniteReality pipe, and so does `iris-ci rollback`.
+An Onyx2 or Onyx 3000 with an InfiniteReality pipe refuses a save or load with
+the reason: the pipe has no saved state yet. The O2 and the Octane save in this format too.
 An Octane snapshot covers one or two processors and may include IMPACT or VPro
 V6/V8/V10/V12 graphics; it loads only into an Octane with the same number of
 processors. With virtio-serial, a save or load is refused with the reason.
-An Origin 200, Origin 2000 or Onyx2 snapshot covers one or two processors the
-same way, with the node's memory, the Hub, the node flash, the module
+An Origin 200, Origin 2000 or Onyx2 snapshot covers one or two processors a
+node the same way, with each node's memory, Hub and node flash, the module
 controller and its store, the Timekeeper and the I/O devices (on the
 desksides also the Crossbow, the BaseIO flash and the Onyx2's MediaIO);
 loading it rewrites the configured `flash`, `controller_store` and NVRAM files
 with what it holds.
-A Fuel, Tezro, Origin 3200 or Onyx 3000 snapshot covers the node's processors
-(up to four on a Tezro), memory, the Bedrock, the 16 MB node flash, the L1,
+A Fuel, Tezro, Origin 3200 or Onyx 3000 snapshot covers each node's processors
+(up to four on a Tezro), memory, Bedrock, 16 MB node flash and L1, and
 the clock/NVRAM chip and the I/O devices: the IOC3 or IOC4, the Ethernet, the
 SCSI or Fibre Channel controller, USB, the XBridge or PIC, and a VPro board.
 Loading it rewrites the configured `flash` and NVRAM files. A save is refused

@@ -1,6 +1,6 @@
 # SN machine snapshots: what is saved, what is refused, and the next stages
 
-Status: stages 1 and 2 built 2026-12-20: Origin 200; one-node Origin 2000 and Onyx2 without a pipe; Fuel, Tezro, one-C-brick Origin 3200 and Onyx 3000 without IR3. Stage 3 open.
+Status: stages 1 to 3 built 2026-12-20: every SN machine with one or two nodes saves, except the Onyx2 and Onyx 3000 with an InfiniteReality pipe (open).
 
 ## Layout
 
@@ -12,7 +12,9 @@ I/O hands over an `sn::IoSnapshot` in `BoardIo::snapshot` (`None` = refused).
   `nodes[]` (`chip`, `flash`, and `l1` on IP35), `io` (one table per named
   part, `Cow<'static, str>` names) and `cards` (only when PCI cards are
   attached). VPro boards go in `Image.boards` (`IoSnapshot::vpro`).
-- Memory lists: 0 = node memory (`Physical::bank_words`), 1 = MD ECC back
+- Memory lists are joined across nodes: each list holds node 0's words, then
+  node 1's (`Machine::memory_lens` sums the nodes'; `apply_image` splits by each
+  chip's `memory_lens`). Lists: 0 = node memory (`Physical::bank_words`), 1 = MD ECC back
   door, 2 = MD directory back door. Bedrock has list 0 only: its MD back doors
   are sparse and saved in its state. `ChunksManifest.bank_chunks` has four lists,
   so a multi-node machine must concatenate per node, not add lists.
@@ -28,7 +30,6 @@ I/O hands over an `sn::IoSnapshot` in `BoardIo::snapshot` (`None` = refused).
 
 ## Refusals
 
-- More than one node (stage 3).
 - `BoardIo::snapshot` is `None` or carries a refusal (Onyx 3000 with an IR3
   G-brick)
   (IP27 `pci_devices` refuses when `ModuleController::saveable` is `None`;
@@ -36,7 +37,11 @@ I/O hands over an `sn::IoSnapshot` in `BoardIo::snapshot` (`None` = refused).
 - The deskside parts are added in `ip27_machine::add_snapshot_parts`: BaseIO
   flash (AmdCore save/load) and MediaIO IOC3/RAD1 before the Bridge, Crossbows
   after it. No `sync_links` as on the Octane: the Bridge asks the Xbow live.
-- Bedrock refuses a chip with a NUMAlink peer (stage 3).
+- Two nodes need nothing beyond each chip's state: vector requests run inside
+  the launching store, the decode is rebuilt by each chip's load (the last
+  load's remap maps both ends), Hub NI link status is saved per node, and a
+  Bedrock PI's RT clock state (held/origin) is saved, so `set_rt_clocks` need
+  not run again after the load.
 - `IoSnapshot::blockers`, asked at save: the IP35 presence join holding a CPU
   for its partner (`presence.snapshot_blocker`), an OHCI frame in progress or a
   USB function without saved state (`Ohci::snapshot_blocker`), and attached
@@ -72,10 +77,25 @@ I/O hands over an `sn::IoSnapshot` in `BoardIo::snapshot` (`None` = refused).
 
 ## Next
 
-- Onyx2 graphics (Kona) has `save_chunks` but nothing wires it in.
+- InfiniteReality pipes: Onyx2 graphics (Kona) has `save_chunks` but nothing
+  wires it in; the Onyx 3000's IR3 G-brick the same.
 - `Origin2000Module::power_on` does not reset the UST control byte to 0xff,
   though its doc says the port reads all ones from power-on (found 2026-12-20).
+- The NAT forgetting the guest MAC after a save or load (see Device notes).
+
+## Checks
+
+- The shared test renumbers node 1 before running; a load that leaves node 1
+  at number 0 is caught by the run-on memory comparison (checked by breaking
+  it on purpose).
+- Live checks 2026-12-20, two nodes: Origin 2000 2x2 CPUs, Origin 3200 two
+  C-bricks, Onyx 3000 with V12 (needs two C-bricks) at the PROM menu.
+- Live check 2026-12-20, IRIX 6.5 on the Onyx 3000 (two C-bricks, 4 CPUs
+  each, 2 GB, V12; disk on an overlay): saved with all 8 CPUs at 99% user and
+  a counter loop running (3 s, 66 MB), loaded twice. Each load resumed the
+  counter and clock at the saved point with all spinners alive, a file written
+  after the save was gone, the NIC pinged. Telnet came back only after the
+  guest sent a frame (the NAT MAC issue under Next).
 - Live checks 2026-12-20: Fuel, two-CPU Tezro and Origin 3200 at the PROM
   menu (save, Command Monitor, load, hinv); Tezro with IRIX up (save, write a
   file, load: the file is gone, the NIC and disk work).
-- Stage 3: multi-node (concatenate lists per node; peers' NI link state).

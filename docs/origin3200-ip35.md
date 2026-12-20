@@ -75,11 +75,10 @@ BASEIO` and carries on.
 
 ## Snapshots
 
-A machine with one C-brick saves and restores snapshots (monitor `save` and
-`load`, iris-ci `save`, `restore` and `rollback`); see
+A machine with one or two C-bricks saves and restores snapshots (monitor
+`save` and `load`, iris-ci `save`, `restore` and `rollback`); see
 [snapshots](../STORAGE.md#snapshots-and-rollback). Loading one rewrites the
-`flash` and NVRAM files. A machine with two C-bricks refuses a save, because
-the link between the nodes has no saved state yet.
+`flash` and NVRAM files of both nodes.
 
 ## Approximations and limits
 

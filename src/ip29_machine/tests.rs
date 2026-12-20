@@ -175,10 +175,10 @@ fn the_origin_200_controller_grants_from_the_start_and_survives_a_reset() {
 
 #[test]
 fn a_restored_origin_200_continues_from_the_saved_state() {
-    test_support::a_restored_machine_continues(MachineProfile::Origin200Ip29, 1);
+    test_support::a_restored_machine_continues(MachineProfile::Origin200Ip29, 1, 1);
 }
 
 #[test]
 fn a_restored_two_processor_origin_200_continues_from_the_saved_state() {
-    test_support::a_restored_machine_continues(MachineProfile::Origin200Ip29, 2);
+    test_support::a_restored_machine_continues(MachineProfile::Origin200Ip29, 1, 2);
 }
