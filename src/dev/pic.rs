@@ -1478,16 +1478,13 @@ impl Pic {
     }
 
     pub fn register_locks(self: &Arc<Self>) {
-        use crate::locks::register_lock_fn;
+        use crate::locks::register_mutex_fn;
         for head in &self.heads {
             for (what, probe) in [
                 ("state", (|h: &Head| h.st.is_locked()) as fn(&Head) -> bool),
                 ("irq_order", |h| h.order.is_locked()),
             ] {
-                let h = Arc::downgrade(head);
-                register_lock_fn(format!("pic{:x}::head{}::{what}", self.widget, head.index), move || {
-                    h.upgrade().is_some_and(|h| probe(&h))
-                });
+                register_mutex_fn(format!("pic{:x}::head{}::{what}", self.widget, head.index), head, probe);
             }
         }
         if let Some(pxbow) = self.pxbow.get() {

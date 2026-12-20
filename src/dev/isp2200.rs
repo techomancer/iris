@@ -2881,10 +2881,7 @@ impl Isp2200 {
         let locks: [(&str, fn(&Core) -> bool); 3] =
             [("st", |c| c.st.is_locked()), ("fence", |c| c.fence.is_locked()), ("targets", |c| c.bus.is_locked())];
         for (what, probe) in locks {
-            let core = Arc::downgrade(&self.core);
-            crate::locks::register_lock(format!("isp2200-{}::{what}", self.core.index), move || {
-                core.upgrade().is_some_and(|c| probe(&c))
-            });
+            crate::locks::register_mutex_fn(format!("isp2200-{}::{what}", self.core.index), &self.core, probe);
         }
     }
 }

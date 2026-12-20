@@ -230,15 +230,21 @@ fn a_snapshot_with_the_old_stack_page_is_refused() {
     assert!(e.contains("take it again"), "{e}");
 }
 
-/// Setting CONTROL's cold-reset bit asks the machine for a reset once, and
-/// the bit reads back clear, as the hardware clears it.
+/// Setting CONTROL's cold-reset bit asks the machine for a reset, once per
+/// write, and the bit reads back clear, as the hardware clears it.
 #[test]
 fn crime_cold_reset_is_requested_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let c = Crime::new(std::sync::Arc::new(MaceUst::new(crate::clock::Clock::stepped())));
-    assert!(!c.take_reset_request());
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let a = asked.clone();
+    c.on_cold_reset(Box::new(move || {
+        a.fetch_add(1, Ordering::SeqCst);
+    }));
+    c.write64((CRIME_BASE + crime_reg::CONTROL) as u64, 0x0200);
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
     c.write64((CRIME_BASE + crime_reg::CONTROL) as u64, 0x0200 | crime_reg::CONTROL_COLD_RESET);
-    assert!(c.take_reset_request(), "the write asks for a reset");
-    assert!(!c.take_reset_request(), "once");
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "the write asks for a reset, once");
     assert_eq!(c.read64((CRIME_BASE + crime_reg::CONTROL) as u64).data, 0x0200, "the bit clears; the rest stays");
 }
 
@@ -399,9 +405,9 @@ fn sdma_bus() -> std::sync::Arc<Ip32Bus> {
 
 /// IRIX paces its audio by MACE's read pointer: it reads it about once a
 /// millisecond and writes about 2 ms of sound past it. While a channel plays the
-/// service thread passes again at once, not after its 2 ms idle sleep.
+/// pump passes again after 100 us, not after its 2 ms idle interval.
 #[test]
-fn audio_keeps_the_service_thread_polling_and_a_pass_moves_the_ring() {
+fn audio_keeps_the_pump_tight_and_a_pass_moves_the_ring() {
     use crate::dev::mace_audio::MACE_AUDIO;
     let bus = sdma_bus();
     let a = MACE_AUDIO as u64;

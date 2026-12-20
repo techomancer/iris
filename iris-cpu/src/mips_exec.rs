@@ -6078,8 +6078,10 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         self.handle_exception(s)
     }
     fn exec_sync(&mut self, _d: &DecodedInstr) -> ExecStatus {
-        // x86 host stores are already ordered as strongly as SYNC asks.
-        #[cfg(not(target_arch = "x86_64"))]
+        // SYNC orders every earlier load and store before every later one.
+        // x86 lets a later load pass an earlier store (to another address),
+        // so it needs the fence as much as a weakly ordered host does; one
+        // CPU has nobody to be ordered against.
         if self.core.smp {
             std::sync::atomic::fence(Ordering::SeqCst);
         }

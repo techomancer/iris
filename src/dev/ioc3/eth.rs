@@ -882,8 +882,7 @@ impl Ioc3Eth {
             ("st", (|e: &Ioc3Eth| e.st.is_locked()) as fn(&Ioc3Eth) -> bool),
             ("link", |e| e.link.is_locked()),
         ] {
-            let me = Arc::downgrade(self);
-            crate::locks::register_lock(format!("ioc3-eth::{what}"), move || me.upgrade().is_some_and(|e| probe(&e)));
+            crate::locks::register_mutex_fn(format!("ioc3-eth::{what}"), self, probe);
         }
     }
 

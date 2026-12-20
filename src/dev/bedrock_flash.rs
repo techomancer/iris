@@ -393,8 +393,7 @@ impl Flash {
         self.rearm(&st);
     }
     pub fn register_locks(self: &Arc<Self>) {
-        let me = self.clone();
-        crate::locks::register_lock_fn("bedrock_flash::data", move || me.st.is_locked());
+        crate::locks::register_mutex_fn("bedrock_flash::data", self, |f| f.st.is_locked());
     }
     /// Use the same shared flash for local and remote boot spaces.
     pub fn boot_view(self: &Arc<Self>) -> FlashView {

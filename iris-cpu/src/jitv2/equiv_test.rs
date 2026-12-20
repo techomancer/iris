@@ -5413,9 +5413,10 @@ mod tests {
         assert_jit_matches_interpreter(instr, gpr, 0xFFFF_FFFF_8000_1000);
     }
 
-    /// On a multiprocessor SYNC compiles to a host fence (on a weakly
-    /// ordered host): the region still compiles and leaves the same state
-    /// as the interpreter, which fences there too.
+    /// On a multiprocessor SYNC compiles to a host fence (every host: x86
+    /// reorders a later load before an earlier store): the region still
+    /// compiles and leaves the same state as the interpreter, which fences
+    /// there too.
     #[test]
     fn sync_on_a_multiprocessor_compiles_its_fence_and_matches_interpreter() {
         let mut gpr = [0u64; 32];

@@ -144,8 +144,8 @@ impl O2Trace {
         self.s.lock().unwrap().event(0, "RE ", format_args!("{name}{go} = {v}{run}"));
     }
 
-    /// Hand the trace to its writer thread (called from the machine's service
-    /// thread; it ships at most twice a second unless forced).
+    /// Hand the trace to its writer thread (called from the display's
+    /// vertical blank; it ships at most twice a second unless forced).
     pub fn flush(&self, force: bool) {
         if !cfg!(feature = "gputrace") || (self.mask.load(Ordering::Relaxed) == 0 && !force) {
             return;
