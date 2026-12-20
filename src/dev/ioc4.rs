@@ -852,8 +852,7 @@ impl Ioc4 {
             ("st", (|s: &Shared| s.st.is_locked()) as fn(&Shared) -> bool),
             ("line_order", |s| s.line_order.is_locked()),
         ] {
-            let sh = Arc::downgrade(&self.sh);
-            crate::locks::register_lock(format!("ioc4::{what}"), move || sh.upgrade().is_some_and(|s| probe(&s)));
+            crate::locks::register_mutex_fn(format!("ioc4::{what}"), &self.sh, probe);
         }
     }
 

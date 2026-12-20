@@ -820,32 +820,6 @@ fn o2_stop_flushes_its_disks() {
     });
 }
 
-/// The O2 has a second way to switch off, for a machine nothing is
-/// listening to: its service loop flushes the buses and exits itself.
-#[test]
-fn o2_service_loop_power_off_without_a_controller() {
-    let _serial = serial();
-    on_big_stack(|| {
-        let dir = Dir::new("o2-fallback");
-        make_images(&dir);
-        let cfg = config(Machine::O2, &dir, true);
-        let mut m = build(cfg.clone());
-        // No register_system_controller.
-        m.start();
-        let mut expect = Expect::new();
-        expect.write_wave(&mut *m, 1);
-        let before = workstation::EXIT_REQUESTS.load(Ordering::SeqCst);
-        guest_power_off(&mut *m);
-        wait_for_exit_request(before);
-        let at_exit = Snapshot::take(&dir);
-        drop(m);
-        at_exit.restore(&dir);
-
-        let mut next = build(cfg);
-        expect.check(&mut *next, "next boot after the O2 service loop's own power-off");
-    });
-}
-
 // ---- guard: no way out of the process skips the flush -------------------
 
 /// Every `std::process::exit` in the library goes through

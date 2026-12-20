@@ -1495,7 +1495,6 @@ fn the_display_s_retrace_is_the_frame_s() {
     g.write32((base + VT_INTR23) as u64, 0x00ff_ffff);
     g.write32((base + VT_XY) as u64, 0);
     assert_eq!(g.retrace(), [Some(4), Some(1033), None, None]);
-    assert_eq!(g.vt_crossings(), 0, "the service thread raises none of them");
     let line = |g: &Gbe| (g.read32((base + VT_XY) as u64).data >> 12) & 0xfff;
     assert_eq!(line(&g), 1024, "the first line of the blank");
     g.write32((base + OVR_CONTROL_SHADOW) as u64, 0x0035_b9c1);

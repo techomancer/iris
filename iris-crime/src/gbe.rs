@@ -97,8 +97,6 @@ struct GbeState {
     t0: u64,
     /// VT_XY reads since then.
     reads: u64,
-    /// Beam position (in dots since t0) when vt_crossings last looked.
-    seen_dots: u64,
     /// Once the display's refresh thread runs the frame ([`Gbe::retrace`]):
     /// microseconds at the last start of vertical blanking, and the count
     /// of them.
@@ -282,20 +280,6 @@ impl Gbe {
         let _ = self.irq.set(std::array::from_fn(|n| crate::irq::IrqLine::new(crime.clone(), 16 + n as u32)));
     }
 
-    /// Raise the timing interrupts whose line the beam has crossed since the
-    /// last call, where no display runs the frame (a bus on its own: the
-    /// tests and the bring-up harness). With a display its refresh thread
-    /// raises them ([`Self::retrace`], [`Self::timing_interrupt`]).
-    pub fn service(&self) {
-        self.tr.flush(false);
-        let crossed = self.vt_crossings();
-        for n in 0..4 {
-            if crossed & (1 << n) != 0 {
-                self.timing_interrupt(n);
-            }
-        }
-    }
-
     /// The beam reached line VT_INTR`n`: CRIME latches the interrupt.
     pub fn timing_interrupt(&self, n: usize) {
         let Some(lines) = self.irq.get() else { return };
@@ -360,7 +344,7 @@ impl Gbe {
         // GPIO pins unconfigured (inputs), chip id 1.
         r[(CTRLSTAT / 4) as usize] = 0x03ff_ffc1;
         r[(VT_XY / 4) as usize] = VT_FREEZE;
-        Self { s: Mutex::new(GbeState { r, t0: 0, reads: 0, seen_dots: 0, vb: None, pending: Vec::new() }), now, probe: Mutex::new((None, String::new())), irq: std::sync::OnceLock::new(), tr: Arc::new(O2Trace::default()) }
+        Self { s: Mutex::new(GbeState { r, t0: 0, reads: 0, vb: None, pending: Vec::new() }), now, probe: Mutex::new((None, String::new())), irq: std::sync::OnceLock::new(), tr: Arc::new(O2Trace::default()) }
     }
 
     fn now(&self) -> u64 {
@@ -442,39 +426,6 @@ impl Gbe {
         (Self::get(&s.r, DOTCLOCK) & DOTCLOCK_RUN != 0 && maxx != 0 && maxy != 0).then(|| (maxx, maxy, Self::dot_hz(&s.r)))
     }
 
-    /// Which of the four vertical-timing interrupts fired since the last call:
-    /// bit n when the beam reached line VT_INTRn (CRIME latches them as its
-    /// bits 16..19). A line beyond the frame never fires.
-    pub fn vt_crossings(&self) -> u32 {
-        let mut s = self.s.lock().unwrap();
-        // A display that runs the frame raises them itself.
-        if s.vb.is_some() {
-            return 0;
-        }
-        let Some((maxx, maxy)) = Self::totals(&s.r) else { return 0 };
-        let now = self.dots(&s, maxx, maxy);
-        let last = std::mem::replace(&mut s.seen_dots, now);
-        if now <= last {
-            return 0;
-        }
-        let (i01, i23) = (Self::get(&s.r, VT_INTR01), Self::get(&s.r, VT_INTR23));
-        let lines = [(i01 >> 12) & 0xfff, i01 & 0xfff, (i23 >> 12) & 0xfff, i23 & 0xfff];
-        let period = maxx * maxy;
-        // Crossings of `off` (mod period) at or before `p`.
-        let count = |p: u64, off: u64| if p < off { 0 } else { (p - off) / period + 1 };
-        let mut fired = 0;
-        for (n, &line) in lines.iter().enumerate() {
-            let line = line as u64;
-            if line >= maxy {
-                continue;
-            }
-            let off = line * maxx;
-            if count(now, off) != count(last, off) {
-                fired |= 1 << n;
-            }
-        }
-        fired
-    }
 
     fn read_reg(&self, off: u32) -> u32 {
         let mut s = self.s.lock().unwrap();
@@ -519,7 +470,6 @@ impl Gbe {
             }
             s.t0 = self.now();
             s.reads = 0;
-            s.seen_dots = 0;
         }
         s.r[i] = val;
         // The hardware copies each DMA control's shadow into the live
@@ -1260,7 +1210,6 @@ impl Saveable for Gbe {
         t.insert("regs".into(), u32_slice_to_toml(&s.r));
         t.insert("t0".into(), hex_u64(s.t0));
         t.insert("reads".into(), hex_u64(s.reads));
-        t.insert("seen_dots".into(), hex_u64(s.seen_dots));
         let pending = s.pending.iter().map(|&(off, val, frame)| {
             toml::Value::Array(vec![
                 toml::Value::Integer(off as i64),
@@ -1280,7 +1229,6 @@ impl Saveable for Gbe {
         let u = |k: &str| get_field(v, k).and_then(toml_u64).unwrap_or(0);
         s.t0 = u("t0");
         s.reads = u("reads");
-        s.seen_dots = u("seen_dots");
         // The retraces are counted again from the display's next one, which
         // also makes what was pending live.
         s.vb = None;
@@ -1359,7 +1307,6 @@ mod tests {
             let mut s = src.s.lock().unwrap();
             s.t0 = 1_000_000;
             s.reads = 42;
-            s.seen_dots = 9999;
             s.pending.push((FRM_CONTROL, 0x8000_0001, 17));
         }
         let v1 = src.save_state();

@@ -330,7 +330,7 @@ impl MaceSerialDma {
     /// because IRIX's reader stops at the first all-zero control word and
     /// walks off the start of its buffer if a block it is handed has none in
     /// its first pair. The block is in memory before the write pointer says
-    /// so: the service thread fills while the CPU reads.
+    /// so: the pump fills while the CPU reads.
     fn rx_run(p: usize, port: &mut SdmaPort, io: &SdmaIo) {
         let ring = 5 + 2 * p as u32;
         while port.rx.running() && port.rx.depth() < sdma::RING_FULL && !io.com[p].input_empty() {

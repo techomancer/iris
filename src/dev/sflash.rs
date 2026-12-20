@@ -154,8 +154,7 @@ impl CfiFlash {
     }
 
     pub fn register_locks(self: &Arc<Self>) {
-        let me = self.clone();
-        crate::locks::register_lock_fn("sflash::state", move || me.st.is_locked());
+        crate::locks::register_mutex_fn("sflash::state", self, |f| f.st.is_locked());
     }
 
     /// A copy of the array.

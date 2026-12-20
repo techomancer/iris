@@ -624,16 +624,16 @@ impl Ip32Bus {
         self.crime.regs.connect_output(line);
     }
 
-    /// What time and the outside world have done since the last call:
-    /// frames from the network, console input, audio and serial DMA moving,
-    /// and the beam's timing interrupts. As on the Indy, there is no
-    /// refresh of interrupt lines: each device drives its own when its state
-    /// changes, from the register access, the event or this tick that
-    /// changed it. Returns whether CRIME is interrupting the CPU (IP2) or audio is
-    /// playing from a ring: the caller then passes again at once.
+    /// What time has done since the last call: audio and serial DMA moving
+    /// (the machine's pump, `O2Pump`, calls this; the Ethernet receives on
+    /// its own thread and the display raises GBE's timing interrupts). As
+    /// on the Indy, there is no refresh of interrupt lines: each device
+    /// drives its own when its state changes, from the register access, the
+    /// event or this tick that changed it. Returns whether CRIME is
+    /// interrupting the CPU (IP2) or audio is playing from a ring: the pump
+    /// then passes again soon.
     pub fn service(&self) -> bool {
         self.mace.service();
-        self.gbe.service();
         self.crime.regs.interrupting() || self.mace.audio.active()
     }
 

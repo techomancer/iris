@@ -11486,16 +11486,16 @@ fn emit_tnei(ctx: &mut EmitCtx) { emit_trap_ri(ctx, IntCC::NotEqual); }
 /// and they stop being region boundaries.
 fn emit_nop(_ctx: &mut EmitCtx) {}
 
-/// SYNC: a full host fence on a multiprocessor when the host orders memory
-/// more weakly than x86 does, as the interpreter's `exec_sync`. Compiled
-/// loads and stores are plain host accesses, so on AArch64 another CPU may
-/// see a CPU's stores in another order, or its own loads may pass them,
-/// unless SYNC fences them, and a guest that publishes data and then a flag
-/// relies on it. `atomic_gen` is set when the machine has several CPUs
-/// (`MipsExecutor`'s geometry, or `IRIS_JIT_ATOMIC_GEN`), so one CPU pays
-/// nothing.
+/// SYNC: a full host fence on a multiprocessor, as the interpreter's
+/// `exec_sync`. Compiled loads and stores are plain host accesses: on
+/// AArch64 another CPU may see a CPU's stores in another order, and on
+/// every host, x86 included, a CPU's later load may pass its earlier store
+/// to another address (Dekker-style handshakes, store a flag then read the
+/// peer's) unless SYNC fences them. `atomic_gen` is set when the machine
+/// has several CPUs (`MipsExecutor`'s geometry, or `IRIS_JIT_ATOMIC_GEN`),
+/// so one CPU pays nothing.
 fn emit_sync(ctx: &mut EmitCtx) {
-    if !cfg!(target_arch = "x86_64") && ctx.dc_geometry.atomic_gen {
+    if ctx.dc_geometry.atomic_gen {
         ctx.builder.ins().fence();
     }
 }

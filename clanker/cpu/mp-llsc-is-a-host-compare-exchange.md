@@ -96,9 +96,15 @@ These are the real MP work; the CAS is a dozen lines.
 - **RAM backing must be 8-byte aligned** for `SCD`'s CAS and for torn-free
   `write64`. `Vec<u32>` guarantees 4; allocators give 16 in practice; make it
   explicit.
-- **Memory ordering per host.** x86 TSO is stronger than MIPS, so guest `SYNC`
-  can be a no-op there. On aarch64 `SYNC` needs a real fence and the `SC` CAS
-  needs acquire-release. Pick the `Ordering` per host arch from day one.
+- **Memory ordering per host.** Guest `SYNC` is a full host fence on a
+  multiprocessor on every host (interpreter `exec_sync`, jitv2 `emit_sync`).
+  Not a no-op on x86, as this note first said: x86 TSO lets a later load
+  pass an earlier store to another address, which `SYNC` forbids (fixed
+  2026-12-19). On aarch64 the `SC` CAS also needs acquire-release. Plain
+  guest loads and stores between `SYNC`s still get the host's ordering: an
+  R10000 multiprocessor is sequentially consistent, x86 is TSO, so guest
+  code that relies on store-then-load order without a `SYNC` could still
+  differ; none is known in IRIX.
 - **Cross-CPU code invalidation.** The per-page generation counters in
   `Memory` are atomic already, but a compiled page running on CPU B must see
   CPU A's write before B's `CACHE` flush completes. IRIX flushes explicitly

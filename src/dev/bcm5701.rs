@@ -486,8 +486,7 @@ impl Bcm5701 {
             ("link", |d| d.link.is_locked()),
             ("irq_order", |d| d.irq_order.is_locked()),
         ] {
-            let me = Arc::downgrade(self);
-            crate::locks::register_lock(format!("bcm5701::{what}"), move || me.upgrade().is_some_and(|d| probe(&d)));
+            crate::locks::register_mutex_fn(format!("bcm5701::{what}"), self, probe);
         }
     }
 

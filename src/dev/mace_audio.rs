@@ -114,7 +114,7 @@ impl Chan {
     /// second behind (a host stall is skipped, not replayed). A new rate
     /// starts the count again: amesh moved a running clock from 48 to
     /// 32 kHz, the old count passed the new target, and the difference,
-    /// unsigned, wrapped to a loop the service thread never left. Returns the
+    /// unsigned, wrapped to a loop the pump never left. Returns the
     /// frames due and the frames skipped.
     fn due(&mut self, now: u64, rate: u32) -> (u64, u64) {
         if self.start.is_none() || self.rate != rate {
@@ -167,7 +167,7 @@ struct State {
     status_in: u64,
     ch: [Chan; 3],
     codec: [u16; 32],
-    /// What the outputs played since the service thread last took it: per
+    /// What the outputs played since the pump last took it: per
     /// catch-up, each output's pairs and rate.
     played: Vec<([Vec<(i16, i16)>; 2], [u32; 2])>,
 }
@@ -452,7 +452,7 @@ impl MaceAudio {
     }
 
     /// Drive the interface's status bits: after a register access and after
-    /// the service loop moves the rings.
+    /// the pump moves the rings.
     pub fn update_irq(&self) {
         let Some(lines) = self.irq.get() else { return };
         let bits = self.isa_bits();
@@ -466,7 +466,7 @@ impl MaceAudio {
     }
 
     /// Play what is due on each output channel since the last call, from
-    /// its ring to the host. Called from the machine's service thread.
+    /// its ring to the host. Called from the machine's pump (its timer thread).
     pub fn poll(&self, io: &AudioIo) {
         self.catch_up(io);
         let played = std::mem::take(&mut self.st.lock().played);
@@ -476,7 +476,7 @@ impl MaceAudio {
         }
     }
 
-    /// An output channel is playing from a ring with data: the service thread passes at once,
+    /// An output channel is playing from a ring with data: the pump passes again soon,
     /// since IRIX keeps its write pointer only 2 ms ahead of the read pointer it reads.
     pub fn active(&self) -> bool {
         self.st.lock().ch[1..].iter().any(|c| c.running() && c.depth() != 0)

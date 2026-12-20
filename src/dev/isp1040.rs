@@ -749,10 +749,7 @@ impl<P: IspPart> Isp<P> {
             locks.push(("targets1", |c| c.buses[1].is_locked()));
         }
         for (what, probe) in locks {
-            let core = Arc::downgrade(&self.core);
-            crate::locks::register_lock(format!("{}-{}::{what}", self.core.model_name().to_ascii_lowercase(), self.index), move || {
-                core.upgrade().is_some_and(|c| probe(&c))
-            });
+            crate::locks::register_mutex_fn(format!("{}-{}::{what}", self.core.model_name().to_ascii_lowercase(), self.index), &self.core, probe);
         }
     }
 }

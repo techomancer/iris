@@ -1112,8 +1112,7 @@ impl Ioc3 {
             ("int_out", (|s: &Shared| s.int_out.is_locked()) as fn(&Shared) -> bool),
             ("rtc", |s| s.rtc.as_ref().is_some_and(|r| r.is_locked())),
         ] {
-            let sh = Arc::downgrade(&self.sh);
-            crate::locks::register_lock(format!("ioc3::{what}"), move || sh.upgrade().is_some_and(|s| probe(&s)));
+            crate::locks::register_mutex_fn(format!("ioc3::{what}"), &self.sh, probe);
         }
         for (what, probe) in [
             ("serial_a", (|s: &Shared| s.serial[0].as_ref().is_some_and(|x| x.is_locked())) as fn(&Shared) -> bool),
@@ -1121,8 +1120,7 @@ impl Ioc3 {
             ("superio", |s| s.sio.as_ref().is_some_and(|x| x.is_locked())),
             ("kbd", |s| s.kbd.as_ref().is_some_and(|x| x.is_locked())),
         ] {
-            let sh = Arc::downgrade(&self.sh);
-            crate::locks::register_lock(format!("ioc3::{what}"), move || sh.upgrade().is_some_and(|s| probe(&s)));
+            crate::locks::register_mutex_fn(format!("ioc3::{what}"), &self.sh, probe);
         }
         if let Some(e) = &self.sh.eth {
             e.register_locks();

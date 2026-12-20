@@ -53,6 +53,10 @@ path*, sized as if it were the wake path:
 - **ip32 service loop**: adaptive — 100µs while CRIME is interrupting
   (machine busy: net frames, audio, keys all raise interrupts), backing off
   to 2ms while it is quiet.
+  (2026-12-19: the thread is gone. The same adaptive interval now runs as
+  `O2Pump` on the machine's hptimer for audio and serial DMA only; the MEC
+  receives on its own `ip32-mec-rx` thread woken by `rx_wake`; the GBE
+  fallback raiser was deleted, the display raises the timing interrupts.)
 - **ip30 service loop**: fixed 1ms (bring-up-stage machine; UART typing and
   the compare timer don't care, and there is no activity bool to key on —
   `Ip30Bus::service()` returns `()`).

@@ -1,9 +1,14 @@
 /// Global named lock registry.
 ///
-/// Every parking_lot Mutex/RwLock in the system registers itself here via
-/// `register_lock()`. The `locks` monitor command calls `is_locked()` on
+/// Every parking_lot Mutex/RwLock in the system registers itself here,
+/// through its owner's `Arc` (`register_mutex`, `register_mutex_fn`,
+/// `register_spin`). The `locks` monitor command calls `is_locked()` on
 /// each one without acquiring anything, giving a live snapshot of which
 /// locks are held at the moment of the query.
+///
+/// The registry is process-wide and outlives machines (the GUI starts and
+/// stops several in one process), so it holds each owner weakly and drops
+/// an entry once its owner is gone.
 
 use std::cell::UnsafeCell;
 use std::panic::Location;
@@ -13,12 +18,14 @@ use parking_lot::Mutex as PLMutex;
 use crate::traits::Device;
 
 /// One registered lock entry.
-pub struct LockEntry {
-    pub name: String,
+struct LockEntry {
+    name: String,
+    /// The lock's owner still exists.
+    alive: Box<dyn Fn() -> bool + Send + Sync>,
     /// Returns true if the lock is currently held by any thread.
-    pub is_locked: Box<dyn Fn() -> bool + Send + Sync>,
+    is_locked: Box<dyn Fn() -> bool + Send + Sync>,
     /// Who holds it, when the lock knows (`SpinLock` does).
-    pub holder: Option<Box<dyn Fn() -> Option<String> + Send + Sync>>,
+    holder: Option<Box<dyn Fn() -> Option<String> + Send + Sync>>,
 }
 
 // ── SpinLock ──────────────────────────────────────────────────────────────────
@@ -210,11 +217,16 @@ impl<T: ?Sized> Drop for SpinGuard<'_, T> {
 }
 
 /// Register any lock inside an `Arc`ed parent by a "held?" probe on it.
-/// The registry outlives every machine, so it holds the parent weakly: a
-/// dropped machine's lock reads as free.
+/// The registry holds the parent weakly: it never keeps a machine's
+/// devices alive, and the entry goes when the parent does.
 pub fn register_mutex_fn<P: Send + Sync + 'static>(name: impl Into<String>, parent: &Arc<P>, probe: fn(&P) -> bool) {
-    let p = Arc::downgrade(parent);
-    register_lock(name, move || p.upgrade().is_some_and(|p| probe(&p)));
+    let (a, b) = (Arc::downgrade(parent), Arc::downgrade(parent));
+    push(LockEntry {
+        name: name.into(),
+        alive: Box::new(move || a.strong_count() > 0),
+        is_locked: Box::new(move || b.upgrade().is_some_and(|p| probe(&p))),
+        holder: None,
+    });
 }
 
 /// Register a `SpinLock` that lives inside an `Arc`ed parent: `get` maps the
@@ -224,43 +236,39 @@ pub fn register_spin<P: Send + Sync + 'static, T: ?Sized + 'static>(
     parent: &Arc<P>,
     get: fn(&P) -> &SpinLock<T>,
 ) {
-    let (a, b) = (Arc::downgrade(parent), Arc::downgrade(parent));
-    registry().lock().push(LockEntry {
+    let (a, b, c) = (Arc::downgrade(parent), Arc::downgrade(parent), Arc::downgrade(parent));
+    push(LockEntry {
         name: name.into(),
-        is_locked: Box::new(move || a.upgrade().is_some_and(|p| get(&p).is_locked())),
-        holder: Some(Box::new(move || get(&*b.upgrade()?).holder())),
+        alive: Box::new(move || a.strong_count() > 0),
+        is_locked: Box::new(move || b.upgrade().is_some_and(|p| get(&p).is_locked())),
+        holder: Some(Box::new(move || get(&*c.upgrade()?).holder())),
     });
 }
-
-/// Global registry. Populated at startup; read-only thereafter.
-static REGISTRY: OnceLock<PLMutex<Vec<LockEntry>>> = OnceLock::new();
-
-fn registry() -> &'static PLMutex<Vec<LockEntry>> {
-    REGISTRY.get_or_init(|| PLMutex::new(Vec::new()))
-}
-
-/// Register a named lock. `is_locked` should call `.is_locked()` on the
-/// underlying parking_lot Mutex/RwLock. Call this once per lock at init time,
-/// and capture the lock's owner by `Weak`: the registry is never emptied.
-pub fn register_lock(name: impl Into<String>, is_locked: impl Fn() -> bool + Send + Sync + 'static) {
-    registry().lock().push(LockEntry {
-        name: name.into(),
-        is_locked: Box::new(is_locked),
-        holder: None,
-    });
-}
-
-// ── Convenience helpers ───────────────────────────────────────────────────────
 
 /// Register a parking_lot Mutex by a weak handle on its Arc.
 pub fn register_mutex<T: Send + 'static>(name: impl Into<String>, m: &Arc<PLMutex<T>>) {
     register_mutex_fn(name, m, |m| m.is_locked());
 }
 
-/// Register a parking_lot Mutex that is not Arc-wrapped but lives in an Arc
-/// of its parent struct — use a closure that captures a `Weak` of it.
-pub fn register_lock_fn(name: impl Into<String>, f: impl Fn() -> bool + Send + Sync + 'static) {
-    register_lock(name, f);
+/// Global registry: the locks of every machine still alive.
+static REGISTRY: OnceLock<PLMutex<Vec<LockEntry>>> = OnceLock::new();
+
+fn registry() -> &'static PLMutex<Vec<LockEntry>> {
+    REGISTRY.get_or_init(|| PLMutex::new(Vec::new()))
+}
+
+/// Add an entry, dropping those whose owners are gone (a stopped machine's).
+fn push(entry: LockEntry) {
+    let mut reg = registry().lock();
+    reg.retain(|e| (e.alive)());
+    reg.push(entry);
+}
+
+/// How many locks are registered (live owners only).
+pub fn registered() -> usize {
+    let mut reg = registry().lock();
+    reg.retain(|e| (e.alive)());
+    reg.len()
 }
 
 // ── Monitor device ─────────────────────────────────────────────────────────
@@ -284,7 +292,8 @@ impl Device for LockMonitor {
             return Err(format!("Unknown command: {}", cmd));
         }
 
-        let reg = registry().lock();
+        let mut reg = registry().lock();
+        reg.retain(|e| (e.alive)());
         writeln!(writer, "=== System Lock Status ({} registered) ===", reg.len()).unwrap();
         let mut any_locked = false;
         for entry in reg.iter() {
@@ -303,6 +312,38 @@ impl Device for LockMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn names() -> Vec<String> {
+        let mut reg = registry().lock();
+        reg.retain(|e| (e.alive)());
+        reg.iter().map(|e| e.name.clone()).collect()
+    }
+
+    /// The registry neither keeps a lock's owner alive nor keeps its entry
+    /// once the owner is gone (a GUI that starts and stops machines in one
+    /// process registers a fresh set each time).
+    #[test]
+    fn a_dropped_owner_leaves_the_registry() {
+        struct Owner { st: PLMutex<u32>, spin: SpinLock<u32> }
+        let owner = Arc::new(Owner { st: PLMutex::new(0), spin: SpinLock::new(0) });
+        register_mutex_fn("test-owner::st", &owner, |o| o.st.is_locked());
+        register_spin("test-owner::spin", &owner, |o| &o.spin);
+        let m = Arc::new(PLMutex::new(0u32));
+        register_mutex("test-owner::bare", &m);
+        {
+            let _g = owner.st.lock();
+            let reg = registry().lock();
+            let e = reg.iter().find(|e| e.name == "test-owner::st").expect("registered");
+            assert!((e.is_locked)(), "a held lock reads as held");
+        }
+        let n = names();
+        assert!(["test-owner::st", "test-owner::spin", "test-owner::bare"].iter().all(|w| n.iter().any(|x| x == w)));
+        let weak = Arc::downgrade(&owner);
+        drop(owner);
+        drop(m);
+        assert_eq!(weak.strong_count(), 0, "the registry does not hold the owner");
+        assert!(!names().iter().any(|x| x.starts_with("test-owner::")), "entries go with their owners");
+    }
 
     /// Uncontended lock/unlock cost: SpinLock (with holder tracking), the
     /// bare flag it is built on, and parking_lot's Mutex.

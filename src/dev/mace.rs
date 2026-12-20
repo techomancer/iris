@@ -95,10 +95,8 @@ impl Mace {
         self.ps2.connect_irq(self.isa.clone());
     }
 
-    /// What time and the outside world have done since the last call: the
-    /// Ethernet's frames, audio and serial DMA.
+    /// What time has done since the last call: audio and serial DMA.
     pub fn service(&self) {
-        self.mec.poll();
         self.audio.poll(&self.audio_io());
         if self.sdma.any_owned() {
             self.sdma.poll(&self.sdma_io());

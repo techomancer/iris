@@ -34,6 +34,8 @@ pub struct MaceRtc {
     /// NetBSD and OpenBSD power down this way; without it OpenBSD retries
     /// for ever, printing "Power supply did not shut down".
     powered_off: std::sync::atomic::AtomicBool,
+    /// Where the power-off goes: the machine-events thread stops the machine.
+    events: std::sync::OnceLock<crate::traits::MachineEvents>,
     /// Set when a guest write moves the clock or a saved clock is restored:
     /// the clock is then the guest's, and a board saves its reference (see
     /// [`battery_clock`]).
@@ -96,6 +98,7 @@ impl MaceRtc {
             machine,
             held_century: Mutex::new(None),
             powered_off: std::sync::atomic::AtomicBool::new(false),
+            events: std::sync::OnceLock::new(),
             set: std::sync::atomic::AtomicBool::new(false),
         };
         rtc.run_at(0);
@@ -184,6 +187,11 @@ impl MaceRtc {
         self.load_image_registers(img);
         self.cells.lock().unwrap()[0x40..0x80].copy_from_slice(&img[image::NV..image::NV + 0x40]);
         true
+    }
+
+    /// Send the guest's power-off to the machine-events thread.
+    pub fn connect_events(&self, events: crate::traits::MachineEvents) {
+        let _ = self.events.set(events);
     }
 
     /// Whether the guest has switched the machine off.
@@ -382,8 +390,11 @@ impl BusDevice for MaceRtc {
         let Some(r) = Self::reg_of(addr as u32) else { return BUS_OK };
         let b = self.peek(rtc_reg::B);
         if r == rtc_reg::XCTRL4A && self.peek(rtc_reg::A) & rtc_reg::A_DV0 != 0 {
-            if val & rtc_reg::XCTRL4A_PAB != 0 {
-                self.powered_off.store(true, std::sync::atomic::Ordering::Relaxed);
+            if val & rtc_reg::XCTRL4A_PAB != 0 && !self.powered_off.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("iris: the O2 switched itself off");
+                if let Some(tx) = self.events.get() {
+                    let _ = tx.try_send(crate::traits::MachineEvent::PowerOff);
+                }
             }
             return BUS_OK;
         }

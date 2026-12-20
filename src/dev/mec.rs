@@ -227,6 +227,12 @@ impl State {
     }
 }
 
+impl Drop for Mec {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 pub struct Mec {
     ram: Arc<crate::dev::crime_mem::O2Memory>,
     st: Mutex<State>,
@@ -238,11 +244,26 @@ pub struct Mec {
     irq: std::sync::OnceLock<crate::irq::IrqLine>,
     /// The status bar's activity bits, shared with the display thread.
     heartbeat: std::sync::OnceLock<Arc<AtomicU64>>,
+    /// Told by the backend when a frame arrives, and by a register write
+    /// that can let a waiting frame in (a buffer handed over, receive DMA
+    /// on); the receive thread waits on it.
+    rx_wake: std::sync::OnceLock<Arc<crate::net::Wake>>,
+    /// The receive thread, between `start` and `stop`, and its run flag.
+    rx: Mutex<Option<(Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>)>>,
 }
 
 impl Mec {
     pub fn new(ram: Arc<crate::dev::crime_mem::O2Memory>) -> Self {
-        Self { ram, st: Mutex::new(State::new()), link: Mutex::new(None), backend: std::sync::OnceLock::new(), irq: std::sync::OnceLock::new(), heartbeat: std::sync::OnceLock::new() }
+        Self {
+            ram,
+            st: Mutex::new(State::new()),
+            link: Mutex::new(None),
+            backend: std::sync::OnceLock::new(),
+            irq: std::sync::OnceLock::new(),
+            heartbeat: std::sync::OnceLock::new(),
+            rx_wake: std::sync::OnceLock::new(),
+            rx: Mutex::new(None),
+        }
     }
 
     /// Light the status bar's Ethernet activity bits in `heartbeat`.
@@ -272,12 +293,64 @@ impl Mec {
 
     /// Connect to the backend `[network]` selected, and run it on a thread of
     /// its own: frames sent go on `link.to_net`, frames on `link.from_net` are
-    /// received.
+    /// received by the receive thread (`start`).
     pub fn attach(&self, mut link: crate::net::Link) {
         if let Some(b) = link.spawn("ip32-mec-net") {
             let _ = self.backend.set(b);
         }
-        *self.link.lock().unwrap() = Some(link.into_rings());
+        let rings = link.into_rings();
+        let _ = self.rx_wake.set(rings.rx_wake.clone());
+        *self.link.lock().unwrap() = Some(rings);
+    }
+
+    /// Start the receive thread, which takes frames into guest memory as
+    /// they arrive and as the guest makes room for them. Nothing to do with
+    /// no network attached.
+    pub fn start(self: &Arc<Self>) {
+        let Some(wake) = self.rx_wake.get().cloned() else { return };
+        let mut rx = self.rx.lock().unwrap();
+        if rx.is_some() {
+            return;
+        }
+        let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (me, run) = (Arc::downgrade(self), running.clone());
+        let thread = std::thread::Builder::new()
+            .name("ip32-mec-rx".into())
+            .spawn(move || {
+                while run.load(Ordering::SeqCst) {
+                    // A notify is never lost; the timeout only bounds how
+                    // long a missed one could hold a frame.
+                    wake.wait(std::time::Duration::from_millis(100));
+                    if !run.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let Some(this) = me.upgrade() else { return };
+                    this.poll();
+                }
+            })
+            .expect("ip32-mec-rx thread");
+        *rx = Some((running, thread));
+        drop(rx);
+        // Frames queued while stopped.
+        self.wake_rx();
+    }
+
+    /// Stop the receive thread and wait for it: no frame reaches guest
+    /// memory and the line does not move afterwards.
+    pub fn stop(&self) {
+        let Some((running, thread)) = self.rx.lock().unwrap().take() else { return };
+        running.store(false, Ordering::SeqCst);
+        self.wake_rx();
+        // The thread may hold the last reference and run this drop itself.
+        if thread.thread().id() != std::thread::current().id() {
+            let _ = thread.join();
+        }
+    }
+
+    fn wake_rx(&self) {
+        if let Some(w) = self.rx_wake.get() {
+            w.notify();
+        }
     }
 
     /// Frames sent and received so far, and received ones dropped for want of
@@ -391,6 +464,9 @@ impl Mec {
 
     pub fn write64(&self, off: u32, val: u64) {
         let mut send = false;
+        // A buffer handed over or receive DMA switched on can let a waiting
+        // frame in.
+        let room = matches!(off & !7, reg::MCL_RX_FIFO | reg::DMA_CONTROL | reg::MAC_CONTROL);
         {
             let mut s = self.st.lock().unwrap();
             match off & !7 {
@@ -466,6 +542,9 @@ impl Mec {
             self.transmit();
         }
         self.update_irq();
+        if room {
+            self.wake_rx();
+        }
     }
 
     /// Send everything from the read pointer up to the write pointer.

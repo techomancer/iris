@@ -136,9 +136,9 @@ pub struct Crime {
     /// two threads cannot cross and leave IP2 up with nothing behind it (the
     /// O2's input stall, when IRIX re-entered its CRIME dispatcher forever).
     out: std::sync::OnceLock<crate::irq::IrqLine>,
-    /// Software asked for a cold reset (CONTROL bit 11); the machine takes
-    /// it ([`Crime::take_reset_request`]).
-    reset_request: std::sync::atomic::AtomicBool,
+    /// Software asking for a cold reset (CONTROL bit 11): the machine's
+    /// hook ([`Crime::on_cold_reset`]), which resets it.
+    cold_reset: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// The annotated trace (`crime trace`), shared with the RE and GBE.
     pub tr: std::sync::Arc<crate::trace::O2Trace>,
 }
@@ -161,7 +161,7 @@ impl Crime {
             ust,
             time_base: AtomicU64::new(0),
             out: std::sync::OnceLock::new(),
-            reset_request: std::sync::atomic::AtomicBool::new(false),
+            cold_reset: std::sync::OnceLock::new(),
             tr: std::sync::Arc::new(Default::default()),
         }
     }
@@ -305,16 +305,19 @@ impl Crime {
         self.store_inner(off, val);
     }
 
-    /// Whether software has asked for a cold reset since the last call.
-    pub fn take_reset_request(&self) -> bool {
-        self.reset_request.swap(false, std::sync::atomic::Ordering::AcqRel)
+    /// Call `f` when software asks for a cold reset, on the writing CPU's
+    /// thread (it should only send the machine a reset event).
+    pub fn on_cold_reset(&self, f: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.cold_reset.set(f);
     }
 
     fn store_inner(&self, off: u32, val: u64) {
         match off {
             crime_reg::CONTROL if val & crime_reg::CONTROL_COLD_RESET != 0 => {
                 self.regs.lock().unwrap()[(off / 8) as usize] = val & !crime_reg::CONTROL_COLD_RESET;
-                self.reset_request.store(true, std::sync::atomic::Ordering::Release);
+                if let Some(f) = self.cold_reset.get() {
+                    f();
+                }
                 return;
             }
             // Read-only: the sources set it, not the CPU.
