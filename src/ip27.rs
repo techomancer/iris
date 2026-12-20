@@ -423,7 +423,7 @@ pub(crate) fn pci_devices(
     let (bus_a, bus_b) = (Isp1040::new_bus(), Isp1040::new_bus());
     let resolved = crate::topology::DevicePlacement::new(cfg)?;
     let (scratch, disks) = crate::scsi::attach_without_daynaport(cfg, scsi_name, name, &resolved, &[&bus_a, &bus_b])?;
-    let disk_slots: Vec<_> = crate::topology::scsi_buses(&resolved.slots).into_iter().map(|b| b.1).collect();
+    let disk_slots = crate::sn::IoSnapshot::scsi_targets(crate::topology::scsi_buses(&resolved.slots).into_iter().map(|b| b.1));
     let scsi = vec![Arc::new(Isp1040::new_at(0, bus_a, timers)), Arc::new(Isp1040::new_at(1, bus_b, timers))];
     for s in &scsi {
         s.set_heartbeat(heartbeat.clone());
@@ -463,16 +463,19 @@ pub(crate) fn pci_devices(
         refusal: controller.saveable().is_none().then(|| "its module controller has no saved state".into()),
         // The Bridge last: its loaded registers send the node its interrupts.
         parts: vec![
-            ("ioc3", ioc3.clone() as Arc<dyn Saveable + Send + Sync>),
-            ("eth", eth.clone()),
-            ("scsi0", scsi[0].clone()),
-            ("scsi1", scsi[1].clone()),
-            ("timekeeper", timekeeper.clone()),
-            ("controller", Arc::new(ControllerState(controller.clone()))),
-            ("bridge", bridge.clone()),
+            ("ioc3".into(), ioc3.clone() as Arc<dyn Saveable + Send + Sync>),
+            ("eth".into(), eth.clone()),
+            ("scsi0".into(), scsi[0].clone()),
+            ("scsi1".into(), scsi[1].clone()),
+            ("timekeeper".into(), timekeeper.clone()),
+            ("controller".into(), Arc::new(ControllerState(controller.clone()))),
+            ("bridge".into(), bridge.clone()),
         ],
         disks,
         disk_slots,
+        vpro: Vec::new(),
+        blockers: Vec::new(),
+        cards: None,
     };
     let reset_clock = timekeeper.clone();
     let flush = timekeeper.clone();

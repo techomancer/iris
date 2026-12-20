@@ -33,7 +33,7 @@ use crate::sn::BoardIo;
 use crate::pci::DevFn;
 use crate::topology::MachineSlotKind;
 use crate::sn::NodeBoard;
-use crate::traits::Resettable;
+use crate::traits::{Resettable, Saveable};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -76,6 +76,9 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
         .transpose()?;
     eprintln!("iris: {}", graphics.map_or("no graphics", GraphicsBoard::label));
     let mut io = build_baseio(cfg, &l1s[0], &xbridge, clock, timers, heartbeat, vpro.clone())?;
+    if let (Some(s), Some(v)) = (io.snapshot.as_mut(), &vpro) {
+        s.vpro.push(("vpro".into(), v.clone()));
+    }
     io.status = Some(status);
     io.fasttick = Some(fasttick);
     if let Some(vpro) = vpro {
@@ -166,7 +169,8 @@ fn build_baseio(
     for head in [HEAD_E, HEAD_F] {
         resolved.bind_pci(&format!("xio{head}/pci0"), xbridge.bus(head).clone())?;
     }
-    let (scratch, _) = crate::scsi::attach_without_daynaport(cfg, table, product, &resolved, &buses)?;
+    let (scratch, disk_refs) = crate::scsi::attach_without_daynaport(cfg, table, product, &resolved, &buses)?;
+    let disk_slots = crate::sn::IoSnapshot::scsi_targets(crate::topology::scsi_buses(&resolved.slots).into_iter().map(|b| b.1));
     let cards = Arc::new(resolved.build_cards(cfg, timers)?);
     let console = connect_l1_board(
         cfg,
@@ -181,6 +185,24 @@ fn build_baseio(
     let (reset_xbridge, reset_ioc3, reset_scsi, reset_usb, reset_clock) = (xbridge.clone(), ioc3.clone(), scsi.clone(), usb.clone(), timekeeper.clone());
     let disks = scsi.clone();
     let monitor: Vec<Arc<dyn crate::traits::Device>> = vec![scsi.clone(), ioc3.ps2(), crate::pci::pci_host_commands("XBridge", &[xbridge.bus(HEAD_E), pci], None)];
+    let blocking_usb = usb.clone();
+    let snapshot = crate::sn::IoSnapshot {
+        // The XBridge last: its loaded registers send the node its interrupts.
+        parts: vec![
+            ("ioc3".into(), ioc3.clone() as Arc<dyn Saveable + Send + Sync>),
+            ("eth".into(), eth.clone()),
+            ("scsi".into(), scsi.clone()),
+            ("usb".into(), usb.clone()),
+            ("timekeeper".into(), timekeeper.clone()),
+            ("xbridge".into(), xbridge.clone()),
+        ],
+        disks: disk_refs,
+        disk_slots,
+        refusal: None,
+        blockers: vec![Arc::new(move || blocking_usb.snapshot_blocker())],
+        cards: None,
+        vpro: Vec::new(),
+    };
     let devices: Vec<Arc<dyn crate::traits::Device>> = vec![ioc3.clone(), scsi.clone(), usb];
     Ok(BoardIo {
         devices,
@@ -205,7 +227,7 @@ fn build_baseio(
         fasttick: None,
         cpus: None,
         gpu_faults: Vec::new(),
-        snapshot: None,
+        snapshot: Some(snapshot),
     }
     .with_cards(&cards))
 }

@@ -392,6 +392,14 @@ impl Lb {
             None => Effect::None,
         }
     }
+    /// The node number the region register holds, which the chip publishes.
+    pub(super) fn node(&self) -> u8 {
+        self.regs.lock().node
+    }
+    /// Drive the block's error level from its registers; whether it changed.
+    pub(super) fn reflect(&self, levels: &Levels) -> bool {
+        levels.set(Levels::LB_ERROR, self.regs.lock().error_level())
+    }
     /// Latch the reply to `launch` (request echoed, request type in bits 2:0, a read's data), with
     /// no lock held.
     pub(super) fn vector_reply(&self, launch: &Launch, read: Option<u64>) {
@@ -401,6 +409,54 @@ impl Lb {
         }
         r.words.insert(reg::VECTOR_RETURN::OFFSET, 0);
         r.words.insert(reg::VECTOR_STATUS::OFFSET, (launch.params & VECTOR_ECHO) | VECTOR_VALID | (launch.params & VECTOR_WRITE));
+    }
+}
+
+/// Every register, the MicroLAN slot, the reset barrier's epoch and the joins and liveness posts.
+/// The slot's deadline is a machine clock reading, checked when software next reads or writes the
+/// control, so a load needs no timer. A vector request is performed within the store that launches
+/// it, so none is in flight at a stop. The chip drives the error level after loading
+/// ([`Lb::reflect`]).
+impl crate::traits::Saveable for Lb {
+    fn save_state(&self) -> toml::Value {
+        let r = self.regs.lock();
+        crate::snapshot::StateTable::new()
+            .u64s("words", &super::save_pairs(r.words.iter()))
+            .u64s("scratch", &r.scratch)
+            .u8("node", r.node)
+            .u8("region", r.region)
+            .u64s("deadline", &r.deadline.into_iter().collect::<Vec<_>>())
+            .bool("sample", r.sample)
+            .u64("barrier_stored", r.barrier.stored)
+            .u64s("barrier_release", &r.barrier.release.into_iter().collect::<Vec<_>>())
+            .u64("barrier_behind", r.barrier.behind)
+            .u64("joined", self.joined.load(Ordering::Acquire))
+            .u64("posted", self.posted.load(Ordering::Acquire))
+            .build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field_bool, field_u64, field_u64s, field_u8};
+        let regs = Regs {
+            words: super::load_pairs(v, "words")?.into_iter().collect(),
+            scratch: field_u64s(v, "scratch")?,
+            node: field_u8(v, "node")?,
+            region: field_u8(v, "region")?,
+            deadline: super::load_option(v, "deadline")?,
+            sample: field_bool(v, "sample")?,
+            barrier: Barrier {
+                stored: field_u64(v, "barrier_stored")?,
+                release: super::load_option(v, "barrier_release")?,
+                behind: field_u64(v, "barrier_behind")?,
+            },
+        };
+        let (joined, posted) = (field_u64(v, "joined")?, field_u64(v, "posted")?);
+        let mut r = self.regs.lock();
+        *r = regs;
+        self.joined.store(joined, Ordering::Release);
+        self.posted.store(posted, Ordering::Release);
+        self.scratch3.store(r.scratch[3], Ordering::Release);
+        Ok(())
     }
 }
 
@@ -773,6 +829,46 @@ mod tests {
         let lone = Rig::new();
         assert_eq!(launch(&lone, 0, read, 0), 0);
         good_reply(launch(&a, 0, read, 0), read);
+    }
+
+    /// Save, load into a fresh powered-on block, save the same; the barrier, joins, posts, hub
+    /// lock, error level and a pending MicroLAN slot carry on as before.
+    #[test]
+    fn save_load_round_trip() {
+        use crate::traits::Saveable;
+        let rig = Rig::quad();
+        store_as(&rig, 0, 0);
+        store_as(&rig, 0, RELEASE);
+        store_as(&rig, 1, 0);
+        store_as(&rig, 2, 0);
+        store_as(&rig, 2, 0x102);
+        rig.chip.lb.note_rt_compare(2);
+        rig.w(reg::BASE + reg::REV_ID::OFFSET, (5 << 32) | (2 << 46));
+        rig.w(reg::BASE + reg::SCRATCH0::OFFSET, 42);
+        rig.w(reg::BASE + reg::ERROR_BITS::OFFSET, 1);
+        rig.w(reg::BASE + reg::VECTOR_DATA::OFFSET, 0x77);
+        rig.r(reg::BASE + reg::SCRATCH3_RZ::OFFSET);
+        rig.set_time(500);
+        rig.w(reg::BASE + reg::MICROLAN_CTL::OFFSET, 8 << 10);
+        let saved = rig.chip.lb.save_state();
+        let twin = rig.twin();
+        twin.chip.lb.load_state(&saved).unwrap();
+        assert_eq!(twin.chip.lb.save_state(), saved);
+        assert!(twin.chip.lb.reflect(&twin.chip.levels));
+        twin.chip.publish_all();
+        assert!(twin.reflected(55));
+        for r in [&rig, &twin] {
+            assert_eq!(read_as(r, 1), RELEASE, "CPU 1 is still behind the release");
+            assert!(joined(r, 2) && !joined(r, 1));
+            assert_eq!(r.chip.lb.rt_posted(), 1 << 2);
+            assert!(!r.chip.lb.hub_lock_free());
+            assert_eq!(r.chip.lb.node(), 5);
+            r.set_time(1500);
+            assert_eq!(r.r(reg::BASE + reg::MICROLAN_CTL::OFFSET), (8 << 10) | 3, "the slot completes");
+            store_as(r, 1, 0x101);
+            assert!(joined(r, 1));
+        }
+        assert_eq!(twin.chip.lb.save_state(), rig.chip.lb.save_state());
     }
 
     impl Lb {

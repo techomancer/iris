@@ -14,7 +14,8 @@ use crate::devlog::LogModule;
 use crate::hptimer::{Timer, TimerManager};
 use crate::irq::IrqLine;
 use crate::net::wake::{host_io, HostPump};
-use crate::traits::{BusDevice, BusRead64, Device, Resettable, BUS_ERR, BUS_OK};
+use crate::snapshot::{field, StateTable};
+use crate::traits::{BusDevice, BusRead64, Device, Resettable, Saveable, BUS_ERR, BUS_OK};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::io;
@@ -370,6 +371,38 @@ impl Resettable for L1 {
         self.flush();
     }
 }
+/// The controller for a snapshot: the protocol side ([`State::save`]: the frame being received,
+/// console and power state, event subchannel, router reassemblies and the reply bytes queued for
+/// the UART) and the UART ([`Ns16550::save_state`]). The receive timeout is the UART's: a load
+/// restarts it from the load's clock reading, four character times, as the Ns16550 does.
+///
+/// Not saved: the configuration and the identity records built from it, the host console backend,
+/// event handler and interrupt line (wiring), and the guest transmit queue, the console output and
+/// the actions, which every call that fills them drains before it returns.
+impl Saveable for L1 {
+    fn save_state(&self) -> toml::Value {
+        let model = self.state.lock().save();
+        let uart = self.uart.lock().save_state();
+        StateTable::new().value("model", model).value("uart", uart).build()
+    }
+
+    /// Called with the machine stopped, its clock restored and the controller powered on. The
+    /// interrupt line is driven to the loaded level and the receive timer armed for the loaded
+    /// UART; it runs when the machine starts the controller.
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let uart = field(v, "uart")?;
+        if !matches!(uart, toml::Value::Table(_)) {
+            return Err("uart: expected a table".into());
+        }
+        self.state.lock().load(field(v, "model")?)?;
+        self.guest_tx.lock().clear();
+        self.uart.lock().load_state(uart);
+        self.dispatch.lock().level = None;
+        self.flush();
+        Ok(())
+    }
+}
+
 impl Device for L1 {
     fn start(&self) {
         let mut pump = self.pump.lock();

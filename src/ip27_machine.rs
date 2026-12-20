@@ -232,7 +232,7 @@ fn attach_mediaio(timers: &Arc<TimerManager>, cfg: &MachineConfig, bridge: &Brid
     rad.register_locks();
     io.devices.push(rad.clone());
     io.monitor.push(rad.clone());
-    let parts: Vec<SnapshotPart> = vec![("mediaio_ioc3", mio.clone()), ("mediaio_rad1", rad.clone())];
+    let parts: Vec<SnapshotPart> = vec![("mediaio_ioc3".into(), mio.clone()), ("mediaio_rad1".into(), rad.clone())];
     let board = std::mem::replace(&mut io.reset, Box::new(|| {}));
     io.reset = Box::new(move || {
         board();
@@ -283,16 +283,16 @@ fn build_baseio(cfg: &MachineConfig, upstream: crate::xtalk::Upstream, records: 
 /// `after` once it has (the Crossbows its interrupts pass through).
 fn add_snapshot_parts(io: &mut BoardIo, leaves: Vec<SnapshotPart>, after: Vec<SnapshotPart>) {
     let Some(snapshot) = io.snapshot.as_mut() else { return };
-    let at = snapshot.parts.iter().position(|(name, _)| *name == "bridge").unwrap_or(snapshot.parts.len());
+    let at = snapshot.parts.iter().position(|(name, _)| name == "bridge").unwrap_or(snapshot.parts.len());
     snapshot.parts.splice(at..at, leaves);
     snapshot.parts.extend(after);
 }
 
-type SnapshotPart = (&'static str, Arc<dyn Saveable + Send + Sync>);
+type SnapshotPart = (std::borrow::Cow<'static, str>, Arc<dyn Saveable + Send + Sync>);
 
 /// The baseio flash as a part, when the machine has one.
 fn flash_part(flash: Option<Arc<BaseioFlash>>) -> Vec<SnapshotPart> {
-    flash.into_iter().map(|f| ("baseio_flash", f as Arc<dyn Saveable + Send + Sync>)).collect()
+    flash.into_iter().map(|f| ("baseio_flash".into(), f as Arc<dyn Saveable + Send + Sync>)).collect()
 }
 
 /// A Crossbow hosted by `hosts` (node boards and their widgets) with the other `widgets` (a bit
@@ -387,7 +387,7 @@ fn origin2000(
             node.chip.io.connect_widget(ORIGIN2000_BASEIO_WIDGET, xbow.attach_widget(ORIGIN2000_BASEIO_WIDGET, b.clone()));
             (bridge, flash) = (Some(b), f);
         }
-        xbows.push((name, xbow as Arc<dyn Saveable + Send + Sync>));
+        xbows.push((name.into(), xbow as Arc<dyn Saveable + Send + Sync>));
     }
     let bridge = bridge.ok_or("a deskside has at least one node")?;
     let mut io = pci_devices(timers, cfg, bridge, &crate::dev::ioc3::BASEIO, controller, heartbeat)?;
@@ -461,7 +461,7 @@ fn onyx2(
     let mut io = pci_devices(timers, cfg, bridge, &crate::dev::ioc3::BASEIO6G, controller, heartbeat)?;
     let mut leaves = flash_part(flash);
     leaves.extend(attach_mediaio(timers, cfg, &pci_bridge, &mut io)?);
-    add_snapshot_parts(&mut io, leaves, vec![("xbow", xbow.clone())]);
+    add_snapshot_parts(&mut io, leaves, vec![("xbow".into(), xbow.clone())]);
     if pipe.is_some() {
         if let Some(s) = io.snapshot.as_mut() {
             s.refusal.get_or_insert_with(|| "its InfiniteReality pipe has no saved state wired in".into());

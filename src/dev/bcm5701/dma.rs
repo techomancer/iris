@@ -1146,3 +1146,44 @@ impl State {
         }
     }
 }
+
+// The arrival line for a snapshot: each held completion with its deadline
+// as an absolute machine time and each processor's doorbell mark.
+
+pub(super) fn save_doorbells(d: &Doorbells) -> Vec<u64> {
+    d.iter().map(|&m| crate::clock::encode(m)).collect()
+}
+
+pub(super) fn load_doorbells(v: &toml::Value, key: &str) -> Result<Doorbells, String> {
+    Ok(crate::snapshot::field_u64s::<{ crate::cpu::smp::MAX_CPUS }>(v, key)?.map(crate::clock::decode))
+}
+
+pub(super) fn save_latency(line: &std::collections::VecDeque<HeldCompletion>) -> toml::Value {
+    toml::Value::Array(
+        line.iter()
+            .map(|h| {
+                crate::snapshot::StateTable::new()
+                    .u64("due", h.due)
+                    .u16("prod", h.prod)
+                    .u64s("after", &save_doorbells(&h.after))
+                    .build()
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn load_latency(v: &toml::Value) -> Result<std::collections::VecDeque<HeldCompletion>, String> {
+    let list = v.as_array().ok_or("rx_latency: not a list")?;
+    if list.len() > RX_LATENCY_DEPTH {
+        return Err(format!("rx_latency: {} completions, the line holds {RX_LATENCY_DEPTH}", list.len()));
+    }
+    list.iter()
+        .map(|h| {
+            Ok(HeldCompletion {
+                due: crate::snapshot::field_u64(h, "due")?,
+                prod: crate::snapshot::field_u16(h, "prod")?,
+                after: load_doorbells(h, "after")?,
+            })
+        })
+        .collect()
+}

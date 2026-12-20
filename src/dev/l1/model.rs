@@ -327,6 +327,117 @@ impl State {
             router: std::array::from_fn(|_| None),
         }
     }
+    /// The protocol side for a snapshot: the frame being received, the console and power state,
+    /// the event subchannel, the router messages being reassembled, and the reply bytes queued
+    /// for the UART. The identity records and configuration are rebuilt from the machine's
+    /// configuration; the actions and console output are drained by every call that makes them.
+    pub fn save(&self) -> toml::Value {
+        use crate::snapshot::StateTable;
+        let router: Vec<toml::Value> = self
+            .router
+            .iter()
+            .enumerate()
+            .filter_map(|(channel, a)| {
+                let a = a.as_ref()?;
+                Some(
+                    StateTable::new()
+                        .u8("channel", channel as u8)
+                        .u8("fragment_count", a.fragment_count)
+                        .u8("fragments_left", a.fragments_left)
+                        .u64("first_length", a.first_length as u64)
+                        .u64("expected", a.expected as u64)
+                        .u64("received", a.received as u64)
+                        .u8s("data", &a.data)
+                        .build(),
+                )
+            })
+            .collect();
+        let queue: Vec<u8> = self.queue.lock().iter().copied().collect();
+        StateTable::new()
+            .u8s("frame", &self.frame)
+            .bool("in_frame", self.in_frame)
+            .bool("escape", self.escape)
+            .bool("overflow", self.overflow)
+            .bool("powered", self.powered)
+            .bool("console", self.console)
+            .bool("escaped", self.escaped)
+            .u8s("command", &self.command)
+            .u8("port", self.port)
+            .bool("events_on", self.events.is_some())
+            .u8("events", self.events.unwrap_or(0))
+            .bool("power_down_pending", self.power_down_pending)
+            .value("router", toml::Value::Array(router))
+            .u8s("queue", &queue)
+            .build()
+    }
+
+    /// Replace the protocol state with a saved one, checked first: a refused load changes nothing.
+    pub fn load(&mut self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field, field_bool, field_bytes, field_u64, field_u8};
+        let frame = field_bytes(v, "frame")?;
+        if frame.len() > 258 {
+            return Err(format!("frame: {} bytes, more than a frame", frame.len()));
+        }
+        let command = field_bytes(v, "command")?;
+        if command.len() > 255 {
+            return Err(format!("command: {} bytes, more than a line", command.len()));
+        }
+        let queue = field_bytes(v, "queue")?;
+        if queue.len() > 4096 {
+            return Err(format!("queue: {} bytes, more than the queue holds", queue.len()));
+        }
+        let mut router: [Option<RouterAssembly>; 32] = std::array::from_fn(|_| None);
+        let toml::Value::Array(saved) = field(v, "router")? else {
+            return Err("router: expected a list".into());
+        };
+        for a in saved {
+            let channel = usize::from(field_u8(a, "channel")?);
+            let slot = router.get_mut(channel).ok_or_else(|| format!("router: channel {channel} out of range"))?;
+            let data = field_bytes(a, "data")?;
+            let len = |key: &str| -> Result<usize, String> {
+                let n = field_u64(a, key)?;
+                usize::try_from(n).ok().filter(|&n| n <= ROUTER_MAX_FRAGMENT).ok_or_else(|| format!("router: {key} {n} too long"))
+            };
+            let (first_length, expected, received) = (len("first_length")?, len("expected")?, len("received")?);
+            if data.len() > ROUTER_MAX_FRAGMENT || received > expected || first_length > data.len() {
+                return Err(format!("router: channel {channel}'s message is inconsistent"));
+            }
+            *slot = Some(RouterAssembly {
+                fragment_count: field_u8(a, "fragment_count")?,
+                fragments_left: field_u8(a, "fragments_left")?,
+                first_length,
+                expected,
+                received,
+                data,
+            });
+        }
+        let flags = ["in_frame", "escape", "overflow", "powered", "console", "escaped", "power_down_pending"]
+            .map(|key| field_bool(v, key));
+        let [in_frame, escape, overflow, powered, console, escaped, power_down_pending] = flags;
+        let port = field_u8(v, "port")?;
+        let events = field_bool(v, "events_on")?.then(|| field_u8(v, "events")).transpose()?;
+        let (in_frame, escape, overflow, powered, console, escaped, power_down_pending) =
+            (in_frame?, escape?, overflow?, powered?, console?, escaped?, power_down_pending?);
+        self.in_frame = in_frame;
+        self.escape = escape;
+        self.overflow = overflow;
+        self.powered = powered;
+        self.console = console;
+        self.escaped = escaped;
+        self.power_down_pending = power_down_pending;
+        self.frame = frame;
+        self.command = command;
+        self.port = port;
+        self.events = events;
+        self.router = router;
+        self.actions.clear();
+        self.output.clear();
+        let mut q = self.queue.lock();
+        q.clear();
+        q.extend(queue);
+        Ok(())
+    }
+
     pub fn reset(&mut self) {
         // The event subchannel survives the controller's local boot if it is
         // one of the operating system's. The UART and packet parser reset.

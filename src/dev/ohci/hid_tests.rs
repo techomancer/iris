@@ -524,3 +524,105 @@ fn ps2_controller_redirects_host_input_to_usb() {
     assert_eq!(bus.poll(6).unwrap(), [4, 0xfe, 7]);
     assert_eq!(ps2.mouse_pending(), 0);
 }
+
+/// A controller on its own stepped clock, its keyboard on port 0 and mouse
+/// on port 1, not started.
+fn snapshot_bus(clock: &crate::test_board::Stepped) -> (Bus, Arc<HidFunction>, Arc<HidFunction>) {
+    let h = Ohci::new(&clock.tm);
+    let m = Memory::new();
+    h.state().connect_dma(m.clone());
+    let (kb, mouse) = (HidFunction::keyboard(), HidFunction::mouse());
+    h.attach(0, kb.clone()).unwrap();
+    h.attach(1, mouse.clone()).unwrap();
+    (Bus { h, m }, kb, mouse)
+}
+
+/// A controller saved stopped, partway through a frame, with enumerated
+/// functions holding queued reports, LEDs and a control transfer half done,
+/// loads into a fresh powered-on controller with the same functions (and
+/// guest memory and PCI header restored beside it), saves the same, and
+/// after both start goes on exactly as the original: the rest of the
+/// control transfer, the queued reports, the frame number against the
+/// clock, and every byte the controller writes to memory.
+#[test]
+fn save_load_round_trip_continues_like_the_original() {
+    use crate::test_board::Stepped;
+    let src_clock = Stepped::new();
+    src_clock.step(5_000_000);
+    let (src, kb, mouse) = snapshot_bus(&src_clock);
+    src.h.start();
+    src.h.state().config().write(1, 6);
+    src.m.words(0x1000, &[0; 64]);
+    src.h.bar_write(0, 0x18, 0x1000, 4);
+    src.h.bar_write(0, 0x04, 0x90, 4);
+    for (port, address) in [(0, 5), (1, 6)] {
+        start_port_reset(&src.h, port);
+        src.h.advance_frames(10);
+        src.enumerate(address);
+    }
+    src.setup(5, [0x21, 9, 0x00, 0x02, 0, 0, 1, 0]);
+    assert_eq!(src.txn(5, 0, Pid::Out, &[0x05], 0).0, 0);
+    assert_eq!(src.txn(5, 0, Pid::In, &[], 0).0, 0);
+    let sink = UsbHidInput::new(kb.clone(), mouse.clone());
+    sink.key(KeyCode::ShiftLeft, true);
+    sink.key(KeyCode::KeyA, true);
+    sink.mouse(1, 200, -5, 0);
+    assert_eq!(src.poll(5).unwrap(), [0x02, 0, 0, 0, 0, 0, 0, 0]);
+    // GET_DESCRIPTOR (device), one IN of its three taken.
+    src.setup(5, [0x80, 6, 0x00, 0x01, 0, 0, 18, 0]);
+    assert_eq!(src.txn(5, 0, Pid::In, &[], 8).1, DEVICE[..8]);
+    // Partway into a frame, then stopped as a snapshot stops the machine.
+    src_clock.step(3_400_000);
+    src.h.stop();
+    assert_eq!(src.h.snapshot_blocker(), None);
+    let v1 = src.h.save_state();
+
+    let dst_clock = Stepped::new();
+    dst_clock.step(src_clock.now());
+    let (dst, kb2, mouse2) = snapshot_bus(&dst_clock);
+    dst.h.power_on();
+    dst.h.state().config().load_state(&src.h.state().config().save_state()).unwrap();
+    dst.m.bytes.lock().copy_from_slice(&src.m.bytes.lock());
+    dst.h.load_state(&v1).expect("load_state");
+    assert_eq!(v1, dst.h.save_state(), "save, load, save");
+    assert_eq!((kb2.address(), kb2.leds(), kb2.pending()), (5, 5, kb.pending()));
+    assert_eq!((mouse2.address(), mouse2.configured(), mouse2.pending()), (6, true, mouse.pending()));
+
+    let mut seen = vec![];
+    for (b, clock) in [(&src, &src_clock), (&dst, &dst_clock)] {
+        b.h.start();
+        let mut log = vec![];
+        let rest = (b.txn(5, 0, Pid::In, &[], 8), b.txn(5, 0, Pid::In, &[], 8), b.txn(5, 0, Pid::Out, &[], 0).0);
+        log.push(format!("{rest:?}"));
+        for _ in 0..3 {
+            log.push(format!("{:?} {:?}", b.poll(5), b.poll(6)));
+        }
+        clock.step(2_700_000);
+        log.push(format!("frame {:#x}", b.h.bar_read(0, 0x3c, 4)));
+        clock.step(600_000);
+        log.push(format!("frame {:#x}", b.h.bar_read(0, 0x3c, 4)));
+        b.h.stop();
+        seen.push((log, b.m.bytes.lock().clone(), b.h.save_state()));
+    }
+    assert_eq!(seen[0].0, seen[1].0, "the same transactions and frame numbers");
+    assert!(seen[0].0[0].contains("[9, 18, 1, 0, 0, 1, 1, 2]"), "the descriptor's second packet: {}", seen[0].0[0]);
+    assert!(seen[1].1 == seen[0].1, "the same bytes in memory");
+    assert_eq!(seen[0].2, seen[1].2, "the two went on alike");
+}
+
+/// A function without snapshot state blocks a snapshot; a load needs the
+/// same kinds of function on the same ports.
+#[test]
+fn a_load_onto_other_ports_is_refused() {
+    let clock = crate::test_board::Stepped::new();
+    let (src, _, _) = snapshot_bus(&clock);
+    let v = src.h.save_state();
+    let swapped = Ohci::new(&clock.tm);
+    swapped.attach(0, HidFunction::mouse()).unwrap();
+    swapped.attach(1, HidFunction::keyboard()).unwrap();
+    assert!(swapped.load_state(&v).unwrap_err().contains("is not a Mouse"), "the keyboard's state onto the mouse");
+    let one = Ohci::new(&clock.tm);
+    one.attach(0, HidFunction::keyboard()).unwrap();
+    assert!(one.load_state(&v).unwrap_err().contains("port 1"));
+    assert_eq!(src.h.snapshot_blocker(), None);
+}

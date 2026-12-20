@@ -110,4 +110,15 @@ impl Eeprom {
         self.data = image;
         Ok(())
     }
+
+    /// Put back contents a snapshot saved, in memory only: a backing file
+    /// keeps what it holds until the guest next writes a word. The image
+    /// must be this backing's size.
+    pub fn restore(&mut self, data: &[u8]) -> Result<(), String> {
+        if data.len() != self.data.len() {
+            return Err(format!("eeprom: saved {} bytes, this backing holds {}", data.len(), self.data.len()));
+        }
+        self.data.copy_from_slice(data);
+        Ok(())
+    }
 }

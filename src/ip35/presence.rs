@@ -285,6 +285,17 @@ impl PresenceHold {
         self.done.store(self.processors.count() < 2, Ordering::Relaxed);
     }
 
+    /// Why a snapshot cannot be taken now: a processor is held. A hold lasts as long as the
+    /// processors it waits for take to post or publish, and its bound counts their retired cycles,
+    /// which a snapshot does not carry over; the PROM's join is done within its first seconds.
+    pub fn snapshot_blocker(&self) -> Option<String> {
+        let s = self.state.lock();
+        let held: Vec<String> = (0..s.held.len()).filter(|&cpu| s.held[cpu].is_some()).map(|cpu| cpu.to_string()).collect();
+        (!held.is_empty()).then(|| {
+            format!("the IP35 PROM's presence join holds CPU {} until its partner catches up; try again in a moment", held.join(", "))
+        })
+    }
+
     /// The processors held now, for tests.
     #[cfg(test)]
     pub(crate) fn held(&self) -> Vec<usize> {
@@ -296,6 +307,37 @@ impl PresenceHold {
     #[cfg(test)]
     pub(crate) fn is_done(&self) -> bool {
         self.done.load(Ordering::Relaxed)
+    }
+}
+
+/// The join for a snapshot, with nothing held ([`PresenceHold::snapshot_blocker`]): whether it is
+/// over, whether a hold ran out (no more holds until a reset) and which processors gave up on
+/// their partner. What it waits for, the posts and the published bits, are Bedrock's registers and
+/// come back with Bedrock.
+impl crate::traits::Saveable for PresenceHold {
+    fn save_state(&self) -> toml::Value {
+        let abandoned = self.state.lock().abandoned;
+        crate::snapshot::StateTable::new()
+            .bool("done", self.done.load(Ordering::Relaxed))
+            .bool("abandoned", abandoned)
+            .u8("gave_up", self.gave_up.load(Ordering::Relaxed) as u8)
+            .build()
+    }
+
+    /// Called with the machine stopped and the processors parked; a hold in progress is ended.
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field_bool, field_u8};
+        let done = field_bool(v, "done")?;
+        let abandoned = field_bool(v, "abandoned")?;
+        let gave_up = field_u8(v, "gave_up")?;
+        if gave_up & 0xf0 != 0 {
+            return Err(format!("gave_up: {gave_up:#x} names a processor past the fourth"));
+        }
+        self.reset();
+        self.state.lock().abandoned = abandoned;
+        self.gave_up.store(u64::from(gave_up), Ordering::Relaxed);
+        self.done.store(done || self.processors.count() < 2, Ordering::Relaxed);
+        Ok(())
     }
 }
 

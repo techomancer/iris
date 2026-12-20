@@ -339,3 +339,44 @@ fn the_qemu_register_sequences_read_back_the_same() {
         }
     }
 }
+
+/// A part with SRAM written, its calendar set 0.7 s into a second and the read bit freezing the
+/// calendar saves, loads into a fresh part whose clock was restored to the saved reading, and
+/// saves again to the same state; the backing file is rewritten with the loaded bytes, and the
+/// two parts then read alike and tick over together.
+#[test]
+fn save_load_save_round_trips_and_rewrites_the_file() {
+    let src = Rig::new();
+    src.wr(0x100, 0x5a);
+    src.set_time_weekday(0x10, 0x20, 0x08, 0x15, 0x06, 0x30, 0x20, 0x03);
+    src.step(700_000_000);
+    src.wr(CONTROL, 0x40);
+    let saved = src.d.save_state();
+
+    let dir = crate::test_temp::TempPath::dir("ds1744-snap");
+    let path = dir.join("clock");
+    let dst = Rig::at(unix(2031, 3, 3, 3, 3, 3), YearBase::Gregorian);
+    dst.step(700_000_000);
+    dst.d.set_nvram_file(&path).unwrap();
+    dst.d.load_state(&saved).unwrap();
+    assert_eq!(dst.d.save_state(), saved);
+    let file = std::fs::read(&path).unwrap();
+    assert_eq!(file[0x100], 0x5a);
+    assert_eq!(&file[CONTROL + 5..CONTROL + 8], &[0x15, 0x06, 0x30], "the file holds the loaded calendar");
+
+    assert_eq!(dst.calendar(), src.calendar(), "frozen alike");
+    assert_eq!(dst.rd(0x100), 0x5a);
+    for r in [&src, &dst] {
+        r.wr(CONTROL, 0);
+        r.step(200_000_000);
+    }
+    assert_eq!(dst.calendar(), src.calendar());
+    assert_eq!(dst.calendar()[1], 0x10, "0.9 s into the second");
+    for r in [&src, &dst] {
+        r.step(100_000_000);
+    }
+    assert_eq!(dst.calendar(), src.calendar());
+    assert_eq!(dst.calendar()[1], 0x11, "the second ticks over together");
+    assert_eq!(dst.d.save_state(), src.d.save_state());
+    assert!(dst.d.load_state(&StateTable::new().u8s("ram", &[0; 4]).build()).is_err());
+}

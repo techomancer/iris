@@ -398,6 +398,62 @@ impl Io {
     }
 }
 
+impl Bte {
+    fn words(&self) -> [u64; 6] {
+        [self.status, self.source, self.destination, self.control, self.notification, self.interrupt]
+    }
+    fn from_words([status, source, destination, control, notification, interrupt]: [u64; 6]) -> Self {
+        Self { status, source, destination, control, notification, interrupt }
+    }
+}
+
+/// Every register, the permission words, translation entries and scratch 0, and both engines. An
+/// engine runs to completion within the store that starts it, so none is mid-transfer at a stop; one
+/// left busy (started with no control store) is register state and saved as such. The widgets are
+/// the board's and connect at build.
+impl crate::traits::Saveable for Io {
+    fn save_state(&self) -> toml::Value {
+        let r = self.regs.lock();
+        let [a, b] = r.bte.map(|b| b.words());
+        crate::snapshot::StateTable::new()
+            .u64s("words", &super::save_pairs(r.words.iter()))
+            .u64s("bte0", &a)
+            .u64s("bte1", &b)
+            .u64("pio_permission", self.pio_permission.load(Relaxed))
+            .u64("pio_widgets", self.pio_widgets.load(Relaxed))
+            .u64("widget_permission", self.widget_permission.load(Relaxed))
+            .u64("device_permission", self.device_permission.load(Relaxed))
+            .u64s("itte", &self.itte.each_ref().map(|e| e.load(Relaxed)))
+            .u64("scratch0", self.scratch0.load(Relaxed))
+            .build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field_u64, field_u64s};
+        let regs = Regs {
+            words: super::load_pairs(v, "words")?.into_iter().collect(),
+            bte: [Bte::from_words(field_u64s(v, "bte0")?), Bte::from_words(field_u64s(v, "bte1")?)],
+        };
+        let itte = field_u64s::<ITTES>(v, "itte")?;
+        let atomics = [
+            (&self.pio_permission, field_u64(v, "pio_permission")?),
+            (&self.pio_widgets, field_u64(v, "pio_widgets")?),
+            (&self.widget_permission, field_u64(v, "widget_permission")?),
+            (&self.device_permission, field_u64(v, "device_permission")?),
+            (&self.scratch0, field_u64(v, "scratch0")?),
+        ];
+        let mut r = self.regs.lock();
+        *r = regs;
+        for (atomic, value) in atomics {
+            atomic.store(value, Relaxed);
+        }
+        for (entry, value) in self.itte.iter().zip(itte) {
+            entry.store(value, Relaxed);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 pub(in crate::dev::bedrock) mod tests {
     // Cases follow tests/qtest/sn1-bedrock-io-test.c in jamesbraid/qemu-sgi-origami:
@@ -573,6 +629,42 @@ pub(in crate::dev::bedrock) mod tests {
             assert_eq!(rig.r(reg::BASE + reg::BTE_LENGTH_STATUS::OFFSET), 0);
         }
     }
+    /// Save, load into a fresh powered-on block, save the same; an engine programmed before the
+    /// save runs the same transfer after it.
+    #[test]
+    fn save_load_round_trip() {
+        use crate::traits::Saveable;
+        let rig = rig();
+        rig.w(reg::BASE + reg::TRANSLATION_TABLE_ENTRY::OFFSET + 8, 0x802);
+        rig.w(reg::BASE + reg::OUTBOUND_WIDGET_ACCESS::OFFSET, 0xff00);
+        rig.w(reg::BASE + reg::INTERRUPT_DESTINATION::OFFSET, 0x5);
+        rig.w(reg::BASE + reg::SCRATCH::OFFSET, 0x30);
+        rig.w(reg::BASE + SCRATCH_1, 0x31);
+        rig.chip.io.disable_device(9, 1);
+        // Engine 0 programmed but not started: two lines from 0x1000 to 0x2000.
+        rig.w(reg::BASE + reg::BTE_LENGTH_STATUS::OFFSET, 2 | BUSY);
+        rig.w(reg::BASE + reg::BTE_SOURCE::OFFSET, 0x1000);
+        rig.w(reg::BASE + reg::BTE_DESTINATION::OFFSET, 0x2000);
+        rig.w(reg::BASE + reg::BTE_NOTIFICATION_ADDRESS::OFFSET, 0x3000);
+        let saved = rig.chip.io.save_state();
+        let twin = rig.twin();
+        twin.chip.io.load_state(&saved).unwrap();
+        assert_eq!(twin.chip.io.save_state(), saved);
+        twin.w(md::BASE + md::MEMORY_CONFIG::OFFSET, 0x11);
+        for r in [&rig, &twin] {
+            assert!(!r.chip.io.admits(9, Some(1)) && r.chip.io.admits(9, Some(0)));
+            assert_eq!(r.chip.io.scratch0(), 0x30);
+            let m = r.chip.decode.physical();
+            for i in 0..32 {
+                m.write64(0x1000 + i * 8, 0xfeed0000 | i);
+            }
+            r.w(reg::BASE + reg::BTE_CONTROL::OFFSET, 0x10);
+            assert_eq!(m.read64(0x2000 + 31 * 8).data, 0xfeed001f);
+            assert_eq!(r.r(reg::BASE + reg::BTE_SOURCE::OFFSET), 0x1100);
+        }
+        assert_eq!(twin.chip.io.save_state(), rig.chip.io.save_state());
+    }
+
     impl Io {
         /// Hold the block's lock, for tests of the paths that must not take it.
         pub(in crate::dev::bedrock) fn hold(&self) -> impl Sized + '_ {

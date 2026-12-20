@@ -99,7 +99,7 @@ fn the_pi_reports_interface_state_and_retains_registers_across_reset() {
 }
 
 /// Fire the comparator timers whose deadline has come, as the timer thread would.
-fn fire_due(chip: &Bedrock, now: u64) {
+pub(in crate::dev::bedrock) fn fire_due(chip: &Bedrock, now: u64) {
     for pi in &chip.pi {
         for kind in 0..3 {
             let due = pi.timer.lock().due[kind];
@@ -109,7 +109,7 @@ fn fire_due(chip: &Bedrock, now: u64) {
         }
     }
 }
-fn at(rig: &Rig, ns: u64) {
+pub(in crate::dev::bedrock) fn at(rig: &Rig, ns: u64) {
     rig.set_time(ns);
     fire_due(&rig.chip, ns);
 }
@@ -444,4 +444,44 @@ fn a_held_counter_latches_what_was_due_and_matches_nothing_more() {
     assert_eq!((rig.r(reg::RT_INT_PEND_A::OFFSET), rig.r(reg::PROF_INT_PEND_A::OFFSET)), (0, 0));
     at(&rig, 1_001_600);
     assert_eq!((rig.r(reg::RT_INT_PEND_A::OFFSET), rig.r(reg::PROF_INT_PEND_A::OFFSET)), (1, 1));
+}
+
+/// Save, load into a fresh powered-on PI, save the same; the loaded PI drives its processor's lines
+/// as the saved one did, and its comparators and counter run on identically.
+#[test]
+fn save_load_round_trip() {
+    use crate::traits::Saveable;
+    let rig = Rig::new();
+    rig.set_time(80_000);
+    rig.w(reg::INT_MASK0_A::OFFSET, (1 << 9) | (1 << 4));
+    rig.w(reg::INT_PEND_MOD::OFFSET, 0x109);
+    rig.w(reg::RT_COMPARE_A::OFFSET, 400);
+    rig.w(reg::RT_INT_EN_A::OFFSET, 1);
+    rig.w(reg::PROFILE_COMPARE::OFFSET, 300);
+    rig.w(reg::PROF_INT_EN_A::OFFSET, 1);
+    rig.w(reg::CALIAS_SIZE::OFFSET, 3);
+    rig.w(reg::ERR_STACK_SIZE::OFFSET, 2);
+    rig.w(reg::GFX_PAGE_A::OFFSET, 0x1234);
+    rig.w(reg::GFX_CREDIT_MODE::OFFSET, 1);
+    rig.w(reg::CC_MASK::OFFSET, 1);
+    rig.w(reg::CC_PEND_SET_A::OFFSET, 0);
+    assert_eq!(rig.r(reg::RT_COUNTER::OFFSET), 100);
+    rig.chip.stop();
+    let saved = rig.chip.pi[0].save_state();
+    let twin = rig.twin();
+    twin.chip.pi[0].load_state(&saved).unwrap();
+    twin.chip.pi[0].resync(&twin.chip.levels);
+    assert_eq!(twin.chip.pi[0].save_state(), saved);
+    assert_eq!(twin.cause(), rig.cause());
+    assert_eq!(rig.cause() & 1, 1, "IP2 raised");
+    assert!(twin.chip.pi[0].load_state(&rig.chip.pi[1].save_state()).is_err(), "PI1's state is not PI0's");
+    for r in [&rig, &twin] {
+        r.chip.start();
+        at(r, 320_000);
+    }
+    for off in [reg::RT_COUNTER::OFFSET, reg::RT_INT_PEND_A::OFFSET, reg::PROF_INT_PEND_A::OFFSET, reg::INT_PEND0::OFFSET, reg::GFX_PAGE_A::OFFSET] {
+        assert_eq!(twin.r(off), rig.r(off), "register {off:#x}");
+    }
+    assert_eq!((rig.r(reg::RT_INT_PEND_A::OFFSET), rig.r(reg::PROF_INT_PEND_A::OFFSET)), (1, 1), "both comparators matched");
+    assert_eq!(twin.cause(), rig.cause());
 }

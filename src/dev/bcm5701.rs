@@ -79,7 +79,7 @@ use parking_lot::Mutex;
 use crate::hptimer::{Timer, TimerManager};
 use crate::irq::IrqLine;
 use crate::pci::{Bar, PciConfig, PciConfigPolicy, PciFunction, PciFunctionState, PciRegisterPolicy, PCI_INTA};
-use crate::traits::{Device, Resettable};
+use crate::traits::{Device, Resettable, Saveable};
 use eeprom::Eeprom;
 pub use dma::{DmaWhat, Mailbox, Ring, RxOutcome, MAX_FRAME, RX_ARRIVAL_CYCLES_DEFAULT, RX_ARRIVAL_LATENCY_DEFAULT};
 pub use state::Refused;
@@ -684,6 +684,37 @@ impl Device for Bcm5701 {
 impl Resettable for Bcm5701 {
     fn power_on(&self) {
         self.reset();
+    }
+}
+
+// The chip for a snapshot: its register file and SRAM, the ring and
+// coalescing engines, the arrival line, the interrupt, the PHY and the
+// EEPROM's contents (see `State::save_state`). The PCI header, MISC_CTL
+// among it, is the bus's to save. The network backend and the frames it
+// holds are wiring: a restored machine starts a fresh backend, as `start`
+// always does, and a frame lost there is a frame lost on the wire.
+//
+// No DMA is ever half done at a stop. A transmit runs entirely inside the
+// doorbell write, a received frame entirely inside one pass of the receive
+// thread (joined by `stop`), and the status block inside a timer or access
+// pass, each under the state lock; so there is no snapshot blocker.
+
+impl Saveable for Bcm5701 {
+    fn save_state(&self) -> toml::Value {
+        self.st.lock().save_state()
+    }
+
+    /// Called with the chip stopped and the machine clock at the saved
+    /// reading. The timer gets the earliest loaded deadline (it runs from
+    /// `start`) and the line is driven to the loaded level.
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        {
+            let mut st = self.st.lock();
+            st.load_state(v)?;
+            self.arm(&st);
+        }
+        self.irq_flush();
+        Ok(())
     }
 }
 

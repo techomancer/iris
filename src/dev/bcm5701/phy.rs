@@ -15,7 +15,8 @@
 
 use std::time::Duration;
 
-use crate::clock::Clock;
+use crate::clock::{decode, encode, Clock};
+use crate::snapshot::{field_bool, field_u16, field_u64, StateTable};
 
 pub mod reg {
     pub const BMCR: u8 = 0x00;
@@ -260,5 +261,28 @@ impl Phy {
         self.settle = None;
         // Out of reset autonegotiation is enabled, so the part starts it.
         self.arm_settle();
+    }
+
+    /// The registers and the negotiation for a snapshot, the settle as an
+    /// absolute machine time. The cable state is the backend's, not saved.
+    pub fn save_state(&self) -> toml::Value {
+        StateTable::new()
+            .u16("bmcr", self.bmcr)
+            .u16("anar", self.anar)
+            .u16("gtcr", self.gtcr)
+            .bool("autoneg_done", self.autoneg_done)
+            .bool("settle_armed", self.settle_armed)
+            .u64("settle_at", encode(self.settle))
+            .build()
+    }
+
+    /// What `save_state` described; the cable state stays as the backend
+    /// left it.
+    pub fn load_state(&mut self, v: &toml::Value) -> Result<(), String> {
+        let (bmcr, anar, gtcr) = (field_u16(v, "bmcr")?, field_u16(v, "anar")?, field_u16(v, "gtcr")?);
+        let (autoneg_done, settle_armed) = (field_bool(v, "autoneg_done")?, field_bool(v, "settle_armed")?);
+        let settle = decode(field_u64(v, "settle_at")?);
+        *self = Self { bmcr, anar, gtcr, autoneg_done, settle_armed, settle, refused: Vec::new(), clock: self.clock.clone(), link_down: self.link_down };
+        Ok(())
     }
 }

@@ -1,6 +1,8 @@
 use crate::window_map::Window;
 use super::*;
-use crate::ip35::test_support::{bus_of, Head, fuel_cpu, fuel_config, md_regs, pi_regs, pio_widget, with_machine};
+use crate::ip35::test_support::{self, bus_of, config, Head, fuel_cpu, fuel_config, md_regs, pi_regs, pio_widget, tezro_config, with_machine};
+use crate::config::MachineConfig;
+use std::path::Path;
 use crate::test_temp::TempPath;
 use crate::physical::Physical;
 use crate::traits::*;
@@ -717,5 +719,49 @@ fn a_reset_ends_the_fuels_clock_write() {
         // The reset cleared the BAR too.
         Head::new(pio.clone(), 15).map_bar(4, 0x10, 0x0200_0000);
         assert_eq!(pio.read8(control).data & 0x80, 0, "the write latch survived the reset");
+    });
+}
+
+/// One `cfg` machine run on, saved, restored into a fresh one: both agree (see
+/// `sn::tests::a_restored_machine_continues`).
+fn a_restored_machine_continues(name: &str, cfg: impl FnOnce(&Path) -> MachineConfig + Send + 'static) {
+    let name = name.to_string();
+    crate::display_stop_tests::big_stack(move || {
+        let dir = TempPath::dir(&format!("ip35-snapshot-{name}"));
+        // Memory on, as the PROM turns it on before it touches it.
+        let memory_on = |m: &Machine<Bedrock, Flash>| assert_eq!(md_regs(m).write64(8, 0x33), BUS_OK);
+        crate::sn::tests::a_restored_machine_continues(cfg(&dir), &dir, test_support::machine, memory_on);
+    });
+}
+
+#[test]
+fn a_restored_fuel_continues() {
+    a_restored_machine_continues("fuel", fuel_config);
+}
+
+#[test]
+fn a_restored_tezro_continues() {
+    a_restored_machine_continues("tezro-1", |d| tezro_config(d, 1));
+}
+
+#[test]
+fn a_restored_two_processor_tezro_continues() {
+    a_restored_machine_continues("tezro-2", |d| tezro_config(d, 2));
+}
+
+#[test]
+fn a_restored_origin3200_continues() {
+    a_restored_machine_continues("origin3200", |d| config(d, 1));
+}
+
+/// Two C-bricks are two nodes, which a snapshot does not cover yet: the machine says so before
+/// it saves anything.
+#[test]
+fn a_two_node_origin3200_refuses_a_snapshot() {
+    let dir = TempPath::dir("ip35-snapshot-two-nodes");
+    with_machine(config(&dir, 2), |m| {
+        use crate::workstation::Workstation;
+        let why = m.snapshot_refusal().expect("two nodes refuse");
+        assert!(why.contains("not supported yet"), "{why}");
     });
 }

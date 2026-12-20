@@ -22,7 +22,8 @@ use crate::dev::bridge::{Bridge, Part};
 use crate::dev::xbow::Xbow;
 use crate::irq::InterruptController;
 use crate::pci::{IntxRouting, PciBus, PciDma, PciHost};
-use crate::traits::{BusDevice, Resettable};
+use crate::snapshot::{field, StateTable};
+use crate::traits::{BusDevice, Resettable, Saveable};
 use crate::xtalk::{Upstream, XtalkHost};
 use parking_lot::RwLock;
 use std::sync::{Arc, Weak};
@@ -172,6 +173,29 @@ impl XBridge {
 impl Resettable for XBridge {
     fn power_on(&self) {
         self.reset();
+    }
+}
+
+// The XBridge's state for a snapshot: the crossbar's and each head's, as
+// the Crossbow and the Bridge save them. The crossbar loads first, since a
+// head asks it whether its link is up. Which ports carry a board, and the
+// reset output, are the board's. Interrupts left the chip as packets the
+// host has latched in its own state, so a load sends none.
+impl Saveable for XBridge {
+    fn save_state(&self) -> toml::Value {
+        StateTable::new()
+            .value("crossbar", self.xbow.save_state())
+            .value("head_e", self.heads[0].save_state())
+            .value("head_f", self.heads[1].save_state())
+            .build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let (crossbar, e, f) = (field(v, "crossbar")?, field(v, "head_e")?, field(v, "head_f")?);
+        self.xbow.load_state(crossbar).map_err(|err| format!("crossbar: {err}"))?;
+        self.heads[0].load_state(e).map_err(|err| format!("head E: {err}"))?;
+        self.heads[1].load_state(f).map_err(|err| format!("head F: {err}"))?;
+        Ok(())
     }
 }
 

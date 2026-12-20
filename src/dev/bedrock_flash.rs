@@ -16,8 +16,9 @@ use super::sflash::amd::{AmdCore, Effect, SECTOR_SIZE};
 use super::sflash::storage::FlashBacking;
 use crate::cpu::parts;
 use crate::hptimer::{Timer, TimerManager};
+use crate::snapshot::{field, StateTable};
 use crate::traits::{
-    BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, Device, Resettable, BUS_ERR, BUS_OK,
+    BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, Device, Resettable, Saveable, BUS_ERR, BUS_OK,
 };
 use parking_lot::RwLock;
 use std::io;
@@ -416,16 +417,80 @@ impl Flash {
         })
     }
 }
-/// IP35 snapshots come later: the node flash keeps no saved state yet.
+/// The flash for a snapshot: each part's command state ([`AmdCore::save`]), an erase in flight
+/// included, its deadline a machine clock reading (a load sets the clock back to the saved reading
+/// first), so the erase completes after the load as it would have. The array's 16 MiB are the
+/// machine's to keep as a file of their own, through [`Flash::contents`], and come back through
+/// [`Flash::restore_contents`], which rewrites the backing file too.
+///
+/// Not saved: the backing file's path and the firmware record (the machine's configuration), and
+/// the generation counter, which only has to move on a load.
+impl Saveable for Flash {
+    fn save_state(&self) -> toml::Value {
+        let st = self.st.read();
+        StateTable::new()
+            .value("parts", toml::Value::Array(st.parts.iter().map(AmdCore::save).collect()))
+            .build()
+    }
+
+    /// Called with the machine stopped, its clock restored and the flash powered on. The erase
+    /// timers take the loaded deadlines and run again when the machine starts the flash.
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let saved = match field(v, "parts")? {
+            toml::Value::Array(a) if a.len() == 2 => a,
+            _ => return Err("parts: expected the two parts' states".into()),
+        };
+        let mut parts: [AmdCore; 2] = std::array::from_fn(|_| AmdCore::default());
+        for (n, (part, v)) in parts.iter_mut().zip(saved).enumerate() {
+            part.load(v).map_err(|e| format!("parts[{n}]: {e}"))?;
+        }
+        let mut st = self.st.write();
+        st.parts = parts;
+        self.gen.fetch_add(1, Ordering::Release);
+        self.rearm(&st);
+        Ok(())
+    }
+}
+
+impl Flash {
+    /// Put back the bytes [`Self::contents`] took for a snapshot and rewrite the backing file with
+    /// them: after a restore the file holds what the guest's flash holds.
+    pub fn restore_contents(&self, bytes: &[u8]) -> Result<(), String> {
+        if bytes.len() != FLASH_SIZE {
+            return Err(format!("saved boot flash is {} bytes, the store holds {FLASH_SIZE}", bytes.len()));
+        }
+        let mut st = self.st.write();
+        st.data.copy_from_slice(bytes);
+        let State { data, backing, .. } = &mut *st;
+        let written = match backing {
+            Some(b) => b.write_range(0, data).map_err(|e| format!("boot flash: rewriting the backing file: {e}")),
+            None => Ok(()),
+        };
+        self.gen.fetch_add(1, Ordering::Release);
+        written
+    }
+}
+
+/// The node flash's part in an SN snapshot: [`Saveable`] for the command state, the array as the
+/// snapshot's flash file. Nothing refuses: an erase in flight saves as its deadline.
 impl crate::sn::NodeSnapshot for Flash {
     fn snapshot_refusal(&self) -> Option<String> {
-        Some("the IP35 node flash has no saved state".into())
+        None
     }
     fn save_node(&self) -> toml::Value {
-        toml::Value::Table(Default::default())
+        self.save_state()
     }
-    fn load_node(&self, _v: &toml::Value) -> Result<(), String> {
-        Err("the IP35 node flash has no saved state".into())
+    fn load_node(&self, v: &toml::Value) -> Result<(), String> {
+        self.load_state(v)
+    }
+    fn contents(&self) -> Option<Vec<u8>> {
+        Some(Flash::contents(self))
+    }
+    fn contents_len(&self) -> Option<usize> {
+        Some(FLASH_SIZE)
+    }
+    fn restore_contents(&self, bytes: &[u8]) -> Result<(), String> {
+        Flash::restore_contents(self, bytes)
     }
 }
 
@@ -1159,5 +1224,60 @@ mod tests {
             assert_eq!(v.write64(0, 0xf0), BUS_OK);
             assert_eq!(v.read16(0x200).data, 0);
         }
+    }
+
+    /// A flash with an erase in flight on its first part and a program half unlocked on its second
+    /// saves, loads into a fresh store with its clock restored, and saves again to the same state;
+    /// the restored bytes land in the backing file, and both then finish the erase at the same
+    /// time and take the same program.
+    #[test]
+    fn save_load_save_round_trips_an_erase_in_flight() {
+        let a = crate::test_board::Stepped::new();
+        let src = Flash::new(&[], FirmwareRecord::FUEL, &a.tm).unwrap();
+        src.start();
+        let sv = src.boot_view();
+        a.step(1_000_000);
+        program(&sv, 0, 0x200, 0);
+        program(&sv, SECOND_POSITION, 0x40, 0x1234);
+        erase_select(&sv, 0, 0x200);
+        unlock(&sv, SECOND_POSITION);
+        a.step(20_000);
+        let saved = src.save_state();
+        src.stop();
+
+        let dir = crate::test_temp::TempPath::dir("bedrock-flash-snap");
+        let path = dir.join("flash.bin");
+        let b = crate::test_board::Stepped::new();
+        b.step(1_020_000);
+        let dst = Flash::with_file(&[0x77], &path, FirmwareRecord::FUEL, &b.tm).unwrap();
+        dst.power_on();
+        dst.restore_contents(&src.contents()).unwrap();
+        dst.load_state(&saved).unwrap();
+        assert_eq!(dst.save_state(), saved);
+        assert_eq!(std::fs::read(&path).unwrap(), src.contents(), "the backing file holds the restored bytes");
+        assert!(dst.restore_contents(&[0; 3]).is_err());
+
+        src.start();
+        dst.start();
+        let dv = dst.boot_view();
+        for _ in 0..2 {
+            assert_eq!(dv.read16(0x200).data, sv.read16(0x200).data, "the same status toggle");
+        }
+        assert_ne!(dv.read16(0x200).data, 0xffff, "the erase is still running");
+        let _ = sv.read16(0x200);
+        for (clock, v) in [(&a, &sv), (&b, &dv)] {
+            assert_eq!(v.write64(SECOND_POSITION + 8 * 0x555, 0xa0), BUS_OK);
+            assert_eq!(v.write64(SECOND_POSITION + 4 * 0x42, 0x00ff), BUS_OK);
+            clock.step(50_000 + 512_000_000);
+        }
+        assert_eq!(dst.contents(), src.contents());
+        assert_eq!(dv.read16(0x200).data, 0xffff, "the erase completed after the load");
+        assert_eq!(dv.read16(SECOND_POSITION + 0x42).data, 0x00ff);
+        assert_eq!(std::fs::read(&path).unwrap(), dst.contents());
+        assert_eq!(dst.save_state(), src.save_state());
+        assert!(crate::sn::NodeSnapshot::snapshot_refusal(&*dst).is_none());
+        assert!(dst.load_state(&StateTable::new().value("parts", toml::Value::Array(vec![])).build()).is_err());
+        dst.stop();
+        src.stop();
     }
 }

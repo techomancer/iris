@@ -135,6 +135,16 @@ impl Levels {
     fn bank(&self, bank: usize) -> u64 {
         self.0[bank].load(SeqCst)
     }
+    /// Both banks, for a snapshot.
+    pub(super) fn words(&self) -> [u64; 2] {
+        [self.bank(0), self.bank(1)]
+    }
+    /// Put back what [`Self::words`] gave; the PIs publish later.
+    pub(super) fn restore(&self, words: [u64; 2]) {
+        for (bank, w) in self.0.iter().zip(words) {
+            bank.store(w, SeqCst);
+        }
+    }
 }
 
 /// The comparators and the machine times they next match.
@@ -763,6 +773,109 @@ impl Pi {
         self.arm_all(&mut t, now);
         self.schedule(&t);
         self.drive(&mut out, levels);
+    }
+}
+
+fn words<const N: usize>(a: &[AtomicU64; N]) -> [u64; N] {
+    std::array::from_fn(|i| a[i].load(SeqCst))
+}
+fn store_words<const N: usize>(a: &[AtomicU64; N], w: [u64; N]) {
+    for (a, w) in a.iter().zip(w) {
+        a.store(w, SeqCst);
+    }
+}
+
+impl Pi {
+    /// Bring each processor's IP2..IP6 to the loaded registers: what the word holds now is taken
+    /// as the last write, so the publish sets and clears whatever differs.
+    pub(super) fn resync(&self, levels: &Levels) {
+        let mut out = self.out.lock();
+        for (slot, have) in out.iter_mut().enumerate() {
+            // SAFETY: `Bedrock::set_cpu_interrupts`'s contract, under `out` as in `drive`.
+            *have = unsafe { self.words[slot].load(Acquire).as_ref() }.map_or(0, |w| (w.load(SeqCst) >> CAUSE_IP2) & 0x1f);
+        }
+        self.drive(&mut out, levels);
+    }
+}
+
+/// Every register, the counter's origin, clamp and hold, and the comparators' deadlines, which are
+/// machine clock readings: a load runs with the machine stopped and its clock back at the saved
+/// reading, so the timers are given the saved deadlines and arm at the next start. The interrupt
+/// outputs (`out`) are not saved; the chip calls [`Pi::resync`] once every unit has loaded.
+impl crate::traits::Saveable for Pi {
+    fn save_state(&self) -> toml::Value {
+        let _out = self.out.lock();
+        let mut table = crate::snapshot::StateTable::new();
+        {
+            let t = self.timer.lock();
+            table.u64s("rt_compare", &t.rt_compare).u64("profile_compare", t.profile_compare).u64s("due", &t.due);
+        }
+        let mask = self.mask.each_ref().map(words);
+        table
+            .u8("interface", self.interface)
+            .u64s("pending", &words(&self.pending))
+            .u64s("mask", &[mask[0][0], mask[0][1], mask[1][0], mask[1][1]])
+            .u64s("request", &words(&self.request))
+            .u64("request_enable", self.request_enable.load(SeqCst))
+            .u64("region", self.region.load(SeqCst))
+            .u64s("rt_status", &words(&self.rt_status))
+            .u64s("rt_enable", &words(&self.rt_enable))
+            .u64s("profile_status", &words(&self.profile_status))
+            .u64s("profile_enable", &words(&self.profile_enable))
+            .u64("error_summary", self.error_summary.load(SeqCst))
+            .u64s("error_cause", &words(&self.error_cause))
+            .u64("origin", self.origin.load(Acquire))
+            .u64("seen", self.seen.load(Acquire))
+            .u64("held", self.held.load(Acquire))
+            .u64s("stored", &words(&self.stored))
+            .u64("credit_mode", self.credit_mode.load(Acquire))
+            .value("gfx", self.state.lock().save())
+            .build()
+    }
+
+    /// Called with the machine stopped and the PI powered on.
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field, field_u64, field_u64s, field_u8};
+        let interface = field_u8(v, "interface")?;
+        if interface != self.interface {
+            return Err(format!("the snapshot's PI{interface} loaded into PI{}", self.interface));
+        }
+        let mask = field_u64s::<4>(v, "mask")?;
+        let (rt_compare, profile_compare, due) = (field_u64s(v, "rt_compare")?, field_u64(v, "profile_compare")?, field_u64s(v, "due")?);
+        let gfx = PiGfx::load(field(v, "gfx")?).map_err(|e| format!("gfx: {e}"))?;
+        let pending = field_u64s(v, "pending")?;
+        let request = field_u64s(v, "request")?;
+        let (request_enable, region) = (field_u64(v, "request_enable")?, field_u64(v, "region")?);
+        let (rt_status, rt_enable) = (field_u64s(v, "rt_status")?, field_u64s(v, "rt_enable")?);
+        let (profile_status, profile_enable) = (field_u64s(v, "profile_status")?, field_u64s(v, "profile_enable")?);
+        let (error_summary, error_cause) = (field_u64(v, "error_summary")?, field_u64s(v, "error_cause")?);
+        let (origin, seen, held) = (field_u64(v, "origin")?, field_u64(v, "seen")?, field_u64(v, "held")?);
+        let stored = field_u64s::<STORED>(v, "stored")?;
+        let credit_mode = field_u64(v, "credit_mode")?;
+
+        let _out = self.out.lock();
+        store_words(&self.pending, pending);
+        store_words(&self.mask[0], [mask[0], mask[1]]);
+        store_words(&self.mask[1], [mask[2], mask[3]]);
+        store_words(&self.request, request);
+        self.request_enable.store(request_enable, SeqCst);
+        self.region.store(region, SeqCst);
+        store_words(&self.rt_status, rt_status);
+        store_words(&self.rt_enable, rt_enable);
+        store_words(&self.profile_status, profile_status);
+        store_words(&self.profile_enable, profile_enable);
+        self.error_summary.store(error_summary, SeqCst);
+        store_words(&self.error_cause, error_cause);
+        self.origin.store(origin, Release);
+        self.seen.store(seen, Release);
+        self.held.store(held, Release);
+        store_words(&self.stored, stored);
+        self.credit_mode.store(credit_mode, Release);
+        *self.state.lock() = gfx;
+        let mut t = self.timer.lock();
+        *t = Comparators { rt_compare, profile_compare, due };
+        self.schedule(&t);
+        Ok(())
     }
 }
 

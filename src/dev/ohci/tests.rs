@@ -709,3 +709,20 @@ fn a_frame_holds_no_lock_through_its_transfers() {
     assert_eq!(m.bytes.lock()[0x1080], 4);
     h.stop();
 }
+
+/// A function with no snapshot state on a root port blocks a snapshot, and
+/// a load onto it is refused.
+#[test]
+fn a_function_without_snapshot_state_blocks_the_snapshot() {
+    use crate::traits::Saveable;
+    let (h, _) = fake_clock_ohci(0);
+    assert_eq!(h.snapshot_blocker(), None, "empty ports");
+    let v = h.save_state();
+    h.attach(1, Function::new(UsbOutcome::Nak)).unwrap();
+    assert!(h.snapshot_blocker().unwrap().contains("port 1"));
+    assert!(h.load_state(&v).is_err(), "the saved controller had port 1 empty");
+    let saved = h.save_state();
+    let (other, _) = fake_clock_ohci(0);
+    other.attach(1, Function::new(UsbOutcome::Nak)).unwrap();
+    assert!(other.load_state(&saved).unwrap_err().contains("no state"));
+}

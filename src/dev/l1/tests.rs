@@ -780,3 +780,54 @@ fn the_receive_timeout_runs_on_a_timer_on_the_machine_clock() {
     assert!(irq.level(), "start arms it again");
     l1.stop();
 }
+
+/// A controller with a router message half reassembled, the OS event subchannel set, a console
+/// power-down awaiting its confirmation, an operator line half typed, a frame half received, UART
+/// registers written and reply bytes still queued behind the UART's FIFO saves, loads into a
+/// fresh powered-on controller and saves again to the same state; the two then answer the rest of
+/// each exchange alike.
+#[test]
+fn save_load_save_round_trips_exchanges_in_progress() {
+    let make = || router_l1(0x37, 1, 4, None);
+    let src = make();
+    let rest = &BRICK[10..];
+    request(&src, 0x1007, &model::ints(&[23]), 1);
+    send_packet(&src, &chunk(0x10, 0x3001, 1, 43, &rest[..12]));
+    src.receive_console(&[0x14]);
+    src.receive_console(b"pwr d\r");
+    src.receive_console(&[0x14]);
+    src.receive_console(b"pw");
+    src.write64(0x38, 0x5a);
+    src.write64(8, 1);
+    let probe = encode(&[0x10, 0x0f, 0xff, 0xf0, 6, 0, 3, 0]);
+    send(&src, &probe[..4]);
+    assert!(!src.state.lock().queue.lock().is_empty(), "reply bytes wait behind the FIFO");
+    let saved = src.save_state();
+
+    let dst = make();
+    let (irq, line) = crate::irq::LevelProbe::line();
+    dst.set_irq(line);
+    dst.power_on();
+    dst.load_state(&saved).unwrap();
+    assert_eq!(dst.save_state(), saved);
+    assert!(irq.level(), "the receive interrupt comes back with the loaded FIFO");
+    assert_eq!(dst.read64(0x38).data, 0x5a);
+    assert!(dst.node_powered());
+
+    for l1 in [&src, &dst] {
+        send(l1, &probe[4..]);
+    }
+    assert_eq!(drain(&dst), drain(&src), "the queued event and the finished frame's reply");
+    for l1 in [&src, &dst] {
+        send_packet(l1, &chunk(0x10, 0x3003, 0, 0, &rest[12..]));
+    }
+    let reply = drain(&src);
+    assert!(!reply.is_empty());
+    assert_eq!(drain(&dst), reply, "the router message completes on both");
+    for l1 in [&src, &dst] {
+        l1.receive_console(b"r d\r");
+        assert!(!l1.node_powered(), "the second power-down command confirms the first");
+    }
+    assert_eq!(dst.save_state(), src.save_state());
+    assert!(dst.load_state(&StateTable::new().value("uart", toml::Value::Integer(0)).build()).is_err());
+}
