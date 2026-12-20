@@ -63,7 +63,7 @@ interpreter):
 
 | build | PROM | IRIX boot | idle host CPU | awk 3M loop | ls -lR |
 |---|---:|---:|---:|---:|---:|
-| `IRIS_NO_IDLE=1` | 73.5 s | 52.1 s | 401% | 28.4 s | 20.0 s |
+| `IRIS_IDLE=0` | 73.5 s | 52.1 s | 401% | 28.4 s | 20.0 s |
 | park until a line | — | stalled > 8 min | 13% | — | — |
 | slice wakes + newest-batch test | 78.9 s | 121.2 s | 49% | 23.7 s | 17.3 s |
 | same, `IRIS_IDLE_PEER_US=25`, a flash reader lock (since reverted) | 68.0 s | 103.6 s | 46% | 23.3 s | 16.6 s |

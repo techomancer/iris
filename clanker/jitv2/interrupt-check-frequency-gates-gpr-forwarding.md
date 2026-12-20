@@ -112,7 +112,7 @@ preamble skip and still runs per instruction at any `intrun`.
 **But `developer` defaults to `opt_level=none`** (`CODEGEN_OPT_LEVEL_SPEED`),
 and at `none` Cranelift runs no store-to-load forwarding for this knob to
 unblock — so raising `intrun` there changes almost nothing in emitted code and
-looks like a broken knob. It is not: run `IRIS_OPT_SPEED=1` at launch (or
+looks like a broken knob. It is not: run `IRIS_JIT_OPT=speed` at launch (or
 `j2 opt speed` + stop + `j2 flush`), which works in `developer` like any other
 build. `j2 intrun` now prints the live `opt_level` next to the value, and warns
 when it is `none`, so this is visible rather than something you have to know.
@@ -344,11 +344,11 @@ shows up in guest MIPS.
 
 ## Measuring this yourself
 
-`IRIS_INTRUN=<n>` seeds the knob process-wide, read once via `Once` in
+`IRIS_JIT_INTRUN=<n>` seeds the knob process-wide, read once via `Once` in
 `Codegen::interrupt_run()`. That seeding exists because the equivalence tests
 and `jitv2-pcp-dump` build their own `Codegen` and never call the setter — an
 earlier version only wired the env var into `zz_corpus_sizes`, so
-`IRIS_INTRUN=8 cargo test equiv_test` silently verified the default and
+`IRIS_JIT_INTRUN=8 cargo test equiv_test` silently verified the default and
 `jitv2-pcp-dump` printed two byte-identical listings for different settings.
 Both now report the effective `opt_level`/`intrun` they used.
 

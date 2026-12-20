@@ -27,7 +27,7 @@ has no iOS target. Calling `~/.cargo/bin/cargo` is not enough: cargo runs the
 | Ultra64 board (shared_memory, raw_sync) | `src/dev/ultra64_none.rs`: never made, the machine runs without it |
 | Camera | `src/dev/camera_none.rs`: the black field |
 | Sound | `iris-audio/src/backend/remoteio.rs`; the shell owns the AVAudioSession |
-| JITs | `AppController::launch` sets `IRIS_NO_JIT`; do not build with `jitv2` |
+| JITs | `AppController::launch` sets `IRIS_GFX_JIT=0`; do not build with `jitv2` |
 | Single instance | skipped: it runs `ps` and `kill` |
 
 Run in a simulator (booted, `U` its UDID; files by absolute path, since the

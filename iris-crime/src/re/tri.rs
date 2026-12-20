@@ -449,7 +449,7 @@ impl CrimeRe {
         // Register order: R0 G0 B0 A0, then dR/dx dG/dx dR/dy dG/dy
         // dB/dx dA/dx dB/dy dA/dy.
         let (frac, refv) = gouraud_model();
-        // In 8.12 whatever the replay's RE_GOURAUD says the registers hold.
+        // In 8.12 whatever the replay's IRIS_CRIME_GOURAUD says the registers hold.
         let grad = |i: u32| {
             let v = g(SHADE_GRAD + 4 * i) as i32 as i64;
             if frac >= 12 { v >> (frac - 12) } else { v << (12 - frac) }

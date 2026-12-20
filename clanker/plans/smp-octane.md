@@ -435,7 +435,7 @@ keep one entry).
 as `core_ptr + offset_of!` and every callout takes the biased core pointer as
 argument 0 (`codegen.rs:3480-3674`, `clanker/jitv2/callout-arg0-is-core-ptr.md`).
 The only per-core address codegen can bake is a hook pointer read through
-`JitConsts.core`, and that is gated off unless `IRIS_BAKE_HOOKS` is set
+`JitConsts.core`, and that is gated off unless `IRIS_JIT_BAKE_HOOKS` is set
 (`codegen.rs:4359-4372`); even then the hooks are monomorphised functions,
 identical for every executor of one type. The `dc_geometry` immediates
 depend on the CPU model, which is the same for both CPUs. The persistent

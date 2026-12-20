@@ -7,7 +7,7 @@
 //! ```
 //!
 //! Put `TMPDIR` on the disk you care about: a tmpfs makes every sync free.
-//! `BENCH_MB` sets the disk size (default 256).
+//! `IRIS_TEST_BENCH_MB` sets the disk size (default 256).
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ fn bench_dir(tag: &str) -> PathBuf {
 }
 
 fn disk_bytes() -> u64 {
-    std::env::var("BENCH_MB").ok().and_then(|s| s.parse().ok()).unwrap_or(256u64) << 20
+    iris_env::TEST_BENCH_MB.or(256) << 20
 }
 
 /// A hard-disk CHD of `len` bytes of `byte`, compressed or not.
@@ -115,7 +115,8 @@ fn pattern(i: u64) -> u8 {
 #[test]
 #[ignore]
 fn kill_child() {
-    let Ok(path) = std::env::var("IRIS_KILL_CHD") else { return };
+    // The CHD's path, which the parent passes down.
+    let Some(path) = iris_env::TEST_KILL_CHD.get() else { return };
     let mut node = ChdNode::open(&path, false).unwrap();
     let disk = node.size();
     for i in 0.. {
@@ -139,7 +140,7 @@ fn kill_mid_write_leaves_a_chd_that_opens() {
         make_chd(&base, disk, true, 0xAB);
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "block_node_sync_bench::kill_child", "--ignored", "--nocapture", "--test-threads=1"])
-            .env("IRIS_KILL_CHD", &base)
+            .env(iris_env::TEST_KILL_CHD.name, &base)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();

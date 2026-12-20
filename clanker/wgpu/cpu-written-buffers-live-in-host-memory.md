@@ -6,7 +6,7 @@ Status: rule, 2026-11-07.
 on the CPU unit. 40% of all samples were in the kernel's
 `__alloc_range_bias`, reached through `amdgpu_cs_ioctl` and
 `amdgpu_cs_bo_validate`. One test board took about 450 MiB of VRAM and
-70 MiB of the CPU-visible window. A parallel `VPRO_GPU=1` test run made
+70 MiB of the CPU-visible window. A parallel `IRIS_VPRO_GPU=1` test run made
 the kernel log `Not enough memory for command submission` thousands of
 times, starved the desktop (VS Code windows went white), and probably
 took a running iris down with it.

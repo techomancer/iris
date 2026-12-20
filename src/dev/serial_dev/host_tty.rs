@@ -632,8 +632,8 @@ mod tests {
     #[test]
     #[ignore]
     fn a_real_device_answers_once_the_guest_powers_it() {
-        let Ok(path) = std::env::var("IRIS_TEST_TTY") else { return };
-        let tty = HostTty::open(&path).expect("open");
+        let Some(path) = iris_env::TEST_TTY.get() else { return };
+        let tty = HostTty::open(path).expect("open");
         tty.set_line(LineConfig { baud: Some(9562), ..LineConfig::default() });
         tty.set_modem(ModemOut { dtr: true, rts: true, brk: false });
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -668,8 +668,8 @@ mod midi_tests {
     #[test]
     #[ignore]
     fn open_midi_passes_bytes_to_a_raw_midi_device() {
-        let Ok(path) = std::env::var("IRIS_TEST_MIDI") else { return };
-        let port = HostTty::open_midi(&path).expect("open");
+        let Some(path) = iris_env::TEST_MIDI.get() else { return };
+        let port = HostTty::open_midi(path).expect("open");
         assert!(port.describe().starts_with("MIDI port"), "{}", port.describe());
         assert_eq!(port.modem_in(), ModemIn::IDLE);
         port.set_line(LineConfig::default());

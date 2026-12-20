@@ -1,7 +1,7 @@
 //! Micro-benchmarks of a processor's access paths to its node's registers and memory, on both
 //! IP27 and IP35 machines. Ignored; run `cargo test --release --lib bench_node_register_paths --
-//! --ignored --nocapture`, `BENCH_CASE` picks a case, `BENCH_N` sets accesses (default
-//! 20,000,000); under `perf stat -e instructions:u`, divide by `BENCH_N`.
+//! --ignored --nocapture`, `IRIS_TEST_BENCH_CASE` picks a case, `IRIS_TEST_BENCH_N` sets accesses (default
+//! 20,000,000); under `perf stat -e instructions:u`, divide by `IRIS_TEST_BENCH_N`.
 
 use crate::dev::bedrock::regs::{lb, md, pi};
 use crate::dev::bedrock::{self, Bedrock, Population};
@@ -23,8 +23,8 @@ const IO: u64 = 1 << 57;
 #[test]
 #[ignore]
 fn bench_node_register_paths() {
-    let n: u64 = std::env::var("BENCH_N").ok().and_then(|s| s.parse().ok()).unwrap_or(20_000_000);
-    let case = std::env::var("BENCH_CASE").unwrap_or_default();
+    let n: u64 = iris_env::TEST_BENCH_N.or(20_000_000);
+    let case = iris_env::TEST_BENCH_CASE.get().unwrap_or_default();
 
     // IP27: one Hub node with a 128 MiB bank, and two joined as the IP27 machine joins them, the
     // second numbered 1.

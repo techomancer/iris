@@ -6,7 +6,7 @@ IMPACT at 1024x768).
 **Symptom.** A recording started with `mgras rec` during a session
 replayed on the GPU raster unit to a different final state on every run,
 and never to the CPU engine's. The checkpoint hashes agreed up to
-checkpoint 181 and then differed now and then (`MGRAS_REPLAY_HASHES_OUT`
+checkpoint 181 and then differed now and then (`IRIS_MGRAS_REPLAY_HASHES_OUT`
 / `_IN`). Pixel memory there showed 12:12:12 colour in the depth
 buffer's pages 3-4, 10-11, 17-18, and so on, on the GPU only.
 
@@ -22,9 +22,9 @@ aliased stores in scanline order, the GPU unit's tiles race
 varies. The replay is also not the session that was recorded.
 
 **Rule.** Replay a mid-session recording with the registers the session
-had: `MGRAS_REPLAY_INIT=16e=9000025a` (Maximum IMPACT, 1024x768, IRIX
+had: `IRIS_MGRAS_REPLAY_INIT=16e=9000025a` (Maximum IMPACT, 1024x768, IRIX
 6.5.22) writes them before the stream. Octane recordings also want
-`MGRAS_REPLAY_OCTANE=1` and `MGRAS_REPLAY_BOARD=max`. The replay's report
+`IRIS_MGRAS_REPLAY_OCTANE=1` and `IRIS_MGRAS_REPLAY_BOARD=max`. The replay's report
 prints `DRBsize` and `DRBpointers` at the end: DRBsize 0 means the
 recording never set it. With the live layout the sgiquake recording's
 518 checkpoints are equal on both engines and the GPU unit is
@@ -33,8 +33,8 @@ deterministic.
 **The recorded hashes never match.** A mid-session recording's own
 checkpoints hashed a board whose earlier state (pixels, TRAM) is not in
 the recording, so a plain checked replay fails all of them, from the
-first. Replay with `MGRAS_REPLAY_NOCHECK=1` and compare the engines with
-each other: the CPU engine with `MGRAS_REPLAY_HASHES_OUT=f`, then the GPU
-unit (`MGRAS_REPLAY_GPU=1`) with `MGRAS_REPLAY_HASHES_IN=f`, which
+first. Replay with `IRIS_MGRAS_REPLAY_NOCHECK=1` and compare the engines with
+each other: the CPU engine with `IRIS_MGRAS_REPLAY_HASHES_OUT=f`, then the GPU
+unit (`IRIS_MGRAS_REPLAY_GPU=1`) with `IRIS_MGRAS_REPLAY_HASHES_IN=f`, which
 reports `first differing None` when every checkpoint agrees (about 4 and
 2.5 minutes for sgiquake).

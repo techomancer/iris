@@ -50,8 +50,8 @@ Iris models the RDRAM as pages of 36-bit words (`pixmem.rs`); a page is one scre
 one pass over the pages (`frame.rs` `compose_direct`): a span of one window ID
 at a time through that ID's mode, then the overlay and the cursor. The pixel pipeline has an interpreter and an optional
 Cranelift compiler (`rss_jit/`, cargo feature `gr4-jit`, also in `gpujit`; not
-a default feature), each tested against the other. `IRIS_GR4_JIT` sets the
-start mode (`off`, `sync` or `async`, the default); `IRIS_NO_JIT` forces it off.
+a default feature), each tested against the other. `IRIS_MGRAS_JIT` sets the
+start mode (`off`, `sync` or `async`, the default); `IRIS_GFX_JIT=0` forces it off.
 
 Producers take a `submit` lock while they push. Anyone who needs the engines
 idle (reads of drawing state, checkpoints, the monitor) takes the same lock.
@@ -155,7 +155,7 @@ interpreter's arithmetic. Pixel pages live in a GPU buffer, with the CPU copy
 kept as a mirror for readers. Scan-out runs on the GPU too
 (`mgras/wgpu/scanout.rs`), and a frame is read back only when something
 asks for the pixels. One unit draws every scanline, so `IRIS_MGRAS_ENGINES`
-does not apply. `MGRAS_BIN_EDGES=0` makes the bin pass use primitive boxes
+does not apply. `IRIS_MGRAS_BIN_EDGES=0` makes the bin pass use primitive boxes
 instead of testing spans per tile.
 
 ## Monitor commands and tests

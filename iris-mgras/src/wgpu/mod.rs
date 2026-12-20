@@ -59,11 +59,12 @@ const RSS_REC: Fragment = Fragment::new("rss_rec.wgsl", include_str!("shaders/rs
 const RSS_BIN: Fragment = Fragment::new("rss_bin.wgsl", include_str!("shaders/rss_bin.wgsl"));
 
 /// Whether the bin pass tests a GL triangle's spans at each tile
-/// (`shaders/rss_bin.wgsl`) or bins it by its box: `MGRAS_BIN_EDGES=0`
+/// (`shaders/rss_bin.wgsl`) or bins it by its box: `IRIS_MGRAS_BIN_EDGES=0`
 /// turns the test off.
 fn bin_edges_default() -> bool {
-    std::env::var("MGRAS_BIN_EDGES").map(|v| v != "0").unwrap_or(true)
+    iris_env::MGRAS_BIN_EDGES.on()
 }
+
 
 // ── records ──────────────────────────────────────────────────────────────────
 
@@ -1118,7 +1119,7 @@ impl GpuRaster {
         (self.batch.flushes, self.batch.prims_total)
     }
 
-    /// The batch's GPU times, when measured (WGPU_BATCH_TIMING).
+    /// The batch's GPU times, when measured (IRIS_WGPU_BATCH_TIMING).
     pub fn timing_report(&self) -> Option<String> {
         self.batch.timing.as_ref().map(|t| t.report())
     }

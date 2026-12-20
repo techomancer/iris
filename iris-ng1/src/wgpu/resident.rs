@@ -966,7 +966,7 @@ pub(crate) struct ResidentGpu {
     /// Submission time so far, the raster thread's copy of the workload's
     /// `submission_ns` (read around each GO without the status lock).
     submission_ns: u64,
-    /// `IRIS_REX3_GPU_STATS`: also time each GO's command generation and
+    /// `IRIS_REX_GPU_STATS`: also time each GO's command generation and
     /// count which state-slot words change. Both cost every GO.
     detailed_stats: bool,
     /// The last clock read and the GOs since (`GOS_PER_CLOCK_READ`).
@@ -1168,7 +1168,8 @@ impl ResidentGpu {
             max_slots,
             max_sets,
         );
-        let detailed_stats = std::env::var_os("IRIS_REX3_GPU_STATS").is_some();
+        let detailed_stats = iris_env::REX_GPU_STATS.on();
+
         batch.track_slot_changes = detailed_stats;
         gpu.instance.poll_all(false);
         gpu.check().map_err(gpu_error)?;

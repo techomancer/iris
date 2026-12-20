@@ -1112,7 +1112,7 @@ impl Device for Hal2 {
     fn start(&self) {
         self.running.store(true, Ordering::Release);
         // Open persistent audio output once.  Codec A timer will push into it.
-        let audio = crate::host_audio::open_output(&self.audio, "HAL2", 2, DEFAULT_RATE, "IRIS_HAL2_CAPTURE");
+        let audio = crate::host_audio::open_output(&self.audio, "HAL2", 2, DEFAULT_RATE, &iris_env::AUDIO_CAPTURE_HAL2);
         self.ca_state.lock().out = audio;
 
         // Re-arm any channels that were already enabled (e.g. after a snapshot restore)

@@ -41,10 +41,10 @@ const QUAD_SHARED: Fragment = Fragment::new("quad_shared.wgsl", include_str!("sh
 const QUAD_SUBGROUP: Fragment = Fragment::new("quad_subgroup.wgsl", include_str!("shaders/quad_subgroup.wgsl"));
 
 /// Whether the raster kernel's quads exchange values with subgroup
-/// operations: the device has them, and `WGPU_NO_SUBGROUPS` is not set
-/// (which tries the workgroup-memory path on a device that has them).
+/// operations: the device has them, and `IRIS_WGPU_SUBGROUPS` is not `0`
+/// (`0` tries the workgroup-memory path on a device that has them).
 pub fn quad_subgroups(gpu: &Gpu) -> bool {
-    gpu.caps.subgroups && std::env::var("WGPU_NO_SUBGROUPS").is_err()
+    gpu.caps.subgroups && iris_env::WGPU_SUBGROUPS.on()
 }
 
 /// A board's side of the kernels.
@@ -183,7 +183,7 @@ struct BatchSet {
 }
 
 /// GPU time per batch, measured with timestamp queries when
-/// `WGPU_BATCH_TIMING` is set (and the device has them). Each flush then
+/// `IRIS_WGPU_BATCH_TIMING` is set (and the device has them). Each flush then
 /// waits for its batch, so CPU and GPU no longer overlap: the GPU figures
 /// are true, the wall time is not.
 pub struct Timing {
@@ -205,7 +205,7 @@ pub struct Timing {
     pub failure: Option<&'static str>,
     /// Batches by raster time: under 0.1, 0.3, 1, 3, 10 ms and over.
     pub raster_hist: [u64; 6],
-    /// `WGPU_BATCH_LOG=file`: one line a batch (prims, busy tiles, pairs,
+    /// `IRIS_WGPU_BATCH_LOG=file`: one line a batch (prims, busy tiles, pairs,
     /// bin ns, raster ns, graphics and memory clock MHz or 0).
     log: Option<std::io::LineWriter<std::fs::File>>,
     /// The card's clocks, when Linux reports them.
@@ -266,7 +266,7 @@ impl Clocks {
 
 impl Timing {
     fn new(gpu: &Gpu) -> Option<Timing> {
-        if std::env::var("WGPU_BATCH_TIMING").is_err() {
+        if !iris_env::WGPU_BATCH_TIMING.on() {
             return None;
         }
         Self::new_explicit(gpu, false)
@@ -280,7 +280,7 @@ impl Timing {
         let resolve = gpu.buffer("batch timing resolve", 32, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
         let read = gpu.buffer("batch timing read", if inspect_dispatch { 64 } else { 48 }, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
         let period_ns = gpu.queue.get_timestamp_period() as f64;
-        let log = (!inspect_dispatch).then(|| std::env::var("WGPU_BATCH_LOG").ok().and_then(|f| std::fs::File::create(f).ok()).map(std::io::LineWriter::new)).flatten();
+        let log = (!inspect_dispatch).then(|| iris_env::WGPU_BATCH_LOG.get().and_then(|f| std::fs::File::create(f).ok()).map(std::io::LineWriter::new)).flatten();
         Some(Timing { queries, resolve, read, period_ns, inspect_dispatch, batches: 0, prims: 0, bin_ns: 0.0, raster_ns: 0.0, tiles: 0, tiles_max: 0, pairs: 0, failure: None, raster_hist: [0; 6], log, clocks: Clocks::of(gpu), clock_ns: 0.0, gfx_ns_mhz: 0.0, mem_ns_mhz: 0.0 })
     }
 
@@ -604,7 +604,7 @@ pub struct Batch<R: Pod, S: Pod> {
     /// counted only with `track_slot_changes`: it costs every primitive.
     pub slot_changes: SlotChanges,
     pub track_slot_changes: bool,
-    /// GPU times, with WGPU_BATCH_TIMING.
+    /// GPU times, with IRIS_WGPU_BATCH_TIMING.
     pub timing: Option<Timing>,
     wait_stats: BatchWaitStats,
     #[cfg(any(test, feature = "test-support"))]

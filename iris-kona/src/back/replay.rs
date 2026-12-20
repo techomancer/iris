@@ -15,12 +15,12 @@
 //! back end adds (pixel reads, query replies, image DMA, timing) a front end
 //! on a null back end cannot reproduce; the report lists those apart.
 //!
-//! `KONA_SHOT_DIR`, when set, keeps the frame the desktop test composes there as
+//! `IRIS_KONA_SHOT_DIR`, when set, keeps the frame the desktop test composes there as
 //! `irix-desktop-ours.png`, to look at beside the capture.
 //!
 //! The recordings are not in the repository, so the tests that need them are
-//! ignored. `KONA_RECORDINGS` names the directory that holds them (and
-//! `KONA_GL_RECORDING` and `KONA_QUAKE_RECORDING` the two large streams); run
+//! ignored. `IRIS_KONA_RECORDINGS` names the directory that holds them (and
+//! `IRIS_KONA_GL_RECORDING` and `IRIS_KONA_QUAKE_RECORDING` the two large streams); run
 //! the built test binary on a host that has them with `--ignored`. An ignored
 //! test run without its recording fails.
 
@@ -217,20 +217,20 @@ impl Recording {
 /// The directory the recordings are in. The tests that need them are ignored by
 /// default (they are not in the repository, and a build container cannot see their
 /// storage): run the built test binary on a host that has them, with
-/// `KONA_RECORDINGS` set and `--ignored`. Asking for it without them fails.
+/// `IRIS_KONA_RECORDINGS` set and `--ignored`. Asking for it without them fails.
 pub(super) fn recordings_dir() -> std::path::PathBuf {
-    match std::env::var_os("KONA_RECORDINGS") {
-        Some(d) if std::path::Path::new(&d).is_dir() => d.into(),
-        Some(d) => panic!("KONA_RECORDINGS={d:?} is not a readable directory here"),
-        None => panic!("KONA_RECORDINGS is not set"),
+    match iris_env::KONA_RECORDINGS.get() {
+        Some(d) if std::path::Path::new(d).is_dir() => d.into(),
+        Some(d) => panic!("IRIS_KONA_RECORDINGS={d:?} is not a readable directory here"),
+        None => panic!("IRIS_KONA_RECORDINGS is not set"),
     }
 }
 
 /// The recording `var` names, for the ignored tests that replay a whole GL or game stream.
-fn recording_env(var: &str) -> std::path::PathBuf {
-    match std::env::var_os(var) {
+fn recording_env(var: &iris_env::Text) -> std::path::PathBuf {
+    match var.get() {
         Some(p) => p.into(),
-        None => panic!("{var} is not set"),
+        None => panic!("{} is not set", var.name),
     }
 }
 
@@ -814,8 +814,8 @@ pub(super) struct Replies {
 
 /// As `census_spans_into`, also collecting the query replies if asked.
 pub(super) fn census_spans_replies(path: &std::path::Path, behind: Behind, mut replies: Option<&mut Replies>) -> Result<Vec<Span>, String> {
-    // KONA_SHOT_DIR: keep the composed frame at some swaps of each span.
-    let shots = std::env::var_os("KONA_SHOT_DIR").map(std::path::PathBuf::from);
+    // IRIS_KONA_SHOT_DIR: keep the composed frame at some swaps of each span.
+    let shots = iris_env::KONA_SHOT_DIR.get().map(std::path::PathBuf::from);
     let open = || -> Result<Stream<std::io::BufReader<std::fs::File>>, String> {
         let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         Stream::new(std::io::BufReader::with_capacity(1 << 20, f))
@@ -850,15 +850,15 @@ pub(super) fn census_spans_replies(path: &std::path::Path, behind: Behind, mut r
     let (mut mark, mut records, mut swaps, mut retraces) = (0u32, 0u64, 0u64, 0u64);
     let mut stream = open()?;
     let mut index = 0usize;
-    let progress = std::env::var("KONA_PROGRESS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0);
-    // KONA_STOP_AT=N ends the replay after N records, to compare two builds at the same point.
-    let stop_at = std::env::var("KONA_STOP_AT").ok().and_then(|v| v.parse::<usize>().ok());
+    let progress = iris_env::KONA_PROGRESS.get().map(|n| n as usize).filter(|&n| n > 0);
+    // IRIS_KONA_STOP_AT=N ends the replay after N records, to compare two builds at the same point.
+    let stop_at = iris_env::KONA_STOP_AT.get().map(|n| n as usize);
     while let Some(item) = stream.next()? {
         let Item::Rec(r) = item else { continue };
         at.store(index, Relaxed);
         index += 1;
         records += 1;
-        // KONA_PROGRESS=N prints the texture counts every N records, to see how far a long replay got.
+        // IRIS_KONA_PROGRESS=N prints the texture counts every N records, to see how far a long replay got.
         if progress.is_some_and(|n| index % n == 0) {
             let line = monitor(&kona, &["gl"]).unwrap_or_default().lines().find(|l| l.starts_with("textures")).map(str::to_string).unwrap_or_default();
             eprintln!("progress: record {index}, mark {mark}, {swaps} swaps: {line}");
@@ -1196,7 +1196,7 @@ mod tests {
         assert_eq!((r.matched, r.unmatched, r.cursor), (2, 2, 1));
     }
 
-    /// The recordings, when KONA_RECORDINGS names them. The PROM stream uses
+    /// The recordings, when IRIS_KONA_RECORDINGS names them. The PROM stream uses
     /// the register aperture only; the IRIX stream adds DMA, contexts and
     /// the GL grammar.
     fn replay_file(name: &str) -> (Recording, Report, Census) {
@@ -1219,7 +1219,7 @@ mod tests {
     /// the capture. Reset markers clear the store, so this is the last
     /// screen the console drew.
     #[test]
-    #[ignore = "needs KONA_RECORDINGS: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_RECORDINGS: cargo test -- --ignored"]
     fn the_prom_recording_draws_into_the_store() {
         let dir = recordings_dir();
         let path = dir.join("onyx2-deskside-prom.kona.rec");
@@ -1240,7 +1240,7 @@ mod tests {
     /// pixels. The whole stream, which only a back end can frame, is
     /// `the_irix_recording_replays_into_the_back_end`.
     #[test]
-    #[ignore = "needs KONA_RECORDINGS: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_RECORDINGS: cargo test -- --ignored"]
     fn the_irix_recording_draws_into_the_store_over_its_exact_window() {
         let dir = recordings_dir();
         let path = dir.join("onyx2-deskside-irix-4dwm.kona.rec");
@@ -1286,13 +1286,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs KONA_RECORDINGS: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_RECORDINGS: cargo test -- --ignored"]
     fn the_prom_replay_resumed_from_a_snapshot_reaches_the_same_frame() {
         resumed_from_a_snapshot("onyx2-deskside-prom.kona.rec", &[1000, 20_000, 40_000]);
     }
 
     #[test]
-    #[ignore = "needs KONA_RECORDINGS: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_RECORDINGS: cargo test -- --ignored"]
     fn the_irix_replay_resumed_from_a_snapshot_reaches_the_same_store() {
         resumed_from_a_snapshot("onyx2-deskside-irix-4dwm.kona.rec", &[IRIX_EXACT_RECORDS / 2, IRIX_EXACT_RECORDS]);
     }
@@ -1303,9 +1303,9 @@ mod tests {
     /// inside atlantis (a multisampled window with a texture), ivview and tex_cube. Slow: the file is replayed once
     /// with up to four boards.
     #[test]
-    #[ignore = "needs KONA_GL_RECORDING: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_GL_RECORDING: cargo test -- --ignored"]
     fn the_gl_replay_resumed_from_snapshots_ends_the_same() {
-        let path = recording_env("KONA_GL_RECORDING");
+        let path = recording_env(&iris_env::KONA_GL_RECORDING);
         // The boards are compared once all three exist (tex_cube's), at its start, at its end and at the recording's.
         let (taken, checks) = gl_resume(&path, &[33_586_058 + 1_000_000, 65_508_173 + 500_000, 71_263_133 + 10_000], &[71_273_200, 71_283_374, 71_292_000]).unwrap();
         eprintln!("snapshots at {taken:?}; checks {checks:?}");
@@ -1319,9 +1319,9 @@ mod tests {
     /// matrices the demos read back every frame) and line-limit queries, against what this board writes. The recorder
     /// is a model of the same board, so agreement is a behaviour match and not a claim about the hardware.
     #[test]
-    #[ignore = "needs KONA_GL_RECORDING: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_GL_RECORDING: cargo test -- --ignored"]
     fn the_gl_demo_query_replies_match_the_recording() {
-        let path = recording_env("KONA_GL_RECORDING");
+        let path = recording_env(&iris_env::KONA_GL_RECORDING);
         let mut replies = Replies::default();
         census_spans_replies(&path, Behind::Real, Some(&mut replies)).unwrap();
         // The replies of the three query kinds, by size: current values (52 bytes), a matrix (64) and the line limits (128).
@@ -1373,7 +1373,7 @@ mod tests {
     /// evidence). It catches a layout, placement or colour-map
     /// disagreement to look into; it is not a claim about the hardware's pixels.
     #[test]
-    #[ignore = "needs KONA_RECORDINGS: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_RECORDINGS: cargo test -- --ignored"]
     fn the_prom_frame_matches_its_capture_within_a_tolerance() {
         let dir = recordings_dir();
         let (rec_path, png_path) = (dir.join("onyx2-deskside-prom.kona.rec"), dir.join("onyx2-deskside-prom-graphics-console.png"));
@@ -1396,7 +1396,7 @@ mod tests {
     /// once the board runs, a frame request is answered at a retrace with the
     /// frame in the screen's buffer, which matches the capture as the shot does.
     #[test]
-    #[ignore = "needs KONA_RECORDINGS: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_RECORDINGS: cargo test -- --ignored"]
     fn a_frame_request_on_the_running_board_returns_the_prom_frame() {
         use crate::gfx_display::GfxDisplay;
         use crate::traits::Device;
@@ -1453,7 +1453,7 @@ mod tests {
     /// are approximations of one board, so that agreement is a behaviour match
     /// and not a statement about the hardware's pixels.
     #[test]
-    #[ignore = "needs KONA_RECORDINGS: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_RECORDINGS: cargo test -- --ignored"]
     fn the_irix_recording_replays_into_the_back_end() {
         let (rep, census, kona) = replay_irix_into_the_back_end();
         eprintln!("{}", rep.render());
@@ -1504,7 +1504,7 @@ mod tests {
     /// entry). The glyph cursor is enabled at the end of the stream, but neither this shot nor
     /// the capture shows one, so none is compared.
     #[test]
-    #[ignore = "needs KONA_RECORDINGS: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_RECORDINGS: cargo test -- --ignored"]
     fn the_irix_desktop_frame_matches_its_capture_within_a_tolerance() {
         let dir = recordings_dir();
         let png_path = dir.join("onyx2-deskside-irix-4dwm-desktop.png");
@@ -1514,9 +1514,9 @@ mod tests {
         let shot = shots.join("shot.png");
         monitor(&kona, &["shot", shot.to_str().unwrap()]).unwrap();
         let (ours, theirs) = (decode_png(&shot), decode_png(&png_path));
-        // KONA_SHOT_DIR keeps the frame, to look at beside the capture.
-        if let Some(dir) = std::env::var_os("KONA_SHOT_DIR") {
-            let _ = std::fs::copy(&shot, std::path::Path::new(&dir).join("irix-desktop-ours.png"));
+        // IRIS_KONA_SHOT_DIR keeps the frame, to look at beside the capture.
+        if let Some(dir) = iris_env::KONA_SHOT_DIR.get() {
+            let _ = std::fs::copy(&shot, std::path::Path::new(dir).join("irix-desktop-ours.png"));
         }
         assert_eq!((ours.0, ours.1), (theirs.0, theirs.1));
         let widest = ours.2.iter().zip(&theirs.2).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
@@ -1543,7 +1543,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs KONA_RECORDINGS: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_RECORDINGS: cargo test -- --ignored"]
     fn the_prom_recording_replays() {
         let (rec, rep, ..) = replay_file("onyx2-deskside-prom.kona.rec");
         assert_eq!(rec.end, Some(rec.records.len() as u64 + 1));
@@ -1554,7 +1554,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs KONA_RECORDINGS: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_RECORDINGS: cargo test -- --ignored"]
     fn the_irix_recording_replays() {
         let (rec, rep, census) = replay_file("onyx2-deskside-irix-4dwm.kona.rec");
         assert_eq!(rec.end, Some(rec.records.len() as u64 + 1));
@@ -1579,13 +1579,13 @@ mod tests {
         assert!(census.jobs > 0);
     }
 
-    /// The GL demo recording, when KONA_GL_RECORDING names it (a gigabyte: a
+    /// The GL demo recording, when IRIS_KONA_GL_RECORDING names it (a gigabyte: a
     /// minute or two in a debug build). Prints each demo's span; asserts that
     /// the marks are there and that GL commands reached the back end.
     #[test]
-    #[ignore = "needs KONA_GL_RECORDING: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_GL_RECORDING: cargo test -- --ignored"]
     fn the_gl_demo_recording_is_censused() {
-        let path = recording_env("KONA_GL_RECORDING");
+        let path = recording_env(&iris_env::KONA_GL_RECORDING);
         let spans = census_spans(&path).unwrap();
         let marks: Vec<u32> = spans.iter().map(|s| s.mark).collect();
         for m in [210, 220, 230] {
@@ -1604,9 +1604,9 @@ mod tests {
     /// sends, what the path does not take. Prints each demo's span. The
     /// recording is a gigabyte (a few minutes in a debug build).
     #[test]
-    #[ignore = "needs KONA_GL_RECORDING: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_GL_RECORDING: cargo test -- --ignored"]
     fn the_gl_demo_recording_is_censused_through_the_gl_path() {
-        let path = recording_env("KONA_GL_RECORDING");
+        let path = recording_env(&iris_env::KONA_GL_RECORDING);
         let cfg = KonaConfig::default();
         let spans = census_spans_into(&path, Behind::Real).unwrap();
         for sp in spans.iter().filter(|s| [210, 220, 230].contains(&s.mark)) {
@@ -1626,9 +1626,9 @@ mod tests {
     /// so a long run must not fill the product's memory (`back::store::texture`). The recording is four
     /// gigabytes (several minutes in a release build).
     #[test]
-    #[ignore = "needs KONA_QUAKE_RECORDING: cargo test -- --ignored"]
+    #[ignore = "needs IRIS_KONA_QUAKE_RECORDING: cargo test -- --ignored"]
     fn the_quake_recording_keeps_texture_memory_in_bounds() {
-        let path = recording_env("KONA_QUAKE_RECORDING");
+        let path = recording_env(&iris_env::KONA_QUAKE_RECORDING);
         let spans = census_spans_into(&path, Behind::Real).unwrap();
         // The "textures" line reads "... {E} past memory), {F} finishes, {G} binds ({H} of volumes, {I} refused) ...".
         let past_of = |text: &str| -> u64 { text.lines().find(|l| l.starts_with("textures")).and_then(|l| l.split(" past memory").next()).and_then(|l| l.split_whitespace().last()).and_then(|t| t.parse().ok()).unwrap_or(0) };

@@ -89,7 +89,7 @@ fn resident_lifecycle_machine_head1_checkpoint_round_trip() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .current_dir(&*path)
             .env(CHILD, &*path)
-            .env("IRIS_REX_JIT_PROFILE", "profile.bin")
+            .env(iris_env::REX_JIT_PROFILE.name, "profile.bin")
             .args([
                 "--exact", "newport_tests::resident_lifecycle_machine_head1_checkpoint_round_trip",
                 "--nocapture", "--test-threads=1",

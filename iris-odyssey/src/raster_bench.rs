@@ -10,8 +10,8 @@
 //!
 //!     cargo test --release --lib odyssey::raster_bench -- --ignored --nocapture --test-threads=1
 //!
-//! BENCH_SCENE picks one scene, BENCH_SECS the time each takes (default
-//! one second).
+//! IRIS_TEST_BENCH_SCENE picks one scene, IRIS_TEST_BENCH_SECS the time each
+//! takes (default one second).
 
 use crate::draw::{RasterOp, RASTER_CLEAR};
 use super::board::{Board, ODSY_HEIGHT, ODSY_WIDTH};
@@ -614,8 +614,8 @@ pub(super) fn bench_count(scene: Scene) -> usize {
 #[test]
 #[ignore]
 fn raster_bench() {
-    let only = std::env::var("BENCH_SCENE").ok();
-    let secs: f64 = std::env::var("BENCH_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let only = iris_env::TEST_BENCH_SCENE.get();
+    let secs: f64 = iris_env::TEST_BENCH_SECS.get().and_then(|s| s.parse().ok()).unwrap_or(1.0);
     for scene in ALL_SCENES {
         if let Some(o) = &only {
             if !format!("{scene:?}").eq_ignore_ascii_case(o) {

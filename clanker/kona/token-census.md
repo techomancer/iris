@@ -6,7 +6,7 @@ into it with `NullBackend` behind a counting tap
 (`iris-kona/src/back/census.rs`, `replay.rs`). The recorder is another model,
 not a pipe, so the streams are what that model's guest sent.
 
-Reproduce: `KONA_RECORDINGS=<dir with the .rec files> cargo test -p iris-kona --lib
+Reproduce: `IRIS_KONA_RECORDINGS=<dir with the .rec files> cargo test -p iris-kona --lib
 back::replay -- --nocapture --test-threads=1`. Without the variable the
 tests skip.
 

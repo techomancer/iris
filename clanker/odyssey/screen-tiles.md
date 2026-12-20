@@ -17,7 +17,7 @@ rectangles. The raster thread retires slots whose count is zero in order,
 so `hold`, `reclaim` and `drain` keep their meaning.
 
 Workers are `[graphics] threads` (default 2: most hosts are not 32-core
-machines); the replay takes `VPRO_REPLAY_POOL=<threads>,<tile>`.
+machines); the replay takes `IRIS_VPRO_REPLAY_POOL=<threads>,<tile>`.
 
 ## Rules
 
@@ -28,7 +28,7 @@ machines); the replay takes `VPRO_REPLAY_POOL=<threads>,<tile>`.
   quads and their level of detail are the same as an unclipped walk: output
   is bit-exact with the inline pipeline.
 - The depth pre-test is exact in a tile owner's walk. On the raster thread
-  (draws not walked by the tiles, `IRIS_ODSY_SHADER=inline`) it is off.
+  (draws not walked by the tiles, `IRIS_VPRO_SHADER=inline`) it is off.
 - A tile owner copies the draw's context for each triangle: a cached copy
   could belong to a freed draw whose address a later draw took (the same
   bug the gate pool had).

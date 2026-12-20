@@ -2308,7 +2308,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> MipsCpu<T, C> {
                                     crate::jitv2::codegen::Codegen::interrupt_run(),
                                     crate::jitv2::codegen::MAX_INTERRUPT_RUN, opt).unwrap();
                                 if !crate::jitv2::codegen::Codegen::opt_level_speed() {
-                                    writeln!(writer, "  note: opt_level=none — Cranelift runs no store-to-load forwarding, so this knob has little effect on emitted code. Set IRIS_OPT_SPEED=1 at launch, or `j2 opt speed` then stop + `j2 flush` to rebuild.").unwrap();
+                                    writeln!(writer, "  note: opt_level=none — Cranelift runs no store-to-load forwarding, so this knob has little effect on emitted code. Set IRIS_JIT_OPT=speed at launch, or `j2 opt speed` then stop + `j2 flush` to rebuild.").unwrap();
                                 }
                             }
                             Some(n) => match n.parse::<u32>() {
@@ -2318,7 +2318,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> MipsCpu<T, C> {
                                         crate::jitv2::codegen::Codegen::interrupt_run(),
                                         crate::jitv2::codegen::MAX_INTERRUPT_RUN, opt).unwrap();
                                     if !crate::jitv2::codegen::Codegen::opt_level_speed() {
-                                        writeln!(writer, "  note: opt_level=none — Cranelift runs no store-to-load forwarding, so this knob has little effect on emitted code. Set IRIS_OPT_SPEED=1 at launch, or `j2 opt speed` then stop + `j2 flush` to rebuild.").unwrap();
+                                        writeln!(writer, "  note: opt_level=none — Cranelift runs no store-to-load forwarding, so this knob has little effect on emitted code. Set IRIS_JIT_OPT=speed at launch, or `j2 opt speed` then stop + `j2 flush` to rebuild.").unwrap();
                                     }
                                     if cfg!(feature = "jitv2_lockstep") {
                                         writeln!(writer, "  (forced to 1: jitv2_lockstep verifies the unmodified per-instruction emission)").unwrap();
@@ -2619,7 +2619,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> MipsCpu<T, C> {
                         if total_calls > 0 {
                             writeln!(writer, "  total recorded dispatches across corpus: {}", total_calls).unwrap();
                         }
-                        writeln!(writer, "  measure with: IRIS_CORPUS_DIR={} IRIS_OPT_SPEED=1 cargo test --release --features jitv2 zz_corpus_sizes -- --nocapture", dir).unwrap();
+                        writeln!(writer, "  measure with: IRIS_JIT_CORPUS_DIR={} IRIS_JIT_OPT=speed cargo test --release --features jitv2 zz_corpus_sizes -- --nocapture", dir).unwrap();
                     }
                     "pcp" => {
                         // Optional address argument: inspect an arbitrary

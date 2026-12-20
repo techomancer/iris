@@ -80,36 +80,36 @@ against the CPU pipeline: the same primitives go through both, and the two
 board memories are compared word for word. The board tests also check the
 fault, snapshot and direct-presentation rules. They need a GPU or a software
 adapter (WARP, lavapipe). Without one they print `skipped` and pass, so set
-`IRIS_GPU_TESTS=require` when a missing adapter should fail them instead, and
-`IRIS_GPU_TESTS=software` to run the unit tests on the software adapter even
+`IRIS_TEST_GPU=require` when a missing adapter should fail them instead, and
+`IRIS_TEST_GPU=software` to run the unit tests on the software adapter even
 where a hardware one exists.
 
 ```sh
-IRIS_GPU_TESTS=require cargo test -p iris -p iris-display -p iris-mgras --features wgpu --lib -- wgpu:: gpu_fault mgras_tests::wgpu_
-IRIS_GPU_TESTS=require cargo test -p iris-odyssey --features wgpu --lib -- wgpu:: gpu_fault tests::present tests::fault
+IRIS_TEST_GPU=require cargo test -p iris -p iris-display -p iris-mgras --features wgpu --lib -- wgpu:: gpu_fault mgras_tests::wgpu_
+IRIS_TEST_GPU=require cargo test -p iris-odyssey --features wgpu --lib -- wgpu:: gpu_fault tests::present tests::fault
 ```
 
-On a host with more than one GPU, `WGPU_ADAPTER_NAME` picks one by name
+On a host with more than one GPU, `IRIS_WGPU_ADAPTER` picks one by name
 (`amd`, `nvidia`, ...); `WGPU_BACKEND` picks the backend.
 
 On Windows, run the software-adapter tests on the redistributable WARP from
 the `Microsoft.Direct3D.WARP` NuGet package (1.0.23 or later), not on the WARP
 that comes with Windows: on Windows' own, most IMPACT unit tests crash the test
 process and two VPro unit tests run for many minutes. Unpack the package
-anywhere outside the test binary's folder and point `IRIS_WARP_DLL` at its x64
+anywhere outside the test binary's folder and point `IRIS_WGPU_WARP_DLL` at its x64
 `d3d10warp.dll`. The IMPACT unit tests also need more than the default 2 MiB
 test-thread stack on WARP:
 
 ```sh
-IRIS_WARP_DLL='C:\warp\build\native\bin\x64\d3d10warp.dll' IRIS_GPU_TESTS=software \
+IRIS_WGPU_WARP_DLL='C:\warp\build\native\bin\x64\d3d10warp.dll' IRIS_TEST_GPU=software \
 WGPU_BACKEND=dx12 RUST_MIN_STACK=8388608 cargo test -p iris -p iris-display -p iris-mgras \
     --features wgpu --lib -- --nocapture wgpu:: gpu_fault mgras_tests::wgpu_
-IRIS_WARP_DLL='C:\warp\build\native\bin\x64\d3d10warp.dll' IRIS_GPU_TESTS=software \
+IRIS_WGPU_WARP_DLL='C:\warp\build\native\bin\x64\d3d10warp.dll' IRIS_TEST_GPU=software \
 WGPU_BACKEND=dx12 RUST_MIN_STACK=8388608 cargo test -p iris-odyssey --features wgpu --lib -- \
     --nocapture wgpu:: gpu_fault tests::present tests::fault
 ```
 
-With `IRIS_WARP_DLL` set, iris prints whether the DLL loaded and each adapter
+With `IRIS_WGPU_WARP_DLL` set, iris prints whether the DLL loaded and each adapter
 it opens (`--nocapture` shows it): the driver
 `1.0.23.0` (or later) means the NuGet WARP; `10.0.x` means Windows' own, which
 is what D3D12 uses when the DLL did not load.
@@ -158,7 +158,7 @@ there, so build them once in the guest (`sh irix.sh` in a copy, see the
 `irix-gfx-loop` skill) and copy the binaries back into `shared/gltest`. The whole run takes about 45 minutes, most of it piglit. Short
 recordings of a failing case (`vpro rec`) replay on both raster units offline:
 `the_raster_units_agree_on_recorded_sessions` replays every recording in
-`ignore/recordings/gpu-cases` (or `VPRO_PARITY_DIR`) on the CPU unit, the GPU
+`ignore/recordings/gpu-cases` (or `IRIS_VPRO_PARITY_DIR`) on the CPU unit, the GPU
 unit and the GPU unit with live-style slice ends, and compares what the board
 wrote to guest memory and its final memory.
 
@@ -209,7 +209,7 @@ complete configuration.
 real PROM files through the shared loader: Origin, Fuel and Tezro `.img`
 containers against the `.payload.bin` beside them, the O2's `ip32prom.image`
 and the Octane's `IP30prom.bin`. It searches `ignore/proms` (or
-`IRIS_PROM_DIR`) for them and skips when there are none. The SGI PROMs
+`IRIS_TEST_PROM_DIR`) for them and skips when there are none. The SGI PROMs
 themselves are built in (`data/proms`), so tests that only need a
 PROM no longer look for a file. `cargo run -p iris-prom -- show FILE` prints what a PROM
 file holds (its kind, version and segments, each checked) and `extract` writes its
@@ -232,12 +232,12 @@ often when the host is busy, so run it beside a few busy loops.
 
 The O2 PROM clears memory with its rendering engine and reuses it after one
 status read, so it reaches its menu only while that read waits for the
-engine's memory transfers. `IRIS_IP32_RE_LAG_US` holds each transfer on the
+engine's memory transfers. `IRIS_CRIME_RE_LAG_US` holds each transfer on the
 engine's thread for that many microseconds, which opens the window on any host
 without loading it:
 
 ```bash
-IRIS_IP32_RE_LAG_US=5000 tools/prom-boot-loop.py --iris target/release/iris --config o2.toml --count 10 --timeout 60
+IRIS_CRIME_RE_LAG_US=5000 tools/prom-boot-loop.py --iris target/release/iris --config o2.toml --count 10 --timeout 60
 ```
 
 Every start must reach the menu, at 1500, 5000 or 20000 alike; a start that
@@ -460,7 +460,7 @@ checks checkout-junction retargeting, non-listable checkout parents (using
 anchor is held, after guard release, and after anchor removal:
 
 ```sh
-REX3_CORPUS_IO_DIR=target cargo test -p iris-ng1 --lib --features gputrace,rex-jit,rexdiag rex3_corpus_filesystem_security -- --ignored --nocapture
+IRIS_REX_CORPUS_IO_DIR=target cargo test -p iris-ng1 --lib --features gputrace,rex-jit,rexdiag rex3_corpus_filesystem_security -- --ignored --nocapture
 ```
 
 The **resident Newport raster** has CPU-only limit, status and GFIFO gate
@@ -628,14 +628,14 @@ cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag test_hostr
 cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag line_pattern_closed_form_matches_scalar_advancement -- --test-threads=1
 cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag wgpu::command::tests -- --test-threads=1
 cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag direct_ng1_scanout_ -- --test-threads=1
-REX3_RESIDENT_BACKEND=vulkan cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag resident_gpu_ -- --ignored --nocapture --test-threads=1
-REX3_RESIDENT_BACKEND=vulkan cargo test --locked -p iris -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag wgpu::direct_tests newport_tests::resident_frame_gpu_ -- --ignored --nocapture --test-threads=1
-REX3_RESIDENT_BACKEND=dx12 cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag resident_gpu_ -- --ignored --nocapture --test-threads=1
-REX3_RESIDENT_BACKEND=dx12 cargo test --locked -p iris -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag wgpu::direct_tests newport_tests::resident_frame_gpu_ -- --ignored --nocapture --test-threads=1
+IRIS_REX_RESIDENT_BACKEND=vulkan cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag resident_gpu_ -- --ignored --nocapture --test-threads=1
+IRIS_REX_RESIDENT_BACKEND=vulkan cargo test --locked -p iris -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag wgpu::direct_tests newport_tests::resident_frame_gpu_ -- --ignored --nocapture --test-threads=1
+IRIS_REX_RESIDENT_BACKEND=dx12 cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag resident_gpu_ -- --ignored --nocapture --test-threads=1
+IRIS_REX_RESIDENT_BACKEND=dx12 cargo test --locked -p iris -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag wgpu::direct_tests newport_tests::resident_frame_gpu_ -- --ignored --nocapture --test-threads=1
 ```
 
 `rexdiag` makes the zero CPU-dispatch assertions meaningful; the no-touch
-test also requires the REX3 JIT to be enabled, so unset `IRIS_NO_JIT`. An explicitly
+test also requires the REX3 JIT to be enabled, so leave `IRIS_GFX_JIT` unset. An explicitly
 requested backend must resolve to that backend on an integrated or discrete
 GPU: an unavailable adapter, a backend mismatch or a software adapter fails
 the test rather than skipping. On Windows, the complete required Vulkan+D3D12
@@ -645,7 +645,7 @@ PowerShell session must permit running local scripts:
 
 ```powershell
 $env:LIBCHDMAN_FORCE_SOURCE = '1'  # when the prebuilt libchdman does not link
-Remove-Item Env:\IRIS_NO_JIT -ErrorAction SilentlyContinue
+Remove-Item Env:\IRIS_GFX_JIT -ErrorAction SilentlyContinue
 .\scripts\test-resident-gate.ps1
 ```
 
@@ -660,7 +660,7 @@ count, rejects hardware skips and prints the selected adapter; both Vulkan and
 D3D12 must succeed for the full gate. `.\scripts\test-resident-gate.ps1
 -Backend vulkan` or `-Backend dx12` runs just one hardware backend and is not
 the complete two-backend gate. For manual PowerShell runs set
-`$env:REX3_RESIDENT_BACKEND = 'vulkan'` or `'dx12'` before each command
+`$env:IRIS_REX_RESIDENT_BACKEND = 'vulkan'` or `'dx12'` before each command
 instead of the shell prefix. A host that lacks either required hardware
 backend cannot claim the complete gate. Metal is not covered by this script.
 
@@ -692,9 +692,9 @@ presenter, and explicit readback mode must advertise its two-second minimum
 capture timeout. Run them on both supported backends:
 
 ```powershell
-$env:REX3_RESIDENT_BACKEND = 'vulkan'
+$env:IRIS_REX_RESIDENT_BACKEND = 'vulkan'
 cargo test --locked -p iris --lib --features wgpu production_newport_wgpu_tests -- --ignored --nocapture --test-threads=1
-$env:REX3_RESIDENT_BACKEND = 'dx12'
+$env:IRIS_REX_RESIDENT_BACKEND = 'dx12'
 cargo test --locked -p iris --lib --features wgpu production_newport_wgpu_tests -- --ignored --nocapture --test-threads=1
 cargo test --locked -p iris --lib --features wgpu power_on_reset_fits_default_service_thread_stack -- --test-threads=1
 ```
@@ -747,18 +747,18 @@ aggregates.
 
 An optional local recorder file can be replayed through the resident backend
 without printing records or pixels. The file is not a test artifact and must
-not be committed. `REX3_RESIDENT_PROFILE` enables a 64-byte metadata map and
+not be committed. `IRIS_REX_RESIDENT_PROFILE` enables a 64-byte metadata map and
 wait per nonempty batch; omit it to verify the default map-free path.
-`REX3_RESIDENT_REPLAY_FRAMES` optionally presents the final replayed state
+`IRIS_REX_RESIDENT_REPLAY_FRAMES` optionally presents the final replayed state
 through direct wgpu scanout that many times without requesting capture. The
 recording must contain valid final display state when that option is used.
 For example, on PowerShell:
 
 ```powershell
-$env:REX3_RESIDENT_REPLAY = 'C:\local\newport.rec'
-$env:REX3_RESIDENT_BACKEND = 'vulkan' # repeat with dx12
-$env:REX3_RESIDENT_PROFILE = '1'
-$env:REX3_RESIDENT_REPLAY_FRAMES = '8'
+$env:IRIS_REX_RESIDENT_REPLAY = 'C:\local\newport.rec'
+$env:IRIS_REX_RESIDENT_BACKEND = 'vulkan' # repeat with dx12
+$env:IRIS_REX_RESIDENT_PROFILE = '1'
+$env:IRIS_REX_RESIDENT_REPLAY_FRAMES = '8'
 cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag,gputrace resident_replay_aggregate_file -- --ignored --nocapture --test-threads=1
 ```
 
@@ -768,14 +768,14 @@ batches and flush reasons, GFIFO/backpressure, attributed transfer bytes and
 conservative latency buckets. Replay throughput and optional post-replay
 presentations are test-path measurements, not live guest wall-clock timing.
 
-To deliberately regenerate, set `REX3_CORPUS_OUT` to an existing relative
+To deliberately regenerate, set `IRIS_REX_CORPUS_OUT` to an existing relative
 directory with a pre-existing regular `.rex3-corpus-root` file and run
 `rex3_corpus_generate -- --ignored --nocapture` with the strict CPU feature
 set. The checked-in corpus has its anchor; for a new output directory create
 the anchor before invoking the generator. For example, on PowerShell:
 
 ```powershell
-$env:REX3_CORPUS_OUT = 'src\dev\ng1\testdata'
+$env:IRIS_REX_CORPUS_OUT = 'src\dev\ng1\testdata'
 cargo test -p iris-ng1 --lib --features gputrace,rex-jit,rexdiag rex3_corpus_generate -- --ignored --nocapture
 ```
 
@@ -787,7 +787,7 @@ anchor for its entire run and never creates or overwrites it; on Windows this
 prevents directory reparse conversion while handle-relative writes are active.
 To replay a separate recording instead, explicitly select
 the optional ignored test, e.g.
-`REX3_REPLAY=<file> cargo test -p iris-ng1 --lib --features gputrace rex3_replay_file -- --ignored --nocapture`.
+`IRIS_REX_REPLAY=<file> cargo test -p iris-ng1 --lib --features gputrace rex3_replay_file -- --ignored --nocapture`.
 That single-file run is not corpus coverage.
 
 ## Continuous integration
@@ -881,7 +881,7 @@ feature and the CPU a runtime flag, so one build runs every CPU. The `suites`
 job is, per engine:
 
 ```sh
-CARGO_UNSTABLE_PANIC_ABORT_TESTS=true IRIS_SUITE_JUNIT=$PWD/target/nextest/ci \
+CARGO_UNSTABLE_PANIC_ABORT_TESTS=true IRIS_TEST_SUITE_JUNIT=$PWD/target/nextest/ci \
 cargo nextest run --profile ci --release --features jitv2 \
     --test cpu_tests --test bench_accuracy --run-ignored all --test-threads 1
 ```
@@ -890,7 +890,7 @@ You can run the same line locally. `--test-threads 1` is there because the
 bench cases time the guest, and emulators sharing cores would time each other.
 `--profile ci` comes from `.config/nextest.toml`, shared with `rust.yml`: no stop
 at the first failure, and nextest's own JUnit file at `target/nextest/ci/junit.xml`. The cases write
-their per-guest-test files into the directory `IRIS_SUITE_JUNIT` names; leave it
+their per-guest-test files into the directory `IRIS_TEST_SUITE_JUNIT` names; leave it
 unset and they write none. `CARGO_UNSTABLE_PANIC_ABORT_TESTS` builds the tests with `panic=abort`, so they
 share the one copy of the `iris` library the release binaries link instead of
 compiling a second.
@@ -927,7 +927,7 @@ comparison report, for people to read.
 
 `iris-bench run --junit FILE` writes the run's kernels as a JUnit report, one
 case per kernel: failed on a checksum mismatch, skipped where there was nothing
-to check. The accuracy test passes it for you when `IRIS_SUITE_JUNIT` is set.
+to check. The accuracy test passes it for you when `IRIS_TEST_SUITE_JUNIT` is set.
 The reports are built by `src/junit.rs`, which new reporters should use. The
 workspace tests, the hot-path checks and the suites need nothing extra: nextest
 writes their reports. `iris-ci junit` does the same for the checks of a shell
@@ -943,7 +943,7 @@ is complete. A cell fails on any of:
 * fewer results than the plan, or more;
 * no `IRIS-CPUTEST-DONE rc=N` line after the last test;
 * the emulator killed by a signal, or no answer within 900 s
-  (`IRIS_SUITE_TIMEOUT` overrides);
+  (`IRIS_TEST_SUITE_TIMEOUT` overrides);
 * a test that fails and is not listed for that CPU and engine in
   `cpu-tests/expected-failures.txt`;
 * a listed test that now passes. Delete its line in the commit that fixed it.
@@ -1098,5 +1098,5 @@ they enforce is in [hot-path-inlining-must-be-explicit.md](clanker/perf/hot-path
 
 ```sh
 cargo build --release --features lightning
-cargo test -p iris-checks -- --ignored   # IRIS_HOT_PATH_BINARY picks another binary
+cargo test -p iris-checks -- --ignored   # IRIS_TEST_HOT_PATH_BINARY picks another binary
 ```

@@ -177,7 +177,7 @@ impl MidiSynth {
         synth.set_master_volume(synth.get_master_volume() * gain);
         let mut audio = audio.clone();
         audio.file = audio.file.as_deref().map(beside);
-        let out = if mute { None } else { crate::host_audio::open_output(&audio, "MIDI synth", 2, RATE, "IRIS_MIDI_CAPTURE") };
+        let out = if mute { None } else { crate::host_audio::open_output(&audio, "MIDI synth", 2, RATE, &iris_env::AUDIO_CAPTURE_MIDI) };
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             running: AtomicBool::new(true),

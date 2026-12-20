@@ -215,7 +215,7 @@ pub fn check_provenance(m: &Manifest, want: &Layout) -> Result<(), String> {
     }
     if !fatal.is_empty() {
         let msg = format!("snapshot provenance mismatch:\n  - {}", fatal.join("\n  - "));
-        if std::env::var("IRIS_SNAPSHOT_SKIP_CHECK").is_ok_and(|v| !v.is_empty() && v != "0") {
+        if iris_env::SNAPSHOT_SKIP_CHECK.on() {
             eprintln!("load_snapshot: {msg} [IRIS_SNAPSHOT_SKIP_CHECK set; continuing]");
         } else {
             return Err(format!("{msg}\n(set IRIS_SNAPSHOT_SKIP_CHECK=1 to override)"));

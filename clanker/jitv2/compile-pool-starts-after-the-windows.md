@@ -47,6 +47,6 @@ each from an earlier build pair, always pinned to one NUMA node:
 Same best time, so compiled code is not slower as such, but the new order often lands near 38 s,
 sometimes within one boot and between runs of the same binary. `iris_bench` is level. The
 1 s Dhrystone clock cannot show this; use host time. Cause not found. Ruled out: memory helpers
-(off unless `IRIS_MEM_HELPERS`), and mega-flushes (none). New emits about 2% fewer inline sites
+(off unless `IRIS_JIT_MEM_HELPERS`), and mega-flushes (none). New emits about 2% fewer inline sites
 (630-640k against 645-650k), unexplained. The old order showed `declined=0` in 6 boots, so no
 boot here shows it costing speed on the Octane.

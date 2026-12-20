@@ -102,7 +102,8 @@ impl Compiler {
             let fc = self.module.target_config();
             e.b.finalize(fc);
         }
-        let disasm = std::env::var_os("GR4_JIT_DISASM").is_some();
+        let disasm = iris_env::MGRAS_JIT_DISASM.on();
+
         self.ctx.set_disasm(disasm);
         if let Err(err) = self.module.define_function(id, &mut self.ctx) {
             eprintln!("GR4 JIT: define_function failed for {key}: {err}");

@@ -9,11 +9,13 @@ use crate::gbe::*;
 struct TestRe(Arc<CrimeRe>);
 
 impl TestRe {
-    /// RE_THREADS and RE_BIN set the threads and bin size (`set_threads`).
+    /// IRIS_CRIME_THREADS and IRIS_CRIME_BIN set the threads and bin size
+    /// (`set_threads`).
     fn new(ram: Arc<O2Memory>) -> Self {
         let re = Arc::new(CrimeRe::new(ram));
-        let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u32>().ok());
-        re.set_threads(env("RE_THREADS").unwrap_or(DEFAULT_THREADS) as usize, env("RE_BIN").unwrap_or(DEFAULT_BIN));
+        let threads = iris_env::CRIME_THREADS.get().map_or(DEFAULT_THREADS as usize, |n| n as usize);
+        let bin = iris_env::CRIME_BIN.get().map_or(DEFAULT_BIN, |n| n as u32);
+        re.set_threads(threads, bin);
         re.start(re.clone(), |r| r);
         TestRe(re)
     }
@@ -108,13 +110,13 @@ fn the_polls_the_prom_and_the_bsds_run_terminate() {
 const GBE_CTRLSTAT_ADDR: u32 = 0x1600_0000;
 
 /// How fast the engine replays a recorded trace, for comparing changes
-/// without a guest: RE_SPEED=trace [RE_SPEED_PASSES=n]. The trace is
-/// parsed first; only the register writes are timed.
+/// without a guest: IRIS_CRIME_SPEED=trace [IRIS_CRIME_SPEED_PASSES=n].
+/// The trace is parsed first; only the register writes are timed.
 #[test]
 #[ignore]
 fn replay_speed() {
-    let Ok(path) = std::env::var("RE_SPEED") else { return };
-    let passes: u32 = std::env::var("RE_SPEED_PASSES").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+    let Some(path) = iris_env::CRIME_SPEED.get() else { return };
+    let passes = iris_env::CRIME_SPEED_PASSES.or(5) as u32;
     let writes: Vec<(u32, u64, bool)> = std::fs::read_to_string(path)
         .unwrap()
         .lines()
@@ -130,9 +132,9 @@ fn replay_speed() {
     let ram = Arc::new(m);
     let re = TestRe::new(ram.clone());
     let mut best = f64::MAX;
-    // RE_SPEED_PROGRESS=n: print the rate every n writes, and stop with
-    // the engine's state when one write waits longer than 2 s.
-    let progress: usize = std::env::var("RE_SPEED_PROGRESS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    // IRIS_CRIME_SPEED_PROGRESS=n: print the rate every n writes, and stop
+    // with the engine's state when one write waits longer than 2 s.
+    let progress = iris_env::CRIME_SPEED_PROGRESS.or(0) as usize;
     let state = |re: &CrimeRe| {
         format!(
             "ib {} busy {} pool idle {} drawn {}",
@@ -183,10 +185,10 @@ fn replay_speed() {
     };
     {
         eprintln!("{}", super::jit::report());
-        // RE_SPEED_KEYS=file: the kernels' keys, for tools/gen_crm_kernels.py.
-        if let Ok(path) = std::env::var("RE_SPEED_KEYS") {
+        // IRIS_CRIME_SPEED_KEYS=file: the kernels' keys, for tools/gen_crm_kernels.py.
+        if let Some(path) = iris_env::CRIME_SPEED_KEYS.get() {
             let keys = super::jit::store().keys();
-            std::fs::write(&path, keys.iter().map(|k| format!("{k}\n")).collect::<String>()).unwrap();
+            std::fs::write(path, keys.iter().map(|k| format!("{k}\n")).collect::<String>()).unwrap();
             eprintln!("{} keys in {path}", keys.len());
         }
     }
@@ -194,27 +196,30 @@ fn replay_speed() {
 }
 
 /// Replay a recorded register trace (`re rec`) into a fresh RE and save what TLB A shows
-/// at 32 bpp as a PNG: RE_REPLAY=trace RE_REPLAY_PNG=out.png. CPU writes
-/// to the frame buffer are not in the trace, so only drawing shows.
+/// at 32 bpp as a PNG: IRIS_CRIME_REPLAY=trace IRIS_CRIME_REPLAY_PNG=out.png.
+/// CPU writes to the frame buffer are not in the trace, so only drawing
+/// shows.
 #[test]
 #[ignore]
 fn replay_a_recorded_trace() {
-    let Ok(path) = std::env::var("RE_REPLAY") else { return };
-    // RE_GOURAUD="frac,vertex": gradient fraction bits and reference vertex.
-    if let Some((f, v)) = std::env::var("RE_GOURAUD").ok().as_deref().and_then(|s| s.split_once(',')) {
+    let Some(path) = iris_env::CRIME_REPLAY.get() else { return };
+    // IRIS_CRIME_GOURAUD="frac,vertex": gradient fraction bits and reference
+    // vertex.
+    if let Some((f, v)) = iris_env::CRIME_GOURAUD.get().and_then(|s| s.split_once(',')) {
         GOURAUD.store(f.parse::<u32>().unwrap() << 8 | v.parse::<u32>().unwrap(), std::sync::atomic::Ordering::Relaxed);
     }
-    let out = std::env::var("RE_REPLAY_PNG").unwrap_or("replay.png".into());
+    let out = iris_env::CRIME_REPLAY_PNG.get().unwrap_or("replay.png");
     // 256 MB as two 128 MB banks, placed the way the PROM places them.
     let m = O2Memory::from_kits(&[128, 128]).unwrap();
     m.set_ctrl(0, 0x100);
     m.set_ctrl(2, 0x100 | 4);
-    // RE_REPLAY_PRELOAD="0849:tex-0849.bin,...": 64 KB tiles (by tile
+    // IRIS_CRIME_REPLAY_PRELOAD="0849:tex-0849.bin,...": 64 KB tiles (by tile
     // number) to fill first, for what the CPU wrote that a register
     // trace cannot hold (textures).
     // The kernel's MTE page clears in the trace zero pages the CPU later
     // refilled, so the tiles are put back every couple of thousand writes.
-    let preload: Vec<(usize, Vec<u8>)> = std::env::var("RE_REPLAY_PRELOAD")
+    let preload: Vec<(usize, Vec<u8>)> = iris_env::CRIME_REPLAY_PRELOAD
+        .get()
         .unwrap_or_default()
         .split(',')
         .filter(|s| !s.is_empty())
@@ -225,9 +230,9 @@ fn replay_a_recorded_trace() {
         .collect();
     let ram = Arc::new(m);
     let re = TestRe::new(ram.clone());
-    // RE_REPLAY_PRELOAD_EVERY=N: put the tiles back every N writes
+    // IRIS_CRIME_REPLAY_PRELOAD_EVERY=N: put the tiles back every N writes
     // (2000 by default; a large trace with many tiles wants fewer).
-    let every: usize = std::env::var("RE_REPLAY_PRELOAD_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(2000);
+    let every = iris_env::CRIME_REPLAY_PRELOAD_EVERY.or(2000) as usize;
     for (n, line) in std::fs::read_to_string(path).unwrap().lines().enumerate() {
         if n % every == 0 {
             re.wait_idle();
@@ -251,11 +256,11 @@ fn replay_a_recorded_trace() {
     mem.begin();
     let (w, h) = (1280u32, 1024u32);
     let mut rgba = vec![0u8; (w * h * 4) as usize];
-    // RE_REPLAY_BUF=1 or 2: an 8-bit buffer through TLB B or C (the
+    // IRIS_CRIME_REPLAY_BUF=1 or 2: an 8-bit buffer through TLB B or C (the
     // overlay is C) instead, each index as its own grey.
-    let low = std::env::var("RE_REPLAY_LOW").is_ok();
-    let half = std::env::var("RE_REPLAY_HALF").ok().map(|h| if h == "hi" { 0usize } else { 2 });
-    let eight: u32 = std::env::var("RE_REPLAY_BUF").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let low = iris_env::CRIME_REPLAY_LOW.on();
+    let half = iris_env::CRIME_REPLAY_HALF.get().map(|h| if h == "hi" { 0usize } else { 2 });
+    let eight: u32 = iris_env::CRIME_REPLAY_BUF.or(0) as u32;
     for y in 0..h {
         for x in 0..w {
             let i = ((y * w + x) * 4) as usize;
@@ -267,11 +272,11 @@ fn replay_a_recorded_trace() {
             } else if let Some(o) = CrimeRe::locate(&r, &mem, Buf { tlb: TLB_A, bd: 4 }, x, y) {
                 rgba[i..i + 3].copy_from_slice(&mem.bytes(o, (o + 3) - (o)));
                 rgba[i + 3] = 255;
-                // RE_REPLAY_LOW=1: the low byte (an 8-bit window's index) as grey.
+                // IRIS_CRIME_REPLAY_LOW=1: the low byte (an 8-bit window's index) as grey.
                 if low {
                     rgba[i..i + 3].copy_from_slice(&[mem[o + 3]; 3]);
                 }
-                // RE_REPLAY_HALF=lo or hi: a double-pix window's A1R5G5B5 half.
+                // IRIS_CRIME_REPLAY_HALF=lo or hi: a double-pix window's A1R5G5B5 half.
                 if let Some(off) = half {
                     let p = u16::from_be_bytes([mem[o + off], mem[o + off + 1]]) as u32;
                     let e = |v: u32| ((v << 3) | (v >> 2)) as u8;
@@ -281,8 +286,9 @@ fn replay_a_recorded_trace() {
         }
     }
     crate::disp::write_png(std::path::Path::new(&out), w, h, png::ColorType::Rgba, &rgba).unwrap();
-    // RE_REPLAY_PX="x,y x,y": the raw 32-bit words there.
-    for xy in std::env::var("RE_REPLAY_PX").unwrap_or_default().split_whitespace() {
+    // IRIS_CRIME_REPLAY_PX="x,y x,y": the raw 32-bit words there.
+    for xy in iris_env::CRIME_REPLAY_PX.get().unwrap_or_default().split_whitespace() {
+
         let (x, y) = xy.split_once(',').unwrap();
         let (x, y) = (x.parse::<u32>().unwrap(), y.parse::<u32>().unwrap());
         if let Some(o) = CrimeRe::locate(&r, &mem, Buf { tlb: TLB_A, bd: 4 }, x, y) {

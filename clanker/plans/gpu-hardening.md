@@ -3,7 +3,7 @@
 Status, 2026-12-15: rebased onto upstream main `3ec0f7dd` (after
 v2026.12.12). Phase 0 done. Phase 1 done except Newport's own fault latch
 (see "Phase 1 results"). Phase 2: the IMPACT transfer-read bug fixed,
-`IRIS_GPU_TESTS` and the CI job written. The job has lavapipe and, since
+`IRIS_TEST_GPU` and the CI job written. The job has lavapipe and, since
 the redistributable WARP 1.0.23 passes every test, WARP again. The branch has
 not been pushed, so the job has never run on a runner; that is the next step.
 New in phase 2: GPU coverage for Newport's RGB24 RWPACKED decode (see
@@ -198,14 +198,14 @@ Closed into phase 2 (2026-12-01):
 
 ### 2. GPU tests in CI
 
-Progress (2026-12-01): `IRIS_GPU_TESTS=require` turns a no-adapter skip
+Progress (2026-12-01): `IRIS_TEST_GPU=require` turns a no-adapter skip
 into a failure; `software` also asks the unit tests for wgpu's fallback
 adapter. `.github/workflows/rust.yml` job `gpu`: lavapipe on ready pull
 requests and main, Metal (unit tests only, not gating) on main;
 `cargo check --features wgpu` now runs on Linux too. Not yet run on a
 runner: nothing in the job gates. Lavapipe gates once it has passed there.
 
-WARP on this host (`IRIS_GPU_TESTS=software WGPU_BACKEND=dx12`, debug test
+WARP on this host (`IRIS_TEST_GPU=software WGPU_BACKEND=dx12`, debug test
 binary, one test per process, 2026-12-01):
 
 - IMPACT unit (`mgras/wgpu/tests.rs`): 10 of 13 kill the process inside
@@ -228,7 +228,7 @@ the job).
 
 WARP again, 2026-12-15, with the redistributable WARP 1.0.23 (NuGet
 `Microsoft.Direct3D.WARP`, released 2026-12-01, the first build licensed to
-ship with applications). That NuGet build is loaded with `IRIS_WARP_DLL` (by
+ship with applications). That NuGet build is loaded with `IRIS_WGPU_WARP_DLL` (by
 full path, before the first instance; D3D12 then reports driver `1.0.23.0`
 instead of the system's `10.0.26100.10248`). Each test ran in its own
 process, with `RUST_MIN_STACK=67108864`:
@@ -254,8 +254,8 @@ process, with `RUST_MIN_STACK=67108864`:
 So the WARP leg is back (2026-12-15), pinned to the NuGet build. On
 `windows-latest` the job downloads `Microsoft.Direct3D.WARP` 1.0.23 (checked
 by SHA-256), unpacks it under `RUNNER_TEMP` (outside the test binary's
-directory), and sets `IRIS_WARP_DLL`, `WGPU_ADAPTER_NAME=Microsoft Basic
-Render Driver` (so the boards' `auto` opens WARP too), `IRIS_GPU_TESTS=software`,
+directory), and sets `IRIS_WGPU_WARP_DLL`, `IRIS_WGPU_ADAPTER=Microsoft Basic
+Render Driver` (so the boards' `auto` opens WARP too), `IRIS_TEST_GPU=software`,
 `WGPU_BACKEND=dx12` and `RUST_MIN_STACK=8388608`. The DLL loads only if it is
 newer than the runner's own WARP. Should it not load, D3D12 falls back to
 the runner's WARP without an error, so a last step fails the job unless every
@@ -298,7 +298,7 @@ valid in iris-gui and the FEATURES.md and iris-gui-README.md caveats go.
 ### 4. Hardware and OS matrix (gates any default change)
 
 Done 2026-12-15 on this host's AMD Radeon integrated GPU (driver
-32.0.21042.62, picked with `WGPU_ADAPTER_NAME=amd`), Vulkan and D3D12 each:
+32.0.21042.62, picked with `IRIS_WGPU_ADAPTER=amd`), Vulkan and D3D12 each:
 the `wgpu::` units (69), the board set (13), Newport's resident (24) and
 direct scan-out (10) hardware tests all pass. On the RTX 5070 the same sets
 pass on the rebased tree. A guest workload on the iGPU has not been run.

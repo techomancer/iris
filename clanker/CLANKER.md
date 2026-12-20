@@ -75,6 +75,7 @@ found or what to watch out for while changing code, it goes in `clanker/`.
 | `clanker/irix/` | the guest: install guide (`irix-install.md`), network setup, shell quirks |
 | `clanker/plans/` | plans, task briefs and reviews; each has its own status line |
 | `clanker/TODO.md` | the feature-completion backlog |
+| `clanker/env.md` | every environment variable iris reads, generated from `iris-env/src/vars.rs` |
 | `clanker/skills/` | agent skills (see below) |
 | `clanker/iris_mcp.py` | MCP server exposing the monitor as tools |
 
@@ -107,6 +108,11 @@ references as `clanker/...`.
   of a device, the locking scheme, the GFIFO, or how jitv2 publishes and
   invalidates code, update `HACKING.md`.
 - **Configuration and features**: `FEATURES.md` and `HELP.md`.
+- **Environment variables**: add or change them only in `iris-env/src/vars.rs`
+  and read them through its statics, never `std::env::var`; then regenerate
+  `clanker/env.md` (`cargo run -p iris-env > clanker/env.md`). Name them
+  `IRIS_<AREA>_<WHAT>`; a switch that is on by default is turned off with `0`,
+  never named `NO_`.
 
 ## Inspecting a running machine
 

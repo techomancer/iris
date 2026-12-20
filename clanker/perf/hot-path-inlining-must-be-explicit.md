@@ -34,7 +34,7 @@ its suite speed. Fixed by moving the reports into one `#[cold]
 
 The `iris-checks` tests read a lightning release binary
 (`cargo nextest run -p iris-checks --run-ignored only`, or `cargo test -p
-iris-checks -- --ignored`; `IRIS_HOT_PATH_BINARY` overrides `target/release/iris`),
+iris-checks -- --ignored`; `IRIS_TEST_HOT_PATH_BINARY` overrides `target/release/iris`),
 and run in CI on the Linux one. They fail when any `MipsExecutor` code outside
 the cold methods named in `iris-checks/tests/hot_paths.rs` calls a formatting
 function, or when a hit-path `fetch` has its own symbol. They cannot see a

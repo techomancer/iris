@@ -125,7 +125,7 @@ job is built today (`gl_draw`), so they travel with the job.
    place; quads the raster thread shades itself go in already shaded.
    Drains at every `raster_wait`, completion, non-draw job and (for now)
    early-z mode change; none when the queue runs dry (aec14e3c).
-   `IRIS_ODSY_SHADER=inline` / `IRIS_ODSY_BACKEND=inline` fold the stages
+   `IRIS_VPRO_SHADER=inline` / `IRIS_VPRO_BACKEND=inline` fold the stages
    back into the raster thread. Replaced 2026-11-04 by a worker pool, then
    by screen tiles with one owner each (`clanker/odyssey/screen-tiles.md`):
    about 4.6x the three stages on the Quake replay.

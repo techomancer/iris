@@ -40,7 +40,7 @@ checked-in bytes.
 Run it and the manifest/discovery negative tests with
 `cargo test -p iris-ng1 --lib --features gputrace,rex-jit,rexdiag rex3_corpus_`.
 
-To intentionally regenerate, set `REX3_CORPUS_OUT` to an **existing relative**
+To intentionally regenerate, set `IRIS_REX_CORPUS_OUT` to an **existing relative**
 directory containing a pre-existing, regular, non-link `.rex3-corpus-root`
 file. The checked-in corpus already has one. For a fresh scratch output,
 create the directory and anchor yourself **before** running the generator; it
@@ -49,7 +49,7 @@ never creates or overwrites the anchor. For example, in PowerShell:
 ```powershell
 New-Item -ItemType Directory -Path 'target\rex3-corpus-output'
 New-Item -ItemType File -Path 'target\rex3-corpus-output\.rex3-corpus-root'
-$env:REX3_CORPUS_OUT = 'target\rex3-corpus-output'
+$env:IRIS_REX_CORPUS_OUT = 'target\rex3-corpus-output'
 cargo test -p iris-ng1 --lib --features gputrace,rex-jit,rexdiag rex3_corpus_generate -- --ignored --nocapture
 ```
 
@@ -79,7 +79,7 @@ tests use in-memory readers. To additionally exercise real filesystem links
 and replacement, explicitly select a writable build directory:
 
 ```sh
-REX3_CORPUS_IO_DIR=target cargo test -p iris-ng1 --lib --features gputrace,rex-jit,rexdiag rex3_corpus_filesystem_security -- --ignored --nocapture
+IRIS_REX_CORPUS_IO_DIR=target cargo test -p iris-ng1 --lib --features gputrace,rex-jit,rexdiag rex3_corpus_filesystem_security -- --ignored --nocapture
 ```
 
 The test provisions its own anchor before invoking the generator, validates the

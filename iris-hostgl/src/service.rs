@@ -885,10 +885,7 @@ fn log_host_strings() {
 /// strings also go to the log either way, so a bug report has them without
 /// anyone having to reproduce it twice.
 fn substituted(name: u32) -> Option<&'static str> {
-    use std::sync::OnceLock;
-    static PASS_THROUGH: OnceLock<bool> = OnceLock::new();
-
-    if *PASS_THROUGH.get_or_init(|| std::env::var("IRIS_HOSTGL_STRINGS").as_deref() == Ok("host")) {
+    if iris_env::HOSTGL_STRINGS.is("host") {
         return None;
     }
     match name {
@@ -977,9 +974,8 @@ pub fn merge(writes: Writes) -> Writes {
 /// with its first argument words, up to 4000 of them. `IRIS_HOSTGL_CALLS=Tex`
 /// is every texture call.
 fn trace_call(op: usize, c: &[u8]) {
-    static WANT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     static LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(4000);
-    let Some(filter) = WANT.get_or_init(|| std::env::var("IRIS_HOSTGL_CALLS").ok().filter(|v| !v.is_empty())) else {
+    let Some(filter) = iris_env::HOSTGL_CALLS.get() else {
         return;
     };
     let name = calls::NAMES.get(op).copied().unwrap_or("?");
@@ -996,7 +992,7 @@ fn trace_call(op: usize, c: &[u8]) {
         }
         false
     };
-    if name.contains(filter.as_str()) && take() {
+    if name.contains(filter) && take() {
         let args: Vec<String> = (1..c.len().min(40) / 4)
             .map(|i| format!("{:#x}", u32::from_be_bytes([c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]])))
             .collect();

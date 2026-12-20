@@ -114,14 +114,14 @@ impl Source {
         let name = self.label.replace(['/', ' '], "_");
         // IRIS_WGPU_DUMP=<dir>: the composed WGSL of every kernel, for
         // offline tools.
-        if let Ok(dir) = std::env::var("IRIS_WGPU_DUMP") {
+        if let Some(dir) = iris_env::WGPU_DUMP.get() {
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(format!("{dir}/{name}.wgsl"), &text);
         }
         // IRIS_WGPU_LOAD=<dir>: compile <dir>/<kernel>.wgsl instead, where
         // there is one (a dumped kernel, edited), to try a change without a
         // rebuild.
-        if let Ok(dir) = std::env::var("IRIS_WGPU_LOAD") {
+        if let Some(dir) = iris_env::WGPU_LOAD.get() {
             if let Ok(t) = std::fs::read_to_string(format!("{dir}/{name}.wgsl")) {
                 log::warn!("wgpu: {} loaded from {dir}", self.label);
                 text = t;

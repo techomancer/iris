@@ -72,5 +72,5 @@ an emitter.
   writes to registers outside `is_data_reg` invalidate its cached,
   register-derived part, and each primitive memoises its last shader.
 
-`GR4_JIT_DISASM=1` prints a shader's machine code;
+`IRIS_MGRAS_JIT_DISASM=1` prints a shader's machine code;
 `bench_interpreter_vs_jit` (ignored test) times the two engines.

@@ -4,8 +4,8 @@
 //! By default a test that finds no usable adapter prints why and returns,
 //! so `cargo test --features wgpu` still passes on a host without a GPU.
 //! That return is a pass, so a CI job that means to test the GPU path sets
-//! `IRIS_GPU_TESTS=require`: then a missing adapter fails the test with the
-//! reason, rather than passing it with nothing run. `IRIS_GPU_TESTS=software`
+//! `IRIS_TEST_GPU=require`: then a missing adapter fails the test with the
+//! reason, rather than passing it with nothing run. `IRIS_TEST_GPU=software`
 //! requires one too, and asks `gpu` for wgpu's fallback adapter (WARP on
 //! D3D12, lavapipe or SwiftShader on Vulkan) even where a hardware one
 //! exists. Boards opened through their configuration (`gate::open_raster_gpu`)
@@ -16,10 +16,10 @@ use std::sync::Arc;
 use super::device::{Gpu, GpuOptions};
 
 fn mode() -> String {
-    std::env::var("IRIS_GPU_TESTS").unwrap_or_default().to_ascii_lowercase()
+    iris_env::TEST_GPU.get().unwrap_or_default().to_ascii_lowercase()
 }
 
-/// Whether `IRIS_GPU_TESTS` is `require` or `software`.
+/// Whether `IRIS_TEST_GPU` is `require` or `software`.
 pub fn required() -> bool {
     matches!(mode().as_str(), "require" | "software")
 }
@@ -33,9 +33,9 @@ pub fn options() -> GpuOptions {
 /// otherwise print the reason (the caller then returns).
 pub fn skip(what: impl std::fmt::Display) {
     if required() {
-        panic!("IRIS_GPU_TESTS={}, and no GPU: {what}", mode());
+        panic!("IRIS_TEST_GPU={}, and no GPU: {what}", mode());
     }
-    eprintln!("skipped (no GPU; set IRIS_GPU_TESTS=require to fail instead): {what}");
+    eprintln!("skipped (no GPU; set IRIS_TEST_GPU=require to fail instead): {what}");
 }
 
 /// The tests' device (`options`), or None after `skip`.

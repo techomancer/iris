@@ -7,6 +7,7 @@ license = "BSD-3-Clause"
 
 [dependencies]
 iris-hostcall = { path = "../iris-hostcall" }
+iris-env = { path = "../iris-env" }
 log = "0.4"
 
 # Backends: Apple's OpenGL.framework (CGL) on the Mac, EGL with libGL (glvnd)

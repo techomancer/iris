@@ -9,7 +9,7 @@
 //! PNGs in `testdata/golden/frames/`, so a deliberate change can be judged
 //! by how far the frame moved, not only that it did.
 //!
-//! The default check is bit-exact. `VPRO_GOLDEN=tolerance` lets a scene whose
+//! The default check is bit-exact. `IRIS_VPRO_GOLDEN=tolerance` lets a scene whose
 //! hash changed pass while it stays inside the limits `scenes.tsv` keeps for
 //! it, measured against the reference images: for each plane, the number of
 //! pixels that differ by more than the scene's per-channel delta. That is the
@@ -220,7 +220,7 @@ pub fn save_entries(e: &BTreeMap<String, Entry>) {
         "# VPro draw-level goldens (iris-odyssey/src/golden). One scene a line:\n\
          #   name  hash(blake3 of colour, depth, stencil)  colour_delta colour_bad depth_delta depth_bad stencil_bad\n\
          # The hash is the default, bit-exact check. The five numbers are the limits for\n\
-         # VPRO_GOLDEN=tolerance: pixels past colour_delta (per channel) or depth_delta (24-bit\n\
+         # IRIS_VPRO_GOLDEN=tolerance: pixels past colour_delta (per channel) or depth_delta (24-bit\n\
          # word) may number at most colour_bad / depth_bad, and at most stencil_bad stencil pixels\n\
          # may differ. Edit them by hand per scene; blessing keeps what is there.\n",
     );
@@ -248,12 +248,12 @@ pub fn render_counted(name: &str) -> (Frame, usize) {
 /// The scene's own test holds the inline frame to its golden hash, so a
 /// threaded frame with that hash is the inline frame. The scene is drawn
 /// inline here only when the hashes differ, or under
-/// `VPRO_GOLDEN=tolerance`, where the inline frame may have moved off its
+/// `IRIS_VPRO_GOLDEN=tolerance`, where the inline frame may have moved off its
 /// golden.
 #[test]
 fn every_scene_draws_the_same_on_the_raster_and_back_end_threads() {
     let goldens = load_entries();
-    let exact = !std::env::var("VPRO_GOLDEN").is_ok_and(|v| v == "tolerance");
+    let exact = !iris_env::VPRO_GOLDEN.is("tolerance");
     for name in scenes::NAMES {
         let mut c = scenes::Ctx::new();
         c.board.raster.start_threads(true);
@@ -294,7 +294,7 @@ pub fn check(name: &str) {
         Some(r) => {
             let d = distance(&f, &r, &e.tol);
             let within = d.within(&e.tol);
-            if within && std::env::var("VPRO_GOLDEN").is_ok_and(|v| v == "tolerance") {
+            if within && iris_env::VPRO_GOLDEN.is("tolerance") {
                 eprintln!("{name}: hash moved, within tolerance: {d:?}");
                 return;
             }
@@ -302,7 +302,7 @@ pub fn check(name: &str) {
         }
         None => "no reference image".to_string(),
     };
-    if let Ok(dir) = std::env::var("VPRO_GOLDEN_OUT") {
+    if let Some(dir) = iris_env::VPRO_GOLDEN_OUT.get() {
         // The failing frame's colour, for looking at; the references stay put.
         std::fs::create_dir_all(&dir).unwrap();
         let p = Path::new(&dir).join(format!("{name}.colour.png"));
@@ -313,15 +313,15 @@ pub fn check(name: &str) {
 }
 
 /// Re-take every scene's hash and reference images, keeping tolerances.
-/// `VPRO_GOLDEN_BLESS=1 cargo test --release --lib odyssey::golden::bless -- --ignored`
+/// `IRIS_VPRO_GOLDEN_BLESS=1 cargo test --release --lib odyssey::golden::bless -- --ignored`
 #[test]
 #[ignore]
 fn bless() {
-    if std::env::var("VPRO_GOLDEN_BLESS").is_err() {
-        panic!("set VPRO_GOLDEN_BLESS=1: blessing rewrites the goldens");
+    if !iris_env::VPRO_GOLDEN_BLESS.on() {
+        panic!("set IRIS_VPRO_GOLDEN_BLESS=1: blessing rewrites the goldens");
     }
     let mut entries = load_entries();
-    let only = std::env::var("VPRO_GOLDEN_SCENE").ok();
+    let only = iris_env::VPRO_GOLDEN_SCENE.get();
     let mut blank = vec![];
     for name in scenes::NAMES {
         if only.as_deref().is_some_and(|o| o != *name) {

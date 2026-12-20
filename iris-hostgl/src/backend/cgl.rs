@@ -7,7 +7,7 @@
 //! hand one over; an IOSurface is linear and shared by construction. Render
 //! into it through a rectangle texture and its base address is those same
 //! pixels, so presenting a frame costs a memcpy rather than a readback.
-//! `IRIS_HOSTGL_NOSURFACE=1` turns it off, which is how the two paths are
+//! `IRIS_HOSTGL_SURFACES=0` turns it off, which is how the two paths are
 //! compared.
 
 use std::ffi::c_void;
@@ -111,7 +111,7 @@ impl Cgl {
             // SAFETY: a plain dlopen of a system framework this crate links anyway.
             unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) as usize }
         }) as *mut c_void;
-        let surfaces = std::env::var("IRIS_HOSTGL_NOSURFACE").as_deref() != Ok("1");
+        let surfaces = iris_env::HOSTGL_SURFACES.on();
         Cgl { framework, surfaces }
     }
 }

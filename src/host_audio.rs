@@ -33,16 +33,16 @@ const MAX_LATENCY: Duration = Duration::from_millis(100);
 /// the configuration cannot work: an unwritable `file`, a host this
 /// platform does not have.
 ///
-/// The variable `capture_var`, if set to a file, also records what the
+/// The variable `capture`, if set to a file, also records what the
 /// host is given, as a WAV at the host device's rate.
-pub fn open_output(audio: &AudioConfig, who: &str, channels: usize, rate: u32, capture_var: &str) -> Option<Output> {
-    Some(open_outputs(audio, who, channels, &[rate], capture_var)?.remove(0))
+pub fn open_output(audio: &AudioConfig, who: &str, channels: usize, rate: u32, capture: &'static iris_env::Text) -> Option<Output> {
+    Some(open_outputs(audio, who, channels, &[rate], capture)?.remove(0))
 }
 
 /// [`open_output`] for a device with several DACs: an output for each of
 /// `rates`, in that order, each with a rate of its own to change, all
 /// playing mixed into one host stream.
-pub fn open_outputs(audio: &AudioConfig, who: &str, channels: usize, rates: &[u32], capture_var: &str) -> Option<Vec<Output>> {
+pub fn open_outputs(audio: &AudioConfig, who: &str, channels: usize, rates: &[u32], capture: &'static iris_env::Text) -> Option<Vec<Output>> {
     let choice = match (&audio.file, audio.host) {
         (Some(path), _) => BackendChoice::File(path.clone()),
         (None, AudioHost::Default) => BackendChoice::Default,
@@ -63,7 +63,7 @@ pub fn open_outputs(audio: &AudioConfig, who: &str, channels: usize, rates: &[u3
         null_fallback: true,
         // A file has no clock of its own to follow.
         max_adjust: if audio.file.is_some() { 0.0 } else { OutputConfig::default().max_adjust },
-        tee: std::env::var_os(capture_var).map(Into::into),
+        tee: capture.get().map(Into::into),
         ..Default::default()
     }).collect();
     let opened = Audio::named(choice, "IRIS").and_then(|a| Ok((a.backend(), a.open_outputs(&configs)?)));
@@ -190,14 +190,14 @@ pub(crate) mod test_signal {
     /// PulseAudio source that hears the default output, such as a null
     /// sink's monitor: `default:iris_sink.monitor`. Linux only: recording
     /// is done with `parec`.
-    pub(crate) const LOOPBACK_VAR: &str = "IRIS_AUDIO_LOOPBACK";
+    pub(crate) static LOOPBACK: &iris_env::Text = &iris_env::AUDIO_LOOPBACK;
 
     /// Where a test hears what a card sent to the host.
     pub(crate) enum Backend {
         /// A `file:` audio backend of the test's own. Needs no sound card.
         File,
         /// The host's real default output, recorded back through the
-        /// loopback [`LOOPBACK_VAR`] names: the host backend, the sound
+        /// loopback [`LOOPBACK`] names: the host backend, the sound
         /// server and its mixer, none of which the file goes through.
         RealDevice,
     }
@@ -225,7 +225,7 @@ pub(crate) mod test_signal {
 
     impl Listener {
         /// A listener on `backend`, or `None` when a real device is asked
-        /// for and [`LOOPBACK_VAR`] is unset: the test prints why it skipped
+        /// for and [`LOOPBACK`] is unset: the test prints why it skipped
         /// and passes, so a plain `cargo test`, and a machine whose speakers
         /// nothing records, stay green. With the variable set, a loopback
         /// that cannot be opened fails the test.
@@ -236,12 +236,11 @@ pub(crate) mod test_signal {
                     Some(Self { cfg, ear: Ear::File(path) })
                 }
                 Backend::RealDevice => {
-                    let Some(spec) = std::env::var_os(LOOPBACK_VAR) else {
-                        eprintln!("SKIPPED: {LOOPBACK_VAR} not set (no loopback audio device on this host)");
+                    let Some(spec) = LOOPBACK.get() else {
+                        eprintln!("SKIPPED: {} not set (no loopback audio device on this host)", LOOPBACK.name);
                         return None;
                     };
-                    let spec = spec.into_string().unwrap_or_else(|s| panic!("{LOOPBACK_VAR}={s:?}: not UTF-8"));
-                    Some(Self::loopback(&spec))
+                    Some(Self::loopback(spec))
                 }
             }
         }
@@ -249,23 +248,25 @@ pub(crate) mod test_signal {
         #[cfg(target_os = "linux")]
         fn loopback(spec: &str) -> Self {
             use crate::config::AudioHost;
+            let var = LOOPBACK.name;
             static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
             let (host, source) = spec
                 .split_once(':')
-                .unwrap_or_else(|| panic!("{LOOPBACK_VAR}={spec}: want <output host>:<capture source>"));
+                .unwrap_or_else(|| panic!("{var}={spec}: want <output host>:<capture source>"));
             let host = match host {
                 "default" => AudioHost::Default,
                 "pulse" | "pulseaudio" => AudioHost::Pulse,
-                _ => panic!("{LOOPBACK_VAR}={spec}: the output host is default or pulse"),
+                _ => panic!("{var}={spec}: the output host is default or pulse"),
             };
-            let rec = loopback::Recorder::open(source).unwrap_or_else(|e| panic!("{LOOPBACK_VAR}={spec}: {e}"));
+            let rec = loopback::Recorder::open(source).unwrap_or_else(|e| panic!("{var}={spec}: {e}"));
             Self { cfg: AudioConfig { host, ..AudioConfig::default() }, ear: Ear::Loopback(rec, serial) }
         }
 
         #[cfg(not(target_os = "linux"))]
         fn loopback(spec: &str) -> Self {
-            panic!("{LOOPBACK_VAR}={spec}: recording a loopback is not built for this platform");
+            let var = LOOPBACK.name;
+            panic!("{var}={spec}: recording a loopback is not built for this platform");
         }
 
         /// Stop listening and give what was heard. A file is removed.
@@ -585,7 +586,7 @@ mod tests {
     use std::time::Instant;
 
     fn open(cfg: &AudioConfig, channels: usize) -> Option<Output> {
-        open_output(cfg, "test", channels, FILE_RATE, "IRIS_TEST_CAPTURE")
+        open_output(cfg, "test", channels, FILE_RATE, &iris_env::TEST_CAPTURE)
     }
 
     /// One layout for every card: each output's counts, then the stream's.
@@ -741,7 +742,7 @@ mod tests {
         };
         let rate = 44100;
         let (mut out, mut host) = match &ear {
-            Some(ear) => (open_output(&ear.cfg, "test", 2, rate, "IRIS_TEST_CAPTURE").expect("the output opens"), None),
+            Some(ear) => (open_output(&ear.cfg, "test", 2, rate, &iris_env::TEST_CAPTURE).expect("the output opens"), None),
             None => {
                 let (out, host) = detached(rate, 2);
                 (out, Some(host))

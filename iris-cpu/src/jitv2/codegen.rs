@@ -345,12 +345,11 @@ static CODEGEN_OPT_LEVEL_SPEED: std::sync::atomic::AtomicBool = std::sync::atomi
 
 /// `IRIS_JIT_REGALLOC`, when it names an allocator Cranelift has.
 fn jit_regalloc_override() -> Option<&'static str> {
-    static V: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
-    *V.get_or_init(|| match std::env::var("IRIS_JIT_REGALLOC").as_deref() {
-        Ok("single_pass") => Some("single_pass"),
-        Ok("backtracking") => Some("backtracking"),
+    match iris_env::JIT_REGALLOC.get() {
+        Some("single_pass") => Some("single_pass"),
+        Some("backtracking") => Some("backtracking"),
         _ => None,
-    })
+    }
 }
 
 /// Whether Cranelift runs its IR verifier on every compile. It only checks
@@ -360,10 +359,7 @@ fn jit_regalloc_override() -> Option<&'static str> {
 /// (including integration tests and bins such as `jitv2-verify`) set
 /// `IRIS_JIT_VERIFY=1` to get a panic at compile time instead of a miscompile.
 fn verify_ir_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        cfg!(any(test, feature = "developer")) || matches!(std::env::var("IRIS_JIT_VERIFY").as_deref(), Ok("1") | Ok("on"))
-    })
+    cfg!(any(test, feature = "developer")) || iris_env::JIT_VERIFY.on()
 }
 
 /// How many consecutive head instructions may share ONE pending-interrupt
@@ -439,7 +435,7 @@ static CODEGEN_INTERRUPT_RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::
 ///
 /// When fewer registers than the function touches are allowed, the ones with
 /// the most uses inside loops win, and a function without a loop caches
-/// none (`pick_cached_gprs`). `j2 gprcache <n>` / `IRIS_GPRCACHE` set it.
+/// none (`pick_cached_gprs`). `j2 gprcache <n>` / `IRIS_JIT_GPRCACHE` set it.
 static CODEGEN_GPR_CACHE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(DEFAULT_GPR_CACHE);
 
 /// Default budget. Cached registers stay live across the callouts in a loop
@@ -451,13 +447,12 @@ static CODEGEN_GPR_CACHE: std::sync::atomic::AtomicU32 = std::sync::atomic::Atom
 /// ten; its figure is by that count, not yet by measurement.
 pub const DEFAULT_GPR_CACHE: u32 = if cfg!(target_arch = "aarch64") { 10 } else { 6 };
 
-/// `IRIS_GPRCACHE_EVERYWHERE`: cache registers in functions without a loop
+/// `IRIS_JIT_GPRCACHE_EVERYWHERE`: cache registers in functions without a loop
 /// too, ranked by plain use count. Slower to compile and no faster to run
 /// (see `pick_cached_gprs`); it exists so a test run can put every
 /// instruction of every region behind the cache.
 fn gpr_cache_everywhere() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("IRIS_GPRCACHE_EVERYWHERE").is_some())
+    iris_env::JIT_GPRCACHE_EVERYWHERE.on()
 }
 
 /// Every GPR but `r0`, which is a constant and never cached.
@@ -624,9 +619,9 @@ impl Codegen {
         // `IRIS_JIT_OPT=none|speed` seeds the level once, so a whole run
         // (not just code compiled after a `j2 opt`) can be measured at it.
         static SEED: std::sync::Once = std::sync::Once::new();
-        SEED.call_once(|| match std::env::var("IRIS_JIT_OPT").as_deref() {
-            Ok("none") => CODEGEN_OPT_LEVEL_SPEED.store(false, std::sync::atomic::Ordering::Relaxed),
-            Ok("speed") => CODEGEN_OPT_LEVEL_SPEED.store(true, std::sync::atomic::Ordering::Relaxed),
+        SEED.call_once(|| match iris_env::JIT_OPT.get() {
+            Some("none") => CODEGEN_OPT_LEVEL_SPEED.store(false, std::sync::atomic::Ordering::Relaxed),
+            Some("speed") => CODEGEN_OPT_LEVEL_SPEED.store(true, std::sync::atomic::Ordering::Relaxed),
             _ => {}
         });
         CODEGEN_OPT_LEVEL_SPEED.load(std::sync::atomic::Ordering::Relaxed)
@@ -661,7 +656,7 @@ impl Codegen {
     ///
     /// (Note `developer` separately forces `opt_level=none` via
     /// `CODEGEN_OPT_LEVEL_SPEED`, so the GPR forwarding this knob unlocks
-    /// won't show up in emitted code there without `IRIS_OPT_SPEED=1`. The
+    /// won't show up in emitted code there without `IRIS_JIT_OPT=speed`. The
     /// deferral itself is still exercised, which is what a correctness boot
     /// is for.) See
     /// `clanker/jitv2/interrupt-check-frequency-gates-gpr-forwarding.md`.
@@ -669,7 +664,7 @@ impl Codegen {
         if cfg!(feature = "jitv2_lockstep") {
             return 1;
         }
-        // `IRIS_INTRUN` seeds the initial value, once, so that every compile
+        // `IRIS_JIT_INTRUN` seeds the initial value, once, so that every compile
         // path picks it up — not just the ones that call `set_interrupt_run`
         // explicitly. Without this, running a test suite with the env var set
         // silently measured/verified the default instead (the equivalence
@@ -677,7 +672,8 @@ impl Codegen {
         // setter). An explicit `j2 intrun` still overrides it afterwards.
         static SEED: std::sync::Once = std::sync::Once::new();
         SEED.call_once(|| {
-            if let Some(n) = std::env::var("IRIS_INTRUN").ok().and_then(|v| v.parse::<u32>().ok()) {
+            if let Some(n) = iris_env::JIT_INTRUN.get() {
+                let n = u32::try_from(n).unwrap_or(u32::MAX);
                 CODEGEN_INTERRUPT_RUN.store(n.clamp(1, MAX_INTERRUPT_RUN), std::sync::atomic::Ordering::Relaxed);
             }
         });
@@ -700,7 +696,8 @@ impl Codegen {
         }
         static SEED: std::sync::Once = std::sync::Once::new();
         SEED.call_once(|| {
-            if let Some(n) = std::env::var("IRIS_GPRCACHE").ok().and_then(|v| v.parse::<u32>().ok()) {
+            if let Some(n) = iris_env::JIT_GPRCACHE.get() {
+                let n = u32::try_from(n).unwrap_or(u32::MAX);
                 CODEGEN_GPR_CACHE.store(n.min(MAX_GPR_CACHE), std::sync::atomic::Ordering::Relaxed);
             }
         });
@@ -1754,7 +1751,7 @@ impl Codegen {
         // dispatch head. Each holds its own copy of the word (`EntryCopy`
         // Internal and External), and the two join at the word's successors.
         let mut entry_body_blocks: std::collections::HashMap<WordOffset, Block> = std::collections::HashMap::new();
-        // `j2 entrypre on` (or IRIS_ENTRY_PREAMBLE=1) forces the entry word's
+        // `j2 entrypre on` (or IRIS_JIT_ENTRY_PREAMBLE=1) forces the entry word's
         // own preamble back on by NOT building the bypass blocks: with the map
         // empty the dispatch head falls through to `entry_word_block_for(w)`,
         // which runs the preamble like every other word. Costs one relaxed
@@ -2647,7 +2644,7 @@ impl Codegen {
         // which stores/loads it could prove alias-free, where the barriers sit,
         // and what the block structure actually is. Printed pre-`define_function`
         // because that call consumes/clears the context.
-        if std::env::var_os("IRIS_JIT_CLIF").is_some() {
+        if iris_env::JIT_CLIF.on() {
             println!("===CLIF===");
             println!("{}", self.ctx.func.display());
         }
@@ -4148,7 +4145,7 @@ impl MemSize {
 /// followed by `j2 flush` is what actually switches a running system, which is
 /// how it gets A/B'd on live IRIX where rebuilding is impractical.
 ///
-/// `IRIS_NO_INLINE_MEM=1` in the environment forces it off at startup, for
+/// `IRIS_JIT_INLINE_MEM=0` in the environment forces it off at startup, for
 /// scripted benchmark runs that never touch the monitor.
 ///
 /// Defaults on: both `tcache` and non-`tcache` builds pass `cpu-tests`
@@ -4184,7 +4181,7 @@ pub fn inline_mem_enabled() -> bool {
         return false;
     }
     INLINE_MEM_INIT.call_once(|| {
-        if std::env::var_os("IRIS_NO_INLINE_MEM").is_some() {
+        if !iris_env::JIT_INLINE_MEM.on() {
             INLINE_MEM_ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
         }
     });
@@ -4835,7 +4832,7 @@ impl JitConsts {
         // method's callers.
         // Cranelift rematerializes the constant at every call site rather
         // than hoisting it (504 copies of one address in a single real
-        // region), costing +13.7% code. Gated off; flip via IRIS_BAKE_HOOKS=1
+        // region), costing +13.7% code. Gated off; flip via IRIS_JIT_BAKE_HOOKS=1
         // to re-measure if a future Cranelift changes that.
         if !bake_hooks_enabled() { return None; }
         let core = self.core_addr()?;
@@ -4884,8 +4881,7 @@ fn emit_hook_callee(ctx: &mut EmitCtx, field_offset: i32) -> Value {
 /// Opt-in switch for baking hook addresses as call-target immediates.
 /// Off by default: measured +13.7% code on real regions (see `hook_addr`).
 fn bake_hooks_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("IRIS_BAKE_HOOKS").is_some())
+    iris_env::JIT_BAKE_HOOKS.on()
 }
 
 /// `emit_hook_callee` for the shared blocks, which are built with a bare
@@ -4965,7 +4961,7 @@ static MEM_HELPERS_INIT: std::sync::Once = std::sync::Once::new();
 
 pub fn mem_helpers_enabled() -> bool {
     MEM_HELPERS_INIT.call_once(|| {
-        if std::env::var_os("IRIS_MEM_HELPERS").is_some() {
+        if iris_env::JIT_MEM_HELPERS.on() {
             MEM_HELPERS_ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     });
@@ -4984,12 +4980,10 @@ pub fn set_mem_helpers_enabled(on: bool) {
     MEM_HELPERS_ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Whether `IRIS_JIT_DISASM` is present to request machine-code dumps. Read once and
-/// cached — `compile_region` consults it per region, and this keeps that to
-/// an atomic load rather than a `getenv` walk.
+/// Whether `IRIS_JIT_DISASM` asks for machine-code dumps. `compile_region`
+/// consults it per region; the registry makes that an atomic load.
 fn jit_disasm_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("IRIS_JIT_DISASM").is_some())
+    iris_env::JIT_DISASM.on()
 }
 
 /// Offset compiled code adds to the core pointer when passing it as a

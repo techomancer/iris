@@ -83,4 +83,4 @@ exclusive with `lightning` (`src/lib.rs` `compile_error!`), and a timing-shaped
 bug may only reproduce at full JIT speed — a `developer`-gated detector would
 have been unusable for its own purpose.
 
-`IRIS_NO_FETCH_VERIFY=1` disables it at startup.
+`IRIS_CPU_FETCH_VERIFY=0` disables it at startup.

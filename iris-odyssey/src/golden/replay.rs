@@ -5,16 +5,16 @@
 //! planes are hashed at checkpoints and compared with the hashes kept
 //! beside the recording in `testdata/replay/<name>.hashes`. The recordings
 //! themselves stay out of git (see `testdata/README.md`); they are found in
-//! `VPRO_REPLAY_DIR`, default `ignore/vpro-golden/` under the checkout.
+//! `IRIS_VPRO_REPLAY_DIR`, default `ignore/vpro-golden/` under the checkout.
 //!
-//! `VPRO_REPLAY=<file.rec>` replays one file, `VPRO_REPLAY_OUT=<file.png>`
-//! saves the screen it composes, `VPRO_REPLAY_DUMP=<dir>` board memory as
+//! `IRIS_VPRO_REPLAY=<file.rec>` replays one file, `IRIS_VPRO_REPLAY_OUT=<file.png>`
+//! saves the screen it composes, `IRIS_VPRO_REPLAY_DUMP=<dir>` board memory as
 //! `board.bin`, as `vpro fbdump` writes it (to diff against a live board's
-//! dump), `VPRO_REPLAY_BLESS=1` with
+//! dump), `IRIS_VPRO_REPLAY_BLESS=1` with
 //! `cargo test ... replay_bless -- --ignored` re-takes every recording's
-//! checkpoints. `VPRO_REPLAY_LIMIT=<n>` stops after n records, so a dump
-//! shows the board there; `VPRO_REPLAY_THREADS=1` draws on the raster and
-//! back-end threads; `VPRO_REPLAY_GPU=1` draws on the GPU raster unit
+//! checkpoints. `IRIS_VPRO_REPLAY_LIMIT=<n>` stops after n records, so a dump
+//! shows the board there; `IRIS_VPRO_REPLAY_THREADS=1` draws on the raster and
+//! back-end threads; `IRIS_VPRO_REPLAY_GPU=1` draws on the GPU raster unit
 //! (with the `wgpu` feature).
 
 use crate::board::{Board, ODSY_HEIGHT, ODSY_WIDTH};
@@ -45,14 +45,14 @@ pub struct ReplayMem {
     /// one recording on different raster units read back the same pixels
     /// exactly when this matches.
     pub writes: Mutex<(blake3::Hasher, u64)>,
-    /// `VPRO_REPLAY_WRITES=<file>`: each write as a line, address and words.
+    /// `IRIS_VPRO_REPLAY_WRITES=<file>`: each write as a line, address and words.
     log: Option<Mutex<std::io::BufWriter<std::fs::File>>>,
 }
 
 impl ReplayMem {
     pub fn new(recs: &[Rec]) -> Self {
         let reads = recs.iter().filter(|r| matches!(r, Rec::DmaBlock { .. } | Rec::DmaByte { .. })).cloned().collect();
-        let log = std::env::var("VPRO_REPLAY_WRITES").ok().and_then(|f| std::fs::File::create(f).ok()).map(|f| Mutex::new(std::io::BufWriter::new(f)));
+        let log = iris_env::VPRO_REPLAY_WRITES.get().and_then(|f| std::fs::File::create(f).ok()).map(|f| Mutex::new(std::io::BufWriter::new(f)));
         ReplayMem { reads, next: Mutex::new(0), mismatches: Mutex::new(0), writes: Mutex::new((blake3::Hasher::new(), 0)), log }
     }
     pub fn consumed(&self) -> (usize, usize) {
@@ -186,12 +186,12 @@ pub struct Opts {
 }
 
 impl Opts {
-    /// `VPRO_REPLAY_GPU`, `VPRO_REPLAY_LAZY`, `VPRO_REPLAY_TICK`.
+    /// `IRIS_VPRO_REPLAY_GPU`, `IRIS_VPRO_REPLAY_LAZY`, `IRIS_VPRO_REPLAY_TICK`.
     pub fn from_env() -> Opts {
         Opts {
-            gpu: std::env::var("VPRO_REPLAY_GPU").is_ok(),
-            lazy: std::env::var("VPRO_REPLAY_LAZY").is_ok(),
-            tick: std::env::var("VPRO_REPLAY_TICK").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0),
+            gpu: iris_env::VPRO_REPLAY_GPU.on(),
+            lazy: iris_env::VPRO_REPLAY_LAZY.on(),
+            tick: iris_env::VPRO_REPLAY_TICK.get().map(|n| n as usize).filter(|&n| n > 0),
         }
     }
 }
@@ -218,20 +218,20 @@ pub fn run_with(recs: &[Rec], setup: impl FnOnce(&mut Board), every: usize, opts
     let mem = Arc::new(ReplayMem::new(recs));
     b.guest = Some(mem.clone());
     setup(&mut b);
-    // VPRO_REPLAY_TRACE=<file>: the annotated trace of the replay (`gputrace`
+    // IRIS_VPRO_REPLAY_TRACE=<file>: the annotated trace of the replay (`gputrace`
     // builds). A test replaying several sessions writes <file>, <file>.1 ...
-    if let Ok(path) = std::env::var("VPRO_REPLAY_TRACE") {
+    if let Some(path) = iris_env::VPRO_REPLAY_TRACE.get() {
         static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = if n == 0 { path } else { format!("{path}.{n}") };
-        b.trace.start(&path, crate::trace::TRACE_ALL).expect("VPRO_REPLAY_TRACE");
+        let path = if n == 0 { path.to_string() } else { format!("{path}.{n}") };
+        b.trace.start(&path, crate::trace::TRACE_ALL).expect("IRIS_VPRO_REPLAY_TRACE");
     }
-    // VPRO_REPLAY_GPU=1: draw on the GPU raster unit.
+    // IRIS_VPRO_REPLAY_GPU=1: draw on the GPU raster unit.
     if opts.gpu {
         #[cfg(feature = "wgpu")]
         {
             b.enable_gpu(&iris_display::wgpu::GpuOptions::default()).expect("the GPU raster unit");
-            // VPRO_REPLAY_LAZY=1: no readbacks between checkpoints, to time
+            // IRIS_VPRO_REPLAY_LAZY=1: no readbacks between checkpoints, to time
             // the GPU path alone (the planes the front end reads go stale,
             // so the checkpoints are not expected to hold).
             if opts.lazy {
@@ -239,15 +239,15 @@ pub fn run_with(recs: &[Rec], setup: impl FnOnce(&mut Board), every: usize, opts
             }
         }
         #[cfg(not(feature = "wgpu"))]
-        panic!("VPRO_REPLAY_GPU needs a build with the wgpu feature");
+        panic!("IRIS_VPRO_REPLAY_GPU needs a build with the wgpu feature");
     }
-    // VPRO_REPLAY_THREADS=1: draw on the raster and back-end threads, as a
+    // IRIS_VPRO_REPLAY_THREADS=1: draw on the raster and back-end threads, as a
     // running machine does; the checkpoints must not move.
-    let threads = std::env::var("VPRO_REPLAY_THREADS").is_ok();
+    let threads = iris_env::VPRO_REPLAY_THREADS.on();
     if threads {
-        // VPRO_REPLAY_POOL=<threads>,<tile>: the pipeline's workers and tile
+        // IRIS_VPRO_REPLAY_POOL=<threads>,<tile>: the pipeline's workers and tile
         // size (default 2, 32, as `[graphics]`).
-        if let Ok(v) = std::env::var("VPRO_REPLAY_POOL") {
+        if let Some(v) = iris_env::VPRO_REPLAY_POOL.get() {
             let mut it = v.split(',').map(|n| n.trim().parse::<u32>().unwrap_or(0));
             let (n, t) = (it.next().unwrap_or(2), it.next().unwrap_or(32));
             b.raster.set_pool(n.max(1) as usize, t);
@@ -255,14 +255,14 @@ pub fn run_with(recs: &[Rec], setup: impl FnOnce(&mut Board), every: usize, opts
         b.raster.start();
     }
     let mut rep = Report { records: recs.len(), ..Default::default() };
-    // VPRO_REPLAY_LIMIT=<n>: stop after n records (to dump the board there).
-    let limit = std::env::var("VPRO_REPLAY_LIMIT").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(usize::MAX);
-    // VPRO_REPLAY_SHOTS=<dir>: the screen at each mark, as mark-NNN.png.
-    let shots = std::env::var("VPRO_REPLAY_SHOTS").ok();
-    // VPRO_REPLAY_EVERY=<n> with VPRO_REPLAY_SHOTS: the screen every n
+    // IRIS_VPRO_REPLAY_LIMIT=<n>: stop after n records (to dump the board there).
+    let limit = iris_env::VPRO_REPLAY_LIMIT.get().map_or(usize::MAX, |n| n as usize);
+    // IRIS_VPRO_REPLAY_SHOTS=<dir>: the screen at each mark, as mark-NNN.png.
+    let shots = iris_env::VPRO_REPLAY_SHOTS.get();
+    // IRIS_VPRO_REPLAY_EVERY=<n> with IRIS_VPRO_REPLAY_SHOTS: the screen every n
     // records too, as rec-NNNNNNNNN.png.
-    let shot_every = std::env::var("VPRO_REPLAY_EVERY").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0);
-    // VPRO_REPLAY_TICK=<n>: end a slice every n stores, as the board's thread
+    let shot_every = iris_env::VPRO_REPLAY_EVERY.get().map(|n| n as usize).filter(|&n| n > 0);
+    // IRIS_VPRO_REPLAY_TICK=<n>: end a slice every n stores, as the board's thread
     // does between runs of stores (`gpu_upload_tick`, the board going idle):
     // the GPU unit then submits mid-stream as it does live.
     let tick = opts.tick;
@@ -371,9 +371,9 @@ pub fn run_with(recs: &[Rec], setup: impl FnOnce(&mut Board), every: usize, opts
 }
 
 pub fn recordings_dir() -> PathBuf {
-    match std::env::var("VPRO_REPLAY_DIR") {
-        Ok(d) => PathBuf::from(d),
-        Err(_) => Path::new(env!("CARGO_MANIFEST_DIR")).join("../ignore/vpro-golden"),
+    match iris_env::VPRO_REPLAY_DIR.get() {
+        Some(d) => PathBuf::from(d),
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../ignore/vpro-golden"),
     }
 }
 
@@ -440,9 +440,9 @@ pub fn replay_file(path: &Path, png: Option<&str>) -> Result<Report, String> {
     if let Some(p) = png {
         save_screen(&board, p);
     }
-    if let Ok(dir) = std::env::var("VPRO_REPLAY_DUMP") {
-        let dir = Path::new(&dir);
-        dump_memory(board.vram.ptr_shared(), dir).map_err(|e| format!("VPRO_REPLAY_DUMP {}: {e}", dir.display()))?;
+    if let Some(dir) = iris_env::VPRO_REPLAY_DUMP.get() {
+        let dir = Path::new(dir);
+        dump_memory(board.vram.ptr_shared(), dir).map_err(|e| format!("IRIS_VPRO_REPLAY_DUMP {}: {e}", dir.display()))?;
         eprintln!("{}: board memory dumped to {}", path.display(), dir.display());
     }
     if rep.dma_mismatched != 0 || rep.dma_used != rep.dma_total {
@@ -454,7 +454,7 @@ pub fn replay_file(path: &Path, png: Option<&str>) -> Result<Report, String> {
     // Read last, so a recording without checkpoints still gives its
     // picture and memory.
     let mut want = load_hashes(path)?;
-    if let Some(limit) = std::env::var("VPRO_REPLAY_LIMIT").ok().and_then(|v| v.parse::<usize>().ok()) {
+    if let Some(limit) = iris_env::VPRO_REPLAY_LIMIT.get().map(|n| n as usize) {
         want.retain(|(i, _)| *i <= limit);
     }
     let failed: Vec<usize> = want.iter().filter(|(i, h)| rep.hashes.iter().find(|(j, _)| j == i).is_none_or(|(_, g)| g != h)).map(|(i, _)| *i).collect();
@@ -495,7 +495,7 @@ fn recordings() -> Vec<PathBuf> {
 
 /// Every recording in the recordings directory replays to its checkpoints.
 /// The two raster units agree on recorded guest sessions: each recording in
-/// `VPRO_PARITY_DIR` (default `ignore/recordings/gpu-cases`) replays on the
+/// `IRIS_VPRO_PARITY_DIR` (default `ignore/recordings/gpu-cases`) replays on the
 /// CPU unit, on the GPU unit, and on the GPU unit ending a board slice every
 /// 64 stores as a running machine does; all three must write the same bytes
 /// to guest memory (the pixels the guest reads back) and leave the same
@@ -505,7 +505,7 @@ fn recordings() -> Vec<PathBuf> {
 #[cfg(feature = "wgpu")]
 #[test]
 fn the_raster_units_agree_on_recorded_sessions() {
-    let dir = std::env::var("VPRO_PARITY_DIR").map(PathBuf::from).unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../ignore/recordings/gpu-cases"));
+    let dir = iris_env::VPRO_PARITY_DIR.get().map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../ignore/recordings/gpu-cases"));
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "rec")).collect())
         .unwrap_or_default();
@@ -537,20 +537,20 @@ fn the_raster_units_agree_on_recorded_sessions() {
 }
 
 /// With no recordings the test says so and passes, since they are not in the
-/// tree; `VPRO_REPLAY_REQUIRE=1` (the script's `replay`) makes that a failure.
+/// tree; `IRIS_VPRO_REPLAY_REQUIRE=1` (the script's `replay`) makes that a failure.
 #[test]
 fn recorded_sessions_replay_to_their_checkpoints() {
-    let files = match std::env::var("VPRO_REPLAY") {
-        Ok(f) => vec![PathBuf::from(f)],
-        Err(_) => recordings(),
+    let files = match iris_env::VPRO_REPLAY.get() {
+        Some(f) => vec![PathBuf::from(f)],
+        None => recordings(),
     };
     if files.is_empty() {
         let msg = format!("no recordings in {}: see testdata/README.md", recordings_dir().display());
-        assert!(std::env::var("VPRO_REPLAY_REQUIRE").is_err(), "{msg}");
+        assert!(!iris_env::VPRO_REPLAY_REQUIRE.on(), "{msg}");
         eprintln!("SKIPPED: {msg}");
         return;
     }
-    let png = std::env::var("VPRO_REPLAY_OUT").ok();
+    let png = iris_env::VPRO_REPLAY_OUT.get();
     let mut errs = vec![];
     for f in &files {
         if let Err(e) = replay_file(f, png.as_deref()) {
@@ -564,7 +564,7 @@ fn recorded_sessions_replay_to_their_checkpoints() {
 #[test]
 #[ignore]
 fn replay_bless() {
-    assert!(std::env::var("VPRO_REPLAY_BLESS").is_ok(), "set VPRO_REPLAY_BLESS=1: blessing rewrites the checkpoints");
+    assert!(iris_env::VPRO_REPLAY_BLESS.on(), "set IRIS_VPRO_REPLAY_BLESS=1: blessing rewrites the checkpoints");
     let files = recordings();
     assert!(!files.is_empty(), "no recordings in {}", recordings_dir().display());
     for f in files {

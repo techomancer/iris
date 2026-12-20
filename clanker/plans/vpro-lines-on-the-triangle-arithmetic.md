@@ -57,7 +57,7 @@ pixels) with lines skipped against drawn, 2026-11-07:
    `LineTri` sharing `weights4`, `fixed::interpolate`, `TriTex` and the
    depth path). Keep pixel order, stipple counting, width replicas,
    ownership and scissor exactly as now. Re-take the line goldens under
-   `VPRO_GOLDEN=tolerance` and inspect.
+   `IRIS_VPRO_GOLDEN=tolerance` and inspect.
 2. **Validate against hardware.** On octopus, run the glprim line cases,
    the line sweep (30 readbacks) and the piglit line tests. Compare with
    the emulated V10 before and after. Prefer whichever t formulation

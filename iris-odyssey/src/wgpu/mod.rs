@@ -54,15 +54,15 @@ pub(crate) const VRAM_MEM: Fragment = Fragment::new("vram_mem.wgsl", include_str
 const TILE_CACHE: Fragment = Fragment::new("vram_mem.wgsl", include_str!("shaders/tile_cache.wgsl"));
 
 /// Whether the raster kernel keeps each tile's blocks in workgroup memory
-/// (`shaders/tile_cache.wgsl`): `VPRO_TILE_CACHE=0` or `1`.
+/// (`shaders/tile_cache.wgsl`): `IRIS_VPRO_TILE_CACHE=0` or `1`.
 fn tile_cache_default() -> bool {
-    std::env::var("VPRO_TILE_CACHE").map(|v| v != "0").unwrap_or(false)
+    iris_env::VPRO_TILE_CACHE.on()
 }
 /// Whether the bin pass tests a triangle's edges at each tile
-/// (`shaders/vpro_bin.wgsl`) or bins it by its box: `VPRO_BIN_EDGES=0`
+/// (`shaders/vpro_bin.wgsl`) or bins it by its box: `IRIS_VPRO_BIN_EDGES=0`
 /// turns the edge test off.
 fn bin_edges_default() -> bool {
-    std::env::var("VPRO_BIN_EDGES").map(|v| v != "0").unwrap_or(true)
+    iris_env::VPRO_BIN_EDGES.on()
 }
 pub(crate) const VIEWS: Fragment = Fragment::new("views.wgsl", include_str!("shaders/views.wgsl"));
 const BACKEND: Fragment = Fragment::new("backend.wgsl", include_str!("shaders/backend.wgsl"));
@@ -844,11 +844,11 @@ pub(crate) struct GpuRaster {
     /// or reading, so the front end's paths see a stale mirror and the
     /// GPU path's own time shows; `read_back_now` still does the work.
     pub lazy: bool,
-    /// `VPRO_GPU_TRACE_WAITS=1`: readbacks counted by the board function
+    /// `IRIS_VPRO_TRACE_WAITS=1`: readbacks counted by the board function
     /// that caused them (the first `odyssey::` frame outside this module
     /// and the raster unit's plumbing).
     pub waits_by: Option<std::collections::BTreeMap<String, u64>>,
-    /// With VPRO_GPU_TRACE_WAITS: batches submitted, by the line that
+    /// With IRIS_VPRO_TRACE_WAITS: batches submitted, by the line that
     /// called `flush`.
     pub flushes_by: Option<std::collections::BTreeMap<u32, u64>>,
     copy: CopyKernel,
@@ -966,8 +966,8 @@ impl GpuRaster {
             flushes_idle: 0,
             flushes_timed: 0,
             lazy: false,
-            waits_by: std::env::var("VPRO_GPU_TRACE_WAITS").is_ok().then(std::collections::BTreeMap::new),
-            flushes_by: std::env::var("VPRO_GPU_TRACE_WAITS").is_ok().then(std::collections::BTreeMap::new),
+            waits_by: iris_env::VPRO_TRACE_WAITS.on().then(std::collections::BTreeMap::new),
+            flushes_by: iris_env::VPRO_TRACE_WAITS.on().then(std::collections::BTreeMap::new),
             copy,
             copies: 0,
             rejections: 0,
@@ -1734,7 +1734,7 @@ impl GpuRaster {
         (self.batch.flushes, self.batch.prims_total)
     }
 
-    /// The batch's GPU times, when measured (WGPU_BATCH_TIMING).
+    /// The batch's GPU times, when measured (IRIS_WGPU_BATCH_TIMING).
     pub fn timing_report(&self) -> Option<String> {
         self.batch.timing.as_ref().map(|t| t.report())
     }

@@ -1,0 +1,11 @@
+[package]
+name = "iris-env"
+version = "0.1.0"
+edition = "2021"
+description = "Every environment variable IRIS reads, in one table: name, kind, default and what it does, read once and lock-free after"
+license = "BSD-3-Clause"
+publish = false
+
+# No dependencies, so every crate can read its variables here, iris-hostgl and
+# iris-audio included, and `cargo test -p iris-env` is a second.
+[dependencies]

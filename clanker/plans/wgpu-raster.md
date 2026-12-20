@@ -15,8 +15,8 @@ records, slots, the triangle, fragment and clear kernels over the model's
 word rule, the generic back end) matches the CPU pipeline word for word in
 eight parity tests (`cargo test --features wgpu -p iris-odyssey --lib wgpu`),
 after two GPU facts were guarded (`clanker/wgpu/`). Milestone 1b landed:
-the unit is in the board (`[graphics] raster = "wgpu"`; `VPRO_GPU=1` for
-the test boards, `VPRO_REPLAY_GPU=1` for the replay), with the CPU `Vram`
+the unit is in the board (`[graphics] raster = "wgpu"`; `IRIS_VPRO_GPU=1` for
+the test boards, `IRIS_VPRO_REPLAY_GPU=1` for the replay), with the CPU `Vram`
 as a mirror the unit keeps current
 (`clanker/wgpu/the-mirror-and-its-dirty-maps.md`); every golden scene and
 the quake1 replay's checkpoints pass on it. Next: the front end's memory
@@ -267,8 +267,8 @@ the need for both.
   must run before the threads start. A runtime `Option`, not yet the
   const generic: the dispatch points are a handful and coarse.
 - **Checks.** The parity tests (nine, coded fields included), the 76
-  golden scenes with `VPRO_GPU=1`, and the quake1 replay with
-  `VPRO_REPLAY_GPU=1`: all 165 checkpoints, bit for bit.
+  golden scenes with `IRIS_VPRO_GPU=1`, and the quake1 replay with
+  `IRIS_VPRO_REPLAY_GPU=1`: all 165 checkpoints, bit for bit.
 - **Measured** (quake1 replay, RX 6600 XT, release, 2026-11-06):
   925 M records in 226,779 batches (4,080 a batch: the batches fill),
   265 MiB uploaded, 20,149 MiB read back in 1,869 readbacks (10.8 MiB
@@ -281,7 +281,7 @@ the need for both.
   down.
 
 - **Where the time goes** (the first 10 M records, 21 checkpoints,
-  release, 2026-11-06; `VPRO_REPLAY_LIMIT` with `VPRO_REPLAY_LAZY=1`
+  release, 2026-11-06; `IRIS_VPRO_REPLAY_LIMIT` with `IRIS_VPRO_REPLAY_LAZY=1`
   skipping the readbacks between checkpoints):
 
   | | wall | readbacks |
@@ -410,7 +410,7 @@ instead of `raster_wait`'s flush and wait; that needs a completion counter
 cause when traced.
 Checks: `scanout_composes_as_the_cpu_frame` (random modes, LUT, overlays,
 cursors and crosshairs over random memory, whole frames compared) and the
-22 display tests with `VPRO_GPU=1`.
+22 display tests with `IRIS_VPRO_GPU=1`.
 
 The readback stays until the GUI runs on eframe's wgpu renderer and can
 present the frame as a texture on the same device; that move, with the
@@ -576,7 +576,7 @@ sampler `Te1::sampler` resolves and the polygon stipple rows.
   (`clanker/wgpu/aliased-pixels-race-across-tiles.md`); the GPU tests use
   unaliased layouts, as IRIX's are.
 
-- **Goldens and a live guest (2026-11-08).** `MGRAS_REPLAY_GPU=1`
+- **Goldens and a live guest (2026-11-08).** `IRIS_MGRAS_REPLAY_GPU=1`
   replays a recording on the unit: `desktop2.rec` passes 35/35
   checkpoints, and `dense`, `desktop`, `flat`, `threaded` and
   `irix6522-boot` end in the CPU engine's final state (those predate

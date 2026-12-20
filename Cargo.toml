@@ -1,5 +1,5 @@
 [workspace]
-members = ["iris-base", "iris-mem", "iris-cpu", "iris-display", "iris-gr2", "iris-kona", "iris-crime", "iris-mgras", "iris-odyssey", "iris-ng1", "iris-gui", "iris-time", "iris-hostcall", "iris-checks", "iris-prom", "iris-gui/frontends/appkit", "iris-gui/frontends/uikit", "iris-gui/frontends/gtk4", "iris-gui/frontends/win32"]
+members = ["iris-env", "iris-base", "iris-mem", "iris-cpu", "iris-display", "iris-gr2", "iris-kona", "iris-crime", "iris-mgras", "iris-odyssey", "iris-ng1", "iris-gui", "iris-time", "iris-hostcall", "iris-checks", "iris-prom", "iris-gui/frontends/appkit", "iris-gui/frontends/uikit", "iris-gui/frontends/gtk4", "iris-gui/frontends/win32"]
 # iris-hostgl is built only through `--features hostgl`, never by a plain or
 # `--workspace` build: it links the host's OpenGL (OpenGL.framework, libGL), which hosts
 # such as RISC-V boards do not have.
@@ -152,7 +152,7 @@ r5ksc_triton = ["r5ksc", "iris-cpu/r5ksc_triton"]
 # Idle detection + in-place CPU park: when the guest sits in its interrupt-enabled
 # idle loop, sleep the CPU thread until the next timer tick / device interrupt
 # rather than spinning the host core (see clanker/perf/idle-pause-work.md). Wallclock-
-# anchored timing; the IRIS_NO_IDLE env var disables it at runtime when compiled
+# anchored timing; the IRIS_IDLE=0 env var disables it at runtime when compiled
 # in. OFF by default (the CPU thread spins) — opt in with --features idle-pause;
 # off keeps deterministic-clock and raw-benchmark builds simple.
 idle-pause = ["iris-base/idle-pause", "iris-cpu/idle-pause"]
@@ -290,6 +290,7 @@ hostcall = ["dep:iris-hostcall", "iris-cpu/hostcall"]
 hostgl = ["hostcall", "dep:iris-hostgl", "iris-mgras/hostgl"]
 
 [dependencies]
+iris-env = { path = "iris-env" }
 # The bottom layer: traits, irq, timers, perfetto, smp, GL math (see iris-base/Cargo.toml).
 iris-base = { path = "iris-base" }
 iris-mem = { path = "iris-mem" }

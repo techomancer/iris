@@ -1116,10 +1116,10 @@ fn flash_serves_a_synthetic_image_big_endian() {
 #[cfg(feature = "embedded-proms")]
 #[test]
 fn flash_serves_the_stock_prom_as_the_processor_sees_it() {
-    // The embedded image, unless `IRIS_IP30_PROM` names another release.
-    let image = match std::env::var("IRIS_IP30_PROM") {
-        Ok(path) => std::fs::read(&path).unwrap(),
-        Err(_) => crate::dev::embedded_prom::get(crate::dev::embedded_prom::EmbeddedProm::Ip30).unwrap(),
+    // The embedded image, unless `IRIS_TEST_IP30_PROM` names another release.
+    let image = match iris_env::TEST_IP30_PROM.get() {
+        Some(path) => std::fs::read(path).unwrap(),
+        None => crate::dev::embedded_prom::get(crate::dev::embedded_prom::EmbeddedProm::Ip30).unwrap(),
     };
     // The reset vector's first instruction is a MIPS J: opcode 000010.
     assert_eq!(image[0] >> 2, 0b000010);

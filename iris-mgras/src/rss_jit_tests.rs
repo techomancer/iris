@@ -13,10 +13,10 @@
 //! (field, value) x (field, value) pairs not tested yet; then it draws a few
 //! primitives with it. Every test then asserts that every value of every
 //! key field its primitive uses was exercised, and reports the pair
-//! coverage. `GR4_JIT_SWEEP=<factor>` scales the number of steps (default 1
+//! coverage. `IRIS_MGRAS_JIT_SWEEP=<factor>` scales the number of steps (default 1
 //! in release, 0.35 in a debug build, where the full sweeps take minutes and
 //! the fewest steps that still reach every key value is about 0.23 of the
-//! full count), `GR4_JIT_SEED` changes the seed.
+//! full count), `IRIS_MGRAS_JIT_SEED` changes the seed.
 //!
 //! Run with `cargo test --release --features gr4-jit --lib rss_jit_tests`.
 
@@ -54,11 +54,11 @@ fn rss_iter_one() -> f64 {
 
 fn sweep_factor() -> f64 {
     let default = if cfg!(debug_assertions) { 0.35 } else { 1.0 };
-    std::env::var("GR4_JIT_SWEEP").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    iris_env::MGRAS_JIT_SWEEP.get().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
 fn seed(salt: u64) -> u64 {
-    std::env::var("GR4_JIT_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x1234_5678) ^ salt
+    iris_env::MGRAS_JIT_SEED.or(0x1234_5678) ^ salt
 }
 
 // ── two boards ───────────────────────────────────────────────────────────────
@@ -671,7 +671,9 @@ fn bench_interpreter_vs_jit() {
     p.check(&|| "after the benchmark".into());
 }
 
-/// Per-primitive overhead only (for profiling).
+/// Per-primitive overhead only (for profiling; `IRIS_MGRAS_JIT_N`
+/// primitives, default 20 million).
+
 #[test]
 #[ignore]
 fn bench_overhead() {
@@ -690,7 +692,8 @@ fn bench_overhead() {
         (reg::BLOCKXYSTARTI, xy(10, 10)),
         (reg::BLOCKXYENDI, xy(10, 10)),
     ]);
-    let n = std::env::var("N").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000_000u32);
+    let n = iris_env::MGRAS_JIT_N.or(20_000_000) as u32;
+
     let t = std::time::Instant::now();
     for _ in 0..n {
         p.jit.write(reg::IR, 0x8, true);

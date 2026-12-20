@@ -508,7 +508,7 @@ mod resident_gate_tests {
 
         with_big_stack(|| {
             for stage in ["before submission", "after submission", "while idle"] {
-                let backend = std::env::var("REX3_RESIDENT_BACKEND").unwrap_or_else(|_| "auto".into());
+                let backend = iris_env::REX_RESIDENT_BACKEND.get().unwrap_or("auto").to_string();
                 let gpu = Gpu::new(&GpuOptions { backend: backend.clone(), ..GpuOptions::default() })
                     .unwrap_or_else(|error| panic!("required resident backend {backend}: {error}"));
                 let expected_backend = match backend.as_str() {

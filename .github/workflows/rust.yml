@@ -114,7 +114,7 @@ jobs:
     - name: Test the REX3 corpus filesystem checks
       if: runner.os == 'Linux'
       run: >
-        REX3_CORPUS_IO_DIR=target cargo ci-nextest
+        IRIS_REX_CORPUS_IO_DIR=target cargo ci-nextest
         --run-ignored only -E 'test(rex3_corpus_filesystem_security)'
     # The audio tests through a real output: iris's PulseAudio client and a
     # PulseAudio null sink, recorded back from its monitor (TESTING.md, Host
@@ -135,7 +135,7 @@ jobs:
   # on a software adapter (clanker/plans/gpu-hardening.md, phase 2):
   # lavapipe (Vulkan) on Linux, WARP (D3D12) on Windows, and on main Metal on
   # macOS. A supplement to the hardware runs, not a replacement for them.
-  # IRIS_GPU_TESTS=require: a test that finds no adapter fails instead of
+  # IRIS_TEST_GPU=require: a test that finds no adapter fails instead of
   # passing with nothing run (src/wgpu/test_gpu.rs); software also asks for
   # the fallback adapter, which on Windows is WARP. Metal runs only the unit
   # tests: the boards refuse Metal until it has passed their gate
@@ -144,7 +144,7 @@ jobs:
   #
   # WARP is the redistributable build from the Microsoft.Direct3D.WARP NuGet
   # package, pinned by version and hash, never the runner's own: Windows' WARP
-  # crashes most IMPACT unit tests and stalls the VPro ones. IRIS_WARP_DLL
+  # crashes most IMPACT unit tests and stalls the VPro ones. IRIS_WGPU_WARP_DLL
   # loads it (src/wgpu/device.rs), and each test prints the adapter it opened:
   # its driver string must read 1.0.23, or the job fails. The IMPACT unit
   # tests overflow the default 2 MiB test-thread stack on WARP, hence
@@ -162,7 +162,7 @@ jobs:
           "ready":[{"adapter":"lavapipe","os":"ubuntu-24.04","backend":"vulkan","mode":"require","gates":false,"boards":true},{"adapter":"WARP","os":"windows-latest","backend":"dx12","mode":"software","gates":false,"boards":true}]
           }')[github.event_name != 'pull_request' && 'push' || 'ready'] }}
     env:
-      IRIS_GPU_TESTS: ${{ matrix.mode }}
+      IRIS_TEST_GPU: ${{ matrix.mode }}
       WGPU_BACKEND: ${{ matrix.backend }}
       RUST_MIN_STACK: 8388608
     steps:
@@ -187,9 +187,9 @@ jobs:
         Expand-Archive -Path $pkg -DestinationPath $dir
         $dll = Join-Path $dir 'build\native\bin\x64\d3d10warp.dll'
         (Get-Item $dll).VersionInfo.FileVersion
-        "IRIS_WARP_DLL=$dll" >> $env:GITHUB_ENV
+        "IRIS_WGPU_WARP_DLL=$dll" >> $env:GITHUB_ENV
         # The boards open their GPU through `auto`: make that WARP too.
-        "WGPU_ADAPTER_NAME=Microsoft Basic Render Driver" >> $env:GITHUB_ENV
+        "IRIS_WGPU_ADAPTER=Microsoft Basic Render Driver" >> $env:GITHUB_ENV
     - uses: Swatinem/rust-cache@v2
       with:
         save-if: ${{ github.ref == 'refs/heads/main' }}

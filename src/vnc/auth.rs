@@ -13,12 +13,6 @@ use des::cipher::generic_array::GenericArray;
 use des::cipher::{BlockEncrypt, KeyInit};
 use des::Des;
 
-/// Environment variable holding the password itself.
-pub const ENV_PASSWORD: &str = "IRIS_VNC_PASSWORD";
-/// Environment variable naming a password file, used when `[vnc] password_file`
-/// and `--vnc-password-file` are not given.
-pub const ENV_PASSWORD_FILE: &str = "IRIS_VNC_PASSWORD_FILE";
-
 /// RFB security type "VNC Authentication".
 pub const SEC_VNC_AUTH: u8 = 2;
 
@@ -60,7 +54,9 @@ impl Password {
 /// A file's trailing newline is dropped; an empty password is an error rather
 /// than an open server by accident.
 pub fn load_password(file: Option<&str>) -> Result<Option<Password>, String> {
-    let env_file = std::env::var(ENV_PASSWORD_FILE).ok().filter(|v| !v.is_empty());
+    // `IRIS_VNC_PASSWORD_FILE` is used when `[vnc] password_file` and
+    // `--vnc-password-file` are not given.
+    let env_file = iris_env::VNC_PASSWORD_FILE.get().map(str::to_string);
     let (bytes, from) = if let Some(path) = file.filter(|p| !p.is_empty()).map(str::to_string).or(env_file) {
         let mut b = std::fs::read(&path).map_err(|e| format!("VNC: read password file {path}: {e}"))?;
         if b.ends_with(b"\n") {
@@ -70,8 +66,8 @@ pub fn load_password(file: Option<&str>) -> Result<Option<Password>, String> {
             }
         }
         (b, format!("password file {path}"))
-    } else if let Some(v) = std::env::var_os(ENV_PASSWORD).filter(|v| !v.is_empty()) {
-        (v.to_string_lossy().into_owned().into_bytes(), format!("${ENV_PASSWORD}"))
+    } else if let Some(v) = iris_env::VNC_PASSWORD.get() {
+        (v.as_bytes().to_vec(), format!("${}", iris_env::VNC_PASSWORD.name))
     } else {
         return Ok(None);
     };

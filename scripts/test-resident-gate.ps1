@@ -4,7 +4,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$previousBackend = [Environment]::GetEnvironmentVariable('REX3_RESIDENT_BACKEND', 'Process')
+$previousBackend = [Environment]::GetEnvironmentVariable('IRIS_REX_RESIDENT_BACKEND', 'Process')
 $previousProfile = [Environment]::GetEnvironmentVariable('IRIS_REX_JIT_PROFILE', 'Process')
 $requestedBackends = @($Backend | ForEach-Object { $_.ToLowerInvariant() })
 if ($requestedBackends.Count -eq 0 -or
@@ -28,7 +28,7 @@ function Invoke-ResidentTests {
         $testArgs += @('--skip', $Skip)
     }
 
-    Write-Host "Running $Filter ($Expected tests, backend=$env:REX3_RESIDENT_BACKEND)"
+    Write-Host "Running $Filter ($Expected tests, backend=$env:IRIS_REX_RESIDENT_BACKEND)"
     # Windows PowerShell treats redirected native stderr as an error record.
     $previousPreference = $ErrorActionPreference
     try {
@@ -80,12 +80,12 @@ try {
     Invoke-ResidentTests 'dev::ng1::wgpu::command::tests' 3 $false
     Invoke-ResidentTests 'direct_ng1_scanout_' 3 $false
     foreach ($name in $requestedBackends) {
-        $env:REX3_RESIDENT_BACKEND = $name
+        $env:IRIS_REX_RESIDENT_BACKEND = $name
         Invoke-ResidentTests 'resident_gpu_' 24 $true
         Invoke-ResidentTests 'dev::ng1::wgpu::direct_tests' 10 $true
     }
 } finally {
-    [Environment]::SetEnvironmentVariable('REX3_RESIDENT_BACKEND', $previousBackend, 'Process')
+    [Environment]::SetEnvironmentVariable('IRIS_REX_RESIDENT_BACKEND', $previousBackend, 'Process')
     [Environment]::SetEnvironmentVariable('IRIS_REX_JIT_PROFILE', $previousProfile, 'Process')
     if (Test-Path -LiteralPath $profile) {
         Remove-Item -LiteralPath $profile

@@ -13,9 +13,6 @@ use std::ffi::OsStr;
 use std::io::Write;
 use std::sync::{Arc, OnceLock};
 
-/// The environment variable that names the dump file.
-pub const ENV_VAR: &str = "IRIS_AUDIO_DUMP";
-
 pub struct AudioDump {
     out: Mutex<Box<dyn Write + Send>>,
 }
@@ -31,10 +28,10 @@ impl AudioDump {
         static SHARED: OnceLock<Option<Arc<AudioDump>>> = OnceLock::new();
         SHARED
             .get_or_init(|| {
-                let path = std::env::var_os(ENV_VAR);
-                let dump = Self::from_var(path.as_deref());
-                if let (None, Some(p)) = (&dump, &path) {
-                    eprintln!("{ENV_VAR}: cannot create {}: audio is not recorded", p.to_string_lossy());
+                let path = iris_env::AUDIO_DUMP.get();
+                let dump = Self::from_var(path.map(OsStr::new));
+                if let (None, Some(p)) = (&dump, path) {
+                    eprintln!("{}: cannot create {p}: audio is not recorded", iris_env::AUDIO_DUMP.name);
                 }
                 dump.map(Arc::new)
             })

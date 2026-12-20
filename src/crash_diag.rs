@@ -43,11 +43,11 @@ pub fn install() {
     install_panic_hook();
     #[cfg(windows)]
     {
-        // Escape hatch: `IRIS_CRASH_DIAG=off` skips the Windows exception
+        // Escape hatch: `IRIS_CRASH_DIAG=0` (or `off`) skips the Windows exception
         // handlers (the panic hook always stays). Only needed if some
         // dependency ever turns out to use first-chance access violations as
         // control flow and spams the log.
-        if std::env::var("IRIS_CRASH_DIAG").as_deref() != Ok("off") {
+        if iris_env::CRASH_DIAG.on() {
             windows::install_exception_handlers();
         }
     }

@@ -32,7 +32,7 @@
     <true/>
 
     <!-- Cranelift JIT: present for parity. The appstore feature forces
-         interpreter-only via IRIS_NO_JIT, so it is unused at runtime. -->
+         interpreter-only via IRIS_GFX_JIT=0, so it is unused at runtime. -->
     <key>com.apple.security.cs.allow-jit</key>
     <true/>
 

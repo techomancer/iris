@@ -163,7 +163,7 @@ The **park mechanism is done and validated**, run entirely in-place in the run
 loop (no thread/peripheral restart): on detected idle, sleep in ≤1 ms slices,
 advancing `cp0_count` AND `local_cycles` by the real elapsed time (rate =
 `compare_delta_slow / 10 ms`), fire IP7 when the Compare deadline passes, and
-break out as soon as an unmasked interrupt is pending. `IRIS_NO_IDLE` disables it.
+break out as soon as an unmasked interrupt is pending. `IRIS_IDLE=0` disables it.
 - **Validated:** with a permissive detector, host CPU at the idle login prompt
   dropped from **~100 % to ~2 %** (headless), the system stayed responsive (serial
   input echoes → wake-on-IRQ works) and the clock stayed correct (`date` in shell).

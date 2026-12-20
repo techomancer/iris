@@ -147,7 +147,7 @@ impl Gr2 {
             _ => return writeln!(w, "usage: gr2 jit [on|off|sync|list]"),
         };
         if mode.is_some_and(|m| m != MODE_OFF) && re3_jit::forbidden() {
-            return writeln!(w, "gr2 jit: IRIS_NO_JIT is set (this host does not allow JIT code)");
+            return writeln!(w, "gr2 jit: IRIS_GFX_JIT is off (this host does not allow JIT code)");
         }
         if let Some(m) = mode {
             // The RE3 thread reads the mode at each span; either engine

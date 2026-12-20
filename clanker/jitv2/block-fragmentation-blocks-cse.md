@@ -1,7 +1,7 @@
 # Block fragmentation, not callouts, is what starves `opt_level=speed`
 
 Measured 2026-09-01 on 300 real IRIX corpus pages (`jitv2_corpus/`) via
-`zz_corpus_sizes` with `IRIS_JIT_DISASM=1` and `IRIS_OPT_SPEED=1`.
+`zz_corpus_sizes` with `IRIS_JIT_DISASM=1` and `IRIS_JIT_OPT=speed`.
 
 > **Note (2026-09-19):** that 300-page corpus was a local artifact and is
 > gone; the `jitv2_corpus_dump` feature that produced it has been removed.
@@ -18,7 +18,7 @@ Measured 2026-09-01 on 300 real IRIX corpus pages (`jitv2_corpus/`) via
 measuring emitted code:
 
 1. A `developer` build measures **unoptimized** codegen unless you set
-   `IRIS_OPT_SPEED=1`.
+   `IRIS_JIT_OPT=speed`.
 2. Even with that set, `emit_dev_trace_bp` adds a `call_indirect` **per
    instruction**. In the first run of this investigation, **11,214 of 15,723
    callouts (71%) were the dev-trace hook** — and each one is an opaque

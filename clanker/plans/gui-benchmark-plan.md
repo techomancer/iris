@@ -262,7 +262,7 @@ Externalising the performance table therefore carries no correctness risk.
 | 5 | A user reading a low score as "IRIS is broken" | The interpreter caveat is stated on the results screen. |
 | 6 | App Store review reading it as a hardware-diagnostic utility | It benchmarks the app's own emulator, reports nothing about the host beyond a CPU model string, and uploads nothing. |
 
-**The App Store build has no JIT at all.** `main.rs` forces `IRIS_NO_JIT=1` under
+**The App Store build has no JIT at all.** `main.rs` forces `IRIS_GFX_JIT=0` under
 `feature = "appstore"`: Cranelift allocates executable memory with
 `mmap`+`mprotect` rather than `MAP_JIT`, and the sandbox only permits `MAP_JIT`
 pages (`com.apple.security.cs.allow-jit` is the only code-signing entitlement

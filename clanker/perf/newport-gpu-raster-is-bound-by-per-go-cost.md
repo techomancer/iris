@@ -32,7 +32,7 @@ upload was not what cost.
 Fixed: one clock read per 32 GOs while a batch is open, the fault check as an
 atomic, position and accept under one status lock, `Gpu::check` with an atomic
 fast path, `MAX_SLOTS = MAX_PRIMS`, inline shade payloads, and generation
-timing and slot-change counting only with `IRIS_REX3_GPU_STATS`. Ideas replay
+timing and slot-change counting only with `IRIS_REX_GPU_STATS`. Ideas replay
 15.0 s -> 10.2 s; the powerflip replay went from raster-bound (6.9 s) to
 bound by the replay's own producer (4.5 s, GFIFO median 8191 of 65535).
 
@@ -45,9 +45,9 @@ in `register_processor` (16%), `execute_go` (10%), GFIFO peek and consume
 
 - Record on the CPU raster (`rex rec FILE` needs `gputrace`; recording is
   refused under the resident raster), replay with
-  `REX3_REPLAY_ENGINE=resident` in a `--features wgpu,gputrace` test binary.
+  `IRIS_REX_REPLAY_ENGINE=resident` in a `--features wgpu,gputrace` test binary.
   Checkpoints read the GPU planes back and must match the CPU recording.
-- Time with `REX3_REPLAY_NOCHECK=1` (checkpoint readbacks dominate
+- Time with `IRIS_REX_REPLAY_NOCHECK=1` (checkpoint readbacks dominate
   otherwise). Build both sides with `--profile developer` (thin LTO, a few
   minutes instead of 17) from a worktree for the baseline.
 - Wall time is only the raster's cost while the GFIFO stays full: check

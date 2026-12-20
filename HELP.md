@@ -1095,7 +1095,7 @@ cache = false               # reuse compiled pages across runs (opt-in)
 # cache_dir = ""            # blank: platform user cache directory / iris/jitv2
 
 [debug]
-no_idle = false             # disable idle park (idle-pause builds); IRIS_NO_IDLE
+no_idle = false             # disable idle park (idle-pause builds); IRIS_IDLE=0
 # log = "scsi,l1d.*,-l1d.hit"  # trace points to turn on at startup, as for the monitor's log
 ```
 

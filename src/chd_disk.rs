@@ -789,7 +789,7 @@ pub fn diff_path_for(parent: &Path) -> PathBuf {
     // IRIS_CHD_DIFF_DIR to a writable container path; when present, put the diff
     // there, named by the parent's stem plus a hash of its full path so two
     // like-named CHDs in different folders don't collide.
-    if let Some(dir) = std::env::var_os("IRIS_CHD_DIFF_DIR") {
+    if let Some(dir) = iris_env::CHD_DIFF_DIR.get() {
         let dir = PathBuf::from(dir);
         let _ = std::fs::create_dir_all(&dir);
         use std::hash::{Hash, Hasher};

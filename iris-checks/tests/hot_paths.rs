@@ -8,7 +8,7 @@
 //!
 //!     cargo test -p iris-checks -- --ignored
 //!
-//! The binary is IRIS_HOT_PATH_BINARY, else target/release/iris. See
+//! The binary is IRIS_TEST_HOT_PATH_BINARY, else target/release/iris. See
 //! clanker/perf/hot-path-inlining-must-be-explicit.md.
 
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
@@ -48,13 +48,13 @@ fn demangle(raw: &str) -> String {
 }
 
 fn load() -> Binary {
-    let path = std::env::var("IRIS_HOT_PATH_BINARY").unwrap_or_else(|_| {
+    let path = iris_env::TEST_HOT_PATH_BINARY.get().map(str::to_string).unwrap_or_else(|| {
         let target = std::env::var("CARGO_TARGET_DIR")
             .unwrap_or_else(|_| format!("{}/../target", env!("CARGO_MANIFEST_DIR")));
         format!("{target}/release/iris")
     });
     let data = std::fs::read(&path).unwrap_or_else(|e| {
-        panic!("{path}: {e}\nbuild it first, or set IRIS_HOT_PATH_BINARY")
+        panic!("{path}: {e}\nbuild it first, or set IRIS_TEST_HOT_PATH_BINARY")
     });
     let elf = object::File::parse(&*data).expect("parse the ELF binary");
     assert_eq!(elf.architecture(), Architecture::X86_64, "only x86-64 is supported");

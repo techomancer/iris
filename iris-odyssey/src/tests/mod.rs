@@ -264,11 +264,11 @@ pub(super) fn screen_stencil(s: &Board, x: i32, y: i32) -> u32 {
 }
 
 /// The pixel at (x, y) of colour buffer `buffer`, as 0xRRGGBBAA.
-/// Whether the test boards run on the GPU raster unit (`VPRO_GPU=1` with
+/// Whether the test boards run on the GPU raster unit (`IRIS_VPRO_GPU=1` with
 /// the `wgpu` feature): the raster thread's own mechanics are not there
 /// to test then.
 pub(super) fn gpu_unit_tests() -> bool {
-    cfg!(feature = "wgpu") && std::env::var("VPRO_GPU").is_ok()
+    cfg!(feature = "wgpu") && iris_env::VPRO_GPU.on()
 }
 
 pub(super) fn pixel(s: &Board, buffer: u32, x: i32, y: i32) -> u32 {

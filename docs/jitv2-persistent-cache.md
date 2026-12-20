@@ -77,11 +77,11 @@ Compiled code can bake two kinds of host address:
 
 - **Rust hook pointers** (`JitConsts::hook_addr`): read out of the core at
   compile time and emitted as call targets. They move with every launch
-  (ASLR). **Only under `IRIS_BAKE_HOOKS=1`**: baking measured as a code-size
+  (ASLR). **Only under `IRIS_JIT_BAKE_HOOKS=1`**: baking measured as a code-size
   loss, so it is off by default, and codegen loads the pointer from the core.
 - **Shared memory-helper addresses** (`emit_mem_helper_call`): they live in
   the JIT arena. The helpers are built whenever the data cache's geometry
-  allows them, but code calls them only when `IRIS_MEM_HELPERS` (or
+  allows them, but code calls them only when `IRIS_JIT_MEM_HELPERS` (or
   `j2 memhelpers on`) enables them, which by default it does not.
 
 So default compiled code is already position independent: the core pointer is
@@ -94,7 +94,7 @@ When the cache is on but a compile can't be keyed for this reason, iris says
 so once on stderr (`jitcache: compiled code holds host addresses ...`).
 
 Correction: an earlier draft reported a cost for `IRIS_JIT_PIC=1` (median
-+1.1%, geometric mean +2.7% on jitcov). With `IRIS_BAKE_HOOKS` unset, the
++1.1%, geometric mean +2.7% on jitcov). With `IRIS_JIT_BAKE_HOOKS` unset, the
 published core address is read by nothing but `hook_addr`, which returns
 before using it, so the two builds emit the same code. Those numbers were
 run-to-run variance, not a cost.

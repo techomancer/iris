@@ -6,7 +6,7 @@
 //!
 //! The guest binary needs the pinned MIPS cross compiler
 //! (`cpu-tests/docs/toolchain.md`) and is not checked in. The cases read it
-//! from `IRIS_CPUTEST_ELF`, else `cpu-tests/build/cputest.elf`. They are
+//! from `IRIS_TEST_CPU_ELF`, else `cpu-tests/build/cputest.elf`. They are
 //! `#[ignore]`d, so a plain `cargo test` reports them as ignored rather than
 //! building nothing and calling it a pass; asked for explicitly with no guest
 //! binary, they fail and say how to build one.
@@ -45,7 +45,7 @@ fn cell(cpu: &str, cache: Option<&str>) {
     assert!(
         elf.is_file(),
         "no cpu-tests guest at {}: build it with `make -C cpu-tests` in the toolchain \
-         container (cpu-tests/docs/toolchain.md) or point IRIS_CPUTEST_ELF at one",
+         container (cpu-tests/docs/toolchain.md) or point IRIS_TEST_CPU_ELF at one",
         elf.display()
     );
     let run = run_guest(cpu, cache.unwrap_or("auto"), &elf).unwrap_or_else(|e| panic!("{cell}: {e}"));

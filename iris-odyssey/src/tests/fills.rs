@@ -2,7 +2,7 @@
 //! Board::paint_integer() stores a pixel at a time: the same window tests
 //! (plane bound, clip list, id test), logical operations, plane mask and
 //! buffers, into the colour planes and into the window-id buffer's bytes.
-//! With `VPRO_GPU=1` the fills run as one record per buffer on the GPU
+//! With `IRIS_VPRO_GPU=1` the fills run as one record per buffer on the GPU
 //! unit and are checked against the per-pixel path on the same unit.
 
 use crate::board::Board;

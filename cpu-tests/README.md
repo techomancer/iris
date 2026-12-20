@@ -78,7 +78,7 @@ result number out of order, fewer or more results than the plan, no
 other rules, and why a count is not enough, are in
 [TESTING.md](../TESTING.md#strict-tap).
 
-It reads the guest from `IRIS_CPUTEST_ELF`, else `build/cputest.elf`, and builds
+It reads the guest from `IRIS_TEST_CPU_ELF`, else `build/cputest.elf`, and builds
 the emulator itself, for the engine the command names, so a run cannot pick up
 a stale or wrong-engine `iris`. The cases (`r4400`, `r5000`, `r10000`, `r12000`, `r14000`) are ignored by a
 plain `cargo test`, and a debug build refuses to run them. Each run's console

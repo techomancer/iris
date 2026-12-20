@@ -19,8 +19,9 @@ fn default_profile_path() -> PathBuf {
 }
 
 pub fn profile_path() -> PathBuf {
-    match std::env::var_os("IRIS_REX_JIT_PROFILE") {
+    match iris_env::REX_JIT_PROFILE.get() {
         Some(p) => PathBuf::from(p),
+
         None => default_profile_path(),
     }
 }

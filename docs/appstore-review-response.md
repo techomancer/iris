@@ -36,7 +36,7 @@ non-App-Store release builds, never under the `appstore` feature.
 
 ### `com.apple.security.cs.allow-jit` — kept, described honestly
 
-The `appstore` feature force-sets `IRIS_NO_JIT=1` (`iris-gui/src/main.rs:111`), so
+The `appstore` feature force-sets `IRIS_GFX_JIT=0` (`iris-gui/src/main.rs:111`), so
 the App Store build runs the MIPS CPU interpreter-only — JIT is never allocated
 (the binary would otherwise `SIGKILL` on the first JITed page under MAS signing,
 since `allow-unsigned-executable-memory` is rejected). The entitlement is left in

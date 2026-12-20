@@ -26,7 +26,7 @@
 //! most 31 bytes, so `shm_open` fails with `EPERM` there. macOS then backs the
 //! object with a Mach memory entry instead (`MAP_MEM_NAMED_CREATE`, mapped with
 //! `mach_vm_map`): anonymous, zero-filled, the same pages at every mapping, no
-//! name and no file. `IRIS_PPMEM_BACKEND=mach` picks it outside the sandbox,
+//! name and no file. `IRIS_MEM_PPMEM_BACKEND=mach` picks it outside the sandbox,
 //! for testing.
 
 use super::{oserr, Prot};
@@ -441,11 +441,10 @@ mod mach {
         io::Error::other(format!("ppmem: {what}: kern_return_t {kr}"))
     }
 
-    /// `IRIS_PPMEM_BACKEND=mach`: use Mach memory entries even where POSIX shm
-    /// works, to test this path outside the sandbox. Read once.
+    /// `IRIS_MEM_PPMEM_BACKEND=mach`: use Mach memory entries even where POSIX shm
+    /// works, to test this path outside the sandbox.
     pub fn forced() -> bool {
-        static FORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *FORCED.get_or_init(|| std::env::var("IRIS_PPMEM_BACKEND").is_ok_and(|v| v == "mach"))
+        iris_env::MEM_PPMEM_BACKEND.is("mach")
     }
 
     /// Say once why the fallback is in use.

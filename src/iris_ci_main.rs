@@ -47,7 +47,7 @@ const RC_PREFIX: &str = "IRIS-CI-RC";
     version = iris::VERSION
 )]
 struct Cli {
-    /// CI Unix socket path or host:port for TCP. Override with $IRIS_SOCKET.
+    /// CI Unix socket path or host:port for TCP. Override with $IRIS_CI_SOCKET.
     /// Defaults to iris's own: iris.sock in $TMPDIR, else /tmp.
     #[arg(long, global = true)]
     socket: Option<PathBuf>,
@@ -284,7 +284,7 @@ fn main() {
     let socket = cli
         .socket
         .clone()
-        .or_else(|| std::env::var_os("IRIS_SOCKET").map(PathBuf::from))
+        .or_else(|| iris_env::CI_SOCKET.get().map(PathBuf::from))
         .unwrap_or_else(default_socket);
     let opts = Opts {
         socket,

@@ -328,13 +328,9 @@ pub const CODEGEN_ARENA_FLUSH_THRESHOLD_BYTES: u64 = ARENA_RESERVE_SIZE as u64 -
 /// [`CODEGEN_ARENA_FLUSH_THRESHOLD_BYTES`], or `IRIS_JIT_ARENA_FLUSH_MB`: a low
 /// value makes the compile workers' own flush happen often enough to test.
 pub fn arena_flush_threshold() -> u64 {
-    static T: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *T.get_or_init(|| {
-        std::env::var("IRIS_JIT_ARENA_FLUSH_MB")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .map_or(CODEGEN_ARENA_FLUSH_THRESHOLD_BYTES, |mb| (mb << 20).min(CODEGEN_ARENA_FLUSH_THRESHOLD_BYTES))
-    })
+    iris_env::JIT_ARENA_FLUSH_MB
+        .get()
+        .map_or(CODEGEN_ARENA_FLUSH_THRESHOLD_BYTES, |mb| mb.saturating_mul(1 << 20).min(CODEGEN_ARENA_FLUSH_THRESHOLD_BYTES))
 }
 
 /// How often a worker with a full arena and no empty one to move to looks
@@ -355,13 +351,9 @@ pub const JITV2_INITIAL_PAGE_CAPACITY: usize = 4096;
 /// [`JITV2_INITIAL_PAGE_CAPACITY`], or `IRIS_JIT_PAGES`: a low value makes
 /// the pool recycle page slots often enough to test.
 pub fn page_pool_capacity() -> usize {
-    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *N.get_or_init(|| {
-        std::env::var("IRIS_JIT_PAGES")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .map_or(JITV2_INITIAL_PAGE_CAPACITY, |n| n.clamp(16, MAX_POOL_SLOTS))
-    })
+    iris_env::JIT_PAGES
+        .get()
+        .map_or(JITV2_INITIAL_PAGE_CAPACITY, |n| (n.min(MAX_POOL_SLOTS as u64) as usize).clamp(16, MAX_POOL_SLOTS))
 }
 
 /// Depth of the compile-request SPSC ring (§6.4 "bounded queue; drop on full —

@@ -591,11 +591,11 @@ mod tests {
     /// the Origin, Fuel and Tezro `.img` containers to the `.payload.bin`
     /// beside them, the O2's `ip32prom.image` to the bytes behind its
     /// header, and the Octane's raw `IP30prom.bin` to itself. The images
-    /// are not in git; `IRIS_PROM_DIR` (default `ignore/proms`) is searched
+    /// are not in git; `IRIS_TEST_PROM_DIR` (default `ignore/proms`) is searched
     /// for them, whatever the layout, and the test skips without any.
     #[test]
     fn real_prom_files_load_to_their_payload() {
-        let dir = std::env::var("IRIS_PROM_DIR").map(std::path::PathBuf::from).unwrap_or_else(|_| "ignore/proms".into());
+        let dir = std::path::PathBuf::from(iris_env::TEST_PROM_DIR.get().unwrap_or("ignore/proms"));
         let mut files = Vec::new();
         files_under(&dir, &mut files);
         let mut checked = 0;

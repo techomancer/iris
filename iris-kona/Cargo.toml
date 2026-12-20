@@ -12,6 +12,7 @@ test-support = ["iris-base/test-support", "iris-display/test-support", "iris-mem
 
 [dependencies]
 iris-base = { path = "../iris-base" }
+iris-env = { path = "../iris-env" }
 iris-display = { path = "../iris-display" }
 iris-mem = { path = "../iris-mem" }
 crossbeam-queue = "0.3"

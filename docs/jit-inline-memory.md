@@ -189,7 +189,7 @@ R4400 vs R5000), not hardcode R4400's.
 
 Implemented exactly as §2 describes — per-access guard chain, fast block, slow
 block, join with a block param — and measured on `iris-bench run`, one binary,
-`IRIS_NO_INLINE_MEM` selecting the path at emit time:
+`IRIS_JIT_INLINE_MEM=0` selecting the path at emit time:
 
 | | MIPS | DMIPS | accuracy |
 |---|---|---|---|
@@ -326,7 +326,7 @@ check the caller already emits covers both.
    that regions can call them (a counter, as in attempt 1 — `emitted=0` was
    what caught that the geometry never reached the worker).
 2. Loads only, 32-bit, `!IS_R5K`, non-tcache. Measure against the
-   `IRIS_NO_INLINE_MEM` baseline on the same binary.
+   `IRIS_JIT_INLINE_MEM=0` baseline on the same binary.
 3. **Only if it wins**, extend to the other sizes, then stores, then tcache.
 
 If step 2 does not clearly beat 312 MIPS, stop and go to direction 4 rather

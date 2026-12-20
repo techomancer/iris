@@ -20,7 +20,7 @@ triangles sample with a detail texture.
 
 ## Then the raster kernel is the bottleneck
 
-- `WGPU_BATCH_TIMING=1`: raster 12.9 s GPU, bin 0.8 s; 559 prims and
+- `IRIS_WGPU_BATCH_TIMING=1`: raster 12.9 s GPU, bin 0.8 s; 559 prims and
   ~9,900 busy tiles a batch; 554 batches over 10 ms.
 - amdgpu_top GRBM "Graphics Pipe" busy ~41% over the whole replay,
   which includes the harness's hashing; it says work is resident, not how
@@ -31,13 +31,13 @@ triangles sample with a detail texture.
 - `RADV_PERFTEST=cswave32` was slower (14.0 s raster). Do not tune per
   vendor; use RADV numbers only to measure.
 - All 164 readbacks in the run are the harness's checkpoints
-  (`VPRO_GPU_TRACE_WAITS`).
+  (`IRIS_VPRO_TRACE_WAITS`).
 
 ## Then the registers (2026-11-08)
 
 Raster kernel 168 -> 96 VGPRs (6 -> 10 waves/SIMD), raster 12.9 -> 8.2 s
 GPU, memory hash unchanged. Workgroup-memory fallback
-(`WGPU_NO_SUBGROUPS`): 128 VGPRs, 9.4 s. Code 193 KB -> 83 KB.
+(`IRIS_WGPU_SUBGROUPS=0`): 128 VGPRs, 9.4 s. Code 193 KB -> 83 KB.
 
 What each step was worth, as pre-scheduling demand (the real figure; the
 allocated count snaps to wave steps: 128 = 8 waves, 96 = 10):
@@ -73,7 +73,7 @@ the repeated reads. Not pursued; 74% of the time is outside texturing.
 
 ## A tile cache in LDS for the destination: slower (measured 2026-11-09)
 
-`VPRO_TILE_CACHE=1` (`shaders/tile_cache.wgsl`, off by default): each 8x8
+`IRIS_VPRO_TILE_CACHE=1` (`shaders/tile_cache.wgsl`, off by default): each 8x8
 tile's block of every surface its primitives draw to is held in workgroup
 memory for the batch (a tile is a quarter of a 16x16 memory tile, so a
 block is 8 contiguous rows of 8 << log2 bytes); fragments read and write
@@ -147,7 +147,7 @@ are from the mask build, a list-build capture would show the difference.
 
 ## Binning by edges, not boxes (2026-11-09)
 
-With lists, `WGPU_BATCH_TIMING` showed 10.1 primitives per busy tile:
+With lists, `IRIS_WGPU_BATCH_TIMING` showed 10.1 primitives per busy tile:
 binning by box sends a triangle to every tile of its box, and each costs
 a full setup in all 64 lanes. The board's `bin_accept(p, tx0, ty0, tx1,
 ty1)` now rejects tile rectangles the primitive cannot draw in, asked
@@ -160,7 +160,7 @@ once per coarse tile (32x32) and once per tile.
   are monotonic in the row, so per run of rows on one minor edge, the
   leftmost left bound and rightmost right bound at the run's ends.
 
-A/B with `VPRO_BIN_EDGES`/`MGRAS_BIN_EDGES=0`, back to back, output
+A/B with `IRIS_VPRO_BIN_EDGES`/`IRIS_MGRAS_BIN_EDGES=0`, back to back, output
 unchanged (VPro memory hash `65a51d3cd35bf925`; IMPACT final state
 `35e972ff3b58fadf`):
 
@@ -182,7 +182,7 @@ and does not show this.
 
 Every GPU time above was taken with the card's clocks floating: the
 replay keeps the GPU about a third busy, so amdgpu ran it near 1.2 of
-2.6 GHz (memory 480 of 1000 MHz). `WGPU_BATCH_TIMING` now prints the
+2.6 GHz (memory 480 of 1000 MHz). `IRIS_WGPU_BATCH_TIMING` now prints the
 clocks; pin them with `echo profile_peak >
 /sys/class/drm/card0/device/power_dpm_force_performance_level` (root;
 `auto` undoes it). Pinned (2590 MHz, 995 MHz), two runs each, which then
@@ -211,7 +211,7 @@ agree within 0.5%:
 ## Batches: why they end, and the mask walk (2026-11-08)
 
 - Not by size: 559 prims a batch against MAX_PRIMS 4096. With
-  `VPRO_GPU_TRACE_WAITS` the replay lists flushes by caller: 1603 of 1970
+  `IRIS_VPRO_TRACE_WAITS` the replay lists flushes by caller: 1603 of 1970
   from `note_region` (a texture image or mip level going up untracked:
   the open batch is flushed first, whether or not it touches that
   memory), 232 waits (mostly the harness), 81 capacity. Sweeping

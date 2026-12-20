@@ -1535,10 +1535,10 @@ mod snapshot_tests {
     use crate::workstation::Workstation;
     use crate::cpu::mips_exec::CpuStateDigest;
 
-    /// The stock PROM: the file `IRIS_IP30_PROM` names (to try another release), else the
+    /// The stock PROM: the file `IRIS_TEST_IP30_PROM` names (to try another release), else the
     /// PROM built into iris.
     fn prom() -> String {
-        std::env::var("IRIS_IP30_PROM").unwrap_or_else(|_| "(embedded)".into())
+        iris_env::TEST_IP30_PROM.get().unwrap_or("(embedded)").into()
     }
 
     /// A test's own directory, removed when the test ends, failed or not.

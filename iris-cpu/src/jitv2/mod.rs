@@ -40,7 +40,7 @@ mod zz_corpus {
     use crate::jitv2::jitv2::ENTRIES_PER_PAGE;
     use crate::jitv2::pcp_dump;
 
-    /// Compile every entry point of every `.pcp` page in `IRIS_CORPUS_DIR`
+    /// Compile every entry point of every `.pcp` page in `IRIS_JIT_CORPUS_DIR`
     /// and report the total emitted bytes. Same input set for two builds =
     /// an apples-to-apples measure of emitted code volume on real guest code.
     ///
@@ -59,22 +59,22 @@ mod zz_corpus {
     /// the numbers describe code production never emits.
     #[test]
     fn zz_corpus_sizes() {
-        let dir = match std::env::var("IRIS_CORPUS_DIR") { Ok(v)=>v, Err(_)=>return };
+        let Some(dir) = iris_env::JIT_CORPUS_DIR.get() else { return };
         // Match the real emulator: opt_level is a process-wide static that
         // defaults to `none` under `developer`. Production runs `speed`.
-        let speed = std::env::var("IRIS_OPT_SPEED").is_ok();
+        let speed = iris_env::JIT_OPT.is("speed");
         Codegen::set_opt_level_speed(speed);
         // `j2 intrun`'s compile-time equivalent, so a sweep can measure what
         // coalescing the pending-interrupt check does to emitted code size
         // without booting anything. Default 1 = historical per-instruction
         // behaviour, so an un-set run reproduces the old baseline exactly.
-        let intrun: u32 = std::env::var("IRIS_INTRUN").ok()
-            .and_then(|v| v.parse().ok())
+        let intrun: u32 = iris_env::JIT_INTRUN.get()
+            .and_then(|v| u32::try_from(v).ok())
             .unwrap_or(1);
         Codegen::set_interrupt_run(intrun);
         println!("OPTLEVEL speed={} intrun={}", speed, Codegen::interrupt_run());
         let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("IRIS_CORPUS_DIR {}: {}", dir, e))
+            .unwrap_or_else(|e| panic!("IRIS_JIT_CORPUS_DIR {}: {}", dir, e))
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.extension().map_or(false, |x| x == "pcp"))
             .collect();
@@ -290,7 +290,7 @@ mod zz_corpus {
 /// Reports nothing about correctness — it only counts. Read-only over a
 /// corpus, so it costs one pass and no codegen changes.
 ///
-/// Usage: `IRIS_CORPUS_DIR=jitv2_corpus cargo test --release --features jitv2 \
+/// Usage: `IRIS_JIT_CORPUS_DIR=jitv2_corpus cargo test --release --features jitv2 \
 ///   zz_corpus_runs -- --nocapture`
 #[cfg(test)]
 mod zz_runs {
@@ -300,9 +300,9 @@ mod zz_runs {
 
     #[test]
     fn zz_corpus_runs() {
-        let dir = match std::env::var("IRIS_CORPUS_DIR") { Ok(v)=>v, Err(_)=>return };
-        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("IRIS_CORPUS_DIR {}: {}", dir, e))
+        let Some(dir) = iris_env::JIT_CORPUS_DIR.get() else { return };
+        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("IRIS_JIT_CORPUS_DIR {}: {}", dir, e))
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.extension().map_or(false, |x| x == "pcp"))
             .collect();
@@ -490,7 +490,7 @@ mod zz_runs {
 /// - `sidexit` — the same, with the preamble's `brif` to a cold block too,
 ///               i.e. the real emitted shape.
 ///
-/// Usage: `IRIS_RUN_CL_PROBE=1 cargo test --release --features jitv2 \
+/// Usage: `IRIS_JIT_CL_PROBE=1 cargo test --release --features jitv2 \
 ///   zz_cl_forwarding -- --nocapture`
 #[cfg(test)]
 mod zz_forwarding {
@@ -507,7 +507,7 @@ mod zz_forwarding {
 
     #[test]
     fn zz_cl_forwarding() {
-        if std::env::var("IRIS_RUN_CL_PROBE").is_err() { return; }
+        if !iris_env::JIT_CL_PROBE.on() { return; }
 
         // "split*" = the two instructions in SEPARATE Cranelift blocks joined
         // by an unconditional jump, i.e. exactly what codegen emits today.
@@ -712,7 +712,7 @@ mod zz_forwarding {
 }
 
 /// Scratch: how does Cranelift lower a constant base address used many times?
-/// `IRIS_CONST_MODE` selects the shape. Answers whether a baked constant can
+/// `IRIS_JIT_CONST_MODE` selects the shape. Answers whether a baked constant can
 /// ever match `disp(%reg)` density for struct-field access.
 #[cfg(test)]
 mod zz_constdedup {
@@ -722,8 +722,8 @@ mod zz_constdedup {
         use cranelift_codegen::settings::{self, Configurable};
         use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
         use cranelift_codegen::Context;
-        let Some(mode) = std::env::var_os("IRIS_CONST_MODE") else { return };
-        let mode = mode.to_string_lossy().to_string();
+        let Some(mode) = iris_env::JIT_CONST_MODE.get() else { return };
+        let mode = mode.to_string();
 
         let mut fb = settings::builder();
         fb.set("opt_level", "speed").unwrap();
@@ -796,7 +796,7 @@ mod zz_constdedup {
         let vc = cc.vcode.as_ref().unwrap();
         let movabs = vc.lines().filter(|l| l.contains("movabsq")).count();
         println!("CONSTMODE {:8} movabs={:3} size={}", mode, movabs, cc.code_info().total_size);
-        if std::env::var_os("IRIS_CONST_DUMP").is_some() {
+        if iris_env::JIT_CONST_DUMP.on() {
             for l in vc.lines().filter(|l| l.contains("call") || l.contains("movabs")).take(8) { println!("  | {}", l); }
         }
     }
@@ -806,7 +806,7 @@ mod zz_constdedup {
 mod zz_offsets {
     #[test]
     fn zz_print_offsets() {
-        if std::env::var("IRIS_PRINT_OFFSETS").is_err() { return; }
+        if !iris_env::JIT_PRINT_OFFSETS.on() { return; }
         use crate::mips_core::MipsCore;
         println!("OFF gpr    = {:#x}", std::mem::offset_of!(MipsCore, gpr));
         println!("OFF pc     = {:#x}", std::mem::offset_of!(MipsCore, pc));
@@ -829,36 +829,24 @@ mod zz_offsets {
 /// milliseconds. The check is one atomic load per dispatch; guest
 /// benchmarks (Whetstone, Dhrystone, iris_bench) show no difference.
 ///
-/// `IRIS_ENTRY_PREAMBLE=0` at startup, or `j2 entrypre off` from the
+/// `IRIS_JIT_ENTRY_PREAMBLE=0` at startup, or `j2 entrypre off` from the
 /// monitor (followed by `j2 flush`, since already-compiled regions keep
-/// whatever shape they were built with), turns it off.
-static ENTRY_PREAMBLE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(true);
-
-/// One-shot startup read of `IRIS_ENTRY_PREAMBLE`, so the env var works without
-/// a monitor command.
-static ENTRY_PREAMBLE_ENV: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-
+/// whatever shape they were built with), turns it off. The switch is
+/// `iris_env::JIT_ENTRY_PREAMBLE`, on by default.
 #[inline]
 pub fn entry_preamble_forced() -> bool {
-    ENTRY_PREAMBLE_ENV.get_or_init(|| {
-        if let Ok(v) = std::env::var("IRIS_ENTRY_PREAMBLE") {
-            ENTRY_PREAMBLE.store(v != "0", std::sync::atomic::Ordering::Relaxed);
-        }
-    });
-    ENTRY_PREAMBLE.load(std::sync::atomic::Ordering::Relaxed)
+    iris_env::JIT_ENTRY_PREAMBLE.on()
 }
 
 /// `j2 entrypre on|off`. Caller must `j2 flush` afterward — already-compiled
 /// regions are unaffected until rebuilt.
 pub fn set_entry_preamble_forced(on: bool) {
-    let _ = entry_preamble_forced(); // pin the env read first
-    ENTRY_PREAMBLE.store(on, std::sync::atomic::Ordering::Relaxed);
+    iris_env::JIT_ENTRY_PREAMBLE.set(on);
 }
 
 /// Serializes tests that flip [`set_entry_preamble_forced`].
 ///
-/// `ENTRY_PREAMBLE` is a process-global read by **every** compile, so a test
+/// `JIT_ENTRY_PREAMBLE` is a process-global read by **every** compile, so a test
 /// that turns it on while another test is compiling a region in parallel gives
 /// that region an entry-word interrupt check it never asked for — a flake that
 /// shows up only in a full run, never when the test is filtered. Any test that

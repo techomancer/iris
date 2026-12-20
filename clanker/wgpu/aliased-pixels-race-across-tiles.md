@@ -34,6 +34,6 @@ tile"), so the two writes race.
 
 **How it was found.** The test's report gained "which side left the
 word" (snapshot before the step) and a per-primitive check
-(`MGRAS_GPU_CHECK_EACH=1`); the dumped kernel, edited to store `di`, `dj`
+(`IRIS_MGRAS_GPU_CHECK_EACH=1`); the dumped kernel, edited to store `di`, `dj`
 and the plane words as the colour (`IRIS_WGPU_DUMP` / `IRIS_WGPU_LOAD`,
 no rebuild), showed the kernel's colour was right for its pixel.

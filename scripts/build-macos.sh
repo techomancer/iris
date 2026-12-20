@@ -39,7 +39,7 @@ case "$VARIANT" in
     lightning) ARGS+=(--features iris/lightning) ;;
     appstore|sandbox)
         # The Mac app's App Store build (appstore,lightning: the appstore
-        # feature forces IRIS_NO_JIT, so the MIPS/REX JITs are off regardless).
+        # feature forces IRIS_GFX_JIT=0, so the MIPS/REX JITs are off regardless).
         iris-gui/frontends/appkit/scripts/bundle.sh --appstore "${ARGS[@]}" \
             --entitlements installer/iris-gui-sandbox-local.entitlements ;;
     *) echo "Unknown variant '$VARIANT' (standard, lightning, appstore)" >&2; exit 2 ;;

@@ -11,11 +11,11 @@ pub struct Feature {
 }
 
 /// The build features worth telling a user about. The JITs are compiled in
-/// but the App Store build turns them off at run time (IRIS_NO_JIT), so this
+/// but the App Store build turns them off at run time (IRIS_GFX_JIT off), so this
 /// reports what actually runs.
 pub fn build_features() -> Vec<Feature> {
     use iris::build_features as bf;
-    let jit_off = std::env::var_os("IRIS_NO_JIT").is_some();
+    let jit_off = !iris::env_vars::GFX_JIT.on();
     let jit = |on: bool| {
         if !on {
             t!("menu-help-feature-off")

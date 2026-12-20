@@ -73,7 +73,7 @@ uses `Workstation::inject_serial_console` in-process; the separate console
 viewer uses the platform's selected TCP listener.
 
 The standalone binary exits the process on soft power-off; iris-gui sets
-`IRIS_NO_EXIT_ON_POWEROFF=1` so the machine only stops. A wedged `Machine::stop`
+`IRIS_EXIT_ON_POWEROFF=0` so the machine only stops. A wedged `Machine::stop`
 is abandoned after 5 s so the GUI stays responsive.
 
 ## What the GUI knows about iris
