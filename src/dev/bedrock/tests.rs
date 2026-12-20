@@ -616,6 +616,81 @@ impl Rig {
     pub(super) fn cause(&self) -> u64 {
         (self.word.load(Ordering::SeqCst) >> 10) & 0x1f
     }
+    /// A fresh chip of the same population on a clock at this one's reading, stopped and powered
+    /// on: what a snapshot load finds.
+    pub(super) fn twin(&self) -> Rig {
+        let twin = Rig::with(self.chip.processors);
+        twin.clock.restore(self.clock.now());
+        twin.chip.stop();
+        Resettable::power_on(&*twin.chip);
+        twin
+    }
+}
+
+/// A chip saved with every unit away from reset, memory configured, renumbered, aliased and its
+/// processor's lines raised, loads into a fresh chip that saves the same, decodes memory the same
+/// and then runs on the same.
+#[test]
+fn a_loaded_chip_saves_decodes_and_continues_as_the_saved_one() {
+    use crate::sn::NodeSnapshot;
+    let rig = Rig::quad();
+    rig.set_time(40_000);
+    rig.w(md::BASE + md::MEMORY_CONFIG::OFFSET, 0x11);
+    let alias = calias_bytes(3);
+    let physical = rig.chip.decode.physical();
+    for (at, tag) in [(0x1000, 0xfeed), (alias - 8, 0xa), (alias, 0xb)] {
+        physical.banks()[0].write64(at, tag);
+    }
+    rig.w(pi::CALIAS_SIZE::OFFSET, 3);
+    rig.w(lb::BASE + lb::REV_ID::OFFSET, 1 << 32);
+    rig.w(pi::INT_MASK0_A::OFFSET, (1 << 9) | (1 << 4));
+    rig.w(pi::INT_MASK1_A::OFFSET, 1 << 54);
+    rig.w(pi::INT_PEND_MOD::OFFSET, 0x109);
+    rig.w(pi::RT_COMPARE_A::OFFSET, 100);
+    rig.w(pi::RT_INT_EN_A::OFFSET, 1);
+    rig.w(PI1_BASE + pi::PROFILE_COMPARE::OFFSET, 90);
+    rig.chip.uart_irq().set(true);
+    rig.w(super::regs::xb::BASE + super::regs::xb::XB_POQ0_ERROR::OFFSET, 1);
+    rig.w(io::BASE + io::SCRATCH::OFFSET, 0x30);
+    rig.chip.stop();
+    let saved = rig.chip.save_node();
+    let lists: Vec<Vec<u32>> = {
+        let lens = rig.chip.memory_lens();
+        assert_eq!(lens.len(), 1, "node memory only");
+        let mut lists = vec![Vec::new(); lens.len()];
+        for (list, words) in rig.chip.memory() {
+            lists[list].extend_from_slice(&words);
+        }
+        assert_eq!(lists.iter().map(Vec::len).collect::<Vec<_>>(), lens);
+        lists
+    };
+    assert_eq!(rig.chip.snapshot_refusal(), None);
+
+    let twin = rig.twin();
+    twin.chip.restore_memory(&lists.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap();
+    twin.chip.load_node(&saved).unwrap();
+    assert_eq!(twin.chip.save_node(), saved);
+    assert_eq!(twin.chip.decode.number(), rig.chip.decode.number());
+    for at in [0x1000, alias - 8, alias, 64 << 20] {
+        let (a, b) = (rig.chip.decode.physical().read64(at), twin.chip.decode.physical().read64(at));
+        assert_eq!((a.status, a.data), (b.status, b.data), "memory at {at:#x}");
+    }
+    assert_eq!(twin.cause(), rig.cause());
+    assert_eq!(rig.cause() & 0b11, 0b11, "IP2 and IP3 raised");
+    assert!(twin.reflected(54), "the crossbar's error level");
+    assert_eq!(twin.r(pi::INT_PEND0::OFFSET), rig.r(pi::INT_PEND0::OFFSET), "the UART's level");
+    for r in [&rig, &twin] {
+        r.chip.start();
+        super::pi::tests::at(r, 80_000);
+    }
+    for at in [pi::RT_COUNTER::OFFSET, pi::RT_INT_PEND_A::OFFSET, PI1_BASE + pi::PROF_INT_PEND_A::OFFSET, io::BASE + io::SCRATCH::OFFSET] {
+        assert_eq!(twin.r(at), rig.r(at), "register {at:#x}");
+    }
+    assert_eq!(rig.r(pi::RT_INT_PEND_A::OFFSET), 1, "the comparator matched");
+    assert_eq!(twin.cause(), rig.cause());
+    // A node joined to a peer refuses.
+    let (a, _b) = connected_pair();
+    assert!(a.chip.snapshot_refusal().is_some());
 }
 
 /// A PI keeps its cached-alias register across the chip's reset, so the remap keeps mapping it.

@@ -1774,3 +1774,115 @@ fn a_stalled_client_never_stalls_the_ring_walk() {
     r.c.service();
     assert_eq!(*line.gate.out.lock(), b"ABC");
 }
+
+// ---------------------------------------------------------------------------
+// Snapshots
+// ---------------------------------------------------------------------------
+
+/// A Tezro chip with something in every block a snapshot carries: a receive
+/// ring with characters in the packer and its timer running, a 16550 with
+/// its divisor and a pass-through interrupt up, a failed ring transfer
+/// captured on the second pair, a keyboard reply in the holding, the ATA
+/// readback latch, and enables that put the pin up.
+fn busy_rig() -> Rig {
+    let r = Rig::with(Ioc4Config::tezro());
+    r.w32(reg::ATA_READBACK, 0x1234_5678);
+    r.pair_base(0, RINGS, 0x1000);
+    r.sw(0, sdma_off::CONTROL, ENABLE | THRESHOLD);
+    r.sw(0, sdma_off::RX_TIMER, 2);
+    r.sw(0, sdma_off::RX_CONSUME, ARM);
+    r.type_in(0, b"ab");
+    r.uw(1, 3, 0x80);
+    r.uw(1, 0, 0x34);
+    r.uw(1, 1, 0x12);
+    r.uw(1, 3, 0x03);
+    r.uw(1, 2, 0x01);
+    r.uw(1, 1, 0x02);
+    r.w32(reg::SERIAL_ENABLE_SET, int::pass(1));
+    r.pair_base(1, BAD_BASE, 0x400);
+    r.sw(2, sdma_off::CONTROL, ENABLE);
+    r.sw(2, sdma_off::TX_PRODUCE, 8);
+    r.w32(KBC_KBD_TRANSMIT, 0xff);
+    r.w32(reg::OTHER_ENABLE_SET, KBC_IRQ);
+    assert_ne!(r.r32(reg::ERROR_LOW) & ERROR_VALID, 0);
+    assert_eq!(r.sr(0, sdma_off::RX_PRODUCE) & 0xff8, 0, "the characters wait in the packer");
+    assert!(r.pin.level());
+    r
+}
+
+/// A chip on its own clock, at `src`'s reading, powered on, with `src`'s
+/// bus memory, loaded from `v`.
+fn restored(src: &Rig, v: &toml::Value) -> Rig {
+    let dst = Rig::with(Ioc4Config::tezro());
+    dst.clock.step(src.clock.now() - dst.clock.now());
+    dst.c.power_on();
+    *dst.mem.0.lock().unwrap() = src.mem.0.lock().unwrap().clone();
+    dst.c.load_state(v).expect("load_state");
+    dst
+}
+
+/// What the guest would see of the chip.
+fn observe(r: &Rig) -> Vec<u32> {
+    let mut seen = vec![
+        r.r32(reg::SERIAL_PENDING),
+        r.r32(reg::OTHER_PENDING),
+        r.r32(reg::SERIAL_ENABLE_SET),
+        r.r32(reg::OTHER_ENABLE_SET),
+        r.r32(reg::ERROR_LOW),
+        r.r32(reg::ERROR_HIGH),
+        r.r32(reg::ATA_READBACK),
+        u32::from(r.pin.level()),
+    ];
+    for p in 0..PORTS {
+        for off in [sdma_off::CONTROL, sdma_off::TX_CONSUME, sdma_off::RX_PRODUCE, sdma_off::RX_CONSUME] {
+            seen.push(r.sr(p, off));
+        }
+        seen.push(u32::from(r.ur(p, 5)));
+    }
+    seen.extend(r.get(r.ring(0, 1, 0x1000), 16).into_iter().map(u32::from));
+    seen
+}
+
+/// Save, load into a fresh powered-on chip and save again: the same table.
+#[test]
+fn save_load_round_trip() {
+    let src = busy_rig();
+    let v1 = src.c.save_state();
+    let dst = restored(&src, &v1);
+    assert_eq!(dst.c.save_state(), v1, "IOC4 save_state mismatch after load_state round-trip");
+}
+
+/// A loaded chip drives its pin to the loaded level at once, and then
+/// carries on as the saved one does: the receive timer posts the waiting
+/// characters, the keyboard reply reads out, the 16550 keeps its rate.
+#[test]
+fn a_loaded_chip_carries_on_as_the_saved_one() {
+    let src = busy_rig();
+    let v1 = src.c.save_state();
+    let dst = restored(&src, &v1);
+    assert!(dst.pin.level(), "the pin follows the loaded state");
+    for r in [&src, &dst] {
+        r.settle(10);
+    }
+    assert_eq!(src.sr(0, sdma_off::RX_PRODUCE) & 0xff8, 8, "the timer posted the entry");
+    assert_eq!(observe(&dst), observe(&src));
+    assert_eq!(dst.r32(KBC_KBD_RECEIVE), src.r32(KBC_KBD_RECEIVE));
+    for r in [&src, &dst] {
+        r.uw(1, 3, 0x80);
+    }
+    assert_eq!((dst.ur(1, 0), dst.ur(1, 1)), (0x34, 0x12));
+    assert_eq!(dst.c.save_state(), src.c.save_state());
+}
+
+/// A table from another chip's save, or a damaged one, is refused before
+/// anything changes.
+#[test]
+fn a_damaged_table_is_refused_and_changes_nothing() {
+    let src = busy_rig();
+    let mut v = src.c.save_state();
+    v.as_table_mut().unwrap().remove("uart3");
+    let dst = Rig::with(Ioc4Config::tezro());
+    let before = dst.c.save_state();
+    assert!(dst.c.load_state(&v).is_err());
+    assert_eq!(dst.c.save_state(), before);
+}

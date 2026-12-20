@@ -382,6 +382,81 @@ impl Resettable for Md {
     }
 }
 
+/// A map's entries in key order, as flat (key, value) pairs.
+fn sorted_pairs(map: &HashMap<u64, u64>) -> Vec<u64> {
+    let mut entries: Vec<_> = map.iter().collect();
+    entries.sort_unstable();
+    super::save_pairs(entries.into_iter())
+}
+
+/// The registers, the self-test (its deadline is a machine clock reading, settled when software next
+/// reads its status), and the sparse directory, counter, protection and check-byte stores, in key
+/// order. They hold only what software wrote, so they go in the state, not the memory lists. The
+/// chip remaps memory to the loaded configuration. The refused-access count is a diagnostic and
+/// starts over.
+impl crate::traits::Saveable for Md {
+    fn save_state(&self) -> toml::Value {
+        let s = self.state.lock();
+        let mut ecc: Vec<_> = s.ecc.iter().collect();
+        ecc.sort_unstable_by_key(|e| e.0);
+        let ecc: Vec<u64> = ecc.into_iter().flat_map(|(&key, &(code, data))| [key, u64::from(code), data]).collect();
+        crate::snapshot::StateTable::new()
+            .u64("cell", s.cell)
+            .u64("config", s.config)
+            .u64("refresh", s.refresh)
+            .u64("directory_config", s.directory_config)
+            .u64("ecc_config", s.ecc_config)
+            .u64s("storage", &sorted_pairs(&s.storage))
+            .u64s("directory", &sorted_pairs(&s.directory))
+            .u64s("counters", &sorted_pairs(&s.counters))
+            .u64s("protection", &sorted_pairs(&s.protection))
+            .u64s("compat", &sorted_pairs(&s.compat))
+            .u64s("ecc", &ecc)
+            .u16s("admitted", &s.admitted)
+            .u64s("selftest_deadline", &s.selftest_deadline.into_iter().collect::<Vec<_>>())
+            .bool("selftest_result", s.selftest_result)
+            .u64("selftest_status", s.selftest_status)
+            .u64("selftest_error", s.selftest_error)
+            .build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field_bool, field_u64, field_u64_vec};
+        let pairs = |key| super::load_pairs(v, key).map(|p| p.into_iter().collect::<HashMap<_, _>>());
+        let ecc = field_u64_vec(v, "ecc")?;
+        if ecc.len() % 3 != 0 {
+            return Err("ecc: not (key, code, data) triples".into());
+        }
+        let ecc = ecc.chunks_exact(3).map(|e| u8::try_from(e[1]).map(|code| (e[0], (code, e[2]))))
+            .collect::<Result<HashMap<_, _>, _>>().map_err(|_| "ecc: a check byte is out of range".to_string())?;
+        let admitted = crate::snapshot::field(v, "admitted")?.as_array().filter(|a| a.len() == 2)
+            .and_then(|a| Some([crate::snapshot::toml_u16(&a[0])?, crate::snapshot::toml_u16(&a[1])?]))
+            .ok_or("admitted: not two halfwords")?;
+        let state = State {
+            cell: field_u64(v, "cell")?,
+            config: field_u64(v, "config")?,
+            refresh: field_u64(v, "refresh")?,
+            directory_config: field_u64(v, "directory_config")?,
+            ecc_config: field_u64(v, "ecc_config")?,
+            storage: pairs("storage")?,
+            directory: pairs("directory")?,
+            counters: pairs("counters")?,
+            protection: pairs("protection")?,
+            compat: pairs("compat")?,
+            ecc,
+            admitted,
+            selftest_deadline: super::load_option(v, "selftest_deadline")?,
+            selftest_result: field_bool(v, "selftest_result")?,
+            selftest_status: field_u64(v, "selftest_status")?,
+            selftest_error: field_u64(v, "selftest_error")?,
+        };
+        let mut s = self.state.lock();
+        *s = state;
+        self.cell.store(s.cell, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
 impl MdBus {
     fn access(&self, a: u64, size: usize, value: Option<u64>) -> BusRead64 {
         match self.chip.upgrade().and_then(|chip| chip.md.access(self.view, a, size as u64, value).0) {
@@ -528,6 +603,46 @@ mod tests {
             })
         }
     }
+    /// Save, load into a fresh powered-on controller, save the same; the directory, protection,
+    /// check bytes, the cell gate and a running self-test carry on as before.
+    #[test]
+    fn save_load_round_trip() {
+        use super::super::Rig;
+        use crate::traits::Saveable;
+        let rig = Rig::new();
+        let r = |rig: &Rig, at: u64| rig.r(super::super::regs::md::BASE + at);
+        let w = |rig: &Rig, at: u64, v: u64| rig.w(super::super::regs::md::BASE + at, v);
+        w(&rig, reg::MEMORY_CONFIG::OFFSET, 0x11);
+        w(&rig, reg::REFRESH_CONTROL::OFFSET, u64::MAX);
+        w(&rig, reg::MIGRATION_CONFIG::OFFSET, u64::MAX);
+        let (dir, ecc) = (rig.chip.directory_bus(), rig.chip.ecc_bus());
+        dir.write64(0, 1);
+        dir.write64(0x18, 0x1234);
+        dir.write64(reg::PROTECTION_ENTRY_OFFSET, 0x55);
+        ecc.write8(7, 3);
+        ecc.write16(0x04000006, 0xface);
+        w(&rig, reg::SELF_TEST_CONTROL::OFFSET, 1);
+        rig.set_time(400);
+        let saved = rig.chip.md.save_state();
+        let twin = rig.twin();
+        twin.chip.md.load_state(&saved).unwrap();
+        assert_eq!(twin.chip.md.save_state(), saved);
+        for x in [&rig, &twin] {
+            let (dir, ecc) = (x.chip.directory_bus(), x.chip.ecc_bus());
+            assert_eq!(dir.read64(0).data, 0x001f0001);
+            assert_eq!(dir.read64(0x18).data, 0x1234);
+            assert_eq!(dir.read64(reg::PROTECTION_ENTRY_OFFSET).data, 0x55);
+            assert_eq!(ecc.read8(7).data, 3);
+            assert_eq!(ecc.read16(0x04000006).data, 0xface);
+            assert_eq!(r(x, reg::SELF_TEST_STATUS::OFFSET), 0, "not before its microsecond");
+            x.set_time(1000);
+            assert_eq!(r(x, reg::SELF_TEST_STATUS::OFFSET), 3);
+            w(x, reg::CURRENT_CELL::OFFSET, 0);
+            assert!(!x.chip.md.cell_permits());
+        }
+        assert_eq!(twin.chip.md.save_state(), rig.chip.md.save_state());
+    }
+
     impl Md {
         /// Hold the lock, for tests of the paths that must not take it.
         pub(in crate::dev::bedrock) fn hold(&self) -> impl Sized + '_ {

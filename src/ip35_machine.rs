@@ -65,7 +65,7 @@ use crate::ip35::{attach_ioc3, attach_usb, attach_vpro, xbridge_on};
 use crate::sn::BoardIo;
 use crate::topology::{DeviceFamily, MachineSlotKind};
 use crate::sn::NodeBoard;
-use crate::traits::{Device, Resettable};
+use crate::traits::{Device, Resettable, Saveable};
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -240,6 +240,7 @@ fn build_baseio(
     let pci = xbridge.bus(HEAD_F);
     // The on-board Fibre Channel adapter, with the disks placed on its loop.
     let disks = resolved.card_loop(&fibre_at());
+    let disk_refs = crate::dev::isp2200::card::disk_refs(&fibre_at(), &disks);
     let card = Card::open(&disks, cfg.ci, timers)?;
     card.attach(pci, FIBRE_DEVICE);
     // The slot runs 64-bit data phases, inferred from the PROM: its rings are right only if the
@@ -276,6 +277,24 @@ fn build_baseio(
     // `scsi2` and `cow2`: the Fibre Channel loop's disks.
     let monitor: Vec<Arc<dyn Device>> = vec![ioc3.ps2(), fibre.clone(), crate::pci::pci_host_commands("XBridge", &[xbridge.bus(HEAD_E), pci], None)];
     let scsi_fibre = fibre.clone();
+    let blocking_usb = usb.clone();
+    let snapshot = crate::sn::IoSnapshot {
+        // The XBridge last: its loaded registers send the node its interrupts.
+        parts: vec![
+            ("ioc3".into(), ioc3.clone() as Arc<dyn Saveable + Send + Sync>),
+            ("eth".into(), eth.clone()),
+            ("usb".into(), usb.clone()),
+            ("fibre".into(), fibre.clone()),
+            ("timekeeper".into(), timekeeper.clone()),
+            ("xbridge".into(), xbridge.clone()),
+        ],
+        disks: disk_refs,
+        disk_slots: vec![(fibre_at(), crate::sn::DiskPlacement::LoopIds)],
+        refusal: None,
+        blockers: vec![Arc::new(move || blocking_usb.snapshot_blocker())],
+        cards: None,
+        vpro: Vec::new(),
+    };
     let devices: Vec<Arc<dyn Device>> = vec![ioc3.clone(), usb, fibre];
     Ok(BoardIo {
         devices,
@@ -302,7 +321,7 @@ fn build_baseio(
         fasttick: None,
         cpus: None,
         gpu_faults: Vec::new(),
-        snapshot: None,
+        snapshot: Some(snapshot),
     }
     .with_cards(&cards))
 }
@@ -385,6 +404,13 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
         // One hold for each C-brick: the join is a node's own, between its two processor
         // interfaces. Any processor's batch boundary runs every node's check.
         let holds: Vec<_> = nodes.iter().map(|node| PresenceHold::new(processors, clock.clone(), &node.chip)).collect();
+        if let Some(s) = io.snapshot.as_mut() {
+            for (n, hold) in holds.iter().enumerate() {
+                s.parts.push((format!("presence{n}").into(), hold.clone()));
+                let hold = hold.clone();
+                s.blockers.push(Arc::new(move || hold.snapshot_blocker()));
+            }
+        }
         let (at_batch, on_reset, of_cpus) = (holds.clone(), holds.clone(), holds);
         io.at_batch = Some(Arc::new(move || at_batch.iter().for_each(|hold| hold.at_batch())));
         let base_reset = std::mem::replace(&mut io.reset, Box::new(|| {}));
@@ -440,6 +466,9 @@ fn build_bricks(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>], l1s: &
             }),
             Arc::new(move || reset.power_on()),
             Box::new(move |io| {
+                if let Some(s) = io.snapshot.as_mut() {
+                    s.vpro.push(("vpro".into(), vpro.clone()));
+                }
                 io.displays.push(vpro.display());
                 io.gpu_faults.push(vpro.gpu_fault());
                 io.monitor.push(vpro.clone());
@@ -460,6 +489,9 @@ fn build_bricks(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>], l1s: &
             }),
             Arc::new(move || reset.power_on()),
             Box::new(move |io| {
+                if let Some(s) = io.snapshot.as_mut() {
+                    s.refusal.get_or_insert_with(|| "its InfiniteReality pipe has no saved state wired in".into());
+                }
                 io.displays.push(pipe.display());
                 io.monitor.push(pipe.clone());
                 io.devices.push(pipe);
@@ -480,6 +512,10 @@ fn build_bricks(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>], l1s: &
     };
     attach_board(&mut io);
     io.status = Some(status);
+    // A graphics brick's own XBridge after the board behind it.
+    if let Some(s) = io.snapshot.as_mut().filter(|_| !on_ibrick) {
+        s.parts.push(("graphics_xbridge".into(), bridge.clone()));
+    }
     let base_reset = std::mem::replace(&mut io.reset, Box::new(|| {}));
     let own_bridge = (!on_ibrick).then_some(bridge);
     io.reset = Box::new(move || {

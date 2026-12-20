@@ -736,4 +736,134 @@ impl State {
             _ => self.rf(off),
         }
     }
+
+    // ---- snapshots ----
+
+    /// Everything the chip holds for a snapshot. Deadlines are absolute
+    /// machine times. Not saved: the station address the board gives, the
+    /// arrival floors, the bus master, the processors' counters and the
+    /// refusal counts (wiring and diagnostics), and the frames to send, the
+    /// queued line levels and the receive wake-up, which every entry hands
+    /// out before it lets go of the state.
+    pub(super) fn save_state(&self) -> toml::Value {
+        let mut t = crate::snapshot::StateTable::new();
+        t.u32("pcistate", self.pcistate)
+            .u32s("regfile", &self.regfile[..])
+            .u32s("sram", &self.sram[..])
+            .u32("reg_win_base", self.reg_win_base)
+            .u32("mem_win_base", self.mem_win_base)
+            .u64("bufmgr_at", crate::clock::encode(self.bufmgr_start))
+            .bool("irq_masked", self.irq_masked)
+            .bool("irq_pending", self.irq_pending)
+            .bool("irq_level", self.irq_level)
+            .u64("now", self.now)
+            .u16("tx_cons", self.tx_cons)
+            .u16("status_tx_cons", self.status_tx_cons)
+            .u16("status_rx_prod", self.status_rx_prod)
+            .u16("rx_prod_staged", self.rx_prod_staged)
+            .u16("rx_std_cons", self.rx_std_cons)
+            .u16("rx_jumbo_cons", self.rx_jumbo_cons)
+            .u16("rx_std_fetched", self.rx_std_fetched)
+            .u16("rx_jumbo_fetched", self.rx_jumbo_fetched)
+            .u64("rx_shortage_drops", self.rx_shortage_drops)
+            .u64("rx_std_shortage_drops", self.rx_std_shortage_drops)
+            .u8("status_tag", self.status_tag)
+            .u16("rx_coal_pending", self.rx_coal_pending)
+            .u16("tx_coal_pending", self.tx_coal_pending)
+            .bool("rx_coal_expired", self.rx_coal_expired)
+            .bool("tx_coal_expired", self.tx_coal_expired)
+            .u64("rx_coal_at", crate::clock::encode(self.rx_coal_timer))
+            .u64("tx_coal_at", crate::clock::encode(self.tx_coal_timer))
+            .value("rx_latency", super::dma::save_latency(&self.rx_latency))
+            .u64s("tx_doorbell", &super::dma::save_doorbells(&self.tx_doorbell))
+            .value("phy", self.phy.save_state());
+        if let Some(e) = &self.eeprom {
+            t.u8s("eeprom", e.bytes());
+        }
+        t.build()
+    }
+
+    /// What `save_state` described. Everything is read before anything
+    /// changes, so a refused table leaves the chip as it was. The line's
+    /// level is queued for the owner to deliver.
+    pub(super) fn load_state(&mut self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field, field_bool, field_u16, field_u32, field_u64, field_u8};
+        let words = |key: &str, n: usize| -> Result<Vec<u32>, String> {
+            let list = field(v, key)?.as_array().ok_or_else(|| format!("{key}: not a list"))?;
+            if list.len() != n {
+                return Err(format!("{key}: {} words, expected {n}", list.len()));
+            }
+            list.iter().map(|w| crate::snapshot::toml_u32(w).ok_or_else(|| format!("{key}: an entry is not a word"))).collect()
+        };
+        let regfile = words("regfile", REG_WORDS)?;
+        let sram = words("sram", SRAM_WORDS)?;
+        let eeprom = match (&self.eeprom, crate::snapshot::get_field(v, "eeprom")) {
+            (Some(e), Some(_)) => {
+                let bytes = crate::snapshot::field_bytes(v, "eeprom")?;
+                if bytes.len() != e.bytes().len() {
+                    return Err(format!("eeprom: saved {} bytes, the board's holds {}", bytes.len(), e.bytes().len()));
+                }
+                Some(bytes)
+            }
+            (None, None) => None,
+            (Some(_), None) => return Err("eeprom: the board has one, the snapshot none".into()),
+            (None, Some(_)) => return Err("eeprom: the snapshot has one, the board none".into()),
+        };
+        let rx_latency = super::dma::load_latency(field(v, "rx_latency")?)?;
+        let tx_doorbell = super::dma::load_doorbells(v, "tx_doorbell")?;
+        let phy = field(v, "phy")?;
+        let u16s = [
+            "tx_cons", "status_tx_cons", "status_rx_prod", "rx_prod_staged", "rx_std_cons",
+            "rx_jumbo_cons", "rx_std_fetched", "rx_jumbo_fetched", "rx_coal_pending", "tx_coal_pending",
+        ]
+        .iter()
+        .map(|k| field_u16(v, k))
+        .collect::<Result<Vec<_>, String>>()?;
+        let (pcistate, reg_win_base, mem_win_base) = (field_u32(v, "pcistate")?, field_u32(v, "reg_win_base")?, field_u32(v, "mem_win_base")?);
+        let bufmgr_start = crate::clock::decode(field_u64(v, "bufmgr_at")?);
+        let (irq_masked, irq_pending, irq_level) = (field_bool(v, "irq_masked")?, field_bool(v, "irq_pending")?, field_bool(v, "irq_level")?);
+        let now = field_u64(v, "now")?;
+        let (rx_shortage_drops, rx_std_shortage_drops) = (field_u64(v, "rx_shortage_drops")?, field_u64(v, "rx_std_shortage_drops")?);
+        let status_tag = field_u8(v, "status_tag")?;
+        let (rx_coal_expired, tx_coal_expired) = (field_bool(v, "rx_coal_expired")?, field_bool(v, "tx_coal_expired")?);
+        let rx_coal_timer = crate::clock::decode(field_u64(v, "rx_coal_at")?);
+        let tx_coal_timer = crate::clock::decode(field_u64(v, "tx_coal_at")?);
+
+        // The PHY reads every field before it changes any, and the image's
+        // size was checked above, so neither can fail half done.
+        self.phy.load_state(phy).map_err(|e| format!("phy: {e}"))?;
+        if let (Some(e), Some(bytes)) = (self.eeprom.as_mut(), eeprom) {
+            e.restore(&bytes)?;
+        }
+        self.regfile.copy_from_slice(&regfile);
+        self.sram.copy_from_slice(&sram);
+        self.pcistate = pcistate;
+        self.reg_win_base = reg_win_base;
+        self.mem_win_base = mem_win_base;
+        self.bufmgr_start = bufmgr_start;
+        self.irq_masked = irq_masked;
+        self.irq_pending = irq_pending;
+        self.now = now;
+        [
+            self.tx_cons, self.status_tx_cons, self.status_rx_prod, self.rx_prod_staged, self.rx_std_cons,
+            self.rx_jumbo_cons, self.rx_std_fetched, self.rx_jumbo_fetched, self.rx_coal_pending, self.tx_coal_pending,
+        ] = u16s.try_into().expect("ten indices");
+        self.rx_shortage_drops = rx_shortage_drops;
+        self.rx_std_shortage_drops = rx_std_shortage_drops;
+        self.status_tag = status_tag;
+        self.rx_coal_expired = rx_coal_expired;
+        self.tx_coal_expired = tx_coal_expired;
+        self.rx_coal_timer = rx_coal_timer;
+        self.tx_coal_timer = tx_coal_timer;
+        self.rx_latency = rx_latency;
+        self.tx_doorbell = tx_doorbell;
+        self.wire.clear();
+        self.wake_rx = false;
+        self.purge_rx = false;
+        // The line goes to the saved level whatever it was left at.
+        self.irq_level = irq_level;
+        self.irq_events.clear();
+        self.irq_events.push(irq_level);
+        Ok(())
+    }
 }

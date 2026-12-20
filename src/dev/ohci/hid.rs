@@ -28,6 +28,7 @@
 
 use super::{UsbFunction, UsbOutcome, UsbPacket, Pid};
 use crate::dev::ps2::InputSink;
+use crate::snapshot::{field, field_bool, field_bytes, field_u16, field_u64, field_u8, field_u8s, toml_u8, u8_slice_to_toml, StateTable};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -145,6 +146,12 @@ impl Setup {
             index: u16::from_le_bytes([b[4], b[5]]),
             length: u16::from_le_bytes([b[6], b[7]]),
         })
+    }
+    fn bytes(&self) -> [u8; 8] {
+        let [v0, v1] = self.value.to_le_bytes();
+        let [i0, i1] = self.index.to_le_bytes();
+        let [l0, l1] = self.length.to_le_bytes();
+        [self.request_type, self.request, v0, v1, i0, i1, l0, l1]
     }
     fn device_to_host(&self) -> bool {
         self.request_type & 0x80 != 0
@@ -524,6 +531,102 @@ impl UsbFunction for HidFunction {
     }
     fn low_speed(&self) -> bool {
         true
+    }
+    // The function's state: address, configuration, protocol, idle rate,
+    // halt, the control transfer in progress (its stage, the data still to
+    // send or received so far and the request), the reports waiting for a
+    // poll, the last report and when one was last sent (a frame-counter
+    // reading), and the keys, LEDs and buttons. Which keys and buttons are
+    // down is what the guest was last told; the host's own keyboard and
+    // mouse are not part of a snapshot, so a key held while saving stays
+    // down in the guest until the host presses and releases it.
+    fn snapshot_state(&self) -> Option<toml::Value> {
+        let s = self.state.lock();
+        let (stage, data, pos, setup): (u8, &[u8], usize, [u8; 8]) = match &s.control {
+            Control::Idle => (0, &[], 0, [0; 8]),
+            Control::DataIn { data, pos } => (1, data, *pos, [0; 8]),
+            Control::DataOut { setup, got } => (2, got, 0, setup.bytes()),
+            Control::StatusIn => (3, &[], 0, [0; 8]),
+            Control::Stalled => (4, &[], 0, [0; 8]),
+        };
+        let queue = s.queue.iter().map(|r| u8_slice_to_toml(r)).collect();
+        Some(
+            StateTable::new()
+                .u8("kind", self.kind as u8)
+                .u8("address", s.address)
+                .u16("pending_address", s.pending_address.map_or(0, |a| 0x100 | u16::from(a)))
+                .bool("configured", s.configured)
+                .u8("protocol", s.protocol)
+                .u8("idle", s.idle)
+                .bool("halted", s.halted)
+                .u8("control", stage)
+                .u8s("control_data", data)
+                .u64("control_pos", pos as u64)
+                .u8s("control_setup", &setup)
+                .value("queue", toml::Value::Array(queue))
+                .u8s("last", &s.last)
+                .u64("last_sent_ms", s.last_sent_ms.unwrap_or(0))
+                .bool("sent", s.last_sent_ms.is_some())
+                .u8("modifiers", s.modifiers)
+                .u8s("keys", &s.keys)
+                .u8("leds", s.leds)
+                .u8("buttons", s.buttons)
+                .build(),
+        )
+    }
+    fn restore_state(&self, v: &toml::Value) -> Result<(), String> {
+        if field_u8(v, "kind")? != self.kind as u8 {
+            return Err(format!("the saved USB function is not a {:?}", self.kind));
+        }
+        let report = |key: &str, r: Vec<u8>| {
+            if r.len() == self.kind.report_len() { Ok(r) } else { Err(format!("{key}: a report of {} bytes", r.len())) }
+        };
+        let pending_address = match field_u16(v, "pending_address")? {
+            0 => None,
+            a @ 0x100..=0x17f => Some(a as u8),
+            a => return Err(format!("pending_address: {a:#x} is not an address")),
+        };
+        let data = field_bytes(v, "control_data")?;
+        let pos = field_u64(v, "control_pos")? as usize;
+        let setup = Setup::parse(&field_u8s::<8>(v, "control_setup")?).ok_or("control_setup: not a request")?;
+        let control = match field_u8(v, "control")? {
+            0 => Control::Idle,
+            1 if pos <= data.len() => Control::DataIn { data, pos },
+            2 if data.len() <= usize::from(setup.length) => Control::DataOut { setup, got: data },
+            3 => Control::StatusIn,
+            4 => Control::Stalled,
+            n => return Err(format!("control: stage {n} does not fit its data")),
+        };
+        let queue = field(v, "queue")?
+            .as_array()
+            .ok_or("queue: not a list")?
+            .iter()
+            .map(|r| {
+                let bytes = r.as_array().ok_or("queue: a report is not a list")?.iter().map(|b| toml_u8(b).ok_or("queue: not a byte")).collect::<Result<Vec<u8>, _>>()?;
+                report("queue", bytes)
+            })
+            .collect::<Result<VecDeque<_>, String>>()?;
+        let last = report("last", field_bytes(v, "last")?)?;
+        let last_sent_ms = field_bool(v, "sent")?.then_some(field_u64(v, "last_sent_ms")?);
+        let keys = field_bytes(v, "keys")?;
+        let mut s = self.state.lock();
+        *s = State {
+            address: field_u8(v, "address")?,
+            pending_address,
+            configured: field_bool(v, "configured")?,
+            protocol: field_u8(v, "protocol")?,
+            idle: field_u8(v, "idle")?,
+            halted: field_bool(v, "halted")?,
+            control,
+            queue,
+            last,
+            last_sent_ms,
+            modifiers: field_u8(v, "modifiers")?,
+            keys,
+            leds: field_u8(v, "leds")?,
+            buttons: field_u8(v, "buttons")?,
+        };
+        Ok(())
     }
     fn transact(&self, packet: UsbPacket) -> UsbOutcome {
         let mut s = self.state.lock();

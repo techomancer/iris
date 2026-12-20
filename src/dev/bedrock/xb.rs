@@ -97,6 +97,10 @@ impl Xb {
         *r = Regs::default();
         Self::reflect(&r, levels)
     }
+    /// Drive the block's error level from its registers; whether it changed.
+    pub(super) fn reflect_level(&self, levels: &Levels) -> bool {
+        levels.set(Levels::XB_ERROR, self.regs.lock().error_level())
+    }
     pub(super) fn read(&self, a: u64) -> u64 {
         let r = self.regs.lock();
         match a {
@@ -177,6 +181,34 @@ impl Xb {
     }
 }
 
+/// Every register and which queues await service. The chip drives the error level after loading
+/// ([`Xb::reflect_level`]).
+impl crate::traits::Saveable for Xb {
+    fn save_state(&self) -> toml::Value {
+        let r = self.regs.lock();
+        crate::snapshot::StateTable::new()
+            .u64s("control", &r.control)
+            .u64s("queues", &r.queues)
+            .u64("first", r.first)
+            .u64s("debug", &r.debug)
+            .u16("unserviced", r.unserviced)
+            .build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field_u64, field_u64s};
+        let regs = Regs {
+            control: field_u64s(v, "control")?,
+            queues: field_u64s(v, "queues")?,
+            first: field_u64(v, "first")?,
+            debug: field_u64s(v, "debug")?,
+            unserviced: crate::snapshot::field_u16(v, "unserviced")?,
+        };
+        *self.regs.lock() = regs;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Cases follow tests/qtest/sn1-bedrock-xb-test.c in jamesbraid/qemu-sgi-origami:
@@ -253,6 +285,33 @@ mod tests {
             rig.w(reg::BASE + reg::XB_POQ0_ERROR_CLEAR::OFFSET, 0);
             rig.w(reg::BASE + reg::XB_FIRST_ERROR_CLEAR::OFFSET, 0);
             assert!(!rig.reflected(54));
+        }
+    }
+
+    /// Save, load into a fresh powered-on block, save the same; queued errors are serviced in the
+    /// same order afterwards.
+    #[test]
+    fn save_load_round_trip() {
+        use crate::traits::Saveable;
+        let rig = Rig::new();
+        rig.w(reg::BASE + reg::XB_SLOW_GNT::OFFSET, 0x55);
+        rig.w(reg::BASE + reg::XB_DEBUG_ARB_CTL::OFFSET, 3);
+        rig.w(reg::BASE + reg::XB_LIQ_ERROR::OFFSET, 0x10);
+        rig.w(reg::BASE + reg::XB_POQ0_ERROR::OFFSET, 1);
+        rig.w(reg::BASE + reg::XB_LIQ_ERROR_CLEAR::OFFSET, 0);
+        let saved = rig.chip.xb.save_state();
+        let twin = rig.twin();
+        twin.chip.xb.load_state(&saved).unwrap();
+        assert_eq!(twin.chip.xb.save_state(), saved);
+        assert!(twin.chip.xb.reflect_level(&twin.chip.levels));
+        twin.chip.publish_all();
+        for r in [&rig, &twin] {
+            assert!(r.reflected(54));
+            r.w(reg::BASE + reg::XB_FIRST_ERROR_CLEAR::OFFSET, 0);
+            assert_eq!(r.r(reg::BASE + reg::XB_FIRST_ERROR::OFFSET), 0x1f00);
+            r.w(reg::BASE + reg::XB_POQ0_ERROR_CLEAR::OFFSET, 0);
+            r.w(reg::BASE + reg::XB_FIRST_ERROR_CLEAR::OFFSET, 0);
+            assert!(!r.reflected(54));
         }
     }
 

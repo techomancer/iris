@@ -117,6 +117,10 @@ impl Ni {
         r.sideband = sideband;
         Self::reflect(&r, levels)
     }
+    /// Drive the block's error level from its registers; whether it changed.
+    pub(super) fn reflect_level(&self, levels: &Levels) -> bool {
+        levels.set(Levels::NI_ERROR, self.regs.lock().error_level())
+    }
     /// A doubleword read; reading the error-clear word clears the errors. A connected port's link
     /// never goes down.
     pub(super) fn read(&self, a: u64, levels: &Levels, link: bool) -> (u64, Effect) {
@@ -170,6 +174,35 @@ impl Ni {
             }
         }
         Self::reflect(&r, levels)
+    }
+}
+
+/// Every register. Port status is the link's, not stored; a warm reset over the link is acted on
+/// within the store that sends it. The chip drives the error level after loading
+/// ([`Ni::reflect_level`]).
+impl crate::traits::Saveable for Ni {
+    fn save_state(&self) -> toml::Value {
+        let r = self.regs.lock();
+        crate::snapshot::StateTable::new()
+            .u64s("control", &r.control)
+            .u64s("routes", &r.routes)
+            .u64("global", r.global)
+            .u64("errors", r.errors)
+            .u64("sideband", r.sideband)
+            .build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field_u64, field_u64s};
+        let regs = Regs {
+            control: field_u64s(v, "control")?,
+            routes: field_u64s(v, "routes")?,
+            global: field_u64(v, "global")?,
+            errors: field_u64(v, "errors")?,
+            sideband: field_u64(v, "sideband")?,
+        };
+        *self.regs.lock() = regs;
+        Ok(())
     }
 }
 
@@ -334,6 +367,32 @@ mod tests {
         a.w(reg::BASE + reg::PORT_RESET::OFFSET, 2);
         assert!(!b.reflected(62));
         assert_eq!(b.r(reg::BASE + reg::PORT_ERRORS::OFFSET), 0);
+    }
+
+    /// Save, load into a fresh powered-on block, save the same; the error level and its clear
+    /// carry on as before.
+    #[test]
+    fn save_load_round_trip() {
+        use crate::traits::Saveable;
+        let rig = Rig::new();
+        rig.w(reg::BASE + reg::RESET_ENABLE::OFFSET, 1);
+        rig.w(reg::BASE + reg::PORT_PARMS::OFFSET, 0x7_a3ff_1990);
+        rig.w(reg::BASE + reg::LOCAL_TABLE::OFFSET + 8, 0x11);
+        rig.w(reg::BASE + reg::GLOBAL_TABLE::OFFSET, 5);
+        rig.w(reg::BASE + reg::PORT_SIDEBAND::OFFSET, 0x123);
+        rig.w(reg::BASE + reg::PORT_ERRORS::OFFSET, (1 << 30) | 7);
+        let saved = rig.chip.ni.save_state();
+        let twin = rig.twin();
+        twin.chip.ni.load_state(&saved).unwrap();
+        assert_eq!(twin.chip.ni.save_state(), saved);
+        assert!(twin.chip.ni.reflect_level(&twin.chip.levels));
+        twin.chip.publish_all();
+        for r in [&rig, &twin] {
+            assert!(r.reflected(62));
+            assert_eq!(r.r(reg::BASE + reg::PORT_ERROR_CLEAR::OFFSET), (1 << 30) | 7);
+            assert!(!r.reflected(62));
+            assert_eq!(r.r(reg::BASE + reg::LOCAL_TABLE::OFFSET + 8), 0x11);
+        }
     }
 
     impl Ni {

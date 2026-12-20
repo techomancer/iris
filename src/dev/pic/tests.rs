@@ -1478,3 +1478,121 @@ fn ioc4_behind_a_bit19_clear_slot_sends_a_memory_order_ring_in_order() {
     w(ioc4_reg::SDMA_PORT + off::TX_PRODUCE, 32);
     assert_eq!(line.0.lock().as_slice(), b"bit19probe\r\n");
 }
+
+/// Two cards on each chip, head 0 device 1 and head 1 device 2, with their
+/// BARs mapped and their inputs pointed at `destination`.
+fn snapshot_rig() -> (Rig, [Arc<Card>; 2]) {
+    let r = rig();
+    let cards = [Card::new(0x5101), Card::new(0x5102)];
+    r.attach(0, 1, &cards[0], Function::default());
+    r.attach(1, 2, &cards[1], Function::default());
+    (r, cards)
+}
+
+/// A PIC with registers, request banks, raised inputs, latched errors and
+/// mapped functions saves, loads into a fresh powered-on one with the same
+/// functions, saves the same, and goes on as the original does: the inputs
+/// still high send their clear packets to the loaded destinations, a forced
+/// input is sent again, the loaded BAR windows reach the functions, and
+/// direct-map DMA lands where the loaded `DIR_MAP` says. Nothing leaves the
+/// chip on the load itself.
+#[test]
+fn save_load_round_trip_continues_like_the_original() {
+    let (src, src_cards) = snapshot_rig();
+    src.w64(0x130, destination(0x21));
+    src.w64(HEAD1 + 0x130 + 8, destination(0x32));
+    src.w64(0x108, 1 | MASTER_TIMEOUT_BIT);
+    src.w64(HEAD1 + 0x108, 1 << 1);
+    src.w64(0x118, 1);
+    src.w64(HEAD1 + 0x118, 1 << 1);
+    src.w64(0x80, 10 << 20);
+    src.w64(0x200, 0x1800_1000 | (1 << 19));
+    src.w64(0x18000 + 0x800 + 5 * 8, 0x1234_5678_9abc_def0);
+    src.w64(HEAD1 + 0x18000 + 2 * 0x800, 0x55);
+    src_cards[0].raise(true);
+    src_cards[1].raise(true);
+    src.pic.set_pin(0, 5, true);
+    // An empty slot's read: the error view and, enabled, status bit 11.
+    assert!(!src.bus.read32(config(0, 3)).is_ok());
+    assert_eq!(src.pic.request_counts(0, 0), (1, 0));
+    assert_eq!(src.r64(STATUS) & (MASTER_TIMEOUT_BIT | 1 | 1 << 5), MASTER_TIMEOUT_BIT | 1 | 1 << 5);
+    let v1 = src.pic.save_state();
+
+    let (dst, dst_cards) = snapshot_rig();
+    dst.pic.power_on();
+    dst.pic.load_state(&v1).expect("load_state");
+    assert_eq!(v1, dst.pic.save_state(), "save, load, save");
+    assert!(dst.peer.interrupts.lock().is_empty(), "the load sends nothing");
+    for addr in [STATUS, ENABLE, VIEW, 0x80, 0x200, 0x18000 + 0x800 + 5 * 8, HEAD1 + 0x18000 + 2 * 0x800, HEAD1 + 0x100] {
+        assert_eq!(dst.r64(addr), src.r64(addr), "register {addr:#x}");
+    }
+
+    src.peer.interrupts.lock().clear();
+    for (r, cards) in [(&src, &src_cards), (&dst, &dst_cards)] {
+        cards[0].raise(false);
+        cards[1].raise(false);
+        cards[1].raise(true);
+        r.w64(0x180, 0);
+        r.w32(window(0, 0x10), 0xfeed_f00d);
+        r.w32(window(1, 0x20), 0x0bad_cafe);
+        assert!(cards[0].dma().dma_write(0x8000_3000, &[1, 2, 3, 4, 5, 6, 7, 8]).is_ok());
+    }
+    let sent = |r: &Rig| r.peer.interrupts.lock().clone();
+    assert_eq!(sent(&dst), sent(&src));
+    assert_eq!(
+        sent(&dst),
+        [(15, 0x8000_0180_0090, 0x21), (15, 0x8000_0180_0090, 0x32), (15, 0x8000_0180_0090, 0x132), (15, 0x8000_0180_0090, 0x121)],
+        "clears for the inputs the snapshot held high, a rise, and the force"
+    );
+    for i in 0..2 {
+        assert_eq!(dst_cards[i].bar.lock()[..0x40], src_cards[i].bar.lock()[..0x40], "card {i}'s BAR through the loaded window");
+    }
+    assert_ne!(dst_cards[0].bar.lock()[0x10..0x14], [0; 4], "the write reached the card");
+    assert_eq!(dst.peer.bytes(10, 0x3000, 8), src.peer.bytes(10, 0x3000, 8));
+    assert_eq!(dst.peer.bytes(10, 0x3000, 8), (1..=8).collect::<Vec<u8>>());
+    assert_eq!(dst.pic.save_state(), src.pic.save_state(), "the two went on alike");
+}
+
+/// A load needs the same widget, the same functions in the slots and the
+/// same PXBOW.
+#[test]
+fn a_load_onto_another_board_is_refused() {
+    let (src, _cards) = snapshot_rig();
+    src.w64(0x80, 10 << 20);
+    let v = src.pic.save_state();
+
+    let missing = rig();
+    missing.attach(0, 1, &Card::new(0x5101), Function::default());
+    assert!(missing.pic.load_state(&v).is_err(), "head 1 has no function at device 2");
+
+    let peer = Arc::new(Peer::default());
+    let other = Pic::new(11, HOST, peer.up());
+    assert!(other.load_state(&v).unwrap_err().contains("widget"));
+
+    let (with_pxbow, _c) = snapshot_rig();
+    with_pxbow.pic.enable_pxbow(HOST).unwrap();
+    assert!(with_pxbow.pic.load_state(&v).unwrap_err().contains("PXBOW"));
+    assert!(src.pic.load_state(&with_pxbow.pic.save_state()).unwrap_err().contains("PXBOW"));
+}
+
+/// The PXBOW's crossbow saves and loads with the PIC that owns it.
+#[test]
+fn the_pxbow_saves_with_its_pic() {
+    let make = || {
+        let r = rig();
+        r.pic.enable_pxbow(HOST).unwrap();
+        r
+    };
+    let src = make();
+    let zero = src.pic.pxbow().unwrap().widget_zero();
+    // Crossbow control: the widget ID field and an interrupt enable.
+    zero.write32(0x20 + 4, 0x20);
+    zero.write32(0x38 + 4, 0x80);
+    let v1 = src.pic.save_state();
+    let dst = make();
+    dst.pic.power_on();
+    dst.pic.load_state(&v1).expect("load_state");
+    assert_eq!(v1, dst.pic.save_state());
+    let control = |r: &Rig| r.pic.pxbow().unwrap().widget_zero().read32(0x20 + 4).data;
+    assert_eq!(control(&dst), control(&src));
+}

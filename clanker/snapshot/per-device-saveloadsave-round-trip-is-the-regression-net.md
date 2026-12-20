@@ -38,7 +38,10 @@ fn save_load_round_trip() {
 ## What's covered
 
 eeprom_93c56, ds1x86, ioc, pit8254, mc, mips_tlb, ps2, z85c30, wd33c93a, seeq8003,
-testdev.
+testdev; for the SN machines the Hub units, timekeeper, elsc, elsc_nvram, pcf8584,
+node_flash, o2000_module, baseio_flash, the Bedrock units (PI, LB, MD, IO, NI,
+XB), bedrock_flash, l1, ds1744, ip35 presence, pic, xbridge, ohci, ioc4 and
+bcm5701.
 
 ## What's not (yet) covered
 

@@ -48,7 +48,7 @@ use crate::clock::Clock;
 use crate::dev::widths::access_widths;
 use crate::hptimer::TimerManager;
 use crate::irq::{InterruptController, IrqLine};
-use crate::traits::{BusDevice, BusRead64, Device, MachineEvent, Resettable, BUS_ERR, BUS_OK};
+use crate::traits::{BusDevice, BusRead64, Device, MachineEvent, Resettable, Saveable, BUS_ERR, BUS_OK};
 use crate::sn::{
     calias_bytes, node_id, Node, NodeDecode, NodeId, UncachedSpace, IO_REGISTERS_LOCAL, IO_REGISTERS_NAMED, MODIFY_SET,
     RESET_WINDOW, XIO_IO_VIEW,
@@ -576,16 +576,99 @@ impl Device for Bedrock {
     }
 }
 
-/// IP35 snapshots come later: the Bedrock's units keep no saved state yet.
+/// A map's entries, in the order given, as flat (key, value) pairs for a snapshot.
+fn save_pairs<'a>(entries: impl Iterator<Item = (&'a u64, &'a u64)>) -> Vec<u64> {
+    entries.flat_map(|(&k, &v)| [k, v]).collect()
+}
+/// The pairs [`save_pairs`] wrote under `key`.
+fn load_pairs(v: &toml::Value, key: &str) -> Result<Vec<(u64, u64)>, String> {
+    let words = crate::snapshot::field_u64_vec(v, key)?;
+    if words.len() % 2 != 0 {
+        return Err(format!("{key}: not (key, value) pairs"));
+    }
+    Ok(words.chunks_exact(2).map(|p| (p[0], p[1])).collect())
+}
+/// An optional word saved as a list of none or one.
+fn load_option(v: &toml::Value, key: &str) -> Result<Option<u64>, String> {
+    match crate::snapshot::field_u64_vec(v, key)?.as_slice() {
+        [] => Ok(None),
+        [w] => Ok(Some(*w)),
+        _ => Err(format!("{key}: more than one")),
+    }
+}
+
+/// One table per unit and the levels the units reflect into the PIs; memory list 0 is the node's
+/// RAM. MD's directory, protection and check-byte stores are sparse and hold only what software
+/// wrote, so they travel in MD's table rather than in lists of their own.
 impl crate::sn::NodeSnapshot for Bedrock {
+    /// A chip joined to a peer refuses: the far node's link state is not saved yet.
     fn snapshot_refusal(&self) -> Option<String> {
-        Some("the Bedrock node chip has no saved state".into())
+        self.decode.connected().then(|| format!("{}: a Bedrock with a NUMAlink peer cannot be saved yet", self.name))
     }
+
     fn save_node(&self) -> toml::Value {
-        toml::Value::Table(Default::default())
+        crate::snapshot::StateTable::new()
+            .u8("processors", self.processors.mask())
+            .u64s("levels", &self.levels.words())
+            .value("ni", self.ni.save_state())
+            .value("xb", self.xb.save_state())
+            .value("io", self.io.save_state())
+            .value("md", self.md.save_state())
+            .value("lb", self.lb.save_state())
+            .value("pi0", self.pi[0].save_state())
+            .value("pi1", self.pi[1].save_state())
+            .build()
     }
-    fn load_node(&self, _v: &toml::Value) -> Result<(), String> {
-        Err("the Bedrock node chip has no saved state".into())
+
+    /// With the machine stopped, its clock at the saved reading and the chip powered on.
+    fn load_node(&self, v: &toml::Value) -> Result<(), String> {
+        use crate::snapshot::{field, field_u64s, field_u8};
+        let processors = field_u8(v, "processors")?;
+        if processors != self.processors.mask() {
+            return Err(format!("the snapshot's node populates slots {processors:#x}, this one {:#x}", self.processors.mask()));
+        }
+        let load = |key: &str, unit: &dyn Saveable| unit.load_state(field(v, key)?).map_err(|e| format!("{key}: {e}"));
+        load("ni", &self.ni)?;
+        load("xb", &self.xb)?;
+        load("io", &self.io)?;
+        load("md", &self.md)?;
+        load("lb", &self.lb)?;
+        // The levels as saved (the L1 UART's among them), then each block's error level from what it loaded.
+        self.levels.restore(field_u64s(v, "levels")?);
+        self.lb.reflect(&self.levels);
+        self.ni.reflect_level(&self.levels);
+        self.xb.reflect_level(&self.levels);
+        // Last: the PIs drive the processors' interrupt lines from what they load.
+        load("pi0", &self.pi[0])?;
+        load("pi1", &self.pi[1])?;
+        for pi in &self.pi {
+            pi.resync(&self.levels);
+        }
+        // What the decode derives from registers: LB's node number, MD's bank placement and each
+        // PI's cached alias.
+        let number = node_id(u64::from(self.lb.node()), NODE_SHIFT);
+        let alias = self.pi.each_ref().map(|pi| calias_bytes(pi.cached_alias()));
+        self.decode.remap(&|| {
+            self.decode.set_number(number);
+            self.decode.set_mappings(self.md.mappings());
+            for (pi, &bytes) in alias.iter().enumerate() {
+                self.decode.set_alias(pi, bytes);
+            }
+        });
+        Ok(())
+    }
+
+    fn memory_lens(&self) -> Vec<usize> {
+        vec![self.decode.physical().total_words()]
+    }
+
+    fn memory(&self) -> Vec<(usize, std::borrow::Cow<'_, [u32]>)> {
+        self.decode.physical().bank_words().into_iter().map(|w| (0, w.into())).collect()
+    }
+
+    fn restore_memory(&self, lists: &[&[u32]]) -> Result<(), String> {
+        let [memory] = lists else { return Err(format!("{} memory lists, a Bedrock node keeps 1", lists.len())) };
+        self.decode.physical().restore_bank_words(memory)
     }
 }
 

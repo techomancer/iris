@@ -754,13 +754,46 @@ pub struct BoardIo {
 pub struct IoSnapshot {
     /// The devices' states under their names, loaded in this order: leaves first, the
     /// device that drives interrupts into the node last.
-    pub parts: Vec<(&'static str, Arc<dyn Saveable + Send + Sync>)>,
+    pub parts: Vec<(std::borrow::Cow<'static, str>, Arc<dyn Saveable + Send + Sync>)>,
     /// The disks, as a manifest records them.
     pub disks: Vec<crate::snapshot::DiskRef>,
-    /// The slot of each SCSI bus [`BoardIo::disks`] visits, in its order.
-    pub disk_slots: Vec<crate::slot_path::MachineSlotPath>,
+    /// The slot of each bus [`BoardIo::disks`] visits, in its order, and how its disks are
+    /// placed there.
+    pub disk_slots: Vec<(crate::slot_path::MachineSlotPath, DiskPlacement)>,
     /// Why the board cannot be saved, when a part of it keeps no state yet.
     pub refusal: Option<String>,
+    /// Why it cannot be saved now, asked at each save: a hold that lasts moments.
+    pub blockers: Vec<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
+    /// The option cards, saved as the `cards` part with their disks and slots.
+    pub cards: Option<Arc<crate::devices::AttachedCards>>,
+    /// The VPro boards, each under the state its metadata is kept in; their memory goes in the
+    /// snapshot's VPro list.
+    pub vpro: Vec<(String, Arc<crate::dev::odyssey::Odyssey>)>,
+}
+
+/// How a bus's disks sit under its slot in a snapshot's manifest.
+#[derive(Clone, Copy)]
+pub enum DiskPlacement {
+    /// At a SCSI target of the bus.
+    Targets,
+    /// At a loop ID of a Fibre Channel loop.
+    LoopIds,
+}
+
+impl DiskPlacement {
+    fn bus<'a>(self, at: crate::slot_path::MachineSlotPath, bus: &'a ScsiBus) -> crate::snapshot::DiskBus<'a> {
+        match self {
+            Self::Targets => crate::snapshot::DiskBus::targets(at, bus),
+            Self::LoopIds => crate::snapshot::DiskBus::loop_ids(at, bus),
+        }
+    }
+}
+
+impl IoSnapshot {
+    /// SCSI buses at `slots`, each disk at a target of its bus.
+    pub fn scsi_targets(slots: impl IntoIterator<Item = crate::slot_path::MachineSlotPath>) -> Vec<(crate::slot_path::MachineSlotPath, DiskPlacement)> {
+        slots.into_iter().map(|at| (at, DiskPlacement::Targets)).collect()
+    }
 }
 
 /// A node chip's or node flash's part in a snapshot. The chip also keeps the node's
@@ -802,6 +835,9 @@ fn flash_file(n: usize) -> String {
 impl BoardIo {
     /// Start, stop, reset and give commands to `cards` with the board's other devices.
     pub fn with_cards(mut self, cards: &Arc<crate::devices::AttachedCards>) -> Self {
+        if let Some(s) = self.snapshot.as_mut() {
+            s.cards = Some(cards.clone());
+        }
         self.devices.extend(cards.devices());
         self.monitor.extend(cards.devices());
         let (reset, cards) = (std::mem::replace(&mut self.reset, Box::new(|| {})), cards.clone());
@@ -975,15 +1011,24 @@ fn cpu_state(n: usize) -> String {
 impl<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + NodeSnapshot + 'static> Machine<C, F> {
     fn save_board(&self) -> Result<toml::Value, String> {
         let io = self.io.snapshot.as_ref().ok_or("the board's I/O has no saved state")?;
-        let nodes = self.nodes.iter().map(|n| {
-            crate::snapshot::StateTable::new().value("chip", n.chip.save_node()).value("flash", n.flash.save_node()).build()
+        let nodes = self.nodes.iter().enumerate().map(|(i, n)| {
+            let mut t = crate::snapshot::StateTable::new();
+            t.value("chip", n.chip.save_node()).value("flash", n.flash.save_node());
+            if let Some(l1) = self.l1s.get(i) {
+                t.value("l1", l1.save_state());
+            }
+            t.build()
         });
         let parts = io.parts.iter().map(|(name, p)| (name.to_string(), p.save_state()));
-        Ok(crate::snapshot::StateTable::new()
-            .u64("clock_ns", self.timers.clock().now())
+        let mut t = crate::snapshot::StateTable::new();
+        t.u64("clock_ns", self.timers.clock().now())
             .value("nodes", toml::Value::Array(nodes.collect()))
-            .value("io", toml::Value::Table(parts.collect()))
-            .build())
+            .value("io", toml::Value::Table(parts.collect()));
+        // Only with cards, so a machine without them saves what it always did.
+        if let Some(cards) = io.cards.as_ref().filter(|c| !c.is_empty()) {
+            t.value("cards", cards.save_state());
+        }
+        Ok(t.build())
     }
 
     /// Put back what [`Self::save_board`] gave into a machine stopped and powered on: the
@@ -994,12 +1039,18 @@ impl<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + N
         let io = self.io.snapshot.as_ref().ok_or("the board's I/O has no saved state")?;
         self.timers.clock().restore(crate::snapshot::field_u64(v, "clock_ns")?);
         let saved = field(v, "io")?;
+        if let Some(cards) = io.cards.as_ref().filter(|c| !c.is_empty()) {
+            cards.load_state(field(v, "cards")?)?;
+        }
         for (name, part) in &io.parts {
-            part.load_state(field(saved, name)?).map_err(|e| format!("{name}: {e}"))?;
+            part.load_state(field(saved, &**name)?).map_err(|e| format!("{name}: {e}"))?;
         }
         let nodes = field(v, "nodes")?.as_array().filter(|n| n.len() == self.nodes.len())
             .ok_or("nodes: not one entry per node")?;
         for (n, (node, saved)) in self.nodes.iter().zip(nodes).enumerate() {
+            if let Some(l1) = self.l1s.get(n) {
+                l1.load_state(field(saved, "l1")?).map_err(|e| format!("node {n} L1: {e}"))?;
+            }
             node.flash.load_node(field(saved, "flash")?).map_err(|e| format!("node {n} flash: {e}"))?;
             node.chip.load_node(field(saved, "chip")?).map_err(|e| format!("node {n}: {e}"))?;
         }
@@ -1128,7 +1179,8 @@ impl<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + N
         if let Some(why) = &io.refusal {
             return unsupported(why);
         }
-        self.nodes.iter().find_map(|n| n.chip.snapshot_refusal().or_else(|| n.flash.snapshot_refusal()))
+        let board = io.blockers.iter().find_map(|b| b()).or_else(|| io.cards.as_ref().and_then(|c| c.snapshot_blocker()));
+        board.or_else(|| self.nodes.iter().find_map(|n| n.chip.snapshot_refusal().or_else(|| n.flash.snapshot_refusal())))
     }
     fn snapshot_layout(&self) -> crate::snapshot::Layout {
         let cpu = self.cpu();
@@ -1136,12 +1188,14 @@ impl<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + N
         states.push(SNAPSHOT_STATE.into());
         crate::snapshot::Layout {
             machine: Some(self.profile.name()),
-            disks: self.io.snapshot.as_ref().map(|s| s.disks.clone()).unwrap_or_default(),
+            disks: self.io.snapshot.iter().flat_map(|s| s.disks.iter().cloned().chain(s.cards.iter().flat_map(|c| c.disk_refs()))).collect(),
+            slots: self.io.snapshot.iter().flat_map(|s| s.cards.iter().flat_map(|c| c.manifest())).collect(),
             nvram: Some(self.nvram.clone()),
             cpu: (cpu.model_name().into(), cpu.cache_kind().into()),
             cpus: self.cpus().count(),
             states,
             memory: self.nodes[0].chip.memory_lens(),
+            boards: self.io.snapshot.iter().flat_map(|s| &s.vpro).map(|(state, _)| (state.clone(), crate::snapshot::BoardList::Vpro)).collect(),
             files: self.nodes.iter().enumerate().filter_map(|(n, node)| node.flash.contents_len().map(|len| (flash_file(n), len))).collect(),
             ..Default::default()
         }
@@ -1150,7 +1204,10 @@ impl<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + N
         let mut states: Vec<_> = self.cpus().enumerate().map(|(n, c)| (cpu_state(n), c.save_state())).collect();
         states.push((SNAPSHOT_STATE.into(), self.save_board()?));
         let files = self.nodes.iter().enumerate().filter_map(|(n, node)| node.flash.contents().map(|b| (flash_file(n), b))).collect();
-        Ok(crate::snapshot::Image { states, files, memory: self.nodes[0].chip.memory(), ..Default::default() })
+        let boards = self.io.snapshot.iter().flat_map(|s| &s.vpro)
+            .map(|(state, v)| v.snapshot_parts().map(|p| crate::snapshot::Board::new(state.clone(), crate::snapshot::BoardList::Vpro, p)))
+            .collect::<Result<_, String>>()?;
+        Ok(crate::snapshot::Image { states, files, boards, memory: self.nodes[0].chip.memory(), ..Default::default() })
     }
     fn apply_image(&mut self, image: &crate::snapshot::Image) -> Result<(), String> {
         self.power_on_all();
@@ -1165,11 +1222,20 @@ impl<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + N
                 node.flash.restore_contents(image.file(&flash_file(n))?).map_err(|e| format!("node {n} flash: {e}"))?;
             }
         }
-        self.load_board(image.state(SNAPSHOT_STATE)?)
+        self.load_board(image.state(SNAPSHOT_STATE)?)?;
+        for (state, vpro) in self.io.snapshot.iter().flat_map(|s| &s.vpro) {
+            let b = image.board(state).ok_or_else(|| format!("snapshot has no state for the VPro board {state}"))?;
+            vpro.restore_snapshot_parts(&b.metadata, &b.parts)?;
+        }
+        Ok(())
     }
     fn with_disk_buses(&self, f: &mut dyn FnMut(&[crate::snapshot::DiskBus]) -> Result<(), String>) -> Result<(), String> {
-        let slots = self.io.snapshot.as_ref().map(|s| s.disk_slots.clone()).unwrap_or_default();
-        self.with_disks(|buses| f(&crate::snapshot::disk_buses(slots, buses.iter().copied(), None)))
+        let Some(io) = &self.io.snapshot else { return f(&[]) };
+        self.with_disks(|buses| {
+            let mut all: Vec<_> = io.disk_slots.iter().zip(buses).map(|((at, place), bus)| place.bus(at.clone(), bus)).collect();
+            all.extend(io.cards.iter().flat_map(|c| c.disk_buses()));
+            f(&all)
+        })
     }
     fn snapshots(&mut self) -> Option<&mut crate::snapshot::Restored> {
         Some(&mut self.restored)

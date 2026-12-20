@@ -2652,3 +2652,134 @@ fn a_restart_keeps_the_port_forwards() {
     dev.attach(crate::net::Link::with_gateway(config).unwrap().unwrap());
     crate::net::Link::assert_restart_keeps_the_forward(port, &|| dev.start(), &|| dev.stop());
 }
+
+// ---- snapshots ----
+
+const SNAP_EEPROM: [u8; 16] = [0x66, 0x99, 0x55, 0xaa, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+fn snap_config() -> Bcm5701Config {
+    Bcm5701Config { eeprom: Some(Eeprom::from_image(0, SNAP_EEPROM.to_vec()).unwrap()), ..Bcm5701Config::new(MAC) }
+}
+
+/// A chip with something in every part a snapshot carries: both rings
+/// open, a frame sent, a frame reported with the line up, a second frame's
+/// completion held on the arrival line, the buffer manager starting, the
+/// PHY still negotiating, a word written to the EEPROM and both windows
+/// pointed somewhere.
+fn busy_rig() -> Rig {
+    let mut rig = Rig::with(snap_config());
+    rig.tx_open(TX_RING_LEN, 1, 0);
+    rig.rx_open(RX_RING_LEN, 1, 0);
+    rig.rx_post_std(3);
+    rig.tx_send_one(0, &broadcast(64, 3), 0);
+    assert_eq!(rig.sent_frames().len(), 1);
+    rig.writel(reg::MBX_IRQ0_LO, 0);
+    rig.deliver(&broadcast(64, 5));
+    rig.step(ARRIVAL);
+    assert_eq!(rig.status_rx_prod(), 1);
+    rig.deliver(&broadcast(80, 7));
+    rig.writel(reg::BUFMGR_MODE, BUFMGR_ENABLE);
+    rig.writel(reg::EEPROM_DATA, 0xdead_beef);
+    rig.writel(reg::EEPROM_ADDR, EEPROM_START | 4);
+    rig.cfg_write(0x78 / 4, reg::MAC_MODE);
+    rig.cfg_write(0x7c / 4, 0x0c14);
+    assert!(rig.line_up() && rig.irq.level());
+    assert_eq!(rig.status_rx_prod(), 1, "the second completion is held");
+    assert_eq!(rig.readl(reg::BUFMGR_MODE) & BUFMGR_ENABLE, 0, "still starting");
+    assert_eq!(rig.readl(reg::MI_STS), 0, "still negotiating");
+    assert_ne!(rig.dev.eeprom_bytes().unwrap(), SNAP_EEPROM);
+    rig
+}
+
+/// A chip on its own clock at `src`'s reading, powered on, with `src`'s
+/// memory and configuration header (the bus restores that), loaded from `v`.
+fn restored(src: &Rig, v: &toml::Value) -> Rig {
+    let dst = Rig::with(snap_config());
+    dst.clock.step(src.clock.now() - dst.clock.now());
+    dst.dev.power_on();
+    *dst.mem.0.lock().unwrap() = src.mem.0.lock().unwrap().clone();
+    dst.dev.state().config().load_state(&src.dev.state().config().save_state()).unwrap();
+    dst.dev.load_state(v).expect("load_state");
+    dst
+}
+
+/// What the guest would see of the chip.
+fn observe(rig: &Rig) -> Vec<u32> {
+    let mut seen = vec![
+        u32::from(rig.line_up()),
+        u32::from(rig.irq.level()),
+        rig.readl(reg::BUFMGR_MODE),
+        rig.readl(reg::MI_STS),
+        rig.readl(reg::MAC_ADDR_0_HIGH),
+        rig.cfg_read(0x80 / 4),
+        rig.cfg_read(0x84 / 4),
+        u32::from(rig.mii_read(PHY_ADDR, phy_reg::BMSR)),
+    ];
+    seen.extend(rig.status_block().into_iter().map(u32::from));
+    for slot in 0..u64::from(RX_RING_LEN) {
+        seen.extend(rig.return_descriptor(slot).into_iter().map(u32::from));
+    }
+    seen
+}
+
+/// Save, load into a fresh powered-on chip and save again: the same table.
+#[test]
+fn save_load_round_trip() {
+    let src = busy_rig();
+    let v1 = src.dev.save_state();
+    let dst = restored(&src, &v1);
+    assert_eq!(dst.dev.save_state(), v1, "BCM5701 save_state mismatch after load_state round-trip");
+    assert_eq!(dst.dev.eeprom_bytes(), src.dev.eeprom_bytes());
+}
+
+/// A loaded chip has its line up at once and then carries on as the saved
+/// one does: the held completion is reported at its deadline, the buffer
+/// manager and the PHY finish starting, and the next frames each way go
+/// through the same descriptors.
+#[test]
+fn a_loaded_chip_carries_on_as_the_saved_one() {
+    let mut src = busy_rig();
+    let v1 = src.dev.save_state();
+    let mut dst = restored(&src, &v1);
+    assert!(dst.irq.level() && dst.line_up(), "the line follows the loaded state");
+    assert_eq!(observe(&dst), observe(&src));
+    for rig in [&src, &dst] {
+        rig.step(ARRIVAL);
+    }
+    assert_eq!(src.status_rx_prod(), 2);
+    assert_eq!(observe(&dst), observe(&src));
+    for rig in [&src, &dst] {
+        rig.step(PHY_SETTLE);
+    }
+    assert_eq!(src.readl(reg::MI_STS), 1);
+    assert_eq!(src.readl(reg::BUFMGR_MODE) & BUFMGR_ENABLE, BUFMGR_ENABLE);
+    assert_eq!(observe(&dst), observe(&src));
+    let frame = broadcast(70, 9);
+    for rig in [&mut src, &mut dst] {
+        rig.writel(reg::MBX_RX_CONS0_LO, 2);
+        rig.deliver(&frame);
+        rig.step(ARRIVAL);
+        rig.tx_send_one(1, &broadcast(64, 11), 0);
+    }
+    assert_eq!(src.status_rx_prod(), 3);
+    assert_eq!(dst.sent_frames(), src.sent_frames());
+    assert_eq!(observe(&dst), observe(&src));
+    assert_eq!(dst.dev.save_state(), src.dev.save_state());
+}
+
+/// A table that does not fit the chip is refused and changes nothing.
+#[test]
+fn a_damaged_table_is_refused_and_changes_nothing() {
+    let src = busy_rig();
+    let dst = Rig::with(snap_config());
+    let before = dst.dev.save_state();
+    let mut short = src.dev.save_state();
+    short.as_table_mut().unwrap().insert("eeprom".into(), toml::Value::Array(vec![]));
+    assert!(dst.dev.load_state(&short).is_err());
+    let mut no_phy = src.dev.save_state();
+    no_phy.as_table_mut().unwrap().remove("phy");
+    assert!(dst.dev.load_state(&no_phy).is_err());
+    assert_eq!(dst.dev.save_state(), before);
+    // A board without an EEPROM refuses a snapshot of one with it.
+    assert!(Rig::new().dev.load_state(&src.dev.save_state()).is_err());
+}

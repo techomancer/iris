@@ -235,10 +235,11 @@ storage model as Docker layers. A snapshot records which CPU it was taken on
 (R4400/R5000/R10000) and refuses to restore onto a different CPU model.
 
 Snapshots work on the Indy, Indigo2 (IP22 and IP28), O2, Octane, Origin 200,
-and a one-node Origin 2000 or Onyx2 without an InfiniteReality pipe, and so
-does `iris-ci rollback`. A two-node Origin 2000 or Onyx2, an Onyx2 with a pipe,
-and the Fuel, Tezro, Origin 3200 and Onyx 3000 refuse a save or load with the
-reason: their node hardware or pipe has no saved state yet. The O2 and the Octane save in this format too.
+Fuel, Tezro, a one-node Origin 2000 or Onyx2 without an InfiniteReality pipe,
+and an Origin 3200 or Onyx 3000 with one C-brick and no InfiniteReality pipe,
+and so does `iris-ci rollback`. A machine with more than one node, and an Onyx2
+or Onyx 3000 with an InfiniteReality pipe, refuse a save or load with the
+reason: their node links or pipe have no saved state yet. The O2 and the Octane save in this format too.
 An Octane snapshot covers one or two processors and may include IMPACT or VPro
 V6/V8/V10/V12 graphics; it loads only into an Octane with the same number of
 processors. With virtio-serial, a save or load is refused with the reason.
@@ -248,6 +249,13 @@ controller and its store, the Timekeeper and the I/O devices (on the
 desksides also the Crossbow, the BaseIO flash and the Onyx2's MediaIO);
 loading it rewrites the configured `flash`, `controller_store` and NVRAM files
 with what it holds.
+A Fuel, Tezro, Origin 3200 or Onyx 3000 snapshot covers the node's processors
+(up to four on a Tezro), memory, the Bedrock, the 16 MB node flash, the L1,
+the clock/NVRAM chip and the I/O devices: the IOC3 or IOC4, the Ethernet, the
+SCSI or Fibre Channel controller, USB, the XBridge or PIC, and a VPro board.
+Loading it rewrites the configured `flash` and NVRAM files. A save is refused
+for a moment while the PROM holds a processor waiting for its partner during
+power-on, and while a USB frame is being processed; try again.
 
 A save is refused while a processor runs from its cache, as a PROM does early
 in power-on before it has started memory: a snapshot does not carry cache

@@ -90,7 +90,8 @@ use crate::hptimer::{Timer, TimerManager};
 use crate::irq::IrqLine;
 use crate::net::wake::{host_io, HostPump};
 use crate::pci::{Bar, PciConfig, PciConfigPolicy, PciDma, PciFunction, PciFunctionState, PCI_INTA};
-use crate::traits::{BusDevice, Device, Resettable};
+use crate::snapshot::{field, field_u32, StateTable};
+use crate::traits::{BusDevice, Device, Resettable, Saveable};
 
 pub const VENDOR_ID: u16 = 0x10a9;
 pub const DEVICE_ID: u16 = 0x100a;
@@ -907,6 +908,84 @@ impl Resettable for Ioc4 {
 impl Drop for Ioc4 {
     fn drop(&mut self) {
         Device::stop(&*self);
+    }
+}
+
+// The chip's state for a snapshot: the interrupt words and their enables,
+// the error capture, the ATA readback latch, the four 16550s, the ring
+// engines (each deadline an absolute machine time), the keyboard block's
+// holdings and the PS/2 devices behind it. The board's choices (clock,
+// status, readback) are wiring; so are the bus master, the line and the
+// serial backends. The PCI header is the bus's to save, and the timekeeping
+// SRAM on byte-bus select 0 is a device of its own.
+//
+// Ring transfers complete inside the access or timer pass that starts them,
+// under the chip's lock, so a stopped chip never holds one half done.
+
+const UART_KEYS: [&str; PORTS] = ["uart0", "uart1", "uart2", "uart3"];
+
+impl Saveable for Ioc4 {
+    fn save_state(&self) -> toml::Value {
+        let st = self.sh.st.lock();
+        let mut t = StateTable::new();
+        t.u32("serial_pending", st.serial_pending)
+            .u32("serial_enable", st.serial_enable)
+            .u32("other_pending", st.other_pending)
+            .u32("other_enable", st.other_enable)
+            .u32("level", st.level)
+            .u32("error_low", st.error_low)
+            .u32("error_high", st.error_high)
+            .u32("ata_readback", st.ata_readback);
+        for (key, u) in UART_KEYS.iter().zip(&st.uart) {
+            t.value(key, u.save_state());
+        }
+        t.value("sdma", st.sdma.save_state()).value("kbc", st.kbc.save_state());
+        let ps2 = st.ps2.clone();
+        drop(st);
+        t.value("ps2", ps2.save_state());
+        t.build()
+    }
+
+    /// Called with the chip stopped, freshly powered on, and the machine
+    /// clock at the saved reading: the timers get the loaded deadlines (they
+    /// run from `start`), and the line is driven to the loaded level.
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let mut st = self.sh.st.lock();
+        // Everything that can be refused is read before anything changes.
+        let sdma = st.sdma.loaded(field(v, "sdma")?).map_err(|e| format!("sdma: {e}"))?;
+        let kbc = st.kbc.loaded(field(v, "kbc")?).map_err(|e| format!("kbc: {e}"))?;
+        let uarts = UART_KEYS.iter().map(|k| field(v, k)).collect::<Result<Vec<_>, String>>()?;
+        let w = |k: &str| field_u32(v, k);
+        let words = [
+            w("serial_pending")?, w("serial_enable")?, w("other_pending")?, w("other_enable")?,
+            w("level")?, w("error_low")?, w("error_high")?, w("ata_readback")?,
+        ];
+        let ps2 = field(v, "ps2")?;
+        // The PS/2 model takes the chip's lock only through a poke, which
+        // tries it and finds it held here.
+        st.ps2.clone().load_state(ps2).map_err(|e| format!("ps2: {e}"))?;
+        [
+            st.serial_pending, st.serial_enable, st.other_pending, st.other_enable,
+            st.level, st.error_low, st.error_high, st.ata_readback,
+        ] = words;
+        for (u, s) in st.uart.iter_mut().zip(uarts) {
+            u.load_state(s);
+        }
+        st.sdma = sdma;
+        st.kbc = kbc;
+        // Whatever a poke left pending belonged to the state just replaced.
+        self.sh.kbc_dirty.store(false, Ordering::SeqCst);
+        let want = st.deadlines();
+        self.sh.timers.iter().zip(want).for_each(|(t, d)| t.set_due(d));
+        st.armed = want;
+        drop(st);
+        let _order = self.sh.line_order.lock();
+        let level = self.sh.st.lock().line_level();
+        self.sh.line_level.store(level, Ordering::SeqCst);
+        if let Some(l) = self.sh.line.lock().as_ref() {
+            l.set(level);
+        }
+        Ok(())
     }
 }
 

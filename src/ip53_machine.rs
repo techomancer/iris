@@ -61,7 +61,7 @@ use crate::sn::BoardIo;
 use crate::pci::{DevFn, PciToPciBridge, PCI_INTA};
 use crate::topology::MachineSlotKind;
 use crate::sn::{NodeBoard};
-use crate::traits::{Device, Resettable};
+use crate::traits::{Device, Resettable, Saveable};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -416,7 +416,8 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
         resolved.bind_pci(&format!("xio{IO9_WIDGET}/pci{head}"), io9.bus(head).clone())?;
     }
     resolved.bind_pci(&format!("xio{IO9_WIDGET}/pci0/{TI_BRIDGE_DEVICE}/pci0"), ti.secondary().clone())?;
-    let (scratch, _) = crate::scsi::attach_without_daynaport(cfg, table, product, &resolved, &buses)?;
+    let (scratch, disk_refs) = crate::scsi::attach_without_daynaport(cfg, table, product, &resolved, &buses)?;
+    let disk_slots = crate::sn::IoSnapshot::scsi_targets(crate::topology::scsi_buses(&resolved.slots).into_iter().map(|b| b.1));
     let cards = Arc::new(resolved.build_cards(cfg, timers)?);
     eprintln!("iris: {}", cfg.graphics_board().map_or("no graphics", GraphicsBoard::label));
     let console = connect_l1_board(
@@ -437,6 +438,26 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
     let (reset_presence, reset_ioc4, reset_scsi, reset_eth, reset_pics, reset_vpro) =
         (presence.clone(), ioc4.clone(), scsi.clone(), eth.clone(), pics.clone(), vpro.clone());
     let held = presence.clone();
+    let blocking = presence.clone();
+    // Leaves first, the presence hold after the node it reads, the PICs last: their loaded
+    // registers send the node its interrupts. The first PIC carries the PXBOW.
+    let mut parts: Vec<(std::borrow::Cow<'static, str>, Arc<dyn Saveable + Send + Sync>)> = vec![
+        ("ioc4".into(), ioc4.clone() as Arc<dyn Saveable + Send + Sync>),
+        ("eth".into(), eth.clone()),
+        ("scsi".into(), scsi.clone()),
+        ("timekeeper".into(), timekeeper.clone()),
+        ("presence".into(), presence.clone()),
+    ];
+    parts.extend(pics.iter().map(|p| (format!("pic{}", p.widget_number()).into(), p.clone() as Arc<dyn Saveable + Send + Sync>)));
+    let snapshot = crate::sn::IoSnapshot {
+        parts,
+        disks: disk_refs,
+        disk_slots,
+        refusal: None,
+        blockers: vec![Arc::new(move || blocking.snapshot_blocker())],
+        cards: None,
+        vpro: vpro.iter().map(|(at, v)| (if vpro.len() == 1 { "vpro".to_string() } else { format!("vpro_{at}") }, v.clone())).collect(),
+    };
     let cpu_presence = presence;
     scsi.register_locks();
     ioc4.register_locks();
@@ -470,7 +491,7 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
         scratch,
         displays: vpro.iter().map(|(_, v)| v.display()).collect(),
         gpu_faults: vpro.iter().map(|(_, v)| v.gpu_fault()).collect(),
-        snapshot: None,
+        snapshot: Some(snapshot),
         status: Some(status),
         fasttick: Some(fasttick),
         // The Ethernet holds a reply until the processor that sent the

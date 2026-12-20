@@ -265,3 +265,75 @@ fn partial_configuration_writes_preserve_unwritten_status_events() {
     assert_eq!(f.write32(0x20004, 0x8000_0002), BUS_OK);
     assert_eq!(f.read32(0x20004).data, 0x4200_0002);
 }
+
+/// A chip with a card at device 1 of head E and device 4 of head F, the
+/// head F pin 4 pointed at the host and enabled with clear packets on.
+fn snapshot_chip() -> (Arc<XBridge>, Arc<Memory>, Arc<Packets>, [Arc<Card>; 2]) {
+    let (c, mem, packets) = chip();
+    let cards = [Card::new(), Card::new()];
+    c.bus(HEAD_E).attach(at(1), cards[0].clone());
+    c.bus(HEAD_F).attach(at(4), cards[1].clone());
+    (c, mem, packets, cards)
+}
+
+/// A saved XBridge loads into a fresh powered-on one with the same cards,
+/// saves the same, and goes on alike: an input the snapshot held high
+/// sends its clear packet to the loaded destination, DMA follows the loaded
+/// direct map, and the crossbar keeps its registers. The load itself sends
+/// nothing.
+#[test]
+fn save_load_round_trip_continues_like_the_original() {
+    use crate::traits::Saveable;
+    let (src, src_mem, src_packets, src_cards) = snapshot_chip();
+    let program = |c: &XBridge| {
+        let f = c.widget(HEAD_F).unwrap();
+        f.write32(DIRECT_MAP, u32::from(HOST_WIDGET) << 20);
+        f.write32(CONTROL, (f.read32(CONTROL).data & !0xf) | u32::from(HEAD_F));
+        f.write32(INT_DEST_UPPER, 0xa_0001);
+        f.write32(INT_DEST_LOWER, 0x2345_0080);
+        f.write32(INT_HOST_0 + 4 * 8, 0x43);
+        f.write32(INT_ENABLE, 1 << 4);
+        f.write32(INT_MODE, 1 << 4);
+        f.write32(PCI_TYPE1_CONFIG, 0x0001_0800);
+        c.crossbar().write32(XBOW_INT_UPPER, 0x150a_0000);
+    };
+    program(&src);
+    src_cards[1].state.irq().unwrap().set(true);
+    assert_eq!(src_packets.0.lock().len(), 1);
+    let v1 = src.save_state();
+
+    let (dst, dst_mem, dst_packets, dst_cards) = snapshot_chip();
+    dst.power_on();
+    dst.load_state(&v1).expect("load_state");
+    assert_eq!(v1, dst.save_state(), "save, load, save");
+    assert!(dst_packets.0.lock().is_empty(), "the load sends nothing");
+    for reg in [DIRECT_MAP, INT_STATUS, INT_ENABLE, PCI_TYPE1_CONFIG] {
+        assert_eq!(dst.widget(HEAD_F).unwrap().read32(reg).data, src.widget(HEAD_F).unwrap().read32(reg).data, "{reg:#x}");
+    }
+    assert_eq!(dst.crossbar().read32(XBOW_INT_UPPER).data, src.crossbar().read32(XBOW_INT_UPPER).data);
+
+    src_packets.0.lock().clear();
+    for (c, cards) in [(&src, &src_cards), (&dst, &dst_cards)] {
+        cards[1].state.irq().unwrap().set(false);
+        assert_eq!(c.dma(HEAD_F, 4).dma_write(0x8000_2000, &[9, 8, 7, 6]), PciDmaStatus::Ok);
+    }
+    assert_eq!(*dst_packets.0.lock(), *src_packets.0.lock());
+    assert_eq!(dst_packets.0.lock().len(), 1, "the clear packet");
+    assert!(!dst_packets.0.lock()[0].4);
+    assert_eq!(dst_mem.peek(0x2000, 4), src_mem.peek(0x2000, 4));
+    assert_eq!(dst.save_state(), src.save_state(), "the two went on alike");
+}
+
+/// A chip without the saved cards, or with a board on another port,
+/// refuses the load.
+#[test]
+fn a_load_onto_another_chip_is_refused() {
+    use crate::traits::Saveable;
+    let (src, _, _, _cards) = snapshot_chip();
+    let v = src.save_state();
+    let (bare, _, _) = chip();
+    assert!(bare.load_state(&v).is_err());
+    let (boarded, _, _, _c) = snapshot_chip();
+    boarded.attach_widget(13, Arc::new(Memory::filled(8, 0)));
+    assert!(boarded.load_state(&v).unwrap_err().contains("crossbar"));
+}

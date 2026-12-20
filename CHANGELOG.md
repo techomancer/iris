@@ -150,6 +150,9 @@ hashes are given where a change is easiest to understand by reading the commit.
 - A two-processor Octane saves and restores snapshots (monitor `save` and `load`, iris-ci `save`, `restore` and
   `rollback`); a snapshot loads only with the processor count it was taken with. Octane.
 - The Origin 200 saves and restores snapshots, with one or two processors. Origin 200.
+- The Fuel, the Tezro, and an Origin 3200 or Onyx 3000 with one C-brick and no InfiniteReality pipe save and restore
+  snapshots, VPro included; a snapshot loads only with the processor count it was taken with. Fuel, Tezro, Origin
+  3200, Onyx 3000.
 - A one-node Origin 2000, and a one-node Onyx2 without a graphics pipe, save and restore snapshots, with one or two
   processors. Origin 2000, Onyx2.
 - A snapshot saved while the PROM still ran from processor cache is refused at the save with the reason; before, the

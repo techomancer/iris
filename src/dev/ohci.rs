@@ -18,7 +18,8 @@
 use crate::hptimer::{Timer, TimerManager};
 use crate::irq::IrqLine;
 use crate::pci::{Bar, PciConfig, PciConfigPolicy, PciDma, PciFunction, PciFunctionState, PCI_INTA};
-use crate::traits::{Device, Resettable};
+use crate::snapshot::{field, field_u32, field_u32s, field_u64, field_u8, field_u8s, StateTable};
+use crate::traits::{Device, Resettable, Saveable};
 use parking_lot::{Mutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -56,6 +57,16 @@ pub trait UsbFunction: Send + Sync {
         false
     }
     fn transact(&self, packet: UsbPacket) -> UsbOutcome;
+    /// The function's state for a snapshot of the controller it is plugged
+    /// into; `None` for a function that cannot save it, which refuses the
+    /// snapshot ([`Ohci::snapshot_blocker`]).
+    fn snapshot_state(&self) -> Option<toml::Value> {
+        None
+    }
+    /// Load what [`UsbFunction::snapshot_state`] saved.
+    fn restore_state(&self, _state: &toml::Value) -> Result<(), String> {
+        Err("this USB function has no snapshot state".into())
+    }
 }
 
 mod engine;
@@ -167,6 +178,11 @@ pub struct Ohci {
     /// whichever thread finds them owed and this clear; the others leave
     /// theirs to it.
     busy: AtomicBool,
+    /// While stopped: how far past its last frame boundary the clock was
+    /// when the controller stopped (or as a snapshot recorded it), in ns.
+    /// Start puts the anchor that far back, so a stop, a snapshot and a load
+    /// keep the frames' phase against the machine clock.
+    phase: AtomicU64,
 }
 impl Ohci {
     pub fn new(tm: &Arc<TimerManager>) -> Arc<Self> {
@@ -202,6 +218,7 @@ impl Ohci {
             anchor: AtomicU64::new(u64::MAX),
             owed: AtomicU64::new(0),
             busy: AtomicBool::new(false),
+            phase: AtomicU64::new(0),
         })
     }
     /// Deliver every frame boundary the clock has passed. Every register
@@ -541,6 +558,7 @@ impl Resettable for Ohci {
         for f in ports.into_iter().flatten() {
             f.reset();
         }
+        self.phase.store(0, Ordering::Release);
         self.drive_irq();
     }
 }
@@ -549,14 +567,18 @@ impl Device for Ohci {
         if self.running.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.anchor.store(self.timer.now(), Ordering::Release);
+        let phase = self.phase.swap(0, Ordering::AcqRel);
+        self.anchor.store(self.timer.now().saturating_sub(phase), Ordering::Release);
         self.rearm();
         self.timer.start();
     }
     fn stop(&self) {
         self.sync_clock();
         self.running.store(false, Ordering::Release);
-        self.anchor.store(u64::MAX, Ordering::Release);
+        let anchor = self.anchor.swap(u64::MAX, Ordering::AcqRel);
+        if anchor != u64::MAX {
+            self.phase.store(self.timer.now().saturating_sub(anchor), Ordering::Release);
+        }
         self.timer.set_due(None);
         self.timer.stop();
         // A frame another thread is running finishes before stop returns.
@@ -568,6 +590,106 @@ impl Device for Ohci {
         self.running.load(Ordering::Acquire)
     }
     fn step(&self, _: u64) {}
+}
+
+impl Ohci {
+    /// Why the controller cannot be saved now, if it cannot: a function on
+    /// a root port that has no snapshot state, or a frame still running on
+    /// another thread (the machine is not stopped).
+    pub fn snapshot_blocker(&self) -> Option<String> {
+        if self.busy.load(Ordering::Acquire) {
+            return Some("OHCI: a frame is running".into());
+        }
+        let s = self.state.lock();
+        s.ports.iter().enumerate().find_map(|(p, f)| {
+            f.as_ref().filter(|f| f.snapshot_state().is_none()).map(|_| format!("OHCI: the function on root port {p} cannot be saved"))
+        })
+    }
+}
+
+// The controller's state for a snapshot: the operational registers, the
+// frame engine (the frame counter, the remaining bit credit and the frame
+// interval in force, the done-queue delay, each port's reset countdown), the
+// level last driven onto INTA, the frame clock's phase against the machine
+// clock, and the state of the function on each root port. The PCI header is
+// the bus's to save. Which functions are plugged in is the board's; a load
+// onto other ports is refused. Descriptors and the HCCA live in guest
+// memory, and a transfer never spans frames, so nothing is in flight
+// between frames. The level is restored without driving the line: the
+// bridge's saved wire levels carry it.
+impl Saveable for Ohci {
+    fn save_state(&self) -> toml::Value {
+        let anchor = self.anchor.load(Ordering::Acquire);
+        let phase = if anchor == u64::MAX { self.phase.load(Ordering::Acquire) } else { self.timer.now().saturating_sub(anchor) };
+        let s = self.state.lock();
+        let ports = s
+            .ports
+            .iter()
+            .map(|f| match f {
+                None => toml::Value::Boolean(false),
+                Some(f) => f.snapshot_state().unwrap_or(toml::Value::Boolean(true)),
+            })
+            .collect();
+        StateTable::new()
+            .u32s("r", &s.r)
+            .u8s("reset_ms", &s.reset_ms)
+            .u8("done_delay", s.done_delay)
+            .u64("now_ms", s.now_ms)
+            .u32("active_fi", s.active_fi)
+            .u64("bit_credit", s.bit_credit)
+            .u8("out", s.out.map_or(0, |level| 1 + u8::from(level)))
+            .u64("phase", phase)
+            .value("ports", toml::Value::Array(ports))
+            .build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let r = field_u32s::<23>(v, "r")?;
+        let reset_ms = field_u8s::<2>(v, "reset_ms")?;
+        let done_delay = field_u8(v, "done_delay")?;
+        let now_ms = field_u64(v, "now_ms")?;
+        let active_fi = field_u32(v, "active_fi")?;
+        let bit_credit = field_u64(v, "bit_credit")?;
+        let out = match field_u8(v, "out")? {
+            0 => None,
+            1 => Some(false),
+            2 => Some(true),
+            n => return Err(format!("out: {n} is not a level")),
+        };
+        let phase = field_u64(v, "phase")?;
+        let saved = field(v, "ports")?.as_array().ok_or("ports: not a list")?;
+        if saved.len() != 2 {
+            return Err(format!("ports: {} entries, expected 2", saved.len()));
+        }
+        let ports = self.state.lock().ports.clone();
+        for (p, (f, state)) in ports.iter().zip(saved).enumerate() {
+            match (f, state.as_bool()) {
+                (None, Some(false)) => {}
+                (Some(_), Some(true)) => return Err(format!("root port {p}: the saved function has no state")),
+                (Some(f), None) => f.restore_state(state).map_err(|e| format!("root port {p}: {e}"))?,
+                _ => return Err(format!("root port {p}: the saved controller has another function plugged in")),
+            }
+        }
+        {
+            let mut s = self.state.lock();
+            s.r = r;
+            s.reset_ms = reset_ms;
+            s.done_delay = done_delay;
+            s.now_ms = now_ms;
+            s.active_fi = active_fi;
+            s.bit_credit = bit_credit;
+            s.out = out;
+        }
+        // Normally loaded stopped, for start to place the anchor; a running
+        // controller takes the phase at once.
+        if self.anchor.load(Ordering::Acquire) == u64::MAX {
+            self.phase.store(phase, Ordering::Release);
+        } else {
+            self.anchor.store(self.timer.now().saturating_sub(phase), Ordering::Release);
+            self.rearm();
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

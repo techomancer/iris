@@ -315,3 +315,40 @@ fn the_join_does_not_end_under_a_hold_another_boundary_is_starting() {
     assert!(rig.hold.held().is_empty() && !rig.parked(0), "the publisher is released");
     assert!(rig.hold.is_done());
 }
+
+/// A hold in progress blocks a snapshot; once released nothing does. An abandoned join saves,
+/// loads into a fresh check whose Bedrock holds the same published bits, and saves again to the
+/// same state; the loaded check holds no one, where a fresh one would hold the publisher again.
+#[test]
+fn a_hold_blocks_a_snapshot_and_an_abandoned_join_round_trips() {
+    use crate::traits::Saveable;
+    let rig = Rig::new(2);
+    assert!(rig.hold.snapshot_blocker().is_none());
+    rig.publish(0x10);
+    rig.hold.at_batch();
+    assert!(rig.hold.snapshot_blocker().is_some_and(|why| why.contains("CPU 0")));
+    rig.cycles[1].store(HOLD_CYCLES, Ordering::SeqCst);
+    rig.hold.at_batch();
+    assert!(rig.hold.snapshot_blocker().is_none());
+    let saved = rig.hold.save_state();
+
+    let fresh = Rig::new(2);
+    fresh.publish(0x10);
+    let dst = Rig::new(2);
+    dst.publish(0x10);
+    dst.hold.reset();
+    dst.hold.load_state(&saved).unwrap();
+    assert_eq!(dst.hold.save_state(), saved);
+    for r in [&fresh, &dst] {
+        r.hold.at_batch();
+    }
+    assert_eq!(fresh.hold.held(), [0], "a fresh check holds the publisher");
+    assert!(dst.hold.held().is_empty() && dst.hold.is_done(), "the loaded one stays abandoned");
+
+    // A processor that gave up on its partner comes back as given up.
+    let partner = Rig::new(4);
+    let given_up = crate::snapshot::StateTable::new().bool("done", false).bool("abandoned", false).u8("gave_up", 0b10).build();
+    partner.hold.load_state(&given_up).unwrap();
+    assert_eq!(partner.hold.save_state(), given_up);
+    assert!(partner.hold.load_state(&crate::snapshot::StateTable::new().bool("done", false).bool("abandoned", false).u8("gave_up", 0x10).build()).is_err());
+}

@@ -38,7 +38,8 @@ use parking_lot::Mutex;
 
 use crate::config::{civil_from_days, days_from_civil};
 use crate::dev::battery_clock::{self, YearBase};
-use crate::traits::{BusDevice, BusRead8, BUS_ERR, BUS_OK};
+use crate::snapshot::{field_bool, field_bytes, field_u64, field_u8, field_u8s, StateTable};
+use crate::traits::{BusDevice, BusRead8, Saveable, BUS_ERR, BUS_OK};
 
 pub const SIZE: usize = 0x8000;
 /// The control register, first of the eight calendar bytes.
@@ -389,6 +390,60 @@ impl BusDevice for Ds1744 {
             }
             _ => BUS_ERR,
         }
+    }
+}
+
+/// The part for a snapshot: the SRAM, the control byte, the weekday and test-mode byte, a staged
+/// write and a frozen read in progress, and the calendar as its seconds when last set plus the
+/// machine time since then (`elapsed_ns`), so a restored clock keeps its phase within the second.
+/// Loading also rewrites the configured backing file and its clock file, so the file holds what
+/// the guest's part holds.
+///
+/// Not saved: the backing file's path (the machine's configuration) and whether its last write
+/// failed (the load's own write settles that).
+impl Saveable for Ds1744 {
+    fn save_state(&self) -> toml::Value {
+        let st = self.st.lock();
+        let elapsed = self.now_ns().wrapping_sub(st.reference_ns);
+        StateTable::new()
+            .u8s("ram", &st.ram)
+            .u8("control", st.control)
+            .u8("weekday", st.weekday)
+            .u8s("staged", &st.staged)
+            .u8s("frozen", &st.frozen)
+            .bool("frozen_valid", st.frozen_valid)
+            .u64("epoch", st.epoch as u64)
+            .u64("elapsed_ns", elapsed as u64)
+            .bool("stopped", st.stopped)
+            .build()
+    }
+
+    /// Called with the machine stopped and its clock restored.
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let ram = field_bytes(v, "ram")?;
+        if ram.len() != CONTROL {
+            return Err(format!("ram: {} bytes, expected {CONTROL}", ram.len()));
+        }
+        let control = field_u8(v, "control")?;
+        let weekday = field_u8(v, "weekday")?;
+        let staged = field_u8s::<8>(v, "staged")?;
+        let frozen = field_u8s::<8>(v, "frozen")?;
+        let frozen_valid = field_bool(v, "frozen_valid")?;
+        let epoch = field_u64(v, "epoch")? as i64;
+        let elapsed = field_u64(v, "elapsed_ns")? as i64;
+        let stopped = field_bool(v, "stopped")?;
+        let mut st = self.st.lock();
+        st.ram.copy_from_slice(&ram);
+        st.control = control;
+        st.weekday = weekday;
+        st.staged = staged;
+        st.frozen = frozen;
+        st.frozen_valid = frozen_valid;
+        st.epoch = epoch;
+        st.reference_ns = self.now_ns().wrapping_sub(elapsed);
+        st.stopped = stopped;
+        st.storage_failed = false;
+        self.save_clock(&mut st).map_err(|e| format!("DS1744: rewriting the backing file: {e}"))
     }
 }
 

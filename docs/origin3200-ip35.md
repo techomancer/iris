@@ -73,6 +73,14 @@ of four processors (4 and 8 CPUs) boot the same way, and IRIX runs all of them. 
 controller is absent, so the first diagnostic prints `No 1394 Firewire found on
 BASEIO` and carries on.
 
+## Snapshots
+
+A machine with one C-brick saves and restores snapshots (monitor `save` and
+`load`, iris-ci `save`, `restore` and `rollback`); see
+[snapshots](../STORAGE.md#snapshots-and-rollback). Loading one rewrites the
+`flash` and NVRAM files. A machine with two C-bricks refuses a save, because
+the link between the nodes has no saved state yet.
+
 ## Approximations and limits
 
 - The L1 names one processor module for each processor interface in use; the

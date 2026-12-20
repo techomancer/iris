@@ -93,7 +93,8 @@ use crate::pci::{
     PciHost, Space,
 };
 use crate::xtalk::{HostPort, Upstream};
-use crate::traits::{BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, Resettable, BUS_ERR, BUS_OK};
+use crate::snapshot::{field, field_u32s, field_u64_vec, field_u64s, field_u8, StateTable};
+use crate::traits::{BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, Resettable, Saveable, BUS_ERR, BUS_OK};
 use parking_lot::{Mutex, RwLock};
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -1501,6 +1502,93 @@ impl Resettable for Pic {
         for head in &self.heads {
             head.reset();
         }
+    }
+}
+
+impl Head {
+    fn save_state(&self) -> toml::Value {
+        let st = self.st.lock();
+        let request: Vec<u64> = st.request.iter().flatten().copied().collect();
+        StateTable::new()
+            .u64s("reg", &st.reg)
+            .u64s("request", &request)
+            .u8("pins", st.pins)
+            .u32s("set_requests", &st.set_requests)
+            .u32s("clear_requests", &st.clear_requests)
+            .value("bus", self.bus.save_state())
+            .build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let reg = field_u64s::<{ REGISTER_BYTES / 8 }>(v, "reg")?;
+        let request = field_u64_vec(v, "request")?;
+        if request.len() != REQUEST_BANKS * REQUEST_ENTRIES {
+            return Err(format!("request: {} entries, expected {}", request.len(), REQUEST_BANKS * REQUEST_ENTRIES));
+        }
+        let pins = field_u8(v, "pins")?;
+        let set_requests = field_u32s::<PINS>(v, "set_requests")?;
+        let clear_requests = field_u32s::<PINS>(v, "clear_requests")?;
+        // The headers first: the bus refuses a snapshot of other functions
+        // before any register changes.
+        self.bus.load_state(field(v, "bus")?)?;
+        {
+            let _order = self.order.lock();
+            let mut st = self.st.lock();
+            st.reg = reg;
+            for (bank, words) in st.request.iter_mut().zip(request.chunks_exact(REQUEST_ENTRIES)) {
+                bank.copy_from_slice(words);
+            }
+            st.pins = pins;
+            st.set_requests = set_requests;
+            st.clear_requests = clear_requests;
+        }
+        // The windows follow the loaded Device registers, and the BAR pages
+        // the bus publishes from them.
+        self.bus.set_host_windows(&|| self.windows());
+        Ok(())
+    }
+}
+
+// The PIC's state for a snapshot: per head its registers (status, enables,
+// host addresses, Device registers, error view), the write-request banks, the
+// input levels and the packet counts, and the PCI bus (each function's
+// header and the levels of the wires into the head); and the PXBOW's crossbow
+// when the chip has one. The PIO decode is derived from the loaded headers
+// and Device registers, not stored. The log of unsupported accesses is a
+// diagnostic and starts empty.
+//
+// Nothing is driven upstream on a load. Interrupts leave the chip as
+// packets, which the receiving PI has already latched in its own saved
+// state; the inputs' levels are restored without a packet, so an input that
+// was high stays sent and is not sent again.
+impl Saveable for Pic {
+    fn save_state(&self) -> toml::Value {
+        let pxbow = self.pxbow.get().map_or(toml::Value::Boolean(false), |p| p.xbow().save_state());
+        StateTable::new()
+            .u8("widget", self.widget)
+            .value("heads", toml::Value::Array(self.heads.iter().map(|h| h.save_state()).collect()))
+            .value("pxbow", pxbow)
+            .build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        if field_u8(v, "widget")? != self.widget {
+            return Err("the saved PIC answers as another widget".into());
+        }
+        let heads = field(v, "heads")?.as_array().ok_or("heads: not a list")?;
+        if heads.len() != self.heads.len() {
+            return Err(format!("heads: {} entries, expected {}", heads.len(), self.heads.len()));
+        }
+        let saved = field(v, "pxbow")?;
+        match (self.pxbow.get(), saved.as_bool()) {
+            (Some(pxbow), None) => pxbow.xbow().load_state(saved).map_err(|e| format!("PXBOW: {e}"))?,
+            (None, Some(false)) => {}
+            _ => return Err("the saved PIC has a different PXBOW".into()),
+        }
+        for (i, (head, state)) in self.heads.iter().zip(heads).enumerate() {
+            head.load_state(state).map_err(|e| format!("head {i}: {e}"))?;
+        }
+        Ok(())
     }
 }
 

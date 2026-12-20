@@ -103,7 +103,10 @@ approximations are in
 
 ## Limits
 
-- Machine snapshots are unsupported.
+- Snapshots (monitor `save` and `load`, iris-ci `save`, `restore` and
+  `rollback`) cover the whole machine, VPro included; see
+  [snapshots](../STORAGE.md#snapshots-and-rollback). Loading one rewrites the
+  `flash` and NVRAM files.
 - The board-id word (`0x4004`) and NI port status are partly chosen, not
   read from a board. For the board word, the PROM masks bits 15:12 as the
   class and compares 0x2000, 0x4000, 0x8000 and 0xc000, and the kernel
