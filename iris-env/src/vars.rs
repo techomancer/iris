@@ -131,7 +131,7 @@ vars! {
     Text CRASH_SELFTEST = "IRIS_CRASH_SELFTEST", Debug, "Crash on purpose at startup (segv, abort, panic) to test the diagnosis";
 
     // ---- Tests, replays and benchmarks ----
-    Text TEST_GPU = "IRIS_TEST_GPU", Test, "GPU tests: require (fail without a GPU), software (accept a software adapter); default: skip without one";
+    Text TEST_GPU = "IRIS_TEST_GPU", Test, "GPU tests: require (fail without a GPU), software (accept a software adapter), skip (open none); default: skip without one";
     Text TEST_WGPU_BACKEND = "IRIS_TEST_WGPU_BACKEND", Test, "wgpu tests: vulkan, dx12, metal, gl";
     Text TEST_PROM_DIR = "IRIS_TEST_PROM_DIR", Test, "Real PROM files for the PROM loading test (default ignore/proms)";
     Text TEST_IP30_PROM = "IRIS_TEST_IP30_PROM", Test, "Octane tests: this PROM file instead of the built-in one";

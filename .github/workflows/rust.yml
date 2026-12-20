@@ -52,6 +52,11 @@ jobs:
           "draft":[{"os":"ubuntu-24.04","gates":true,"test":"ci-test"}],
           "ready":[{"os":"ubuntu-24.04","gates":true,"test":"ci-test"},{"os":"ubuntu-24.04-arm","gates":true,"test":"ci-test"},{"os":"windows-latest","gates":true,"test":"ci-test-default"}]
           }')[github.event_name != 'pull_request' && 'push' || github.event.pull_request.draft && 'draft' || 'ready'] }}
+    # The GPU tests run in the gpu job below, on a pinned software adapter.
+    # Here they would open whatever the runner has: Windows' own WARP, which
+    # times out on the display tests and crashes most IMPACT ones.
+    env:
+      IRIS_TEST_GPU: skip
     steps:
     - uses: actions/checkout@v5
     # rust-toolchain.toml pins nightly; `rustup show` installs it up front so a

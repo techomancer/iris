@@ -28,7 +28,7 @@ png = "0.18"
 winit = "0.30"
 bytemuck = { version = "1", features = ["derive"], optional = true }
 pollster = { version = "0.4", optional = true }
-wgpu = { version = "30", optional = true }
+wgpu = { version = "30", optional = true, features = ["static-dxc"] }
 ash = { version = "0.38", optional = true }
 
 [target.'cfg(windows)'.dependencies]

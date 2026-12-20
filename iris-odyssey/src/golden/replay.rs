@@ -514,6 +514,9 @@ fn the_raster_units_agree_on_recorded_sessions() {
         eprintln!("SKIPPED: no recordings in {}", dir.display());
         return;
     }
+    if iris_display::wgpu::test_gpu::gpu().is_none() {
+        return;
+    }
     let mut bad = vec![];
     for f in &files {
         let recs = record::load(&f.to_string_lossy()).expect("a recording");
