@@ -16,7 +16,7 @@ use super::{microcode, plain, Line, Mgras};
 /// coordinates, top-down) should be painted through: the commonest ID
 /// over a grid of samples inside it that has an RGB display mode. None
 /// if no sampled pixel is in an RGB window.
-pub fn window_did(rss: &Rss, dcb: &Dcb, x: i32, y: i32, w: usize, h: usize) -> Option<u8> {
+pub fn window_did(dcb: &Dcb, x: i32, y: i32, w: usize, h: usize) -> Option<u8> {
     let mut counts = [0u32; 32];
     let mut runs = Vec::new();
     let (screen_w, screen_h) = frame::display_size(dcb);
@@ -39,50 +39,6 @@ pub fn window_did(rss: &Rss, dcb: &Dcb, x: i32, y: i32, w: usize, h: usize) -> O
     }
     let (did, n) = counts.iter().enumerate().max_by_key(|&(_, n)| *n)?;
     (*n > 0).then_some(did as u8)
-}
-
-/// Paint a host GL frame (`bgra`: `h` rows, top first, `stride` bytes
-/// each) into the framebuffer at screen position (`x`, `y`), wherever the
-/// pixel belongs to the frame's window ID, so windows over it stay over it.
-/// The pixels become part of the framebuffer, as GL's would on the board,
-/// for anything that reads them back. False when no window ID fits.
-pub fn composite(rss: &mut Rss, dcb: &Dcb, x: i32, y: i32, bgra: &[u8], stride: usize, w: usize, h: usize) -> bool {
-    let Some(target) = window_did(rss, dcb, x, y, w, h) else { return false };
-    let mut runs = Vec::new();
-    let (screen_w, screen_h) = frame::display_size(dcb);
-    let (main, _) = frame::scanout_buffers(rss, dcb);
-    // A 12-bit pair window shows the frame in both buffers.
-    let pair = frame::pair_format(dcb.xmap.main_mode(target as u32));
-    for row in 0..h {
-        let sy = y + row as i32;
-        if !(0..screen_h as i32).contains(&sy) {
-            continue;
-        }
-        dcb.vc3.main_did_runs(sy as usize, &mut runs);
-        if runs.is_empty() || runs[0].0 != 0 {
-            runs.insert(0, (0, 0));
-        }
-        let fb_y = (screen_h - 1 - sy as usize) as u32;
-        for (k, &(x0, did)) in runs.iter().enumerate() {
-            if did != target {
-                continue;
-            }
-            let x1 = runs.get(k + 1).map_or(screen_w as i32, |r| r.0 as i32);
-            let lo = (x0 as i32).max(x).max(0);
-            let hi = x1.min(x + w as i32).min(screen_w as i32);
-            for sx in lo..hi {
-                let i = row * stride + (sx - x) as usize * 4;
-                let Some(p) = bgra.get(i..i + 4) else { break };
-                let v = p[2] as u32 | (p[1] as u32) << 8 | (p[0] as u32) << 16;
-                let v = match pair {
-                    Some(p) => p.pack_with(v | 0xFF << 24, None),
-                    None => v,
-                };
-                rss.mem.put(&main, sx as u32, fb_y, v as u64);
-            }
-        }
-    }
-    true
 }
 
 /// The window ID a colour-index frame's window has, in the main planes (a
@@ -125,37 +81,71 @@ fn index_window_did(dcb: &Dcb, x: i32, y: i32, w: usize, h: usize, overlay: bool
     (*n > 0 && *n * 4 >= total * 3).then_some(did as u8)
 }
 
-/// Paint a colour-index window's host GL frame into the framebuffer, as
-/// `composite` does an RGB one, but as indices: each pixel's index is its
-/// red byte and the low nibble of its green (`bgra`: B, G, R, A), and goes
-/// where the board keeps that window's indices -- the low 8 or 12 main
-/// planes (by the window ID's display mode), the high 12 when the ID shows
-/// buffer B (`frame::Frame::snapshot`), or the overlay planes for an overlay
-/// window -- for the colour map to show, as GL's drawing would on the board.
-/// Before this, the program read every frame back, turned it into indices
-/// and put it to the X server itself: SGI's IRIS GL on host OpenGL ran
+/// What a host GL composite paints: an RGB window's frame (`composite`),
+/// or a colour-index window's as indices (`composite_index`), in the main
+/// planes or the overlay.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Paint {
+    Rgb,
+    Index { overlay: bool },
+}
+
+/// The spans a host GL frame (`bgra`: `h` rows, top first, `stride` bytes
+/// each) paints at screen position (`x`, `y`): wherever the pixel belongs
+/// to the frame's window ID, so windows over it stay over it. Each span is
+/// handed to `store` as (buffer, plane mask, framebuffer row, first column,
+/// the words), the words' `mask` bits replacing the pixel's and the others
+/// kept. The pixels become part of the framebuffer, as GL's would on the
+/// board, for anything that reads them back. False when no window ID fits
+/// (or an overlay frame has no overlay planes).
+///
+/// RGB: the frame's colour, packed as a 12-bit pair window keeps it (both
+/// buffers show it), every plane replaced. Colour index: each pixel's
+/// index is its red byte and the low nibble of its green (`bgra`: B, G, R,
+/// A), and goes where the board keeps that window's indices -- the low 8
+/// or 12 main planes (by the window ID's display mode), the high 12 when
+/// the ID shows buffer B (`frame::Frame::snapshot`), or the overlay planes
+/// for an overlay window -- for the colour map to show. Before this, a
+/// colour-index program read every frame back, turned it into indices and
+/// put it to the X server itself: SGI's IRIS GL on host OpenGL ran
 /// flight's full-screen colour-index window at a frame every few seconds.
-/// False when no window ID fits, or there are no overlay planes.
 #[allow(clippy::too_many_arguments)]
-pub fn composite_index(rss: &mut Rss, dcb: &Dcb, x: i32, y: i32, bgra: &[u8], stride: usize, w: usize, h: usize, overlay: bool) -> bool {
-    let (main, over) = frame::scanout_buffers(rss, dcb);
+pub fn composite_spans(
+    bufs: (Buffer, Option<Buffer>),
+    dcb: &Dcb,
+    paint: Paint,
+    x: i32,
+    y: i32,
+    bgra: &[u8],
+    stride: usize,
+    w: usize,
+    h: usize,
+    mut store: impl FnMut(&Buffer, u64, u32, u32, &[u32]),
+) -> bool {
+    let (main, over) = bufs;
+    let overlay = paint == Paint::Index { overlay: true };
     let buf = match (overlay, over) {
         (false, _) => main,
         (true, Some(o)) => o,
         (true, None) => return false,
     };
-    let Some(target) = index_window_did(dcb, x, y, w, h, overlay) else { return false };
-    let b_half = !overlay && dcb.xmap.buf_select() >> target & 1 != 0;
-    let (mask, shift): (u64, u32) = if overlay {
-        (0xFF, 0)
-    } else if b_half {
-        (0xFFF << 12, 12)
-    } else if dcb.xmap.main_mode(target as u32) & 0x1F == 1 {
-        (0xFF, 0)
-    } else {
-        (0xFFF, 0)
+    let target = match paint {
+        Paint::Rgb => window_did(dcb, x, y, w, h),
+        Paint::Index { overlay } => index_window_did(dcb, x, y, w, h, overlay),
+    };
+    let Some(target) = target else { return false };
+    // RGB: a 12-bit pair window shows the frame in both buffers. Index:
+    // which planes hold the window's indices.
+    let pair = frame::pair_format(dcb.xmap.main_mode(target as u32));
+    let (mask, shift): (u64, u32) = match paint {
+        Paint::Rgb => (0xF_FFFF_FFFF, 0),
+        Paint::Index { overlay: true } => (0xFF, 0),
+        Paint::Index { overlay: false } if dcb.xmap.buf_select() >> target & 1 != 0 => (0xFFF << 12, 12),
+        Paint::Index { overlay: false } if dcb.xmap.main_mode(target as u32) & 0x1F == 1 => (0xFF, 0),
+        Paint::Index { overlay: false } => (0xFFF, 0),
     };
     let mut runs = Vec::new();
+    let mut vals: Vec<u32> = Vec::with_capacity(w);
     let (screen_w, screen_h) = frame::display_size(dcb);
     for row in 0..h {
         let sy = y + row as i32;
@@ -178,16 +168,44 @@ pub fn composite_index(rss: &mut Rss, dcb: &Dcb, x: i32, y: i32, bgra: &[u8], st
             let x1 = runs.get(k + 1).map_or(screen_w as i32, |r| r.0 as i32);
             let lo = (x0 as i32).max(x).max(0);
             let hi = x1.min(x + w as i32).min(screen_w as i32);
+            vals.clear();
             for sx in lo..hi {
                 let i = row * stride + (sx - x) as usize * 4;
                 let Some(p) = bgra.get(i..i + 4) else { break };
-                let index = p[2] as u64 | (p[1] as u64 & 0xF) << 8;
-                let old = rss.mem.get(&buf, sx as u32, fb_y);
-                rss.mem.put(&buf, sx as u32, fb_y, (old & !mask) | (index << shift & mask));
+                vals.push(match paint {
+                    Paint::Rgb => {
+                        let v = p[2] as u32 | (p[1] as u32) << 8 | (p[0] as u32) << 16;
+                        match pair {
+                            Some(p) => p.pack_with(v | 0xFF << 24, None),
+                            None => v,
+                        }
+                    }
+                    Paint::Index { .. } => ((p[2] as u32 | (p[1] as u32 & 0xF) << 8) << shift) & mask as u32,
+                });
+            }
+            if !vals.is_empty() {
+                store(&buf, mask, fb_y, lo as u32, &vals);
             }
         }
     }
     true
+}
+
+/// A span into the CPU's pixel memory (the interpreter's raster, or the
+/// mirror with no GPU unit): `mask`'s bits of each pixel from `vals`.
+pub fn store_span(rss: &mut Rss, buf: &Buffer, mask: u64, y: u32, x0: u32, vals: &[u32]) {
+    for (i, &v) in vals.iter().enumerate() {
+        let x = x0 + i as u32;
+        let old = rss.mem.get(buf, x, y);
+        rss.mem.put(buf, x, y, (old & !mask) | (v as u64 & mask));
+    }
+}
+
+/// Paint a host GL frame into the CPU's pixel memory (`composite_spans`).
+#[allow(clippy::too_many_arguments)]
+pub fn composite(rss: &mut Rss, dcb: &Dcb, paint: Paint, x: i32, y: i32, bgra: &[u8], stride: usize, w: usize, h: usize) -> bool {
+    let bufs = frame::scanout_buffers(rss, dcb);
+    composite_spans(bufs, dcb, paint, x, y, bgra, stride, w, h, |b, m, fy, x0, v| store_span(rss, b, m, fy, x0, v))
 }
 
 /// Write a scanned-out frame (`0xFF_BB_GG_RR`, stride `OUT_STRIDE`) as a PNG.

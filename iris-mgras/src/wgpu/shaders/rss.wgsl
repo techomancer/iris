@@ -148,6 +148,20 @@ fn transfer(pi: u32, si: u32, x: i32, y: i32) {
     }
 }
 
+// A host GL composite's span (`REC_STORE`): the staged word into the named
+// buffer at this pixel, under the plane mask, nothing else.
+fn store(pi: u32, x: i32, y: i32) {
+    let c = x - ri(pi, ST_X);
+    if y != ri(pi, ST_Y) || c < 0 || c >= ri(pi, X_COUNT) {
+        return;
+    }
+    let b = Buf(ru(pi, ST_PTR), ru(pi, ST_KIND), ru(pi, ST_XTILES), ru(pi, ST_YSHIFT));
+    let v = stage[ru(pi, X_OFF) + u32(c)];
+    let m = vec2<u32>(ru(pi, ST_MASK), ru(pi, ST_MASKHI));
+    let old = pix_get(b, u32(x), u32(y));
+    pix_put(b, u32(x), u32(y), vec2<u32>((old.x & ~m.x) | (v & m.x), old.y & ~m.y));
+}
+
 // A fixed plane at (xs + di, yref - dj) (`fixed::at`), wrapping.
 fn plane_at(pi: u32, i: u32, di: i32, dj: i32) -> i32 {
     return ri(pi, i) + ri(pi, i + 1u) * di + ri(pi, i + 2u) * dj;
@@ -265,6 +279,9 @@ fn arch_prim(pi: u32, px: i32, py: i32, lane: u32) {
         }
         case REC_GLLINE: {
             gl_line(pi, si, px, py);
+        }
+        case REC_STORE: {
+            store(pi, px, py);
         }
         default: {}
     }
