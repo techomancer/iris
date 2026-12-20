@@ -238,9 +238,9 @@ Snapshots work on the Indy, Indigo2 (IP22 and IP28), O2 and Octane, and so
 does `iris-ci rollback`. The
 Origin, Onyx, Fuel and Tezro machines refuse a save or load, since their node
 hardware has no saved state yet. The O2 and the Octane save in this format too.
-An Octane snapshot covers one processor and may include IMPACT or VPro
-V6/V8/V10/V12 graphics. With two processors or virtio-serial, a save or load
-is refused with the reason.
+An Octane snapshot covers one or two processors and may include IMPACT or VPro
+V6/V8/V10/V12 graphics; it loads only into an Octane with the same number of
+processors. With virtio-serial, a save or load is refused with the reason.
 
 Schema 10 stores XZ and Extreme as exact named `state`, `vram` and `zbuf`
 parts. The state includes partial HQ2/GL commands, RE3 continuation, FIN2

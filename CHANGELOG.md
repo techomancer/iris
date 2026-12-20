@@ -147,6 +147,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Storage
 
+- A two-processor Octane saves and restores snapshots (monitor `save` and `load`, iris-ci `save`, `restore` and
+  `rollback`); a snapshot loads only with the processor count it was taken with. Octane.
 - Saved states, and the iPad's resume, load again for a machine whose uncompressed CHD the guest wrote to; they were
   refused with "snapshot provenance mismatch". All machines.
 - Restoring a saved state of a stopped machine whose compressed CHD has not been converted restores it after the
