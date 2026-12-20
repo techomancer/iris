@@ -559,8 +559,8 @@ sampler `Te1::sampler` resolves and the polygon stipple rows.
   them (flush, wait, read back the pages and clip-ID rows records marked)
   before it reports idle, and every 16 ms while busy, so every reader
   that waits for idle (DMA and PIO reads, monitor, hashes, swaps) and the
-  display see current memory. A host GL composite uploads the rows it
-  wrote. TRAM reads (glGetTexImage, page saves) read the CPU's TRAM,
+  display see current memory. A host GL composite is drawn on the unit
+  (store records, below). TRAM reads (glGetTexImage, page saves) read the CPU's TRAM,
   which is authoritative.
 - **Checks.** `cargo test --release -p iris-mgras --features wgpu --lib wgpu::`
   (`--test-threads 2..4`): two engines from the JIT sweep's generators
@@ -620,8 +620,17 @@ sampler `Te1::sampler` resolves and the polygon stipple rows.
   engines with the JIT 67.6 s, GPU unit 11.6-13.0 s. Time replays without
   checkpoint hashes (`clanker/mgras/replay-hashing-dominates-replay-time.md`).
 
+Host GL composite (2026-12-19): `disp::composite_spans` turns the frame
+into row spans of the window ID's pixels (buffer, plane mask, row, first
+column, words), and with a unit attached each span is a `REC_STORE`
+record (`GpuRaster::store_span`, `rss.wgsl` `store`): the words into the
+named buffer under the mask, a read-modify-write for colour-index
+frames. Nothing is read back for a composite and no pages go up, only the
+frame's pixels in the stage (`Upload::Composite`). Test
+`wgpu_host_composite_is_drawn_on_the_gpu`.
+
 Open: per-row edge sharing (eight lanes of a tile row compute the same
-bounds); the host GL composite still uploads rows the CPU wrote.
+bounds).
 
 ## GR2 (XZ / Extreme), M16 decision
 

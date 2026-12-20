@@ -307,26 +307,30 @@ fn wgpu_direct_frames_read_nothing_back() {
     m.stop_engines();
 }
 
-/// A host GL composite on the GPU unit brings the mirror current only in
-/// the rows it writes and sends back: GPU drawing beside the frame in
-/// those rows survives the upload, and drawing elsewhere is not read back
-/// for it (a later observation still finds it marked).
+/// A host GL composite on the GPU unit is a store record in FIFO order
+/// with the drawing: nothing is read back for it, and only the frame's
+/// pixels go up (no pages of planes). GPU drawing beside the frame in its rows survives, drawing
+/// elsewhere is still only marked, and a colour-index frame replaces only
+/// its window's index planes (a read-modify-write on the GPU).
 #[cfg(feature = "wgpu")]
 #[test]
-fn wgpu_host_composite_syncs_only_its_rows() {
+fn wgpu_host_composite_is_drawn_on_the_gpu() {
     let Some(m) = super::record::tests::gpu_board(GraphicsBoard::HighImpact) else { return };
     x_server(&m);
     {
         // The screen as the X server leaves it: window ID 0 everywhere, an
         // RGB mode, both buffers showing the drawing at page 0x240, 1024
-        // lines (`disp::tests::screen`).
+        // lines (`disp::tests::screen`); window ID 1, colour index 8 bits
+        // (display mode 1), over columns 512 on.
         let mut f = m.front();
         f.dcb.xmap.set_modes(0, 0x15, 0);
+        f.dcb.xmap.set_modes(1, 0x01, 0);
         f.dcb.xmap.set_scanout(0, 0x240 | 0x240 << 10 | 0x40 << 20, 0);
         let vc3 = &mut f.dcb.vc3;
         vc3.regs[4] = 0;
         vc3.sram[0x2000] = 0;
-        vc3.sram[0x2001] = 0x7FF << 5;
+        vc3.sram[0x2001] = 512 << 5 | 1;
+        vc3.sram[0x2002] = 0x7FF << 5;
         for y in 0..1024 {
             vc3.sram[y] = 0x2000;
         }
@@ -337,31 +341,36 @@ fn wgpu_host_composite_syncs_only_its_rows() {
     block(&m, 40, 50, 50, 60);
     direct_rss(&m, FILL_COLOR_R, 0x42, false);
     block(&m, 40, 900, 50, 910);
-
-    // A host GL frame of 8 x 20 at (100, 45): B, G, R, A.
-    let frame: Vec<u8> = [0x33u8, 0x22, 0x11, 0xFF].repeat(8 * 20);
-    assert!(m.composite(100, 45, &frame, 8 * 4, 8, 20), "the window takes the frame");
+    direct_rss(&m, FILL_COLOR_R, 0xA00, false);
+    block(&m, 600, 50, 610, 60);
     let counts = |name: &str| {
         // SAFETY: the engines are idle after the composite; a read of counters.
         let unit = unsafe { &*m.gpu_unit.get() }.as_ref().expect("the GPU unit");
         unit.observation_counts().find(|(n, _, _)| *n == name).map(|(_, calls, bytes)| (calls, bytes)).unwrap()
     };
-    let (calls, composite_bytes) = counts("host-composite");
-    assert_eq!(calls, 1);
-    assert!(composite_bytes > 0, "the rows' drawn pages came back");
+    let uploads = || -> Vec<(&'static str, u64)> {
+        // SAFETY: as above.
+        unsafe { &*m.gpu_unit.get() }.as_ref().expect("the GPU unit").upload_counts().collect()
+    };
+    let before = uploads();
+
+    // A host GL frame of 8 x 20 at (100, 45): B, G, R, A.
+    let frame: Vec<u8> = [0x33u8, 0x22, 0x11, 0xFF].repeat(8 * 20);
+    assert!(m.composite(100, 45, &frame, 8 * 4, 8, 20), "the window takes the frame");
+    // A colour-index frame over the index window: index 0x56 (red byte).
+    let index: Vec<u8> = [0u8, 0, 0x56, 0xFF].repeat(8 * 20);
+    assert!(m.composite_index(600, 45, &index, 8 * 4, 8, 20, false), "the index window takes it");
+    let after = uploads();
+    let grew: Vec<_> = after.iter().zip(&before).map(|(a, b)| (a.0, a.1 - b.1)).filter(|g| g.1 != 0).collect();
+    assert_eq!(grew, [("composite", 2 * 8 * 20 * 4)], "only the frames' pixels went up");
+    let observed: u64 = ["dma-read", "pio-read", "snapshot", "display"].iter().map(|n| counts(n).1).sum();
+    assert_eq!(observed, 0, "nothing came back for them");
 
     assert_eq!(m.fb_pixel(100, 45), 0x33_2211, "the frame");
     assert_eq!(m.fb_pixel(107, 64), 0x33_2211);
-    assert_eq!(m.fb_pixel(45, 55), 0x21, "the GPU's drawing in the frame's rows survives the upload");
+    assert_eq!(m.fb_pixel(45, 55), 0x21, "the GPU's drawing in the frame's rows");
     assert_eq!(m.fb_pixel(45, 905), 0x42, "and elsewhere");
-    let (_, later_bytes) = counts("validation");
-    assert!(later_bytes > 0, "the drawing elsewhere was still marked, not read back for the composite");
-    // SAFETY: as above.
-    let unit = unsafe { &*m.gpu_unit.get() }.as_ref().expect("the GPU unit");
-    let uploads: Vec<_> = unit.upload_counts().collect();
-    assert!(uploads.iter().any(|&(cause, bytes)| cause == "composite" && bytes > 0), "{uploads:?}");
-    assert!(uploads.iter().any(|&(cause, bytes)| cause == "planes" && bytes > 0), "power-on: {uploads:?}");
-    assert_eq!(uploads.iter().map(|(_, bytes)| bytes).sum::<u64>(), unit.uploaded, "the causes add up");
+    assert_eq!(m.fb_pixel(605, 55), 0xA56, "an index frame replaces only the low 8 planes");
     m.stop_engines();
 }
 

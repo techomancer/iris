@@ -27,8 +27,9 @@
 //! sampled, and its one writer, the texture loader, runs on the CPU in
 //! FIFO order: a load marks TRAM pages, which go up before the next batch,
 //! after the batch holding any textured primitive issued before the load
-//! is submitted. The board's `Planes` stay as the CPU's mirror, brought
-//! current by `sync` for the readers (PIO and DMA reads, hashes, display).
+//! is submitted. The board's `Planes` stay as the CPU's mirror, written
+//! only by `sync`/`sync_box` for the readers (PIO and DMA reads, snapshots,
+//! hashes, monitor dumps); the display composes on the GPU.
 //!
 //! One unit draws every scanline: Maximum Impact's second engine is only
 //! the memory layout here (`DRBsize` bits 7:6, which the kernels' locate
@@ -73,6 +74,7 @@ const REC_STIPPLE: u32 = 3;
 const REC_XFER: u32 = 4;
 const REC_TRI: u32 = 5;
 const REC_GLLINE: u32 = 6;
+const REC_STORE: u32 = 7;
 
 /// Payload words of a record.
 const REC_WORDS: usize = 76;
@@ -167,6 +169,17 @@ const GL_XMAJOR: u32 = 1;
 const GL_TEX: u32 = 2;
 const GL_FOG: u32 = 4;
 const GL_STIPPLE: u32 = 8;
+// Store (a host GL composite): staged words into one row of a buffer under
+// a plane mask, no pixel processing; the buffer is named in full (page,
+// kind, tiles a row, engine shift), not taken from the slot's DRB.
+const ST_PTR: usize = 0;
+const ST_KIND: usize = 1;
+const ST_Y: usize = 2;
+const ST_X: usize = 3;
+const ST_MASK: usize = 4;
+const ST_MASKHI: usize = 7;
+const ST_XTILES: usize = 8;
+const ST_YSHIFT: usize = 9;
 
 impl Rec {
     fn new(kind: u32, flags: u32) -> Rec {
@@ -330,6 +343,15 @@ const DEFINES: &[(&str, u32)] = &[
     ("REC_XFER", REC_XFER),
     ("REC_TRI", REC_TRI),
     ("REC_GLLINE", REC_GLLINE),
+    ("REC_STORE", REC_STORE),
+    ("ST_PTR", ST_PTR as u32),
+    ("ST_KIND", ST_KIND as u32),
+    ("ST_Y", ST_Y as u32),
+    ("ST_X", ST_X as u32),
+    ("ST_MASK", ST_MASK as u32),
+    ("ST_MASKHI", ST_MASKHI as u32),
+    ("ST_XTILES", ST_XTILES as u32),
+    ("ST_YSHIFT", ST_YSHIFT as u32),
     ("F_BOX", F_BOX as u32),
     ("F_COLOUR", F_COLOUR as u32),
     ("F_V36", F_V36 as u32),
@@ -470,7 +492,7 @@ pub(crate) enum Upload {
     Transfer,
     /// TRAM pages the texture engine loaded.
     Tram,
-    /// Framebuffer rows a host GL composite wrote (`upload_rows`).
+    /// Host GL frames' pixels, staged for store records (`store_span`).
     Composite,
 }
 
@@ -494,20 +516,18 @@ pub(crate) enum Observation {
     PioRead,
     Snapshot,
     Display,
-    HostComposite,
     Debug,
     StateHash,
     Validation,
 }
 
 impl Observation {
-    const COUNT: usize = 8;
+    const COUNT: usize = 7;
     const ALL: [Observation; Self::COUNT] = [
         Self::DmaRead,
         Self::PioRead,
         Self::Snapshot,
         Self::Display,
-        Self::HostComposite,
         Self::Debug,
         Self::StateHash,
         Self::Validation,
@@ -523,7 +543,6 @@ impl Observation {
             Self::PioRead => "pio-read",
             Self::Snapshot => "snapshot",
             Self::Display => "display",
-            Self::HostComposite => "host-composite",
             Self::Debug => "debug",
             Self::StateHash => "state-hash",
             Self::Validation => "validation",
@@ -550,6 +569,8 @@ pub(crate) struct GpuRaster {
     sets: Vec<RasterSet>,
     /// The batch's transfer pixels.
     stage: Vec<u32>,
+    /// Of `stage`, the words store records staged (host GL frames).
+    stage_composite: usize,
     /// The slot last issued in this batch and its index.
     last: Option<(Slot, u32)>,
     /// The open batch holds a textured primitive (a TRAM write must submit
@@ -622,6 +643,7 @@ impl GpuRaster {
             layout,
             sets: Vec::new(),
             stage: Vec::new(),
+            stage_composite: 0,
             last: None,
             textured: false,
             pending: None,
@@ -669,14 +691,17 @@ impl GpuRaster {
         te.dirty = [0; 4];
     }
 
-    /// Write pixel memory words at word `at` (after what was recorded).
+    /// Write pixel memory words at word `at` (after what was recorded):
+    /// tests seeding the unit as the CPU raster left the planes.
+    #[cfg(test)]
     pub fn write_pix(&mut self, at: usize, words: &[u64]) {
         self.flush();
         self.pix.write(at as u64 * 8, bytemuck::cast_slice(words));
         self.note_upload(Upload::Planes, words.len() as u64 * 8);
     }
 
-    /// Write clip IDs at byte `at`.
+    /// Write clip IDs at byte `at` (tests, as `write_pix`).
+    #[cfg(test)]
     pub fn write_cid(&mut self, at: usize, bytes: &[u8]) {
         self.flush();
         self.cid.write(at as u64, bytes);
@@ -718,11 +743,11 @@ impl GpuRaster {
 
     /// Record `r` (covering the framebuffer box) under slot `s`; `staged`
     /// are its pixels for the stage (a transfer line's), `te` the TRAM a
-    /// textured primitive samples.
-    fn push(&mut self, mut r: Rec, s: &Slot, b: (i32, i32, i32, i32), staged: &[u32], te: Option<&mut Te1>) {
+    /// textured primitive samples. True when `staged` went into the stage.
+    fn push(&mut self, mut r: Rec, s: &Slot, b: (i32, i32, i32, i32), staged: &[u32], te: Option<&mut Te1>) -> bool {
         if b.0 > b.2 || b.1 > b.3 || b.2 < 0 || b.3 < 0 || b.0 >= WIDTH as i32 || b.1 >= HEIGHT as i32 {
             self.dropped += 1;
-            return;
+            return false;
         }
         if let Some(te) = te {
             // A texture is about to be sampled: the TRAM it was loaded into
@@ -742,7 +767,7 @@ impl GpuRaster {
             }
             if self.push_once(r, s, b) {
                 self.stage.extend_from_slice(staged);
-                return;
+                return true;
             }
             self.flush();
         }
@@ -848,6 +873,10 @@ impl GpuRaster {
 
     /// Note the pages and clip-ID rows a record may write.
     fn mark(&mut self, s: &Slot, b: (i32, i32, i32, i32), kind: u32) {
+        if kind == REC_STORE {
+            // `store_span` marks the buffer it names.
+            return;
+        }
         let (x0, y0, x1, y1) = (b.0.max(0) as u32, b.1.max(0) as u32, b.2.min(WIDTH as i32 - 1) as u32, b.3.min(HEIGHT as i32 - 1) as u32);
         let pp1 = s.w[SL_PP1];
         let drbsize = s.w[SL_DRBSIZE];
@@ -868,52 +897,47 @@ impl GpuRaster {
             bufs.push(Buffer::new(rss::ZST_PAGE, Kind::Wide, drbsize));
         }
         for buf in bufs {
-            let tile_w = if buf.kind == Kind::Wide { pixmem::TILE_W } else { pixmem::OVERLAY_TILE_W } as u32;
-            let (r0, r1) = ((y0 >> buf.yshift) / pixmem::TILE_H as u32, (y1 >> buf.yshift) / pixmem::TILE_H as u32);
-            for e in 0..(1usize << buf.yshift) {
-                for pr in r0..=r1 {
-                    for pc in x0 / tile_w..=x1 / tile_w {
-                        let page = e * PAGES + (buf.ptr + pr * buf.xtiles + pc) as usize % PAGES;
-                        self.dirty_pages[page / 64] |= 1 << (page % 64);
-                    }
-                }
-            }
+            self.mark_buffer(&buf, b);
         }
     }
 
-    /// Rows `y0..=y1` of buffers `bufs` were written in the mirror `mem`
-    /// (a host GL composite, with nothing recorded pending): their pages
-    /// go up before the next batch.
-    pub fn upload_rows(&mut self, mem: &PixMem, bufs: &[Buffer], y0: u32, y1: u32) {
-        self.flush();
-        let mut pages = vec![0u64; (RES * PAGES).div_ceil(64)];
-        for buf in bufs {
-            let tile_w = if buf.kind == Kind::Wide { pixmem::TILE_W } else { pixmem::OVERLAY_TILE_W } as u32;
-            let (r0, r1) = ((y0 >> buf.yshift) / pixmem::TILE_H as u32, (y1 >> buf.yshift) / pixmem::TILE_H as u32);
-            for e in 0..(1usize << buf.yshift) {
-                for pr in r0..=r1 {
-                    for pc in 0..(WIDTH as u32).div_ceil(tile_w) {
-                        let page = e * PAGES + (buf.ptr + pr * buf.xtiles + pc) as usize % PAGES;
-                        pages[page / 64] |= 1 << (page % 64);
-                    }
-                }
-            }
+    /// Note the pages of `buf` under framebuffer box `b` as written.
+    fn mark_buffer(&mut self, buf: &Buffer, b: (i32, i32, i32, i32)) {
+        let dirty = &mut self.dirty_pages;
+        Self::buffer_pages(buf, b, |page| dirty[page / 64] |= 1 << (page % 64));
+    }
+
+    /// Store `vals` into framebuffer row `y` of `buf` from column `x0`, the
+    /// bits of `mask` (36: low 32, high 4) replaced and the rest kept: a
+    /// host GL composite's span (`disp::composite_spans`), with no pixel
+    /// processing, in FIFO order with the drawing around it.
+    pub fn store_span(&mut self, r: &Rss, buf: &Buffer, mask: u64, y: u32, x0: u32, vals: &[u32]) {
+        if vals.is_empty() {
+            return;
         }
-        for i in 0..pages.len() {
-            let mut bits = pages[i];
-            while bits != 0 {
-                let p = i * 64 + bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                self.pix.write((p * PAGE_WORDS * 8) as u64, bytemuck::cast_slice(&mem.words[p * PAGE_WORDS..(p + 1) * PAGE_WORDS]));
-                self.note_upload(Upload::Composite, (PAGE_WORDS * 8) as u64);
-            }
+        let mut rec = Rec::new(REC_STORE, 0);
+        rec.w[ST_PTR] = buf.ptr;
+        rec.w[ST_KIND] = (buf.kind == Kind::Overlay) as u32;
+        rec.w[ST_Y] = y;
+        rec.w[ST_X] = x0;
+        rec.w[ST_MASK] = mask as u32;
+        rec.w[ST_MASKHI] = (mask >> 32) as u32 & 0xF;
+        rec.w[ST_XTILES] = buf.xtiles;
+        rec.w[ST_YSHIFT] = buf.yshift;
+        rec.set_i(X_COUNT, vals.len() as i32);
+        let b = (x0 as i32, y as i32, x0 as i32 + vals.len() as i32 - 1, y as i32);
+        // A flush inside `push` counts and clears what was staged before.
+        if self.push(rec, &Slot::of(r, false, false), b, vals, None) {
+            self.stage_composite += vals.len();
         }
+        self.mark_buffer(buf, b);
     }
 
     /// Submit what was recorded; nothing waits.
     pub fn flush(&mut self) {
         if self.batch.is_empty() {
             self.stage.clear();
+            self.stage_composite = 0;
             self.last = None;
             return;
         }
@@ -924,7 +948,9 @@ impl GpuRaster {
         }
         if !self.stage.is_empty() {
             self.sets[k].stage.write(0, bytemuck::cast_slice(&self.stage));
-            self.note_upload(Upload::Transfer, self.stage.len() as u64 * 4);
+            let composite = std::mem::take(&mut self.stage_composite);
+            self.note_upload(Upload::Transfer, (self.stage.len() - composite) as u64 * 4);
+            self.note_upload(Upload::Composite, composite as u64 * 4);
             self.stage.clear();
         }
         if let Some(sub) = self.batch.flush(&self.pipelines, &[&self.sets[k].group]) {

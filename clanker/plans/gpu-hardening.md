@@ -110,6 +110,21 @@ Then:
   readers use it and what keeps it current, and count its sync bytes the way
   Newport and VPro count theirs.
 
+  Status 2026-12-19: kept, as a readback target only. With the unit every
+  drawing path is a record (the host GL composite became store records), the
+  scan-out composes on the GPU, and nothing on the CPU writes the planes
+  (`write_pix`/`write_cid` are test-only now, for seeding the unit). The mirror is written
+  only by `sync`/`sync_box`, for these readers: guest DMA and PIO pixel reads
+  (`gpu_sync_transfer`, the read's box only), snapshots, state hashes,
+  `mgras shot`/fbdump and test validation; each counts its bytes under its
+  `Observation`. glCopyPixels and glCopyTexImage cannot stay on the GPU: the
+  driver round-trips them through host memory (a read DMA, then a draw or a
+  texture load from RAM), so the guest sees the bytes. TRAM's one writer is
+  the CPU texture loader (its data come from host DMA); dirty 16 KiB pages go
+  up before the next textured batch, and glGetTexImage reads the CPU copy,
+  which is authoritative. Dropping the mirror would only save memory: the
+  readers would then read the box into a scratch buffer instead.
+
 Done when the board table above has no "none" in the backend column and
 every row passes the same lifecycle test list.
 
@@ -156,14 +171,12 @@ Done since (2026-12-01):
   (`core/src/model/handle.rs`: refused before the capture renderer goes in).
   The window learns `gpu_present` from `main.rs`.
 
-- IMPACT host GL composite syncs only its rows: `Mgras::composite` and
-  `composite_index` call `mirror_sync_screen_rows`, a `sync_box` over the
-  displayed buffers' full-width rows that `gpu_upload_screen_rows` sends
-  back (`screen_rows` gives both the same box). Test
-  `wgpu_host_composite_syncs_only_its_rows`: GPU drawing beside the frame
-  in its rows survives the upload; drawing elsewhere stays marked.
+- IMPACT host GL composite syncs only its rows (superseded 2026-12-19:
+  the composite is now drawn on the unit as store records, with no
+  readback and no page upload; `clanker/plans/wgpu-raster.md`, test
+  `wgpu_host_composite_is_drawn_on_the_gpu`).
 - IMPACT uploads split by cause (`wgpu::Upload`: planes, transfer, TRAM,
-  composite; `upload_counts`, printed by `mgras stats`). Staged transfer
+  composite (the staged frame pixels since 2026-12-19); `upload_counts`, printed by `mgras stats`). Staged transfer
   pixels were not counted at all before.
 
 Open in phase 1:

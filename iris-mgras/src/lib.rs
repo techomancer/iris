@@ -1254,83 +1254,43 @@ impl Mgras {
         false
     }
 
-    /// After a host GL composite wrote screen rows `y..y + h` of the
-    /// displayed buffers into the planes: send those rows to the GPU unit,
-    /// whose memory the planes mirror.
-    fn gpu_upload_screen_rows(&self, rss: &Rss, y: i32, h: usize) {
-        #[cfg(feature = "wgpu")]
-        {
-            // SAFETY: idle with `submit` held (the callers).
-            let Some(u) = (unsafe { &mut *self.gpu_unit.get() }) else { return };
-            if let Some((bufs, lo, hi)) = self.screen_rows(rss, y, h) {
-                u.upload_rows(&rss.mem, &bufs, lo, hi);
-            }
-        }
-        #[cfg(not(feature = "wgpu"))]
-        let _ = (rss, y, h);
-    }
-
-    /// The displayed buffers (main, and overlay if any) and the framebuffer
-    /// rows `lo..=hi` that screen rows `y..y + h` are in; None when they
-    /// are off the framebuffer. A host GL composite writes there, and those
-    /// whole rows go back to the GPU unit after it.
-    #[cfg(feature = "wgpu")]
-    fn screen_rows(&self, rss: &Rss, y: i32, h: usize) -> Option<(Vec<pixmem::Buffer>, u32, u32)> {
-        let f = self.front();
-        let (main, overlay) = frame::scanout_buffers(rss, &f.dcb);
-        let (_, screen_h) = frame::display_size(&f.dcb);
-        let top = screen_h as i32 - 1 - y;
-        let (lo, hi) = ((top - h as i32 + 1).max(0), top.min(rss::HEIGHT as i32 - 1));
-        (lo <= hi).then(|| (std::iter::once(main).chain(overlay).collect(), lo as u32, hi as u32))
-    }
-
-    /// Before a host GL composite at screen rows `y..y + h`: bring the
-    /// mirror current in the rows it reads and `gpu_upload_screen_rows`
-    /// sends back, not everywhere (`mirror_sync`). Each frame of a host GL
-    /// program then costs a readback of its own rows, and only of the pages
-    /// drawing marked there. Idle with `submit` held (the callers).
-    fn mirror_sync_screen_rows(&self, y: i32, h: usize) {
-        #[cfg(feature = "wgpu")]
-        {
-            // SAFETY: idle with `submit` held.
-            let rss = unsafe { &mut *self.rss.get() };
-            if let Some((bufs, lo, hi)) = self.screen_rows(rss, y, h) {
-                let _ = rss.gpu_sync_box(&bufs, (0, lo as i32, rss::WIDTH as i32 - 1, hi as i32), wgpu::Observation::HostComposite);
-            }
-        }
-        #[cfg(not(feature = "wgpu"))]
-        let _ = (y, h);
-    }
-
-    /// Composite a host GL frame at a screen position (see `disp::composite`).
+    /// Composite a host GL frame at a screen position (see `disp::composite_spans`).
     pub fn composite(&self, x: i32, y: i32, bgra: &[u8], stride: usize, w: usize, h: usize) -> bool {
-        let sub = self.submit.lock();
-        self.wait_idle();
-        self.mirror_sync_screen_rows(y, h);
-        // SAFETY: idle with `submit` held.
-        let rss = unsafe { &mut *self.rss.get() };
-        let ok = disp::composite(rss, &self.front().dcb, x, y, bgra, stride, w, h);
-        if ok {
-            self.gpu_upload_screen_rows(rss, y, h);
-            if let Some(rec) = sub.as_ref() {
-                rec.lock().put(record::Rec::Composite);
-            }
-            self.head.damage();
-        }
-        ok
+        self.composite_paint(disp::Paint::Rgb, x, y, bgra, stride, w, h)
     }
 
-    /// A colour-index window's host GL frame, as indices (`disp::composite_index`).
+    /// A colour-index window's host GL frame, as indices (`disp::composite_spans`).
     #[allow(clippy::too_many_arguments)]
     pub fn composite_index(&self, x: i32, y: i32, bgra: &[u8], stride: usize, w: usize, h: usize, overlay: bool) -> bool {
+        self.composite_paint(disp::Paint::Index { overlay }, x, y, bgra, stride, w, h)
+    }
+
+    /// Paint a host GL frame into the framebuffer: with a GPU unit, as
+    /// store records in FIFO order with the drawing (nothing read back,
+    /// nothing uploaded; the mirror's pages are marked like any drawing's);
+    /// without one, into the CPU's pixel memory.
+    #[allow(clippy::too_many_arguments)]
+    fn composite_paint(&self, paint: disp::Paint, x: i32, y: i32, bgra: &[u8], stride: usize, w: usize, h: usize) -> bool {
         let sub = self.submit.lock();
         self.wait_idle();
-        self.mirror_sync_screen_rows(y, h);
         // SAFETY: idle with `submit` held.
         let rss = unsafe { &mut *self.rss.get() };
-        let ok = disp::composite_index(rss, &self.front().dcb, x, y, bgra, stride, w, h, overlay);
+        let dcb = &self.front().dcb;
+        #[cfg(feature = "wgpu")]
+        // SAFETY: idle with `submit` held.
+        let ok = if let Some(u) = unsafe { (*self.gpu_unit.get()).as_mut() } {
+            let bufs = frame::scanout_buffers(rss, dcb);
+            let ok = disp::composite_spans(bufs, dcb, paint, x, y, bgra, stride, w, h, |b, m, fy, x0, v| {
+                u.store_span(rss, b, m, fy, x0, v)
+            });
+            u.flush();
+            ok
+        } else {
+            disp::composite(rss, dcb, paint, x, y, bgra, stride, w, h)
+        };
+        #[cfg(not(feature = "wgpu"))]
+        let ok = disp::composite(rss, dcb, paint, x, y, bgra, stride, w, h);
         if ok {
-            self.gpu_upload_screen_rows(rss, y, h);
             if let Some(rec) = sub.as_ref() {
                 rec.lock().put(record::Rec::Composite);
             }
@@ -1338,7 +1298,6 @@ impl Mgras {
         }
         ok
     }
-
 
     /// Framebuffer pixel (its 24 colour planes) at display (`x`, `y`), y = 0
     /// the top row, once the board has run everything queued (tests).
