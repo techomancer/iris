@@ -202,5 +202,5 @@ curl -LO https://get.perfetto.dev/trace_processor && chmod +x trace_processor
 ./trace_processor -q query.sql trace.pftrace
 ```
 
-`IRIS_PERFETTO_DEMO=/tmp/demo.pftrace cargo test --features perfetto --lib -- --ignored demo_trace`
+`IRIS_TEST_PERFETTO_DEMO=/tmp/demo.pftrace cargo test --features perfetto --lib -- --ignored demo_trace`
 writes a small multi-thread sample trace.

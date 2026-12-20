@@ -236,6 +236,9 @@ pub mod xtalk;
 pub mod ui;
 pub use iris_cpu as cpu;
 pub use iris_cpu::with_cpu;
+/// The environment-variable registry, for hosts that embed iris (iris-gui
+/// turns `IRIS_EXIT_ON_POWEROFF` and `IRIS_GFX_JIT` off through it).
+pub use iris_env as env_vars;
 pub mod dev;
 #[cfg(feature = "wgpu")]
 pub use iris_display::wgpu;

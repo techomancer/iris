@@ -12,8 +12,8 @@ fn main() {
     // Turn a silent death (exit 0xC000041D and friends) into iris-crash.log.
     // Cheap: dormant until something actually crashes. See the module docs.
     iris::crash_diag::install();
-    if let Ok(kind) = std::env::var("IRIS_CRASH_SELFTEST") {
-        iris::crash_diag::selftest(&kind);
+    if let Some(kind) = iris_env::CRASH_SELFTEST.get() {
+        iris::crash_diag::selftest(kind);
     }
     print_build_features();
 
@@ -53,14 +53,14 @@ fn main() {
     let perfetto = (cfg.perfetto.clone(), cfg.perfetto_cats.clone(), cfg.perfetto_clock.clone());
     let gpu_raster = cfg.graphics.raster == iris::config::RasterUnit::Wgpu;
 
-    // Apply [debug] and [jitv2] from TOML (env vars still override if set externally).
+    // Hand [debug] and [jitv2] from TOML to the environment-variable
+    // registry, then read every other variable now, so a later
+    // `std::env::set_var` cannot change a run halfway.
     cfg.debug.apply_env();
     cfg.jitv2.apply_env();
+    iris_env::init();
 
     // Before the machine exists, so what it logs while it is built is seen.
-    if std::env::var_os("IRIS_DEBUG_LOG").is_some() {
-        eprintln!("iris: IRIS_DEBUG_LOG is no longer read; use --log or [debug] log");
-    }
     if let Err(e) = iris::devlog::start(&cfg) {
         eprintln!("iris: --log: {}", e);
         std::process::exit(1);

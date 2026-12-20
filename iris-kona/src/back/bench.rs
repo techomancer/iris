@@ -7,7 +7,7 @@
 //!
 //!     cargo test --release --lib kona::back::bench -- --ignored --nocapture --test-threads=1
 //!
-//! `BENCH_SECS` sets the time each scene takes (default half a second). The
+//! `IRIS_TEST_BENCH_SECS` sets the time each scene takes (default half a second). The
 //! figure is the best of five rounds, in megapixels of the requested region
 //! per second. The pixel transfers (an 8-bit image write, a copy, a read) are
 //! scenes of their own, in megapixels of the image.
@@ -30,7 +30,7 @@ fn pack(a: i32, b: i32) -> u32 {
 }
 
 fn secs() -> Duration {
-    Duration::from_secs_f64(std::env::var("BENCH_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5))
+    Duration::from_secs_f64(iris_env::TEST_BENCH_SECS.get().and_then(|v| v.parse().ok()).unwrap_or(0.5))
 }
 
 /// Run `f` (one call draws `pixels` pixels) for `secs()`, five rounds; the best

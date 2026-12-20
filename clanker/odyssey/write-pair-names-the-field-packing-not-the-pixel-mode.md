@@ -48,4 +48,4 @@ compute passes, so every read lands before any write.
 
 Tests: `a_4444_scroll_copy_with_an_index_mode_selected_moves_the_bits` and
 `a_ci8_put_with_a_4444_mode_selected_lands_indices` in
-`iris-odyssey/src/tests/pixels.rs`. Run them with and without `VPRO_GPU=1`.
+`iris-odyssey/src/tests/pixels.rs`. Run them with and without `IRIS_VPRO_GPU=1`.

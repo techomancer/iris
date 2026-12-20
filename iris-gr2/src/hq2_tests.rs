@@ -1776,14 +1776,14 @@ fn gl_fog_linear_from_trace() {
 }
 
 /// Offline replay tool (not a regression test): replays the HQ2 FIFO stream
-/// in $GR2_REPLAY ("index value" hex per line) into a fresh board and dumps
-/// the framebuffer to $GR2_REPLAY_OUT (default gr2replay/). Run with
-/// `GR2_REPLAY=trace cargo test --release --lib gr2_replay_file -- --ignored`.
+/// in $IRIS_GR2_REPLAY ("index value" hex per line) into a fresh board and dumps
+/// the framebuffer to $IRIS_GR2_REPLAY_OUT (default gr2replay/). Run with
+/// `IRIS_GR2_REPLAY=trace cargo test --release --lib gr2_replay_file -- --ignored`.
 #[test]
 #[ignore]
 fn gr2_replay_file() {
-    let Ok(path) = std::env::var("GR2_REPLAY") else { return };
-    let out = std::env::var("GR2_REPLAY_OUT").unwrap_or_else(|_| "gr2replay".into());
+    let Some(path) = iris_env::GR2_REPLAY.get() else { return };
+    let out = iris_env::GR2_REPLAY_OUT.get().unwrap_or("gr2replay");
     let g = &live_gr2(Gr2Variant::Xz);
     // A default XMAP/DAC setup so the composed screen is meaningful: 24-bit
     // RGB mode for every DID, identity DAC ramps, read masks open.
@@ -1803,7 +1803,7 @@ fn gr2_replay_file() {
     // a CPU acknowledge that the replay cannot give.
     cmd(g, hq2::HQ2_2D_BEGIN, 0);
     let text: String = std::fs::read_to_string(&path)
-        .expect("read GR2_REPLAY")
+        .expect("read IRIS_GR2_REPLAY")
         .lines()
         .filter(|l| !l.trim_start().starts_with("155 "))
         .map(|l| format!("{l}\n"))
@@ -3224,12 +3224,13 @@ fn gl_fragment_colour_index() {
 }
 
 /// HQ2 + RE3 throughput on smooth, Z-buffered triangles fed through the
-/// FIFO as libglcore sends them (`--ignored --nocapture`; `GR2_BENCH_N`
+/// FIFO as libglcore sends them (`--ignored --nocapture`; `IRIS_GR2_BENCH_N`
 /// triangles, default 20000, per size).
 #[test]
 #[ignore]
 fn bench_gl_smooth_triangles() {
-    let n: usize = std::env::var("GR2_BENCH_N").ok().and_then(|v| v.parse().ok()).unwrap_or(20000);
+    let n = iris_env::GR2_BENCH_N.or(20000) as usize;
+
     let fl = |v: f32| v.to_bits();
     for size in [8.0f32, 32.0, 128.0] {
         let g = &live_gr2(Gr2Variant::Xz);

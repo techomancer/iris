@@ -819,8 +819,8 @@ mod hw_tests {
     #[test]
     #[ignore]
     fn a_host_device_drives_the_spaceball() {
-        let Ok(want) = std::env::var("IRIS_TEST_6DOF") else { return };
-        let sb = Spaceball::open(&want, Mapping::default()).expect("open");
+        let Some(want) = iris_env::TEST_6DOF.get() else { return };
+        let sb = Spaceball::open(want, Mapping::default()).expect("open");
         sb.set_modem(ModemOut { dtr: true, rts: true, brk: false });
         std::thread::sleep(std::time::Duration::from_millis(400));
         for cmd in ["", "z", "m0", "nH", "q00", "p00", "z", "vQ", "m3", "bK"] {

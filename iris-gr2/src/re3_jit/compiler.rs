@@ -89,7 +89,8 @@ impl Compiler {
             let fc = self.module.target_config();
             e.b.finalize(fc);
         }
-        let disasm = std::env::var_os("GR2_JIT_DISASM").is_some();
+        let disasm = iris_env::GR2_JIT_DISASM.on();
+
         self.ctx.set_disasm(disasm);
         if let Err(err) = self.module.define_function(id, &mut self.ctx) {
             eprintln!("GR2 JIT: define_function failed for {key}: {err}");

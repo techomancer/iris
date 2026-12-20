@@ -312,7 +312,7 @@ pub fn enter(dir: &Path) -> Result<(), String> {
     std::env::set_current_dir(dir)
         .map_err(|e| t!("toast-enter-dir-failed", path = dir.display(), error = e.to_string()))?;
     #[cfg(feature = "appstore")]
-    std::env::set_var("IRIS_CHD_DIFF_DIR", dir.join("chd-diffs"));
+    let _ = iris::env_vars::CHD_DIFF_DIR.set_first(dir.join("chd-diffs").to_string_lossy().into_owned());
     Ok(())
 }
 

@@ -16,10 +16,10 @@ shown here. The tests live in `iris-odyssey/src/golden/`.
 The default check is bit-exact: each scene's colour, depth and stencil
 planes over its 128 x 128 window hash to the value in `scenes.tsv`. A
 failure names the scene and shows how far the frame moved from the
-reference PNGs (`VPRO_GOLDEN_OUT=<dir>` writes the failing colour plane to look at).
+reference PNGs (`IRIS_VPRO_GOLDEN_OUT=<dir>` writes the failing colour plane to look at).
 
 A change that moves numbers on purpose (the vertex side moving to 32-bit
-floats) is judged by `VPRO_GOLDEN=tolerance` instead. A scene whose hash
+floats) is judged by `IRIS_VPRO_GOLDEN=tolerance` instead. A scene whose hash
 changed then passes when, against its reference images, at most `colour_bad`
 pixels differ by more than `colour_delta` in a channel, at most `depth_bad` by
 more than `depth_delta` in the 24-bit depth word, and at most `stencil_bad`
@@ -30,7 +30,7 @@ touchier. The vertex numbers are compared against the limits in the header of
 
 To re-take the goldens after a change that is meant to move the frames:
 
-    VPRO_GOLDEN_BLESS=1 cargo test --release -p iris-odyssey --lib golden::bless -- --ignored --nocapture
+    IRIS_VPRO_GOLDEN_BLESS=1 cargo test --release -p iris-odyssey --lib golden::bless -- --ignored --nocapture
 
 Look at what changed (`git diff --stat`, open the PNGs) before committing: the
 hashes alone say nothing about whether the new frame is right. Blessing keeps
@@ -41,7 +41,7 @@ is a function in `golden/scenes.rs` and a line in its `scenes!` list.
 
 The recordings are large (tens of MB) and stay out of git, as IMPACT's `.rec`
 files do. They are found in `ignore/vpro-golden/` (git-ignored) or in
-`VPRO_REPLAY_DIR`. Without them the replay test prints SKIPPED and passes;
+`IRIS_VPRO_REPLAY_DIR`. Without them the replay test prints SKIPPED and passes;
 `scripts/vpro-goldens.sh replay` fails instead.
 
 Record from power-on with `iris --startup "vpro rec <file>.rec" ...` (the
@@ -50,21 +50,21 @@ readable if the emulator is killed). Boot to the desktop, start the application 
 seconds, stop. Name it for the scene, put it in the directory, then take its
 checkpoints:
 
-    VPRO_REPLAY_BLESS=1 cargo test --release -p iris-odyssey --lib golden::replay::replay_bless -- --ignored --nocapture
+    IRIS_VPRO_REPLAY_BLESS=1 cargo test --release -p iris-odyssey --lib golden::replay::replay_bless -- --ignored --nocapture
 
-The checkpoints (`replay/<name>.hashes`) are what is committed. `VPRO_REPLAY=<file>`
-replays one file; `VPRO_REPLAY_THREADS=1` replays it with the raster thread and its worker pool
-running, as a live machine draws (`IRIS_ODSY_BACKEND=inline` stores on the
-raster thread with no pool; `VPRO_REPLAY_POOL=<threads>,<tile>` sets the
-pool's workers and tile size, default 2 and 32); `VPRO_REPLAY_GPU=1` draws on the GPU raster unit (a build with the `wgpu` feature; `VPRO_REPLAY_LAZY=1` skips the readbacks between checkpoints to time the GPU path alone); `VPRO_REPLAY_LIMIT=<n>` stops after n records and checks the checkpoints reached;
-`VPRO_REPLAY_TRACE=<file>` writes the annotated trace of the replay, as `vpro trace` does on a
+The checkpoints (`replay/<name>.hashes`) are what is committed. `IRIS_VPRO_REPLAY=<file>`
+replays one file; `IRIS_VPRO_REPLAY_THREADS=1` replays it with the raster thread and its worker pool
+running, as a live machine draws (`IRIS_VPRO_BACKEND=inline` stores on the
+raster thread with no pool; `IRIS_VPRO_REPLAY_POOL=<threads>,<tile>` sets the
+pool's workers and tile size, default 2 and 32); `IRIS_VPRO_REPLAY_GPU=1` draws on the GPU raster unit (a build with the `wgpu` feature; `IRIS_VPRO_REPLAY_LAZY=1` skips the readbacks between checkpoints to time the GPU path alone); `IRIS_VPRO_REPLAY_LIMIT=<n>` stops after n records and checks the checkpoints reached;
+`IRIS_VPRO_REPLAY_TRACE=<file>` writes the annotated trace of the replay, as `vpro trace` does on a
 running machine (a build with the `gputrace` feature; a test that replays several sessions writes
 the first to `<file>`, the next to `<file>.1` and so on, so name the test in full with `--exact`:
 `dev::odyssey::golden::replay::recorded_sessions_replay_to_their_checkpoints`);
-`VPRO_REPLAY_OUT=<png>` saves the final colour buffer
+`IRIS_VPRO_REPLAY_OUT=<png>` saves the final colour buffer
 (unmapped: no colour map, window ids or cursor, so it is the planes, not the
-screen). `VPRO_REPLAY_SHOTS=<dir>` saves the composed screen at each mark as
-`mark-NNN.png`; with `VPRO_REPLAY_EVERY=<n>` it also saves one every n
+screen). `IRIS_VPRO_REPLAY_SHOTS=<dir>` saves the composed screen at each mark as
+`mark-NNN.png`; with `IRIS_VPRO_REPLAY_EVERY=<n>` it also saves one every n
 records as `rec-NNNNNNNNN.png`, to find where a replay starts to go wrong. The replay refuses to bless a recording whose DMA reads it cannot
 follow. Re-take the checkpoints only for a change that is meant to move board
 state, after the frames above say the change is right.

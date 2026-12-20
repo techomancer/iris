@@ -128,7 +128,7 @@ and MACE only moved that pointer on the service thread's passes, about
 one. Register reads now bring the rings up to date first.
 
 Indy and Indigo2 (HAL2): not covered. HAL2 has only the host-side capture
-(`IRIS_HAL2_CAPTURE`, a WAV of what the host device is given, at the
+(`IRIS_AUDIO_CAPTURE_HAL2`, a WAV of what the host device is given, at the
 device's rate) and `IRIS_AUDIO_DUMP`, which `check.py` can read but the
 sweep has not been run against.
 

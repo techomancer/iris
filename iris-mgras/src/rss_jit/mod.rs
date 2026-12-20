@@ -20,9 +20,9 @@
 //!
 //! Shaders are compiled on one background thread and published in a
 //! process-wide map; a primitive whose shader is not ready yet runs in the
-//! interpreter. `IRIS_GR4_JIT=off|sync|async` picks the mode (`sync`
+//! interpreter. `IRIS_MGRAS_JIT=off|sync|async` picks the mode (`sync`
 //! compiles on first use and waits, for tests and comparisons).
-//! `IRIS_NO_JIT` (set by the Mac App Store build, whose sandbox kills
+//! `IRIS_GFX_JIT=0` (set by the Mac App Store build, whose sandbox kills
 //! Cranelift's executable pages) forces it off, as it does the REX3 JIT.
 
 pub mod compiler;
@@ -47,24 +47,26 @@ pub const MODE_ASYNC: u32 = 0;
 /// Compile on first use and wait (tests, comparisons).
 pub const MODE_SYNC: u32 = 2;
 
-/// Whether the host forbids JIT code (`IRIS_NO_JIT`): off then, whatever
-/// `IRIS_GR4_JIT` or `mgras jit` ask for. Off never reaches `store()`, so
-/// no compiler thread or executable page is ever made.
+/// Whether the host forbids JIT code (`IRIS_GFX_JIT=0`, or the GUI turning
+/// it off): off then, whatever `IRIS_MGRAS_JIT` or `mgras jit` ask for. Off
+/// never reaches `store()`, so no compiler thread or executable page is
+/// ever made.
 pub fn forbidden() -> bool {
-    std::env::var_os("IRIS_NO_JIT").is_some()
+    !iris_env::GFX_JIT.on()
 }
 
-/// The mode a new board starts in: off if `forbidden`, else `IRIS_GR4_JIT`,
+/// The mode a new board starts in: off if `forbidden`, else `IRIS_MGRAS_JIT`,
 /// else async (off in unit tests, so the interpreter's tests stay
 /// deterministic unless asked).
 pub fn default_mode() -> u32 {
     if forbidden() {
         return MODE_OFF;
     }
-    match std::env::var("IRIS_GR4_JIT").as_deref() {
-        Ok("off") | Ok("0") => MODE_OFF,
-        Ok("sync") => MODE_SYNC,
-        Ok("async") | Ok("on") | Ok("1") => MODE_ASYNC,
+    match iris_env::MGRAS_JIT.get() {
+        Some("off") | Some("0") => MODE_OFF,
+        Some("sync") => MODE_SYNC,
+        Some("async") | Some("on") | Some("1") => MODE_ASYNC,
+
         _ if cfg!(test) => MODE_OFF,
         _ => MODE_ASYNC,
     }

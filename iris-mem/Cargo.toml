@@ -13,6 +13,7 @@ developer = ["iris-base/developer"]
 test-support = ["iris-base/test-support"]
 
 [dependencies]
+iris-env = { path = "../iris-env" }
 iris-base = { path = "../iris-base" }
 log = "0.4"
 parking_lot = "0.12"

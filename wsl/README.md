@@ -218,7 +218,7 @@ A GUI machine's folder is `<name>` under:
 |-------|--------|
 | **iris-gui** | `<data dir>/iris/machines/<name>/<name>.toml` (one folder per machine, with its own `disks/`, `nvram.bin`, `nveeprom.bin`); `gui.json` keeps only GUI preferences and the active machine name |
 | **iris CLI** | Any TOML via `--config`, including a GUI machine's own `<name>.toml` — run from inside that machine's folder so its relative paths resolve |
-| **Debug settings** | `[debug]` TOML section (`no_idle`, `log`) — GUI Debug tab edits it; maps to `IRIS_NO_IDLE` at Start, and `log` turns trace points on |
+| **Debug settings** | `[debug]` TOML section (`no_idle`, `log`) — GUI Debug tab edits it; maps to `IRIS_IDLE=0` at Start, and `log` turns trace points on |
 | **iris-ci** | Nothing (socket client only) |
 
 ### Recommended: one canonical TOML
@@ -268,7 +268,7 @@ GUI edits  →  %APPDATA%\iris\machines\iris-windows\iris-windows.toml
 Mirror the GUI **Debug** tab (`no_idle`, `log`) in your launch script if you need the same at CLI (`--log all` for `log`):
 
 ```powershell
-$env:IRIS_NO_IDLE = "1"
+$env:IRIS_IDLE = "0"
 ```
 
 ### CI (`iris-ci`)

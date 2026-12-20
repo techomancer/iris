@@ -331,7 +331,7 @@ against the `iris` that command built, so the engine is the one you named. A
 case fails on a checksum mismatch, on an exception from a kernel not marked
 `BENCH_EXC`, on a guest banner that names another CPU than the case asked for,
 and when the emulator has no host time base. Speed is never judged. The guest is
-`prebuilt/irisbench.elf`, or `IRIS_BENCH_ELF`; set `IRIS_BENCH_RESULTS` to keep
+`prebuilt/irisbench.elf`, or `IRIS_TEST_BENCH_ELF`; set `IRIS_TEST_BENCH_RESULTS` to keep
 the parsed results for `iris-bench report`.
 
 `iris-bench run --junit FILE` writes a JUnit file with one case per

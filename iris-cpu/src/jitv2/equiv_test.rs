@@ -2480,16 +2480,16 @@ mod tests {
     // ---- GPR cache (`Codegen::gpr_cache`) ------
     //
     // The budget is process-wide and read at compile time, so each test
-    // re-runs itself in a child process with `IRIS_GPRCACHE` set: nothing
+    // re-runs itself in a child process with `IRIS_JIT_GPRCACHE` set: nothing
     // else in this binary can change the setting under it, and it cannot
     // change the setting under anything else.
 
     /// Re-run `test` once per mode in a child, or return `(budget,
     /// mem_helpers)` when this *is* the child. A mode is a budget, then `h`
-    /// for the shared memory helpers or `e` for `IRIS_GPRCACHE_EVERYWHERE`.
+    /// for the shared memory helpers or `e` for `IRIS_JIT_GPRCACHE_EVERYWHERE`.
     fn gpr_cache_mode(test: &str) -> Option<(u32, bool)> {
         let digits = |mode: &str| mode.trim_end_matches(|c| c == 'h' || c == 'e').to_string();
-        if let Ok(mode) = std::env::var("IRIS_TEST_GPR_CACHE_MODE") {
+        if let Some(mode) = iris_env::TEST_JIT_GPR_CACHE_MODE.get() {
             let budget: u32 = digits(&mode).parse().unwrap();
             assert_eq!(Codegen::gpr_cache(), if cfg!(feature = "jitv2_lockstep") { 0 } else { budget });
             return Some((budget, mode.ends_with('h')));
@@ -2497,12 +2497,12 @@ mod tests {
         for mode in ["0", "1", "3", "31", "31h", "2e", "31e"] {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
             child.args(["--exact", &format!("cpu::jitv2::equiv_test::tests::{test}"), "--test-threads=1"])
-                .env("IRIS_TEST_GPR_CACHE_MODE", mode)
-                .env("IRIS_GPRCACHE", digits(mode))
-                .env_remove("IRIS_MEM_HELPERS")
-                .env_remove("IRIS_GPRCACHE_EVERYWHERE");
-            if mode.ends_with('h') { child.env("IRIS_MEM_HELPERS", "1"); }
-            if mode.ends_with('e') { child.env("IRIS_GPRCACHE_EVERYWHERE", "1"); }
+                .env(iris_env::TEST_JIT_GPR_CACHE_MODE.name, mode)
+                .env(iris_env::JIT_GPRCACHE.name, digits(mode))
+                .env_remove(iris_env::JIT_MEM_HELPERS.name)
+                .env_remove(iris_env::JIT_GPRCACHE_EVERYWHERE.name);
+            if mode.ends_with('h') { child.env(iris_env::JIT_MEM_HELPERS.name, "1"); }
+            if mode.ends_with('e') { child.env(iris_env::JIT_GPRCACHE_EVERYWHERE.name, "1"); }
             let out = child.output().unwrap();
             assert!(out.status.success(), "gprcache mode {mode} failed:\n{}\n{}",
                 String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

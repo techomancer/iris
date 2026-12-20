@@ -7,7 +7,7 @@ Same monitor syntax as gr2/mgras/rex:
     vpro trace <file> [fifo,draw,cpu,dma|all]   vpro trace flush|off   vpro trace (state)
     vpro rec <file>                           vpro rec mark|off      vpro rec (state)
     --startup "vpro trace <file>"   --startup "vpro rec <file>"   from power-on
-    VPRO_REPLAY=<file> cargo test --release -p iris-odyssey --lib golden::replay -- --nocapture
+    IRIS_VPRO_REPLAY=<file> cargo test --release -p iris-odyssey --lib golden::replay -- --nocapture
 
 ## The trace
 

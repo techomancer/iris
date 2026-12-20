@@ -53,9 +53,9 @@ wiped POST code or stack sends POST to arbitrary addresses, which fits, but that
 is not shown. If it comes back on a current build, keep the serial log and look
 at the CPU's PC and `ra` from the monitor before stopping iris.
 
-## The race on demand: `IRIS_IP32_RE_LAG_US` (2026-11-22)
+## The race on demand: `IRIS_CRIME_RE_LAG_US` (2026-11-22)
 
-`IRIS_IP32_RE_LAG_US=N` makes the engine's thread sleep N us before every MTE
+`IRIS_CRIME_RE_LAG_US=N` makes the engine's thread sleep N us before every MTE
 transfer, so the window opens without loading the host. Same O2 config, macOS
 arm64, release build, R5000, a quiet host (load ~2), the status guard disabled
 (`if false &&`) as the control:

@@ -301,7 +301,7 @@ fn full_batches_flush_and_continue() {
 #[ignore = "requires a conformant host GPU"]
 fn bounded_transactional_batches_keep_order() {
     let options = GpuOptions {
-        backend: std::env::var("WGPU_TEST_BACKEND").unwrap_or_else(|_| "auto".into()),
+        backend: iris_env::TEST_WGPU_BACKEND.get().unwrap_or("auto").into(),
         ..GpuOptions::default()
     };
     let gpu = Gpu::new(&options).expect("initialize GPU for bounded batches");

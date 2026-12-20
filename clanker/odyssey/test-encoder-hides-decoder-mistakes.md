@@ -16,6 +16,6 @@ the inverse of the new decoder, so the scenes agreed with the mistake.
 Rule: when a stage starts reading hardware words, check each decoder
 against the old model's decoding of the same word (`command.rs`,
 `gl.rs::gl_apply_*`), and judge the change on a replay of a real command
-stream (`VPRO_REPLAY=ignore/recordings/quake1-timedemo.rec`, checkpoints in
+stream (`IRIS_VPRO_REPLAY=ignore/recordings/quake1-timedemo.rec`, checkpoints in
 `testdata/replay/`), not on the scenes alone. A replay that runs much faster
 than before is dropping work.

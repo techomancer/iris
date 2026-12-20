@@ -58,7 +58,7 @@ const SUM_LEN: usize = 16;
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = matches!(std::env::var("IRIS_JIT_CACHE").as_deref(), Ok("1") | Ok("on"));
+        let on = iris_env::JIT_CACHE.on();
         if on {
             match root() {
                 Some(dir) => eprintln!("jitcache: on, {}", dir.display()),
@@ -89,7 +89,7 @@ fn default_base() -> Option<PathBuf> {
 fn root() -> Option<&'static PathBuf> {
     static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
     ROOT.get_or_init(|| {
-        let base = match std::env::var_os("IRIS_JIT_CACHE_DIR") {
+        let base = match iris_env::JIT_CACHE_DIR.get() {
             Some(d) => PathBuf::from(d),
             None => default_base()?,
         };
@@ -182,7 +182,7 @@ pub fn note_refused() {
 pub fn note_unkeyed() {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| eprintln!(
-        "jitcache: compiled code holds host addresses (IRIS_BAKE_HOOKS, or the memory helpers turned on), so those compiles are not cached"
+        "jitcache: compiled code holds host addresses (IRIS_JIT_BAKE_HOOKS, or the memory helpers turned on), so those compiles are not cached"
     ));
 }
 

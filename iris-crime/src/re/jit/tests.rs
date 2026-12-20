@@ -262,7 +262,8 @@ impl Bench {
 }
 
 fn cases(default: usize) -> usize {
-    std::env::var("CRM_JIT_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    iris_env::CRIME_JIT_CASES.get().map(|v| v as _).unwrap_or(default)
+
 }
 
 // The key the run-time Rust kernel (`dyn_kernel`) draws with.

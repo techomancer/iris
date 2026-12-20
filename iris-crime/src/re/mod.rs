@@ -59,7 +59,7 @@ pub fn gl_coord(w: u32) -> f64 {
 
 /// How Gouraud gradients are read: their fraction bits and which vertex the
 /// start colour belongs to (3: the traversal's start point, the default).
-/// The replay test can try others (RE_GOURAUD).
+/// The replay test can try others (IRIS_CRIME_GOURAUD).
 static GOURAUD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(12 << 8 | 3);
 
 /// `re dither off` turns dithering off for comparing renderings; on by default.
@@ -272,7 +272,7 @@ pub struct CrimeRe {
     next_sctx: std::sync::atomic::AtomicPtr<jit::SCtx>,
     /// Primitives run, for the end-of-run report.
     pub drawn: std::sync::atomic::AtomicU64,
-    /// Test aid (IRIS_IP32_RE_LAG_US): the engine's thread waits this long
+    /// Test aid (IRIS_CRIME_RE_LAG_US): the engine's thread waits this long
     /// before each MTE transfer, as if the host had kept it off a processor.
     /// It opens the window of the race a status read guards against (see
     /// `read_reg_now`) on any host; zero, the default, waits not at all.
@@ -355,7 +355,8 @@ impl CrimeRe {
             next_sctx: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             drawn: std::sync::atomic::AtomicU64::new(0),
             transfer_lag: std::time::Duration::from_micros(
-                std::env::var("IRIS_IP32_RE_LAG_US").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
+                iris_env::CRIME_RE_LAG_US.or(0),
+
             ),
         }
     }
@@ -605,10 +606,10 @@ impl CrimeRe {
         }
     }
 
-    /// `re rec FILE`: stream the engine's writes in the form RE_REPLAY reads,
+    /// `re rec FILE`: stream the engine's writes in the form IRIS_CRIME_REPLAY reads,
     /// starting with every register as it stands so a replay begins from the
     /// same state. What the CPU keeps in memory (textures, pixmaps) is not in
-    /// it: RE_REPLAY_PRELOAD and `o2 peek` are for that.
+    /// it: IRIS_CRIME_REPLAY_PRELOAD and `o2 peek` are for that.
     fn start_rec(&self, path: &str) -> Result<(), String> {
         if !cfg!(feature = "gputrace") {
             return Err("re rec needs a build with the gputrace feature (on with developer)".into());

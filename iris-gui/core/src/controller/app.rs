@@ -198,11 +198,11 @@ impl AppController {
 
     pub fn launch(notify: Arc<dyn Notify>) -> Self {
         // The core must not exit the process when a guest powers off.
-        std::env::set_var("IRIS_NO_EXIT_ON_POWEROFF", "1");
+        iris::env_vars::EXIT_ON_POWEROFF.set(false);
         // The App Sandbox only allows MAP_JIT pages, and iOS none at all; the
         // JITs would be killed.
         #[cfg(any(feature = "appstore", target_os = "ios"))]
-        std::env::set_var("IRIS_NO_JIT", "1");
+        iris::env_vars::GFX_JIT.set(false);
         crate::model::single_instance::acquire();
         let prefs = GuiSettings::load();
         crate::model::i18n::set_language(&prefs.language);
@@ -1629,7 +1629,7 @@ mod tests {
         use super::super::session::SessionAction;
         use libchdman_rs::hd::{create_from_reader, HdCreateOptions};
         let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("IRIS_NO_EXIT_ON_POWEROFF", "1");
+        iris::env_vars::EXIT_ON_POWEROFF.set(false);
         let root = TempRoot::new("convert-restore");
         let mut app = app_in(&root, &["alpha"]);
         let chd = root.0.join("slow.chd");
@@ -1715,7 +1715,7 @@ mod tests {
     #[test]
     fn power_on_and_off_through_the_session() {
         let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("IRIS_NO_EXIT_ON_POWEROFF", "1");
+        iris::env_vars::EXIT_ON_POWEROFF.set(false);
         let root = TempRoot::new("power");
         let mut prefs = GuiSettings::load_in(root.0.clone(), &root.0);
         let mut cfg = MachineConfig::default();

@@ -665,7 +665,7 @@ pub struct Inner {
 /// The host stream, at the analog output's power-on rate until the guest
 /// sets another.
 fn open_host_output(_card: &Inner, cfg: &AudioConfig) -> Option<Output> {
-    crate::host_audio::open_output(cfg, "Octane audio", PCM_CHANNELS, FREQ_ANALOG as u32, "IRIS_OCTANE_AUDIO_CAPTURE")
+    crate::host_audio::open_output(cfg, "Octane audio", PCM_CHANNELS, FREQ_ANALOG as u32, &iris_env::AUDIO_CAPTURE_RAD1)
 }
 
 impl Deref for Inner {

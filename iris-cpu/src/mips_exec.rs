@@ -1813,13 +1813,12 @@ pub static FETCH_VERIFY_CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic
 pub static FETCH_VERIFY_MISMATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 
-/// `fetchverify`: honour `IRIS_NO_FETCH_VERIFY=1` once, at executor
+/// `fetchverify`: honour `IRIS_CPU_FETCH_VERIFY=0` once, at executor
 /// construction, by clearing the per-core flag. Env-only; there is no runtime
 /// global (see `MipsCore::fetch_verify_on` for why).
 #[cfg(feature = "fetchverify")]
 pub fn fetch_verify_env_default() -> bool {
-    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENV.get_or_init(|| !std::env::var("IRIS_NO_FETCH_VERIFY").map(|v| v == "1").unwrap_or(false))
+    iris_env::CPU_FETCH_VERIFY.on()
 }
 
 /// `fetchverify`: re-read the instruction word at `va` and compare it against
@@ -3115,7 +3114,7 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
             // results against compiled code (cpu-tests/jitcov). The monitor's
             // `j2 dispatch on|off` still flips it at runtime.
             #[cfg(feature = "jitv2")]
-            jitv2_dispatch_enabled: !matches!(std::env::var("IRIS_JIT_DISPATCH").as_deref(), Ok("off") | Ok("0")),
+            jitv2_dispatch_enabled: iris_env::JIT_DISPATCH.on(),
             batch_hook: None,
             phys_alias: None,
             phys_alias_bypass: None,
@@ -3288,7 +3287,7 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
     #[cfg(feature = "jitv2")]
     pub fn install_jit_mem_ptrs(&mut self) {
         let mut geom = self.cache.jit_dc_geometry();
-        geom.atomic_gen = self.core.smp || std::env::var_os("IRIS_JIT_ATOMIC_GEN").is_some();
+        geom.atomic_gen = self.core.smp || iris_env::JIT_ATOMIC_GEN.on();
         // Publish for the async compile workers, which own their Codegens by
         // value and so cannot be stamped directly; each is stamped from these
         // as it is spawned (see `CompileQueue::start_inner`).
@@ -3306,10 +3305,10 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
                 // IRIS_JIT_PIC=1: publish no core address, so codegen loads the
                 // hook pointers from the core instead of baking them. Compiled
                 // code then holds no host address at all (the memory helpers,
-                // the other baked address, are off unless IRIS_MEM_HELPERS is
+                // the other baked address, are off unless IRIS_JIT_MEM_HELPERS is
                 // set) -- the property a persistent code cache needs.
                 // Several CPUs share compiled code, so no one core's address.
-                core: if self.core.smp || std::env::var_os("IRIS_JIT_PIC").is_some() { None } else { core::num::NonZeroUsize::new(core_addr) },
+                core: if self.core.smp || iris_env::JIT_PIC.on() { None } else { core::num::NonZeroUsize::new(core_addr) },
                 lwr_keeps_upper: C::PARTIAL_LWR_KEEPS_UPPER,
                 single_clears_upper: C::SINGLE_CLEARS_UPPER,
                 cvt_l_range_bits: C::CVT_L_RANGE_BITS as u8,
@@ -11416,7 +11415,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
         // `lightning` build can still be tested with real JIT dispatch
         // disabled, without needing a `developer` rebuild.
         #[cfg(feature = "jitv2")]
-        if std::env::var("IRIS_JIT_DISPATCH").as_deref() == Ok("0") {
+        if !iris_env::JIT_DISPATCH.on() {
             let _ = self.set_jitv2_dispatch_enabled(false);
         }
 
@@ -11467,7 +11466,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
 
             // Idle detection + park state (see clanker/perf/idle-pause-work.md). Compiled
             // in only with the `idle-pause` feature (off by default; opt in with
-            // --features idle-pause). When compiled in, set IRIS_NO_IDLE to keep
+            // --features idle-pause). When compiled in, set IRIS_IDLE=0 to keep
             // spinning the host CPU at runtime (for benchmarking/debug).
             //
             // The detector samples the PC once per 32 sample calls (about 320

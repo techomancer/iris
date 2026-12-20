@@ -150,7 +150,7 @@ I replay recordings from my QEMU model: the PROM, the 4Dwm desktop and the GL
 demos. The driver performs the recorded stores and loads, feeds the recorded
 DMA, and compares replies, interrupts and swap markers in order. The PROM and
 4Dwm frames are held to no differing pixels against their captures; the GL demo
-frames are pinned hashes. Recordings stay out of git. `KONA_RECORDINGS` and
+frames are pinned hashes. Recordings stay out of git. `IRIS_KONA_RECORDINGS` and
 `KONA_GL_RECORDING` name them, and the tests skip with a printed reason when
 they're absent, so upstream CI doesn't run them. The golden scenes follow
 VPro's: a small window per scene, planes hashed, bit-exact. Those hashes are

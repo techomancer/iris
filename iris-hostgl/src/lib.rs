@@ -89,7 +89,7 @@ pub fn register() {
         Some(backend) => {
             let name = backend.name();
             let svc = GlService::new(backend);
-            if std::env::var_os("IRIS_HOSTGL_INLINE").is_some() {
+            if iris_env::HOSTGL_INLINE.on() {
                 iris_hostcall::register(iris_hostcall::GL, Box::new(svc));
                 log::info!("host GL: service registered ({name} backend, on the CPU thread)");
             } else {

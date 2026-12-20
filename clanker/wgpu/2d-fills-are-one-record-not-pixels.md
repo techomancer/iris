@@ -35,7 +35,7 @@ wait.
 **Check.**
 - `iris-odyssey`'s `tests::fills` compares fills with per-pixel paints under random
   clips, id tests, operations, plane masks, buffers and id-plane
-  destinations. Run it with and without `VPRO_GPU=1`. A deliberate
+  destinations. Run it with and without `IRIS_VPRO_GPU=1`. A deliberate
   plane-mask bug fails both of its tests.
 - Recordings in `ignore/recordings/fills/` (`fm-minrestore.rec`,
   `prom-poweron.rec`): the replay prints "(x s drawing)", which is time

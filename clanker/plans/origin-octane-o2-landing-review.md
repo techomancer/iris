@@ -292,7 +292,7 @@ later one (:1029-1040).
   - If the driver enables CAUSE_LOWATER after the ring has already drained, nothing raises the cause until the next store.
   - Fix: raise it at once when INT_ENABLE sets it on an idle, empty ring.
 - **K3. The ten replay tests pass silently. Low (verified by the agent's run).**
-  - They do nothing unless `KONA_RECORDINGS` is set. They are the only end-to-end evidence (668 tests: 667 pass, 1 ignored).
+  - They do nothing unless `IRIS_KONA_RECORDINGS` is set. They are the only end-to-end evidence (668 tests: 667 pass, 1 ignored).
   - Fix: mark them `#[ignore]` with a reason, or fail when the variable is unset in CI.
 - **K4. `SCHEMA_VERSION` 6→7 (`576908a9`) invalidates every existing snapshot. Low, verified.**
   - It affects the Indy, Indigo2, Octane and O2, for a field no machine writes.

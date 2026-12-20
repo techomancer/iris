@@ -13,7 +13,7 @@
          allow-unsigned-executable-memory permits it and is allowed for
          Developer ID + notarization. It is REJECTED for the Mac App Store, which
          is why the App Store build (installer/iris-gui.entitlements, app-sandbox)
-         instead runs interpreter-only via IRIS_NO_JIT (set under the `appstore`
+         instead runs interpreter-only via IRIS_GFX_JIT=0 (set under the `appstore`
          feature). See clanker/jit/macos-app-sandbox-kills-cranelift-jit-no-map_jit.md.
 
          No app-sandbox / app-identifier keys here: the notarized DMG is not

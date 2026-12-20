@@ -39,6 +39,7 @@ hostcall = ["dep:iris-hostcall"]
 test-support = ["iris-base/test-support", "iris-mem/test-support"]
 
 [dependencies]
+iris-env = { path = "../iris-env" }
 iris-base = { path = "../iris-base" }
 iris-mem = { path = "../iris-mem" }
 iris-hostcall = { path = "../iris-hostcall", optional = true }

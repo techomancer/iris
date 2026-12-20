@@ -453,7 +453,7 @@ fn cmd_quit(server: &CiServer, args: &Value) -> Response {
 }
 
 fn exit_after_quit(machine: &MachineSlot) {
-    // Library hosts set IRIS_NO_EXIT_ON_POWEROFF=1 so a `quit` over the CI
+    // Library hosts turn IRIS_EXIT_ON_POWEROFF off so a `quit` over the CI
     // socket does not kill the embedder. `cmd_quit` already stopped and
     // flushed the machine; this flush is a no-op unless something wrote since.
     crate::workstation::exit_process("quit", 0, || {

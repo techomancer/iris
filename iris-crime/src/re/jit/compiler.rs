@@ -84,7 +84,7 @@ impl Compiler {
             let fc = self.module.target_config();
             E::emit(b, *key, fc);
         }
-        let disasm = std::env::var_os("CRM_JIT_DISASM").is_some();
+        let disasm = iris_env::CRIME_JIT_DISASM.on();
         self.ctx.set_disasm(disasm);
         if let Err(err) = self.module.define_function(id, &mut self.ctx) {
             eprintln!("CRIME JIT: define_function failed for {key:?}: {err}");
@@ -93,7 +93,8 @@ impl Compiler {
             return None;
         }
         let bytes = self.ctx.compiled_code().map(|c| c.code_buffer().len() as u32).unwrap_or(0);
-        if std::env::var_os("CRM_JIT_KEYS").is_some() {
+        if iris_env::CRIME_JIT_KEYS.on() {
+
             eprintln!("CRIME JIT: {name} {bytes} bytes {key:?}");
         }
         if disasm {

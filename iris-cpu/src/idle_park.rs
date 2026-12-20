@@ -337,10 +337,7 @@ impl Default for IdleParkState {
 
 impl IdleParkState {
     pub fn new() -> Self {
-        let warmup = match std::env::var("IRIS_IDLE_WARMUP_SECS") {
-            Ok(s) => Duration::from_secs(s.parse().unwrap_or(PARK_WARMUP.as_secs())),
-            Err(_) => PARK_WARMUP,
-        };
+        let warmup = iris_env::IDLE_WARMUP_SECS.get().map_or(PARK_WARMUP, Duration::from_secs);
         Self {
             pcs: [0; PC_RING],
             pc_len: 0,
@@ -1043,7 +1040,7 @@ pub fn parked() -> bool {
 #[cfg(test)]
 pub(crate) static PARK_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::const_mutex(());
 
-/// Runtime parking switch. `IRIS_NO_IDLE` in the environment disables it at
+/// Runtime parking switch. `IRIS_IDLE=0` in the environment disables it at
 /// startup; the monitor's `idle on|off` overrides that for the run.
 static IDLE_ENABLED: AtomicBool = AtomicBool::new(true);
 static IDLE_INIT: std::sync::Once = std::sync::Once::new();
@@ -1055,23 +1052,17 @@ pub fn smp_masks() -> (u8, u8, u8) {
 
 /// The all-idle slice, overridable with `IRIS_IDLE_SLICE_US` for tuning.
 fn all_idle_slice_ns() -> u64 {
-    static NS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *NS.get_or_init(|| {
-        std::env::var("IRIS_IDLE_SLICE_US").ok().and_then(|v| v.parse::<u64>().ok()).filter(|&us| us > 0).map_or(ALL_IDLE_SLICE_NS, |us| us * 1000)
-    })
+    iris_env::IDLE_SLICE_US.get().filter(|&us| us > 0).map_or(ALL_IDLE_SLICE_NS, |us| us * 1000)
 }
 
 /// The peer slice, overridable with `IRIS_IDLE_PEER_US` for tuning.
 fn peer_slice_ns() -> u64 {
-    static NS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *NS.get_or_init(|| {
-        std::env::var("IRIS_IDLE_PEER_US").ok().and_then(|v| v.parse::<u64>().ok()).map_or(PEER_SLICE_NS, |us| us * 1000)
-    })
+    iris_env::IDLE_PEER_US.get().map_or(PEER_SLICE_NS, |us| us * 1000)
 }
 
 fn idle_init() {
     IDLE_INIT.call_once(|| {
-        if std::env::var_os("IRIS_NO_IDLE").is_some() {
+        if !iris_env::IDLE.on() {
             IDLE_ENABLED.store(false, Ordering::Relaxed);
         }
     });

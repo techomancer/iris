@@ -1571,10 +1571,10 @@ impl Default for O2Section {
     }
 }
 
-/// Misc debug/capture runtime tuning (`[debug]` section). Applied to process
-/// env at Start. These knobs are independent of any particular JIT engine —
+/// Misc debug/capture runtime tuning (`[debug]` section). Handed to the
+/// `iris_env` registry at Start. These knobs are independent of any particular JIT engine —
 /// no_idle disables the interpreter's idle-park path, and `log` turns trace points on
-/// from startup (see `devlog`) — see their respective `IRIS_*` env var readers.
+/// from startup (see `devlog`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DebugConfig {
@@ -1604,31 +1604,15 @@ impl Default for DebugConfig {
 }
 
 impl DebugConfig {
-    /// Apply to current process environment (CLI and iris-gui before Machine::new).
-    /// Publish enabled/nonempty `[debug]` values into the environment.
-    /// Default false/blank values preserve variables the caller already set;
-    /// explicit nonempty values overwrite the corresponding variable.
-    ///
-    /// A caller who sets `IRIS_NO_IDLE` keeps it when the config value is
-    /// false; an enabled setting publishes `1`.
+    /// Hand `[debug]` to the `iris_env` registry (the CLI and iris-gui call
+    /// this before `Machine::new`). `no_idle = true` turns `IRIS_IDLE` off;
+    /// `false` means the config does not mention it, so whatever the
+    /// environment says stands (`IRIS_IDLE=0 iris --config foo.toml` still
+    /// never parks).
     pub fn apply_env(&self) {
-        set_or_remove_env("IRIS_NO_IDLE", if self.no_idle { "1" } else { "" });
-    }
-}
-
-/// Publish nonempty config values; preserve existing env values for blank config.
-///
-/// An empty config value means "the config does not mention this", which is
-/// not the same as "unset it": an existing variable is left alone regardless
-/// of who originally set it. A nonempty config value replaces it.
-fn set_or_remove_env(key: &str, val: &str) {
-    if std::env::var_os(key).is_some() && val.is_empty() {
-        return;
-    }
-    if val.is_empty() {
-        std::env::remove_var(key);
-    } else {
-        std::env::set_var(key, val);
+        if self.no_idle {
+            iris_env::IDLE.set(false);
+        }
     }
 }
 
@@ -1637,12 +1621,11 @@ pub use iris_cpu::JitCompile;
 /// jitv2 compile-pool tuning (`[jitv2]` section): the compile-pool thread
 /// count, fixed at process startup, never changed at runtime — see
 /// `CompileQueue::set_thread_count`'s own doc comment for why — plus the
-/// persistent on-disk code cache (`iris-cpu/src/jitv2/pcache.rs`), applied to the
-/// process environment at `Start` the same way `DebugConfig` applies
-/// `[debug]` (see `Jitv2Config::apply_env`). `cache`/`cache_dir` used to be
-/// the undocumented `IRIS_JIT_CACHE`/`IRIS_JIT_CACHE_DIR` env vars; those
-/// still work when config is false/blank. Explicit enabled/nonempty config
-/// values replace them, as with `[debug]`.
+/// persistent on-disk code cache (`iris-cpu/src/jitv2/pcache.rs`), handed to
+/// the `iris_env` registry at `Start` the same way `DebugConfig` hands over
+/// `[debug]` (see `Jitv2Config::apply_env`). `cache`/`cache_dir` are also the
+/// `IRIS_JIT_CACHE`/`IRIS_JIT_CACHE_DIR` environment variables, which still
+/// work when the config is false/blank; enabled/nonempty config values win.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Jitv2Config {
@@ -1734,12 +1717,26 @@ impl Default for Jitv2Config {
 }
 
 impl Jitv2Config {
-    /// Apply to current process environment (CLI and iris-gui before
-    /// Machine::new). False/blank config preserves existing environment values;
-    /// enabled/nonempty config replaces them, as in `DebugConfig::apply_env`.
+    /// Hand `[jitv2] cache` and `cache_dir` to the `iris_env` registry (the
+    /// CLI and iris-gui call this before `Machine::new`). `cache = true` turns
+    /// `IRIS_JIT_CACHE` on and a non-empty `cache_dir` sets
+    /// `IRIS_JIT_CACHE_DIR`; false and blank leave the environment's values
+    /// alone, as in `DebugConfig::apply_env`. The directory can only be given
+    /// before the cache first looks it up; a later one is reported and ignored.
     pub fn apply_env(&self) {
-        set_or_remove_env("IRIS_JIT_CACHE", if self.cache { "1" } else { "" });
-        set_or_remove_env("IRIS_JIT_CACHE_DIR", &self.cache_dir);
+        if self.cache {
+            iris_env::JIT_CACHE.set(true);
+        }
+        if !self.cache_dir.is_empty()
+            && !iris_env::JIT_CACHE_DIR.set_first(self.cache_dir.as_str())
+            && iris_env::JIT_CACHE_DIR.get() != Some(self.cache_dir.as_str())
+        {
+            eprintln!(
+                "iris: [jitv2] cache_dir = {:?} comes too late, the cache already uses {:?}",
+                self.cache_dir,
+                iris_env::JIT_CACHE_DIR.get().unwrap_or("the default directory")
+            );
+        }
     }
 }
 
@@ -2470,7 +2467,7 @@ fn ci_socket_in(dir: &std::path::Path) -> String {
 pub fn default_ci_socket_hint(path: &str) -> Option<&'static str> {
     (path == default_ci_socket() && !ci_socket_is_tcp(path)).then_some(
         "that is the default socket, in $TMPDIR (else /tmp); iris must run with the same \
-         TMPDIR, or give both the path (--ci-socket to iris, --socket or $IRIS_SOCKET here)")
+         TMPDIR, or give both the path (--ci-socket to iris, --socket or $IRIS_CI_SOCKET here)")
 }
 
 /// True when `ci_socket` is a TCP `host:port` address (Windows CI default).
@@ -3896,6 +3893,12 @@ pub struct Cli {
     #[arg(long = "list-net-interfaces", default_value_t = false)]
     pub list_net_interfaces: bool,
 
+    /// Print the IRIS_* environment variables that are set, with the values in
+    /// effect (the config file's `[debug]` and `[jitv2]` settings applied),
+    /// then exit. `--env all` lists every variable iris reads.
+    #[arg(long = "env", value_name = "all", num_args = 0..=1, value_parser = ["all"])]
+    pub env: Option<Option<String>>,
+
     /// Disable deferred SCSI status interrupts (default: enabled for OpenBSD/NetBSD compatibility).
     #[arg(long = "no-scsi-deferred-int", default_value_t = false)]
     pub no_scsi_deferred_int: bool,
@@ -4270,6 +4273,12 @@ pub fn load_config() -> (MachineConfig, u32) {
     }
     if let Some(line) = cfg.old_keys_warning().filter(|_| !cli.config_show && cli.config_dump.is_none()) {
         eprintln!("{line}");
+    }
+    if let Some(all) = &cli.env {
+        cfg.debug.apply_env();
+        cfg.jitv2.apply_env();
+        print!("{}", iris_env::listing(all.is_some()));
+        std::process::exit(0);
     }
     if cli.list_slots {
         anstream::print!("{}", crate::tree::render(&cfg, crate::tree::Look::stdout(), false).expect("resolve_slots checked every slot"));
@@ -5509,7 +5518,7 @@ mod ci_socket_tests {
     #[test]
     fn a_tmpdir_in_the_environment_moves_the_default_socket() {
         const NAME: &str = "config::ci_socket_tests::a_tmpdir_in_the_environment_moves_the_default_socket";
-        if std::env::var_os("IRIS_TEST_PRINT_CI_SOCKET").is_some() {
+        if iris_env::TEST_PRINT_CI_SOCKET.on() {
             println!("SOCKET={}", default_ci_socket());
             return;
         }
@@ -5517,7 +5526,7 @@ mod ci_socket_tests {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
             .env("TMPDIR", dir)
-            .env("IRIS_TEST_PRINT_CI_SOCKET", "1")
+            .env(iris_env::TEST_PRINT_CI_SOCKET.name, "1")
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -5541,36 +5550,51 @@ mod ci_socket_tests {
 
 #[cfg(test)]
 mod apply_env_tests {
-    use super::set_or_remove_env;
+    use super::{DebugConfig, Jitv2Config};
 
-    /// Keys unique to this test, so nothing here races another test's
-    /// environment — `std::env` is process-global and the suite runs
-    /// threaded.
-    const EXTERNAL: &str = "IRIS_TEST_APPLY_ENV_EXTERNAL";
-    const OURS: &str = "IRIS_TEST_APPLY_ENV_OURS";
-
+    /// A config that does not mention a setting leaves the registry alone:
+    /// `IRIS_IDLE=0 iris --config foo.toml` must not park because the file
+    /// says nothing about `no_idle`.
     #[test]
-    fn an_empty_config_value_does_not_clobber_the_caller_s_environment() {
-        std::env::set_var(EXTERNAL, "l2c");
-        set_or_remove_env(EXTERNAL, "");
-        assert_eq!(
-            std::env::var(EXTERNAL).ok().as_deref(),
-            Some("l2c"),
-            "a config that does not mention the key must leave the caller's value alone: \
-             `IRIS_NO_IDLE=1 iris --config foo.toml` used to silently delete itself",
-        );
-        std::env::remove_var(EXTERNAL);
+    fn a_config_that_says_nothing_changes_nothing() {
+        let (idle, cache, dir) = (iris_env::IDLE.on(), iris_env::JIT_CACHE.on(), iris_env::JIT_CACHE_DIR.get());
+        DebugConfig { no_idle: false, ..DebugConfig::default() }.apply_env();
+        Jitv2Config { cache: false, cache_dir: String::new(), ..Jitv2Config::default() }.apply_env();
+        assert_eq!(iris_env::IDLE.on(), idle);
+        assert_eq!(iris_env::JIT_CACHE.on(), cache);
+        assert_eq!(iris_env::JIT_CACHE_DIR.get(), dir);
     }
 
+    /// `no_idle`, `cache` and `cache_dir` reach the registry. They are
+    /// process-wide and would turn the idle park off and the code cache on
+    /// for every other test here, so this runs itself again as a child.
     #[test]
-    fn a_config_value_still_wins_over_nothing_and_still_clears_itself() {
-        std::env::remove_var(OURS);
-        set_or_remove_env(OURS, "mips");
-        assert_eq!(std::env::var(OURS).ok().as_deref(), Some("mips"));
-        // Nothing external set it, so an empty config value clears it.
-        std::env::remove_var(OURS);
-        set_or_remove_env(OURS, "");
-        assert!(std::env::var_os(OURS).is_none());
+    fn config_values_reach_the_registry() {
+        const CHILD: &str = "IRIS_APPLY_ENV_TESTS_CHILD";
+        const NAME: &str = "config::apply_env_tests::config_values_reach_the_registry";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1")
+                .env_remove(iris_env::IDLE.name)
+                .env_remove(iris_env::JIT_CACHE.name)
+                .env_remove(iris_env::JIT_CACHE_DIR.name)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "child failed:\n{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        assert!(iris_env::IDLE.on() && !iris_env::JIT_CACHE.on());
+        DebugConfig { no_idle: true, ..DebugConfig::default() }.apply_env();
+        Jitv2Config { cache: true, cache_dir: "/nonexistent/iris-jit-cache".into(), ..Jitv2Config::default() }.apply_env();
+        assert!(!iris_env::IDLE.on(), "no_idle turns the idle park off");
+        assert!(iris_env::JIT_CACHE.on(), "cache turns the code cache on");
+        assert_eq!(iris_env::JIT_CACHE_DIR.get(), Some("/nonexistent/iris-jit-cache"));
     }
 }
 

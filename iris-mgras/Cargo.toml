@@ -18,6 +18,7 @@ hostgl = ["dep:iris-hostcall"]
 test-support = ["iris-base/test-support", "iris-display/test-support"]
 
 [dependencies]
+iris-env = { path = "../iris-env" }
 iris-base = { path = "../iris-base" }
 iris-display = { path = "../iris-display" }
 iris-hostcall = { path = "../iris-hostcall", optional = true }

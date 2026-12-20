@@ -29,6 +29,9 @@ hashes are given where a change is easiest to understand by reading the commit.
   iOS simulator; not yet run on an iPad.
 - The App Store workflow builds the iPad app too (`platform`: macos, ipad or both) and uploads it to TestFlight, as
   the same App Store app as the Mac one.
+- Environment variables are renamed to `IRIS_<AREA>_<WHAT>`, with no old names kept; switches that were `IRIS_NO_…`
+  are now on by default and turned off with `0` (`IRIS_IDLE=0`, `IRIS_GFX_JIT=0`). `iris --env` prints the ones set,
+  `iris --env all` every one; FEATURES.md has the common ones.
 
 ### Audio
 

@@ -212,10 +212,10 @@ jobs:
       - name: cpu-tests and bench
         env:
           CARGO_UNSTABLE_PANIC_ABORT_TESTS: true
-          IRIS_BENCH_RESULTS: ${{ github.workspace }}/bench/build/results
+          IRIS_TEST_BENCH_RESULTS: ${{ github.workspace }}/bench/build/results
           # Beside nextest's report, one case per guest test, so a failing
           # cell's annotations name the tests and kernels that broke.
-          IRIS_SUITE_JUNIT: ${{ github.workspace }}/target/nextest/ci
+          IRIS_TEST_SUITE_JUNIT: ${{ github.workspace }}/target/nextest/ci
         run: >
           cargo nextest run --profile ci --release --features "${{ matrix.features }}"
           --test cpu_tests --test bench_accuracy --run-ignored all --test-threads 1

@@ -45,7 +45,7 @@ Select with `cargo build --release --features <comma-separated-list>`; add
 | `gr4-jit` | Cranelift compiler for IMPACT (GR4) raster pipelines (RSS/TE1 shaders). | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` |
 | `gr2-jit` | Cranelift compiler for GR2 (XZ / Extreme) RE3 span pipelines (SHADED / FLAT shaders). | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` |
 | `crm-jit` | Cranelift compiler for the O2's (CRIME) fragment kernels not built into the binary: triangles (textured too), GL lines and points, X fills and lines, one 8x8-block kernel per pipeline. The built-in kernels need no feature. | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` |
-| `gpujit` | Every graphics JIT; the recommended build. Hosts that forbid JIT code (the Mac App Store sandbox) set `IRIS_NO_JIT` at run time. | `rex-jit`, `gr4-jit`, `gr2-jit`, `crm-jit` |
+| `gpujit` | Every graphics JIT; the recommended build. Hosts that forbid JIT code (the Mac App Store sandbox) set `IRIS_GFX_JIT=0` at run time. | `rex-jit`, `gr4-jit`, `gr2-jit`, `crm-jit` |
 | `jitv2` | Experimental whole-page MIPS compiler; implies transparent caching. | `tcache`, `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native`, `target-lexicon`, `region`, `wasmtime-jit-icache-coherence` |
 | `jitv2_opcodefusion` | Optional JIT fusion, off by default after live delay-slot failures. | `jitv2` |
 | `j2wp` | Compatibility alias for `jitv2`; no separate compiler mode. | `jitv2` |
@@ -71,7 +71,7 @@ see [iris-audio](#iris-audio) below.
 
 Source: [iris-gui/Cargo.toml](iris-gui/Cargo.toml). There is no GUI-specific
 default feature bundle. Its `iris` dependency always enables `gpujit` (the
-App Store build turns the JITs off at run time with `IRIS_NO_JIT`) and retains the core default features. GUI `--no-default-features` alone does not
+App Store build turns the JITs off at run time with `IRIS_GFX_JIT=0`) and retains the core default features. GUI `--no-default-features` alone does not
 turn off those dependency defaults.
 
 | GUI feature | Purpose | Enables |
@@ -107,7 +107,7 @@ makes `IRIS.app`.
 | Feature | Effect | Implies |
 |---|---|---|
 | `bundled` | Distribution UI, as for `iris-gui`. | `iris-gui-core/bundled` |
-| `appstore` | Mac App Store build: the App Sandbox's security-scoped bookmarks, the container's data folder, CHD diffs in the container, the JITs off at startup (`IRIS_NO_JIT`), and Devices > Grant a disk folder. `bundle.sh --appstore` builds it with `lightning`. | `bundled`, `iris-gui-core/appstore` |
+| `appstore` | Mac App Store build: the App Sandbox's security-scoped bookmarks, the container's data folder, CHD diffs in the container, the JITs off at startup (`IRIS_GFX_JIT=0`), and Devices > Grant a disk folder. `bundle.sh --appstore` builds it with `lightning`. | `bundled`, `iris-gui-core/appstore` |
 | `pcap` | Bridged networking, as for `iris-gui`. | `iris-gui-core/iris-pcap` |
 | `lightning`, `jitv2`, `idle-pause` | The emulator's speed features. | `iris/...` |
 | `hostgl` | Host OpenGL for IRIX programs. | `iris/hostgl`, `iris/hostcall` |
@@ -433,7 +433,7 @@ takes; `--device [NAME:]TYPE[@SLOT][,KEY=VALUE]...` adds or replaces one from th
 | `virtio_9p` | a spare slot | `path` (required), `tag` (`"share"`), `readonly`, `owners` (`"squash"` or `"passthrough"`), `uid`, `gid`, `uid_map`, `gid_map`. Needs a Unix host; see [docs/dev/virtio-9p.md](docs/dev/virtio-9p.md). |
 | `ultra64`, `test_device` | `gio0` | The N64 development board (needs an external gopher64 peer), the bare-metal test device (`dump`, `run_config` as `time_pct=N,repeats=N,groups=MASK`; with `cheritest_dump_hook`) and the Indy's or Indigo2's second Newport head, and the Indigo2's second IMPACT. |
 | `hostserial` | a serial port, `serialN`, N the number on the machine's case (`serial1` and `serial2`; the Onyx2's MediaIO adds `serial3` and `serial4`); `at` is required | `path` (required): a host serial port such as `"/dev/ttyUSB0"`. Its rate, framing, DTR, RTS and break follow the guest; its CTS, DCD, DSR and RI are the guest's modem inputs. Linux and macOS. See the serial ports section of [HELP.md](HELP.md). |
-| `midi_synth` | a serial port, as `hostserial` | `path` (required): a General MIDI SoundFont (`.sf2`), loaded at start. `gain` (`1.0`, 0 to 16): times the synth's own level, which leaves room for many voices; the host mix clips above full scale. `backend` (the host's default): where it plays, as an `audio` entry's backend (`default`, `pulse`, `wasapi`, `coreaudio`, `null` or `file:PATH`), whatever the machine's own sound does. It plays as a stream of its own (muted by `no_audio`); with a `file:` backend, into a file beside it (`out.wav` → `out-midi.wav`); `IRIS_MIDI_CAPTURE=file.wav` also records it. |
+| `midi_synth` | a serial port, as `hostserial` | `path` (required): a General MIDI SoundFont (`.sf2`), loaded at start. `gain` (`1.0`, 0 to 16): times the synth's own level, which leaves room for many voices; the host mix clips above full scale. `backend` (the host's default): where it plays, as an `audio` entry's backend (`default`, `pulse`, `wasapi`, `coreaudio`, `null` or `file:PATH`), whatever the machine's own sound does. It plays as a stream of its own (muted by `no_audio`); with a `file:` backend, into a file beside it (`out.wav` → `out-midi.wav`); `IRIS_AUDIO_CAPTURE_MIDI=file.wav` also records it. |
 | `midi_raw` | a serial port, as `hostserial` | `path` (required): a host MIDI port. A raw MIDI device (Linux: `"/dev/snd/midiC1D0"` or `"/dev/midi1"`) passes the bytes as they are, both ways; a host serial port with a MIDI interface (`"/dev/ttyUSB0"`) is set up as `hostserial` does. |
 | `spaceball` | a serial port, as `hostserial` | A Spaceball 5000 FLX made from a host 6DOF device. `path` (`""`, the first found): a USB ID (`"046d:c626"`), a name, a Linux `hidraw` node, or `"spacenavd"` / `"spacenavd:SOCKET"` to read it through spacenavd. `gain` (`1.0`, 0 to 16): full deflection times a real Spaceball's range. `axes`: six host axes for Tx, Ty, Tz, Rx, Ry, Rz (`x` ... `rz`, `-` negates). `buttons`: the host button behind each of the 12 keys (0 for none). See [HELP.md](HELP.md#a-spaceball-from-a-usb-6dof-device). |
 | `keyboard` | the `keyboard` slot, on every machine but the Origin 200, Origin 2000 and Onyx2 | The keyboard (PS/2, or USB on the machines whose keyboard is), placed by default. `headless`, or `none` at `keyboard`, leaves the slot empty unless an entry places one. |
@@ -533,7 +533,7 @@ Omit `[nfs]` to disable the share; the default forward list is empty.
 | Key | Default | Values and behavior |
 |---|---|---|
 | `debug.gui_gl_capture` | `false` | Retired; read so older configs load, and ignored. |
-| `debug.no_idle` | `false` | Suppress idle parking (IRIS_NO_IDLE); useful with idle-pause builds. |
+| `debug.no_idle` | `false` | Suppress idle parking (IRIS_IDLE=0); useful with idle-pause builds. |
 | `debug.log` | `""` | Trace points to turn on at startup (`--log`), as for the monitor's `log`: `heart,l1d.*,-l1d.hit`. Some points need a `developer` build. Was `debug_log`, still read. |
 | `debug.startup` | `[]` | Monitor commands to run once the machine is built, before the CPU starts (`--startup`, repeatable): `["rex trace /tmp/rex.txt", "log hal2.* on"]`. A command that fails stops the start; the commands are split on spaces, so a path cannot contain one. `--startup` replaces the config's list. Not run again on a reset or a snapshot load. |
 
@@ -671,6 +671,7 @@ iris-gui does not parse this standalone option set; use its named-machine UI.
 | `--list-slots` | Print the machine's slots as a tree, their aliases, what is in each and what it takes, then exit. |
 | `--config-show` | Print the effective config as an iris.toml with only what differs from the machine's defaults, each device at its resolved slot, then exit. |
 | `--config-dump FILE` | Write that file to `FILE`, which must not exist, then exit. |
+| `--env [all]` | Print the environment variables set and the value each has, then exit; `all` lists every one iris reads (see [Environment and diagnostic controls](#environment-and-diagnostic-controls)). |
 | `--tui` | Build the configuration in a terminal UI, then run it (see [HELP.md](HELP.md#building-a-configuration-in-the-terminal)). Opens `--config FILE` when given (a new file when it does not exist); the other options change the first file it opens. Needs a terminal and the `tui` feature. |
 | `--2x` | 2× window scaling for HiDPI/4K monitors |
 | `--headless` | Suppress the standalone window (platform-specific graphics/console behavior, as `headless`; audio unaffected) |
@@ -717,7 +718,7 @@ Each prints its own usage with `--help` (or with no arguments).
 
 | Binary | Purpose |
 |---|---|
-| `iris-ci` | Client for the CI control socket: snapshots, scripted console input, file transfer, screenshots. `--socket PATH` (or `$IRIS_SOCKET`) names the socket, defaulting to iris's own (`iris.sock` in `$TMPDIR`, else `/tmp`); `--json` prints raw responses and `-q` is silent on success. See [STORAGE.md](STORAGE.md) and [TESTING.md](TESTING.md). |
+| `iris-ci` | Client for the CI control socket: snapshots, scripted console input, file transfer, screenshots. `--socket PATH` (or `$IRIS_CI_SOCKET`) names the socket, defaulting to iris's own (`iris.sock` in `$TMPDIR`, else `/tmp`); `--json` prints raw responses and `-q` is silent on success. See [STORAGE.md](STORAGE.md) and [TESTING.md](TESTING.md). |
 | `iris-bench` | Benchmark driver: `run` (in process, or another emulator with `--iris`; `--cpu` takes any part, `--cache` a cache model, `--deterministic` a repeatable run), `host`, `matrix` (CPU x engine cells), `report`, `irix` and `reference`. See [bench/README.md](bench/README.md). |
 | `iris-prom` | `cargo run -p iris-prom -- <command>`: `download` and `pack` the catalog's PROM files (`--catalog`, default `data/proms/proms.toml`), `show FILE` (kind, version, segments and banners of a PROM file) and `extract FILE` (its payload or one `--segment`, to `--out`). |
 | `mkvh` | `mkvh build <out.img> [options] <name=path> ...` writes an SGI volume header image; `mkvh dump <image>` lists one. |
@@ -756,155 +757,35 @@ it. GUI scale defaults refer to the normal load/sanitization path.
 
 ## Environment and diagnostic controls
 
-These controls are process-wide and many are read once. Set them before launch;
-monitor toggles are preferable when available. Except for the documented host
-QoS behavior and Windows crash handler, opt-in diagnostic controls are inactive
-when unset; JIT/inline-memory dispatch is normally enabled when built. Test-only
-and offline-tool controls are listed in their own table below so they are not
-mistaken for GUI settings.
+Every environment variable iris reads is declared once, in
+`iris-env/src/vars.rs`, with its kind, default and a line on what it does.
+`iris --env` prints the ones set in the environment and the value each has;
+`iris --env all` prints every one, test and replay variables included. Each
+is read once, the first time it is needed, so set them before launch;
+monitor toggles are preferable when available.
 
-| Variable | Effect / accepted value | Reader |
+Names are `IRIS_<AREA>_<WHAT>`. Flags have a default; `0`, `off`, `false`,
+`no` and an empty value turn one off, anything else turns it on (so
+`IRIS_IDLE=0` stops the idle park, where older builds took `IRIS_NO_IDLE`).
+Numbers are decimal or `0x` hex.
+
+The ones a user is most likely to want:
+
+| Variable | Default | Effect |
 |---|---|---|
-| `GR2_JIT_DISASM` | Any presence prints each GR2 span shader's machine code as it compiles. | [iris-gr2/src/re3_jit/compiler.rs](iris-gr2/src/re3_jit/compiler.rs) |
-| `CRM_JIT_DISASM` | Any presence prints each O2 fragment kernel's machine code as it compiles. | [iris-crime/src/re/jit/compiler.rs](iris-crime/src/re/jit/compiler.rs) |
-| `CRM_JIT_KEYS` | Any presence prints each O2 fragment kernel's number, code size and key as it compiles. | [iris-crime/src/re/jit/compiler.rs](iris-crime/src/re/jit/compiler.rs) |
-| `CRM_JIT_CASES` | Random primitive states each of the O2 fragment JIT's equivalence tests draws (default 3000; 2000 for register colours). | [iris-crime/src/re/jit/tests.rs](iris-crime/src/re/jit/tests.rs) |
-| `GR4_JIT_DISASM` | Any presence prints each IMPACT raster shader's machine code as it compiles. | [iris-mgras/src/rss_jit/compiler.rs](iris-mgras/src/rss_jit/compiler.rs) |
-| `IRIS_BAKE_HOOKS` | Any presence bakes callout hook addresses into JIT code (experimental). | [iris-cpu/src/jitv2/codegen.rs](iris-cpu/src/jitv2/codegen.rs) |
-| `IRIS_AUDIO_DUMP` | File to record what every sound card plays (HAL2, MACE audio, RAD1, ICE1724) at the card's own rate, before conversion. RAD1 and ICE1724 record only with audio enabled. The layout is in the module. | [src/dev/audio_dump.rs](src/dev/audio_dump.rs) |
-| `IRIS_NFS_TRACE` | Any presence prints every call to the built-in NFS, MOUNT and portmap servers and each reply, as hex words, on stderr. | [src/net/nfsudp.rs](src/net/nfsudp.rs) |
-| `IRIS_PPMEM_BACKEND` | `mach` backs guest RAM with Mach memory entries instead of POSIX shared memory (macOS), as the App Sandbox build does; for testing that path. | [iris-mem/src/ppmem/map_unix.rs](iris-mem/src/ppmem/map_unix.rs) |
-| `IRIS_CHD_DIFF_DIR` | Redirect CHD diff sidecars; GUI App Store sets a writable container directory. | [src/chd_disk.rs](src/chd_disk.rs) |
-| `IRIS_CRASH_DIAG` | off disables Windows crash handler installation. | [src/crash_diag.rs](src/crash_diag.rs) |
-| `IRIS_CRASH_SELFTEST` | Standalone crash diagnostic self-test selector; deliberately crashes. | [src/main.rs](src/main.rs) |
-| `IRIS_ENTRY_PREAMBLE` | 0 turns off jitv2's interrupt check at an externally dispatched entry word (on by default; `j2 entrypre`). | [iris-cpu/src/jitv2/mod.rs](iris-cpu/src/jitv2/mod.rs) |
-| `IRIS_GPRCACHE` | Guest registers a JIT v2 function with a loop keeps in host registers, 0 to 31 (`j2 gprcache`; default 6, 10 on AArch64). | [iris-cpu/src/jitv2/codegen.rs](iris-cpu/src/jitv2/codegen.rs) |
-| `IRIS_GPRCACHE_EVERYWHERE` | Presence caches registers in functions without a loop too. For test runs: slower to compile, no faster to run. | [iris-cpu/src/jitv2/codegen.rs](iris-cpu/src/jitv2/codegen.rs) |
-| `IRIS_GR2_JIT` | Starting mode of the GR2 span JIT (`gr2-jit` builds): `off` or `0`, `sync` (compile on first use and wait), `async`, `on` or `1` (the default). `gr2 jit` changes it later. | [iris-gr2/src/re3_jit/mod.rs](iris-gr2/src/re3_jit/mod.rs) |
-| `IRIS_CRM_NATIVE` | `off` or `0`: the O2 fragment JIT ignores its built-in kernels and compiles every key with Cranelift. | [iris-crime/src/re/jit/mod.rs](iris-crime/src/re/jit/mod.rs) |
-| `IRIS_CRM_JIT` | Starting mode of the O2 fragment kernels: `off` or `0` (interpreter only), `sync`, `async`, `on` or `1` (the default; off in unit tests). `re jit` changes it later. | [iris-crime/src/re/jit/mod.rs](iris-crime/src/re/jit/mod.rs) |
-| `IRIS_GR4_JIT` | Starting mode of the IMPACT raster JIT (`gr4-jit` builds): `off` or `0`, `sync`, `async`, `on` or `1` (the default). `mgras jit` changes it later. | [iris-mgras/src/rss_jit/mod.rs](iris-mgras/src/rss_jit/mod.rs) |
-| `IRIS_GUI_DATA_DIR` | A folder to use for the GUI's library and preferences instead of the user's own (testing a front end on a scratch library). | [iris-gui/core/src/model/settings.rs](iris-gui/core/src/model/settings.rs) |
-| `IRIS_HAL2_CAPTURE` | HAL2 host audio capture: a WAV of what the host device is given, at the device's rate. | [src/dev/hal2.rs](src/dev/hal2.rs) |
-| `IRIS_HOSTGL_CALLS` | Substring filter for HostGL call logging (bounded log). | [iris-hostgl/src/service.rs](iris-hostgl/src/service.rs) |
-| `IRIS_HOSTGL_INLINE` | 1 runs the HostGL service on the CPU thread instead of its own (for comparison; the CPU stalls while a buffer replays). | [iris-hostgl/src/lib.rs](iris-hostgl/src/lib.rs) |
-| `IRIS_HOSTGL_NOSURFACE` | 1 disables CGL IOSurface presentation. | [iris-hostgl/src/backend/cgl.rs](iris-hostgl/src/backend/cgl.rs) |
-| `IRIS_HOSTGL_QOS` | default disables HostGL thread QoS adjustment. | [iris-hostgl/src/qos.rs](iris-hostgl/src/qos.rs) |
-| `IRIS_HOSTGL_STRINGS` | host passes through host GL strings instead of compatibility strings. | [iris-hostgl/src/service.rs](iris-hostgl/src/service.rs) |
-| `IRIS_ICE1724_AUDIO_CAPTURE` | Tezro (ICE1724) host audio capture: a WAV of what the host device is given, at the device's rate. | [src/dev/ice1724.rs](src/dev/ice1724.rs) |
-| `IRIS_IDLE_PEER_US` | `idle-pause` builds, on a multiprocessor: the first slice in microseconds after which a parked CPU looks for work again while another CPU is busy (default 100; it doubles up to eight times that while none turns up). | [iris-cpu/src/idle_park.rs](iris-cpu/src/idle_park.rs) |
-| `IRIS_IDLE_SLICE_US` | `idle-pause` builds, on a multiprocessor: the longest park in microseconds while every CPU is idle (default 10000); a CPU that ran an interrupt handler or other work wakes the others sooner. | [iris-cpu/src/idle_park.rs](iris-cpu/src/idle_park.rs) |
-| `IRIS_IDLE_WARMUP_SECS` | `idle-pause` builds: seconds after CPU start before idle parking engages (default 60; 0 disables the warm-up). | [iris-cpu/src/idle_park.rs](iris-cpu/src/idle_park.rs) |
-| `IRIS_INTRUN` | Integer interrupt-check coalescing budget for JIT v2 code; also used by offline tools. | [iris-cpu/src/jitv2/codegen.rs](iris-cpu/src/jitv2/codegen.rs), [src/bin/jitv2_pcp_dump.rs](src/bin/jitv2_pcp_dump.rs) |
-| `IRIS_IP32_RE_LAG_US` | Test aid: the O2 rendering engine waits this many microseconds before each memory transfer, as on a host that keeps its thread waiting. Used with `tools/prom-boot-loop.py` to check that the PROM still reaches its menu (see [TESTING.md](TESTING.md#repeated-prom-boots)). | [src/dev/o2gfx.rs](src/dev/o2gfx.rs) |
-| `IRIS_JIT_ARENA_FLUSH_MB` | Treat a code arena as full when it holds this many MiB, so the compile pool switches arenas and retires the oldest often. For testing the arena rotation. | [iris-cpu/src/jitv2/jitv2.rs](iris-cpu/src/jitv2/jitv2.rs) |
-| `IRIS_JIT_PAGES` | Size of JIT v2's page pool in pages (default 4096, at least 16), so the pool recycles page slots often. For testing the recycling. | [iris-cpu/src/jitv2/jitv2.rs](iris-cpu/src/jitv2/jitv2.rs) |
-| `IRIS_JIT_ATOMIC_GEN` | Any presence makes inline stores bump the page generation atomically with one CPU too, as they always do with several. | [iris-cpu/src/mips_exec.rs](iris-cpu/src/mips_exec.rs) |
-| `IRIS_JIT_CACHE` | 1 or on enables persistent JIT page reuse. | [iris-cpu/src/jitv2/pcache.rs](iris-cpu/src/jitv2/pcache.rs) |
-| `IRIS_JIT_CACHE_DIR` | Persistent JIT cache base directory. | [iris-cpu/src/jitv2/pcache.rs](iris-cpu/src/jitv2/pcache.rs) |
-| `IRIS_JIT_CLIF` | Any presence prints Cranelift input IR. | [iris-cpu/src/jitv2/codegen.rs](iris-cpu/src/jitv2/codegen.rs) |
-| `IRIS_JIT_DISASM` | Any presence requests generated machine-code disassembly. | [iris-cpu/src/jitv2/codegen.rs](iris-cpu/src/jitv2/codegen.rs) |
-| `IRIS_JIT_DISPATCH` | off or 0 disables normal JIT v2 dispatch at startup. | [iris-cpu/src/mips_exec.rs](iris-cpu/src/mips_exec.rs) |
-| `IRIS_JIT_HASHSTATS` | 1 enables page/entry reuse diagnostics. | [iris-cpu/src/jitv2/hashstats.rs](iris-cpu/src/jitv2/hashstats.rs) |
-| `IRIS_JIT_HASHSTATS_LOG` | Append per-compile reuse diagnostic records to this file. | [iris-cpu/src/jitv2/hashstats.rs](iris-cpu/src/jitv2/hashstats.rs) |
-| `IRIS_JIT_OPT` | none or speed sets JIT v2's Cranelift optimisation level from the start of the run (`j2 opt` changes it later). | [iris-cpu/src/jitv2/codegen.rs](iris-cpu/src/jitv2/codegen.rs) |
-| `IRIS_JIT_PIC` | Any presence disables core-address constants for JIT code. | [iris-cpu/src/mips_exec.rs](iris-cpu/src/mips_exec.rs) |
-| `IRIS_JIT_REGALLOC` | single_pass selects Cranelift's one-pass register allocator for JIT v2: compiles about a third faster, code about half as fast. For measurement. | [iris-cpu/src/jitv2/codegen.rs](iris-cpu/src/jitv2/codegen.rs) |
-| `IRIS_JIT_VERIFY` | 1 or on runs Cranelift's IR verifier on every JIT v2 compile. Already on in unit tests and `--features developer` builds. | [iris-cpu/src/jitv2/codegen.rs](iris-cpu/src/jitv2/codegen.rs) |
-| `IRIS_MEM_HELPERS` | Any presence enables the experimental JIT memory-helper path. | [iris-cpu/src/jitv2/codegen.rs](iris-cpu/src/jitv2/codegen.rs) |
-| `IRIS_MGRAS_ENGINES` | IMPACT raster engine threads: `1`, `2` or `4` (default 2 on Maximum IMPACT, 1 on the others). More threads split the scanlines without changing what the guest sees. | [iris-mgras/src/lib.rs](iris-mgras/src/lib.rs) |
-| `IRIS_NO_EXIT_ON_POWEROFF` | Any presence prevents process exit on guest power-off/CI quit; set by GUI. | [src/ci.rs](src/ci.rs) |
-| `IRIS_NO_FETCH_VERIFY` | 1 suppresses fetchverify checks in a fetchverify build. | [iris-cpu/src/mips_exec.rs](iris-cpu/src/mips_exec.rs) |
-| `IRIS_NO_IDLE` | Any presence disables idle parking at startup (`idle-pause` builds); `idle on` re-enables it. | [iris-cpu/src/idle_park.rs](iris-cpu/src/idle_park.rs) |
-| `IRIS_NO_INLINE_MEM` | Any presence disables JIT inline memory emission. | [iris-cpu/src/jitv2/codegen.rs](iris-cpu/src/jitv2/codegen.rs) |
-| `IRIS_NO_JIT` | Any presence disables the REX3 shader JIT, the IMPACT raster JIT, the GR2 span JIT and the O2 fragment JIT's compiler (the O2's built-in kernels still run); does not select the MIPS engine. | [iris-ng1/src/rex3.rs](iris-ng1/src/rex3.rs), [iris-mgras/src/rss_jit/mod.rs](iris-mgras/src/rss_jit/mod.rs), [iris-gr2/src/re3_jit/mod.rs](iris-gr2/src/re3_jit/mod.rs), [iris-crime/src/re/jit/mod.rs](iris-crime/src/re/jit/mod.rs) |
-| `IRIS_O2_AUDIO_CAPTURE` | O2 host audio capture: a WAV of what the host device is given, at the device's rate. | [src/dev/mace_audio.rs](src/dev/mace_audio.rs) |
-| `IRIS_OCTANE_AUDIO_CAPTURE` | Octane and Onyx2 (RAD1) host audio capture: a WAV of what the host device is given, at the device's rate. | [src/dev/rad1.rs](src/dev/rad1.rs) |
-| `IRIS_ODSY_BACKEND` | `inline` keeps the VPro fragment pipeline's shading and back end (depth, stencil, blend and stores) on the raster thread, with no worker pool. | [iris-odyssey/src/raster_unit.rs](iris-odyssey/src/raster_unit.rs) |
-| `IRIS_ODSY_SHADER` | `inline` walks and shades VPro filled triangles on the raster thread; the tile workers then only store. | [iris-odyssey/src/raster_unit.rs](iris-odyssey/src/raster_unit.rs) |
-| `IRIS_QOS` | HostGL QoS: default/off disables promotion; quiet suppresses logging. | [iris-hostgl/src/qos.rs](iris-hostgl/src/qos.rs) |
-| `IRIS_REX3_GPU_STATS` | Set (any value) to add the costlier Newport GPU-raster telemetry to `rex status`: command generation time per GO and which state-slot words change from one primitive to the next. Read when the GPU raster starts. | [iris-ng1/src/wgpu/resident.rs](iris-ng1/src/wgpu/resident.rs) |
-| `IRIS_REX_JIT_PROFILE` | Where the REX3 shader JIT keeps its profile of draw modes between runs, instead of `~/.iris/rex-jit-profile.bin` (`rex-jit` builds). | [iris-ng1/src/rex3_profile.rs](iris-ng1/src/rex3_profile.rs) |
-| `IRIS_SIMD` | `sse4.2` caps the host SIMD level on an x86 host with AVX2: the VPro SIMD kernels run at SSE4.2, and every JIT (MIPS, REX3, IMPACT, GR2) compiles without AVX, FMA or BMI, as on a CPU without AVX2. Only lowers the level; a build for `target-cpu=native` on an AVX2 host keeps AVX2. Unset: the level the CPU has, detected once. | [iris-base/src/host_simd.rs](iris-base/src/host_simd.rs) |
-| `IRIS_SNAPSHOT_SKIP_CHECK` | 1 bypasses selected snapshot compatibility checks; diagnostic escape hatch. | [src/machine.rs](src/machine.rs) |
-| `IRIS_SOCKET` | iris-ci default socket override (Unix path or TCP address). | [src/iris_ci_main.rs](src/iris_ci_main.rs) |
-| `IRIS_VNC_PASSWORD` | The VNC password itself (first 8 bytes), used when neither `[vnc] password_file` nor `IRIS_VNC_PASSWORD_FILE` is set. Standalone `iris` only. | [src/vnc/auth.rs](src/vnc/auth.rs) |
-| `IRIS_VNC_PASSWORD_FILE` | File holding the VNC password, used when `[vnc] password_file` is unset; tried before `IRIS_VNC_PASSWORD`. | [src/vnc/auth.rs](src/vnc/auth.rs) |
-| `IRIS_WARP_DLL` | Windows, with the `wgpu` feature: the full path of a redistributable WARP (`d3d10warp.dll` from the `Microsoft.Direct3D.WARP` NuGet package, 1.0.23 or later), loaded before the first wgpu device so that D3D12's software adapter is that build rather than Windows' own. The file must be outside the executable's folder and newer than the system WARP (unless Developer Mode is on). iris prints whether it loaded and the adapter it opened, whose driver string gives the WARP version. Used by the CI WARP job; Windows' own WARP crashes or stalls the IMPACT and VPro GPU tests. | [iris-display/src/wgpu/device.rs](iris-display/src/wgpu/device.rs) |
-| `IRIS_WGPU_DUMP` | With the `wgpu` feature: a directory the composed WGSL of every GPU kernel is written to as it is compiled, for `naga` and `spirv-val`. | [iris-display/src/wgpu/shader.rs](iris-display/src/wgpu/shader.rs) |
-| `IRIS_WGPU_LOAD` | With the `wgpu` feature: a directory of kernels to compile instead of the built-in ones. A kernel is replaced when the directory holds a file of the name `IRIS_WGPU_DUMP` writes for it, so a dumped kernel can be edited and tried without a rebuild. | [iris-display/src/wgpu/shader.rs](iris-display/src/wgpu/shader.rs) |
-| `MGRAS_BIN_EDGES` | With the `wgpu` feature: `0` makes the IMPACT GPU unit's bin pass place GL triangles by their box alone, instead of also testing their span bounds at each 32x32 coarse tile and 8x8 tile; for comparing the two. | [iris-mgras/src/wgpu/mod.rs](iris-mgras/src/wgpu/mod.rs) |
-| `REX3_GPU_BACKEND` | Backend for the GPU raster in REX3 replay: `auto`, `vulkan`, `metal`, `dx12` or `gl`. | [iris-ng1/src/rex3_rec.rs](iris-ng1/src/rex3_rec.rs) |
-| `VPRO_BIN_EDGES` | With the `wgpu` feature: `0` makes the VPro GPU unit's bin pass place triangles by their box alone, instead of also testing their edges at each 32x32 coarse tile and 8x8 tile; for comparing the two. | [iris-odyssey/src/wgpu/mod.rs](iris-odyssey/src/wgpu/mod.rs) |
-| `VPRO_TILE_CACHE` | With the `wgpu` feature: `1` makes the VPro GPU raster kernel hold each 8x8 tile's blocks of the destination in workgroup memory for the batch and store the changed ones back at the end of the tile, instead of an atomic per access; off by default (slower on the measured workloads). | [iris-odyssey/src/wgpu/mod.rs](iris-odyssey/src/wgpu/mod.rs) |
-| `WGPU_ADAPTER_NAME` | With the `wgpu` feature: open the first adapter of the chosen backend whose name contains this text (case ignored), for a host with more than one GPU, for example `amd` or `nvidia`. With no match, opening the GPU fails and lists the adapters there are. | [iris-display/src/wgpu/device.rs](iris-display/src/wgpu/device.rs) |
-| `WGPU_BACKEND` | With the `wgpu` feature: the wgpu backend to open, overriding `[graphics] gpu_backend` (a comma list of `vulkan`, `metal`, `dx12`, `gl`). The other variables wgpu reads itself apply too, for example `WGPU_VALIDATION`, `WGPU_DEBUG`, `WGPU_GL_FENCE_BEHAVIOR` and `WGPU_GLES_MINOR_VERSION`. | [iris-display/src/wgpu/device.rs](iris-display/src/wgpu/device.rs) |
-| `WGPU_BATCH_LOG` | With `WGPU_BATCH_TIMING`: write one line per batch to this file: primitives, busy tiles, tile-primitive pairs, bin ns, raster ns, graphics and memory clock in MHz (0 when unknown). | [iris-display/src/wgpu/batch.rs](iris-display/src/wgpu/batch.rs) |
-| `WGPU_BATCH_TIMING` | With the `wgpu` feature, on a device with timestamp queries: time the bin and raster passes of every GPU batch and count its busy tiles; the VPro and IMPACT replay tests print the totals. Each batch is then waited for, so the GPU times are true and the wall time is not. On Linux with an AMD card whose `gpu_metrics` it can read, the report also gives the average graphics and memory clocks the raster pass ran at: the driver lowers them while the GPU is mostly idle, so compare GPU times only at the same clocks (pin them with `power_dpm_force_performance_level`). | [iris-display/src/wgpu/batch.rs](iris-display/src/wgpu/batch.rs) |
-| `WGPU_NO_SUBGROUPS` | With the `wgpu` feature: the raster kernel's quads exchange values through workgroup memory instead of subgroup quad operations, as on a device without subgroups. For testing that path. | [iris-display/src/wgpu/batch.rs](iris-display/src/wgpu/batch.rs) |
-
-### Test, replay and internal controls
-
-These are read by unit and integration tests, ignored replay and benchmark
-tests, and subprocesses the tests start. A normal run never needs them.
-
-| Variable | Effect / accepted value | Reader |
-|---|---|---|
-| `BENCH_MB` | Megabytes written by the ignored block-device sync benchmark (default 256). | [src/block_node_sync_bench.rs](src/block_node_sync_bench.rs) |
-| `BENCH_SECS`, `BENCH_SCENE` | Seconds per measurement, and one scene, for the ignored VPro raster and display and InfiniteReality benchmarks. | [iris-odyssey/src/raster_bench.rs](iris-odyssey/src/raster_bench.rs), [iris-odyssey/src/display_bench.rs](iris-odyssey/src/display_bench.rs), [iris-kona/src/back/bench.rs](iris-kona/src/back/bench.rs) |
-| `GR2_BENCH_N` | Primitive count of the ignored GR2 benchmark (default 20000). | [iris-gr2/src/hq2_tests.rs](iris-gr2/src/hq2_tests.rs) |
-| `GR2_JIT_SWEEP`, `GR2_JIT_SEED` | Widen and reseed the GR2 span JIT's key sweep against the interpreter. | [iris-gr2/src/re3_jit_tests.rs](iris-gr2/src/re3_jit_tests.rs) |
-| `GR2_REPLAY` | Replay input path for opt-in GR2 tests. | [iris-gr2/src/hq2_tests.rs](iris-gr2/src/hq2_tests.rs) |
-| `GR2_REPLAY_OUT` | GR2 replay dump prefix (default gr2replay). | [iris-gr2/src/hq2_tests.rs](iris-gr2/src/hq2_tests.rs) |
-| `GR4_JIT_SWEEP`, `GR4_JIT_SEED` | Widen and reseed the IMPACT raster JIT's key sweep against the interpreter. | [iris-mgras/src/rss_jit_tests.rs](iris-mgras/src/rss_jit_tests.rs) |
-| `IRIS_AUDIO_LOOPBACK` | Real-device audio tests: `<output host>:<capture source>`, the `audio` backend a card plays through (`default` or `pulse`) and the PulseAudio source that hears the default output (`default:iris_sink.monitor`). Linux; the tests skip when it is unset. | [src/host_audio.rs](src/host_audio.rs) |
-| `IRIS_BENCH_ELF`, `IRIS_BENCH_RESULTS` | The benchmark-accuracy test: a rebuilt suite binary instead of `bench/prebuilt/irisbench.elf`, and a directory to collect the parsed results in. | [tests/bench_accuracy.rs](tests/bench_accuracy.rs) |
-| `IRIS_CONST_DUMP` | Presence prints selected disassembly lines in constant-dedup tests. | [iris-cpu/src/jitv2/mod.rs](iris-cpu/src/jitv2/mod.rs) |
-| `IRIS_CONST_MODE` | Select the opt-in constant-dedup codegen test shape. | [iris-cpu/src/jitv2/mod.rs](iris-cpu/src/jitv2/mod.rs) |
-| `IRIS_CORPUS_DIR` | Corpus directory consumed by opt-in JIT corpus tests. | [iris-cpu/src/jitv2/mod.rs](iris-cpu/src/jitv2/mod.rs) |
-| `IRIS_CPUTEST_ELF` | The cpu-tests binary the integration tests run, instead of `cpu-tests/build/cputest.elf`. | [tests/common/cputest.rs](tests/common/cputest.rs) |
-| `IRIS_GPU_TESTS` | With the `wgpu` feature: `require` makes a GPU test fail, rather than print `skipped` and pass, when it finds no usable adapter; `software` also requires one and runs the unit tests on wgpu's software fallback adapter (WARP, lavapipe). | [iris-display/src/wgpu/test_gpu.rs](iris-display/src/wgpu/test_gpu.rs) |
-| `IRIS_GUI_STORAGE_TEST` | Internal subprocess switch of the GUI storage tests: the machine-storage root. | [iris-gui/src/main.rs](iris-gui/src/main.rs) |
-| `IRIS_HOT_PATH_BINARY` | The release binary the hot-path checks disassemble, instead of `target/release/iris`. | [iris-checks/tests/hot_paths.rs](iris-checks/tests/hot_paths.rs) |
-| `IRIS_HTTP_TEST_URL` | `http(s)://` image URL for the ignored HTTP media test against a real server. | [src/http_disk.rs](src/http_disk.rs) |
-| `IRIS_IP30_PROM` | Test-only PROM path for PROM-backed Octane tests; defaults to `/inputs/IP30prom.bin` and skips when missing. | [src/ip30_machine.rs](src/ip30_machine.rs) |
-| `IRIS_KILL_CHD` | Disk-image path used by the ignored killed-process CHD persistence benchmark. | [src/block_node_sync_bench.rs](src/block_node_sync_bench.rs) |
-| `IRIS_OPT_SPEED` | Presence selects speed optimization in offline PCP/corpus measurements. | [src/bin/jitv2_pcp_dump.rs](src/bin/jitv2_pcp_dump.rs) |
-| `IRIS_PERFETTO_DEMO` | Output file for the ignored Perfetto demonstration trace test. | [iris-base/src/perfetto/tests.rs](iris-base/src/perfetto/tests.rs) |
-| `IRIS_PRINT_OFFSETS` | Presence runs the opt-in layout-offset print test. | [iris-cpu/src/jitv2/mod.rs](iris-cpu/src/jitv2/mod.rs) |
-| `IRIS_PROM_DIR` | Test-only directory of real PROM images, default `ignore/proms`; payload decoder tests skip when no images are found. | [src/dev/prom_image.rs](src/dev/prom_image.rs) |
-| `IRIS_RESIDENT_FULL_FIFO_LOSS_CHILD`, `IRIS_RESIDENT_SCREENSHOT_CHILD`, `IRIS_REX3_LEGACY_ENV_CHILD`, `IRIS_REX3_RESIDENT_GATE_CHILD`, `IRIS_REX3_PLANE_FAULT_PROBE` | Internal child-process selectors of the Newport GPU and plane tests. | [iris-ng1/src/rex3_frame.rs](iris-ng1/src/rex3_frame.rs), [iris-ng1/src/wgpu/direct_tests.rs](iris-ng1/src/wgpu/direct_tests.rs), [iris-ng1/src/rex3_tests.rs](iris-ng1/src/rex3_tests.rs), [iris-ng1/src/rex3_plane_tests.rs](iris-ng1/src/rex3_plane_tests.rs) |
-| `IRIS_RUN_CL_PROBE` | Presence runs the opt-in Cranelift probe test. | [iris-cpu/src/jitv2/mod.rs](iris-cpu/src/jitv2/mod.rs) |
-| `IRIS_SUITE_JUNIT`, `IRIS_SUITE_TIMEOUT` | Integration suites: a directory for their JUnit reports, and a timeout override. | [tests/common/mod.rs](tests/common/mod.rs) |
-| `IRIS_TEST_APPLY_ENV_EXTERNAL`, `IRIS_TEST_APPLY_ENV_OURS` | Variables the `[debug]`/`[jitv2]` environment-publishing tests set and check. | [src/config.rs](src/config.rs) |
-| `IRIS_TEST_CAPTURE` | Capture variable the host-audio unit tests open their output with. | [src/host_audio.rs](src/host_audio.rs) |
-| `IRIS_TEST_GPR_CACHE_MODE` | Internal child-process selector used by the JIT register-cache equivalence tests. | [iris-cpu/src/jitv2/equiv_test.rs](iris-cpu/src/jitv2/equiv_test.rs) |
-| `IRIS_TEST_PRINT_CI_SOCKET` | Internal subprocess-test switch that prints the resolved default CI socket. | [src/config.rs](src/config.rs) |
-| `KONA_RECORDINGS`, `KONA_GL_RECORDING`, `KONA_QUAKE_RECORDING` | Recordings for the ignored InfiniteReality replay tests. `KONA_SHOT_DIR` keeps composed frames, `KONA_STOP_AT=<n>` ends a replay after n records and `KONA_PROGRESS=<n>` reports progress every n records. | [iris-kona/src/back/replay.rs](iris-kona/src/back/replay.rs) |
-| `LINETEST_OUT` | Output directory of the ignored VPro line-drawing test. | [iris-odyssey/src/golden/linetest.rs](iris-odyssey/src/golden/linetest.rs) |
-| `MGRAS_GPU_CHECK_EACH` | With the `wgpu` feature: the IMPACT GPU unit's parity tests compare memories after every primitive instead of every step, to find the primitive that differs. | [iris-mgras/src/wgpu/tests.rs](iris-mgras/src/wgpu/tests.rs) |
-| `MGRAS_REBASELINE`, `MGRAS_REBASELINE_OUT` | Input and output of the ignored IMPACT recording re-baseline test. | [iris-mgras/src/record.rs](iris-mgras/src/record.rs) |
-| `MGRAS_REPLAY` | Replay input path for opt-in IMPACT golden tests. `MGRAS_REPLAY_GPU=1` replays on the GPU raster unit (`wgpu` feature) and compares its scan-out with the CPU compose at every checkpoint (`MGRAS_REPLAY_NOSCAN=1` skips that, for timing); `MGRAS_REPLAY_OCTANE=1` sets the board up as the Octane does (a recording made there); `MGRAS_REPLAY_WARM=1` replays once untimed first so the raster JIT's shaders are compiled; `MGRAS_REPLAY_INIT=<reg>=<val>,...` writes raster registers (hex) before the stream, for a recording that starts mid-session (`16e=9000025a`: the DRBsize of Maximum IMPACT at 1024x768); `MGRAS_REPLAY_HASHES_OUT=<file>` writes every checkpoint's state hash and `MGRAS_REPLAY_HASHES_IN=<file>` reports the first that differs from such a list; `MGRAS_REPLAY_DUMP_AT=<n>` with `MGRAS_REPLAY_DUMP=<file>` dumps pixel memory and clip IDs after checkpoint n; `MGRAS_REPLAY_TRACE=<file>` with `MGRAS_REPLAY_TRACE_MASK=hq,rss,cpu,tex` traces the replay. | [iris-mgras/src/record.rs](iris-mgras/src/record.rs) |
-| `MGRAS_REPLAY_OUT` | Optional IMPACT replay image output path. | [iris-mgras/src/record.rs](iris-mgras/src/record.rs) |
-| `MGRAS_REPLAY_TRACE` | IMPACT replay tracing selector (`gputrace` builds). | [iris-mgras/src/record.rs](iris-mgras/src/record.rs) |
-| `MGRAS_SIZE_PROBE` | Input for the opt-in IMPACT size/probe test. | [iris-mgras/src/mgras_tests.rs](iris-mgras/src/mgras_tests.rs) |
-| `MGRAS_TEST_BOARD`, `MGRAS_REPLAY_BOARD`, `MGRAS_REPLAY_NOCHECK` | `max` runs the IMPACT board tests, or a replay, on Maximum IMPACT's two raster engines; `MGRAS_REPLAY_NOCHECK` replays a recording that starts mid-session for timing and its final state, unchecked. | [iris-mgras/src/record.rs](iris-mgras/src/record.rs) |
-| `REX3_CORPUS_IO_DIR`, `REX3_CORPUS_MUTATOR_EXPECT`, `REX3_CORPUS_MUTATOR_LINK`, `REX3_CORPUS_MUTATOR_TARGET` | The ignored corpus-writer filesystem test's build directory, and its child process's internal selectors. | [iris-ng1/src/rex3_corpus_io.rs](iris-ng1/src/rex3_corpus_io.rs) |
-| `REX3_CORPUS_OUT` | Existing directory, relative to the repository, the ignored REX3 shader-corpus generator writes into. | [iris-ng1/src/rex3_corpus.rs](iris-ng1/src/rex3_corpus.rs) |
-| `REX3_REPLAY` | Recording for the ignored one-file REX3 replay test. `REX3_REPLAY_ENGINE` is `jit` (default), `interp`, or `resident` (the GPU raster, `wgpu`, with `REX3_GPU_BACKEND`); `REX3_REPLAY_LIMIT=<n>` replays the first n records; `REX3_REPLAY_NOCHECK` skips the checkpoints; `REX3_REPLAY_TRACE=<file>` traces the replay; `REX3_REPLAY_STATE=<file>` writes the final register state as TOML; `REX3_REPLAY_OUT=<png>` saves the screen. | [iris-ng1/src/rex3_rec.rs](iris-ng1/src/rex3_rec.rs) |
-| `REX3_RESIDENT_BACKEND` | Test-only resident GPU adapter backend: `auto`, `vulkan`, `dx12`, `metal` or `gl`. The ignored hardware tests require the selected backend and a hardware adapter; this variable does not enable a live renderer. See [TESTING.md](TESTING.md). | [iris-ng1/src/wgpu/resident_tests.rs](iris-ng1/src/wgpu/resident_tests.rs) |
-| `RE_REPLAY`, `RE_SPEED` | O2 rendering-engine traces (`re rec`) for the ignored replay and replay-speed tests. `RE_REPLAY_PNG` names the replay's image (default `replay.png`); `RE_REPLAY_BUF`, `RE_REPLAY_LOW`, `RE_REPLAY_HALF`, `RE_REPLAY_PX`, `RE_REPLAY_PRELOAD`, `RE_REPLAY_PRELOAD_EVERY` and `RE_GOURAUD` select what it shows and preloads; `RE_SPEED_PASSES` (default 5) the timed passes; `RE_SPEED_KEYS` names a file for the replay's kernel keys (`tools/gen_crm_kernels.py`). `RE_THREADS` and `RE_BIN` set the engine's threads and bin size for every CRIME test engine (default 3 and 32). | [iris-crime/src/re/tests.rs](iris-crime/src/re/tests.rs) |
-| `VPRO_GOLDEN` | `tolerance` lets a VPro golden frame whose hash changed pass inside its stored limits. | [iris-odyssey/src/golden/mod.rs](iris-odyssey/src/golden/mod.rs) |
-| `VPRO_GOLDEN_BLESS`, `VPRO_GOLDEN_SCENE` | The ignored `bless` test requires `VPRO_GOLDEN_BLESS` before replacing reference hashes/images; `VPRO_GOLDEN_SCENE` restricts it to one scene. | [iris-odyssey/src/golden/mod.rs](iris-odyssey/src/golden/mod.rs) |
-| `VPRO_GOLDEN_OUT` | Directory for images of failing golden frames; does not replace the references. | [iris-odyssey/src/golden/mod.rs](iris-odyssey/src/golden/mod.rs) |
-| `VPRO_GPU_TRACE_WAITS` | With the `wgpu` feature: the VPro GPU unit counts its readbacks by the board function that caused them; the replay prints the histogram. | [iris-odyssey/src/wgpu/mod.rs](iris-odyssey/src/wgpu/mod.rs) |
-| `VPRO_PARITY_DIR` | Recording directory for CPU/GPU replay parity tests, default `ignore/recordings/gpu-cases`. | [iris-odyssey/src/golden/replay.rs](iris-odyssey/src/golden/replay.rs) |
-| `VPRO_REPLAY` | Replay input path for one VPro recording; `VPRO_REPLAY_DIR` picks the directory that is replayed otherwise, `VPRO_REPLAY_THREADS=1` replays with the raster and back-end threads running, `VPRO_REPLAY_GPU=1` replays on the GPU raster unit (`wgpu` feature; with `VPRO_REPLAY_LAZY=1` the unit skips the readbacks between checkpoints, to time the GPU path alone), `VPRO_REPLAY_LIMIT=<n>` stops after n records and checks only the checkpoints reached (with `VPRO_REPLAY_DUMP` to see the board there), `VPRO_REPLAY_TICK=<n>` ends a board slice every n stores as a running machine does (on the GPU unit each slice end can submit a batch), `VPRO_REPLAY_TRACE=<file>` writes the annotated trace of a replay (`gputrace` builds; later sessions of one test get `.1`, `.2`), `VPRO_REPLAY_WRITES=<file>` logs every write the board makes to guest memory (pixel reads, fences, query results); the report line gives their hash and the final memory hash, to compare two replays, and the time the stores took to draw without the checkpoints' hashing ("(x s drawing)"), to time two builds. `VPRO_GPU=1` puts every VPro test board (the golden scenes among them) on the GPU raster unit. | [iris-odyssey/src/golden/replay.rs](iris-odyssey/src/golden/replay.rs) |
-| `VPRO_REPLAY_BLESS`, `VPRO_REPLAY_REQUIRE` | The ignored checkpoint-replacement test requires `VPRO_REPLAY_BLESS`; `VPRO_REPLAY_REQUIRE` makes an empty replay corpus fail instead of skip. | [iris-odyssey/src/golden/replay.rs](iris-odyssey/src/golden/replay.rs) |
-| `VPRO_REPLAY_OUT`, `VPRO_REPLAY_SHOTS`, `VPRO_REPLAY_EVERY` | Save the final replay screen to a PNG, save each checkpoint screen in a directory, or additionally save a screen every N records. | [iris-odyssey/src/golden/replay.rs](iris-odyssey/src/golden/replay.rs) |
-| `VPRO_REPLAY_POOL` | With threaded replay, `<threads>,<tile>` selects the worker count and tile size (default `2,32`). | [iris-odyssey/src/golden/replay.rs](iris-odyssey/src/golden/replay.rs) |
-| `VPRO_SCANOUT`, `VPRO_SCANOUT_PNG` | Comma-separated VPro display captures for the ignored compose test, and a directory for its PNGs. | [iris-odyssey/src/display_bench.rs](iris-odyssey/src/display_bench.rs) |
-| `WGPU_TEST_BACKEND` | wgpu backend for the ignored common-layer GPU tests (default `auto`). | [iris-display/src/wgpu/tests/mod.rs](iris-display/src/wgpu/tests/mod.rs) |
+| `IRIS_IDLE` | on | `0` stops parking CPUs in the guest's idle loop (also `[debug] no_idle`, monitor `idle`). |
+| `IRIS_GFX_JIT` | on | `0` turns every pixel JIT off (REX3, GR2, IMPACT, the O2's compiler); the Mac App Store build does this. |
+| `IRIS_GR2_JIT`, `IRIS_MGRAS_JIT`, `IRIS_CRIME_JIT` | `async` | One board's pixel JIT: `off`, `sync` or `async`. |
+| `IRIS_JIT_DISPATCH` | on | `0` runs the interpreter only in a jitv2 build (monitor `j2 dispatch`). |
+| `IRIS_JIT_CACHE`, `IRIS_JIT_CACHE_DIR` | off, user cache dir | Keep compiled pages on disk between runs (also `[jitv2] cache`, `cache_dir`). |
+| `IRIS_EXIT_ON_POWEROFF` | on | `0` keeps the process up when the guest powers off (the GUI sets it). |
+| `IRIS_CHD_DIFF_DIR` | beside the CHD | Where writes to a compressed CHD go. |
+| `IRIS_CI_SOCKET` | the config's | The socket `iris-ci` talks to. |
+| `IRIS_VNC_PASSWORD_FILE`, `IRIS_VNC_PASSWORD` | none | The VNC password (the file is preferred). |
+| `IRIS_WGPU_ADAPTER` | first suitable | Use the GPU whose name contains this. |
+| `IRIS_HOSTGL_QOS` | `on` | macOS frame-path thread classes: `on`, `quiet` (no report), `off`. |
+| `IRIS_AUDIO_DUMP` | none | Record every sound card's output as WAV files in this directory. |
+| `IRIS_CRASH_DIAG` | on | `0` skips the crash diagnosis on a host fault. |
 
 `RUST_LOG` configures the host Rust logger (errors only when unset);
 `--log` configures device logging. Standard host variables (`HOME`,
@@ -913,8 +794,7 @@ tests, and subprocesses the tests start. A normal run never needs them.
 platform paths/launch behavior, not guest hardware; `TMPDIR` also places the
 default CI socket and `--ci` overlays. Build-time metadata uses
 `IRIS_GIT_REV`, `APP_VERSION`, `APP_COMMIT` and `CARGO_MANIFEST_DIR`; GUI premiere export
-sets `IRIS_GUI_FEATURES`. `IRIS_SHADOW_CACHEOPS` is retired: use devlog `l2c`
-instead. Shell capture/packaging scripts can also have their own job variables.
+sets `IRIS_GUI_FEATURES`. Shell capture/packaging scripts can also have their own job variables.
 
 ## Build examples and diagnostic feature details
 
@@ -1081,7 +961,7 @@ nothing until you ask for it.
 
 ```
 (monitor) j2 corpus                 # -> jitv2_corpus/pcp_<pfn>.pcp, one per page
-IRIS_CORPUS_DIR=jitv2_corpus IRIS_OPT_SPEED=1   cargo test --release --features jitv2 zz_corpus_sizes -- --nocapture
+IRIS_JIT_CORPUS_DIR=jitv2_corpus IRIS_JIT_OPT=speed   cargo test --release --features jitv2 zz_corpus_sizes -- --nocapture
 ```
 
 That compiles every entry point of every captured page and reports total
@@ -1166,15 +1046,15 @@ coefficients reach a shader as data in a per-board context.
 Shaders compile on a background thread. Until a primitive's shader is ready
 the interpreter draws it. Shaders are bit-exact with the interpreter:
 `iris-mgras/src/rss_jit_tests.rs` sweeps the key space and compares whole
-boards (`GR4_JIT_SWEEP=<factor>` and `GR4_JIT_SEED=<n>` widen it). Measured
+boards (`IRIS_MGRAS_JIT_SWEEP=<factor>` and `IRIS_MGRAS_JIT_SEED=<n>` widen it). Measured
 on representative primitives, they are 2.5-6x faster than the interpreter:
 fills and transfers 5-6x, lines and text about 3x, shaded and textured
 triangles 2.5x.
 
-- `IRIS_GR4_JIT=off|async|sync` sets the starting mode (`on` is `async`,
+- `IRIS_MGRAS_JIT=off|async|sync` sets the starting mode (`on` is `async`,
   the default). `sync` compiles on first use and waits.
 - `mgras jit [on|off|sync|list]` in the monitor shows and changes it.
-- `GR4_JIT_DISASM=1` prints each shader's machine code as it compiles.
+- `IRIS_MGRAS_JIT_DISASM=1` prints each shader's machine code as it compiles.
 
 ### GR2 span JIT (`--features gr2-jit`)
 
@@ -1192,7 +1072,7 @@ clipped to the scissor once, not per pixel.
 Shaders compile on a background thread; until a span's shader is ready the
 interpreter draws it. They are bit-exact with the interpreter:
 `iris-gr2/src/re3_jit_tests.rs` sweeps the keys and compares whole boards
-(`GR2_JIT_SWEEP=<factor>`, `GR2_JIT_SEED=<n>`). Fills run about 3x faster
+(`IRIS_GR2_JIT_SWEEP=<factor>`, `IRIS_GR2_JIT_SEED=<n>`). Fills run about 3x faster
 (a 24-bit quad fill went from 78 to 245 Mpx/s in IRIX, Z-buffered from 58
 to 115), smooth shading 2-3x. Small triangles gain nothing: the HQ2 side
 (edge walking and span setup) bounds them, not RE3.
@@ -1200,7 +1080,7 @@ to 115), smooth shading 2-3x. Small triangles gain nothing: the HQ2 side
 - `IRIS_GR2_JIT=off|async|sync` sets the starting mode (`on` is `async`,
   the default). `sync` compiles on first use and waits.
 - `gr2 jit [on|off|sync|list]` in the monitor shows and changes it.
-- `GR2_JIT_DISASM=1` prints each shader's machine code as it compiles.
+- `IRIS_GR2_JIT_DISASM=1` prints each shader's machine code as it compiles.
 
 ### O2 fragment kernels (built in; `--features crm-jit` compiles the rest)
 
@@ -1229,7 +1109,7 @@ interpreter: `iris-crime/src/re/jit/tests.rs` draws random states, textures,
 blocks and masks with both and compares them byte for byte.
 
 The keys seen most often have kernels built into every binary, with or
-without `crm-jit` and also where `IRIS_NO_JIT` forbids compiling (the Mac
+without `crm-jit` and also where `IRIS_GFX_JIT=0` forbids compiling (the Mac
 App Store build), so they need no compiling and are ready from the first
 primitive; without a compiler, other keys draw in the interpreter. The kernels are
 written once in Rust (`native.rs`); `shapes.rs`, which
@@ -1244,15 +1124,15 @@ re jit keys /tmp/keys.txt                       # in the monitor, after running 
 tools/gen_crm_kernels.py --keep /tmp/keys.txt   # then rebuild
 ```
 
-- `IRIS_CRM_JIT=off|async|sync` sets the starting mode (`on` is `async`,
+- `IRIS_CRIME_JIT=off|async|sync` sets the starting mode (`on` is `async`,
   the default). `off` draws everything in the interpreter; `sync` compiles
   on first use and waits.
-- `IRIS_CRM_NATIVE=off` leaves the built-in kernels out, so every key is
+- `IRIS_CRIME_NATIVE=off` leaves the built-in kernels out, so every key is
   compiled, for comparing the two.
 - `re jit [on|off|sync]` in the monitor shows and changes it; `re jit keys
   FILE` adds the keys of every kernel in use to FILE.
-- `CRM_JIT_DISASM=1` prints each kernel's machine code as it compiles, and
-  `CRM_JIT_KEYS=1` its number, size and key.
+- `IRIS_CRIME_JIT_DISASM=1` prints each kernel's machine code as it compiles, and
+  `IRIS_CRIME_JIT_KEYS=1` its number, size and key.
 
 ```
 cargo run --release --features lightning,gpujit   # = lightning,rex-jit,gr4-jit,gr2-jit,crm-jit

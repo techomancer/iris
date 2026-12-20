@@ -20,7 +20,7 @@
 //! | 4  | CHD with the copy-on-write flag                   |
 //! | 5  | scratch volume                                    |
 //!
-//! The process is not really ended: `IRIS_NO_EXIT_ON_POWEROFF` turns the final
+//! The process is not really ended: `IRIS_EXIT_ON_POWEROFF` off turns the final
 //! `process::exit` into a return, after the flush has run. A real exit then
 //! drops nothing, which a test cannot copy by leaking the machine (a leaked
 //! machine keeps its device tables, and a test process has 64), so the test
@@ -78,8 +78,8 @@ static SERIAL: Mutex<()> = Mutex::new(());
 
 /// Hold this for the whole test.
 fn serial() -> MutexGuard<'static, ()> {
-    // The environment variable is the same for every test.
-    std::env::set_var("IRIS_NO_EXIT_ON_POWEROFF", "1");
+    // The switch is the same for every test.
+    iris_env::EXIT_ON_POWEROFF.set(false);
     SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -838,7 +838,7 @@ fn no_process_exit_bypasses_the_flush() {
         // The bare-metal test device ends the run with the guest's exit code.
         ("dev/testdev.rs", 1, "bare-metal test device, a harness only"),
         // Command-line and configuration front ends: nothing is running yet.
-        ("config.rs", 16, "command-line and configuration errors, the --validate result, --machine, --device, --list-slots, --config-dump and leaving --tui"),
+        ("config.rs", 17, "command-line and configuration errors, the --validate result, --machine, --device, --list-slots, --env, --config-dump and leaving --tui"),
         ("iris_ci_main.rs", 1, "the iris-ci client"),
         ("crash_diag.rs", 1, "fatal-signal handler: the process is already dying"),
     ];

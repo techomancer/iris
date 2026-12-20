@@ -1,7 +1,7 @@
 # The Quake replay is fragment-bound; fences and die placement cost the rest
 
 Status: measured 2026-11-05 at 51cd68ac; see "Since" for the changes after (2990WX, release build, whole
-`ignore/recordings/quake1-timedemo.rec`, `VPRO_REPLAY_THREADS=1`).
+`ignore/recordings/quake1-timedemo.rec`, `IRIS_VPRO_REPLAY_THREADS=1`).
 
 ## Where the time goes (2 workers, tile 32)
 

@@ -5,7 +5,7 @@
 //! whose x86 feature flags follow the same level. Interpreted and compiled
 //! paths then use the same instruction set, and one setting moves them all.
 //!
-//! `IRIS_SIMD=sse4.2` caps the level on an x86 host that has AVX2, to run
+//! `IRIS_CPU_SIMD=sse4.2` caps the level on an x86 host that has AVX2, to run
 //! the paths a CPU without AVX2 takes. It only lowers the level, and a build
 //! whose target already assumes AVX2 (`target-cpu=native` on such a host)
 //! has no SSE4.2 level to cap to: it says so and keeps AVX2.
@@ -15,8 +15,8 @@ use std::sync::LazyLock;
 use fearless_simd::Level;
 
 static LEVEL: LazyLock<Level> = LazyLock::new(|| {
-    let want = std::env::var("IRIS_SIMD").ok();
-    cap(Level::new(), want.as_deref())
+    let want = iris_env::CPU_SIMD.get();
+    cap(Level::new(), want)
 });
 
 /// The host's SIMD level, detected on first use.
@@ -25,7 +25,7 @@ pub fn level() -> Level {
     *LEVEL
 }
 
-/// A level's name, as `IRIS_SIMD` spells it.
+/// A level's name, as `IRIS_CPU_SIMD` spells it.
 pub fn name(level: Level) -> &'static str {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
@@ -51,13 +51,13 @@ fn cap(level: Level, want: Option<&str>) -> Level {
         Some("sse4.2") => match sse4_2(level) {
             Some(l) => l,
             None => {
-                eprintln!("iris: IRIS_SIMD=sse4.2: this build has no SSE4.2 level below {}; keeping it", name(level));
+                eprintln!("iris: IRIS_CPU_SIMD=sse4.2: this build has no SSE4.2 level below {}; keeping it", name(level));
                 level
             }
         },
         Some(w) if w == name(level) => level,
         Some(other) => {
-            eprintln!("iris: IRIS_SIMD={other}: can only cap to sse4.2 here; keeping {}", name(level));
+            eprintln!("iris: IRIS_CPU_SIMD={other}: can only cap to sse4.2 here; keeping {}", name(level));
             level
         }
     }

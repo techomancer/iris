@@ -348,12 +348,12 @@ mod client_tests {
         assert!(e.to_string().contains("Range"), "{e}");
     }
 
-    /// Against a real server: `IRIS_HTTP_TEST_URL=https://... cargo test -- --ignored`.
+    /// Against a real server: `IRIS_TEST_HTTP_URL=https://... cargo test -- --ignored`.
     #[test]
     #[ignore]
     fn live_url() {
-        let url = std::env::var("IRIS_HTTP_TEST_URL").expect("IRIS_HTTP_TEST_URL");
-        let mut n = HttpNode::open(&url).unwrap();
+        let url = iris_env::TEST_HTTP_URL.get().expect("IRIS_TEST_HTTP_URL");
+        let mut n = HttpNode::open(url).unwrap();
         let mut b = vec![0u8; 2048];
         n.read(16 * 2048, &mut b).unwrap(); // ISO 9660 volume descriptor
         eprintln!("size {} pvd {:?}", n.size(), &b[..8]);

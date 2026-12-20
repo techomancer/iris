@@ -59,8 +59,9 @@ impl Renderer for Probe {
 pub(crate) fn scratch(test: &str) -> TempPath {
     // A REX3 saves the shapes it drew when it stops, to $HOME/.iris unless
     // told otherwise. The path is the same for every test, as in
-    // `exit_persistence_tests::serial`.
-    std::env::set_var("IRIS_REX_JIT_PROFILE", std::env::temp_dir().join("iris-display-stop-rex-jit-profile.bin"));
+    // `exit_persistence_tests::serial`, so only the first call sets it.
+    let _ = iris_env::REX_JIT_PROFILE
+        .set_first(std::env::temp_dir().join("iris-display-stop-rex-jit-profile.bin").to_string_lossy().into_owned());
     TempPath::dir(&format!("display-stop-{test}"))
 }
 

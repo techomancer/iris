@@ -1066,7 +1066,7 @@ fn compile_shapes(rex: &Rex3, def: &Definition) {
     let jit = rex
         .rex_jit
         .as_ref()
-        .expect("compiled corpus unavailable: unset IRIS_NO_JIT and enable rex-jit");
+        .expect("compiled corpus unavailable: leave IRIS_GFX_JIT on and enable rex-jit");
     assert!(
         rex.shaders.read().is_empty(),
         "test board unexpectedly has precompiled shaders"
@@ -1366,10 +1366,12 @@ fn rex3_corpus_regeneration_is_deterministic() {
 }
 
 #[test]
-#[ignore = "explicitly writes generated files; set REX3_CORPUS_OUT to an existing relative directory"]
+#[ignore = "explicitly writes generated files; set IRIS_REX_CORPUS_OUT to an existing relative directory"]
 fn rex3_corpus_generate() {
-    let output = std::env::var_os("REX3_CORPUS_OUT")
-        .expect("set REX3_CORPUS_OUT to an existing directory relative to the repository");
+    let output = iris_env::REX_CORPUS_OUT
+        .get()
+        .expect("set IRIS_REX_CORPUS_OUT to an existing directory relative to the repository");
+
     let root = crate::repo_root();
     corpus_io::write_generated(root, Path::new(&output), || generate_files(&definitions()))
         .expect("safe REX3 corpus generation failed");

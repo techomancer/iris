@@ -19,6 +19,7 @@ test-support = ["iris-base/test-support"]
 
 [dependencies]
 iris-base = { path = "../iris-base" }
+iris-env = { path = "../iris-env" }
 log = "0.4"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1.0.228", features = ["derive"] }

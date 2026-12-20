@@ -14,9 +14,10 @@ use super::*;
 /// the margin is for a loaded machine.
 const TIMEOUT_S: u64 = 900;
 
-/// `IRIS_CPUTEST_ELF`, else what `make -C cpu-tests` builds.
+/// `IRIS_TEST_CPU_ELF`, else what `make -C cpu-tests` builds.
 pub fn guest_elf_path() -> PathBuf {
-    std::env::var_os("IRIS_CPUTEST_ELF")
+    iris_env::TEST_CPU_ELF
+        .get()
         .map(Into::into)
         .unwrap_or_else(|| repo("cpu-tests/build/cputest.elf"))
 }

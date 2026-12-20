@@ -6,7 +6,7 @@
 //! clip coordinates, window position and depth), and through the board's
 //! lighting under several light setups (the vertex's front colour). The file
 //! `testdata/golden/vertices.txt` holds them as the shortest decimal that
-//! reads back exactly. The default check is exact; `VPRO_GOLDEN=tolerance`
+//! reads back exactly. The default check is exact; `IRIS_VPRO_GOLDEN=tolerance`
 //! compares numerically against the limits in the file's header, in window
 //! pixels for x and y, in window depth, and in colour units, which is the
 //! check for a move to 32-bit floats.
@@ -98,7 +98,7 @@ fn rows() -> Vec<Row> {
 const HEADER: &str = "# VPro vertex-side goldens (iris-odyssey/src/golden/vertices.rs).\n\
 # name  kind  values, as the shortest decimal that reads back exactly: kind eye is the eye\n\
 # position, clip the clip coordinates, win the window x, y and depth in [0, 1], rgba the\n\
-# lit front colour. Limits for VPRO_GOLDEN=tolerance:\n";
+# lit front colour. Limits for IRIS_VPRO_GOLDEN=tolerance:\n";
 const TOLERANCE_LINE: &str = "# tolerance eye 1e-5 clip 1e-5 win_xy 0.01 win_z 1e-5 rgba 0.004\n";
 
 fn render() -> String {
@@ -173,7 +173,7 @@ fn the_vertex_side_gives_the_golden_numbers() {
         }
     }
     let msg = format!("{moved} rows moved; worst error eye {:e} clip {:e} win_xy {:e} win_z {:e} rgba {:e}; {bad} values outside the limits", worst[0], worst[1], worst[2], worst[3], worst[4]);
-    if bad == 0 && std::env::var("VPRO_GOLDEN").is_ok_and(|v| v == "tolerance") {
+    if bad == 0 && iris_env::VPRO_GOLDEN.is("tolerance") {
         eprintln!("vertex goldens: {msg}");
         return;
     }

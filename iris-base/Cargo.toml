@@ -25,6 +25,7 @@ crm-jit = ["dep:cranelift-codegen", "dep:cranelift-native"]
 test-support = []
 
 [dependencies]
+iris-env = { path = "../iris-env" }
 log = "0.4"
 quanta = { version = "0.13", default-features = false }
 crossbeam-utils = "0.8"

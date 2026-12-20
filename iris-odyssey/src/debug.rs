@@ -892,7 +892,7 @@ impl Odyssey {
 }
 
 #[cfg(test)]
-/// Board memory as a file in `dir`, for the replay's `VPRO_REPLAY_DUMP`.
+/// Board memory as a file in `dir`, for the replay's `IRIS_VPRO_REPLAY_DUMP`.
 pub(super) fn dump_memory(mem: VramPtr, dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::write(dir.join("board.bin"), mem.address_bytes().collect::<Vec<u8>>())

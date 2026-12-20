@@ -1636,14 +1636,14 @@ impl Rex3 {
             interp_go_count: AtomicU64::new(0),
             debug_state: Mutex::new(DebugState::default()),
             diag: AtomicU64::new(0),
-            // IRIS_NO_JIT (set by the sandboxed Mac App Store GUI build) forces
+            // IRIS_GFX_JIT=0 (set by the sandboxed Mac App Store GUI build) forces
             // the interpreter: Cranelift's mmap+mprotect executable pages aren't
             // MAP_JIT, so the App Sandbox kills the process with SIGKILL/
             // CODESIGNING the first time a compiled draw shader runs. Skip
             // *constructing* RexJit (not just dispatch) so its warm-up compiler
             // thread never allocates executable memory in the first place.
             #[cfg(feature = "rex-jit")]
-            rex_jit: if std::env::var_os("IRIS_NO_JIT").is_some() {
+            rex_jit: if !iris_env::GFX_JIT.on() {
                 None
             } else {
                 Some(std::sync::Arc::new(crate::rex3_jit::RexJit::new(
@@ -1651,7 +1651,8 @@ impl Rex3 {
                 )))
             },
             #[cfg(feature = "rex-jit")]
-            jit_enabled: AtomicBool::new(std::env::var_os("IRIS_NO_JIT").is_none()),
+            jit_enabled: AtomicBool::new(iris_env::GFX_JIT.on()),
+
             // Seed with every LLVM-compiled shader. These are available in all
             // builds; Cranelift only ever adds to this map.
             //
@@ -4269,7 +4270,7 @@ impl Device for Rex3 {
         }
 
         // Save the corpus in every build. `seen_shapes` is device state, so this
-        // works with or without `rex-jit` and with IRIS_NO_JIT set — the cases
+        // works with or without `rex-jit` and with IRIS_GFX_JIT=0 — the cases
         // where the old JIT-owned save wrote nothing at all.
         self.save_shape_corpus();
 

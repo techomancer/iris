@@ -4,7 +4,7 @@
 `hot.interrupts` before running, instead of deferring to the next head.
 Getting the *bail* wrong panics IRIX within seconds of kernel start.
 
-Status (2026-11-06): **on by default** (`IRIS_ENTRY_PREAMBLE=0` or `j2
+Status (2026-11-06): **on by default** (`IRIS_JIT_ENTRY_PREAMBLE=0` or `j2
 entrypre off` turns it off). Off, nothing checked on an external entry:
 `step_jit` runs no preamble, and a store the bus answered busy re-dispatched
 at the same entry on every retry, holding the clock tick off for tens of ms

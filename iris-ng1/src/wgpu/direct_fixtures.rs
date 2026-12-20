@@ -200,7 +200,7 @@ pub fn fill_context() -> Rex3Context {
 }
 
 pub fn required_gpu() -> Arc<Gpu> {
-    let backend = std::env::var("REX3_RESIDENT_BACKEND").unwrap_or_else(|_| "auto".into());
+    let backend = iris_env::REX_RESIDENT_BACKEND.get().unwrap_or("auto").to_string();
     let expected = match backend.as_str() {
         "vulkan" => Some(wgpu::Backend::Vulkan),
         "dx12" => Some(wgpu::Backend::Dx12),

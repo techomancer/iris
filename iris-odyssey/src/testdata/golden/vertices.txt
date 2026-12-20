@@ -1,7 +1,7 @@
 # VPro vertex-side goldens (iris-odyssey/src/golden/vertices.rs).
 # name  kind  values, as the shortest decimal that reads back exactly: kind eye is the eye
 # position, clip the clip coordinates, win the window x, y and depth in [0, 1], rgba the
-# lit front colour. Limits for VPRO_GOLDEN=tolerance:
+# lit front colour. Limits for IRIS_VPRO_GOLDEN=tolerance:
 # tolerance eye 1e-5 clip 1e-5 win_xy 0.01 win_z 1e-5 rgba 0.004
 identity/0	eye	0e0	0e0	0e0	1e0
 identity/0	clip	0e0	0e0	0e0	1e0

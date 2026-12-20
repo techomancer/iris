@@ -871,10 +871,11 @@ fn ci8_window_shows_eight_planes() {
 }
 
 /// Probe: the display size a recording's final state programs into the VC3.
-/// MGRAS_SIZE_PROBE=<rec> cargo test --release mgras_size_probe -- --nocapture
+/// IRIS_MGRAS_SIZE_PROBE=<rec> cargo test --release mgras_size_probe -- --nocapture
 #[test]
 fn mgras_size_probe() {
-    let Ok(path) = std::env::var("MGRAS_SIZE_PROBE") else { return };
+    let Some(path) = iris_env::MGRAS_SIZE_PROBE.get() else { return };
+
     let recs = super::record::load(&path).unwrap();
     let m = live_board();
     replay_recs(&m, &recs, false).unwrap();

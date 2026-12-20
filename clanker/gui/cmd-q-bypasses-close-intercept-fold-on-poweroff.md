@@ -38,7 +38,7 @@ actually moves is the status field `cpu_stopped` (the same one that draws the
 
 - A guest `poweroff` writes the IOC front-panel power register (`ioc.rs:575`) →
   `MachineEvent::PowerOff` → the core dispatch thread calls `machine.stop()`
-  (iris-gui sets `IRIS_NO_EXIT_ON_POWEROFF=1` so the process survives). The CPU
+  (iris-gui sets `IRIS_EXIT_ON_POWEROFF=0` so the process survives). The CPU
   thread stops → the status tick reports `cpu_stopped = true`.
 - The worker is NOT told (only a user STOP raises `Evt::Stopped`), so the GUI's
   `running` stays true. Thus **`running && cpu_stopped`** uniquely means "the

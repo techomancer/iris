@@ -7,7 +7,7 @@
 //!
 //!     cargo test --release --lib odyssey::display_bench -- --ignored --nocapture --test-threads=1
 //!
-//! BENCH_SECS is the time each case takes (default one second).
+//! IRIS_TEST_BENCH_SECS is the time each case takes (default one second).
 
 use super::{raster_bench, Odyssey};
 use super::board::Board;
@@ -183,7 +183,7 @@ fn a_smaller_scan_out_composes_the_corner_of_the_frame_buffer() {
 }
 
 fn bench<F: FnMut()>(mut f: F) -> f64 {
-    let secs: f64 = std::env::var("BENCH_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let secs: f64 = iris_env::TEST_BENCH_SECS.get().and_then(|v| v.parse().ok()).unwrap_or(1.0);
     let budget = Duration::from_secs_f64(secs);
     let start = Instant::now();
     let mut best = f64::MAX;
@@ -245,14 +245,14 @@ fn compose_and_present_timings() {
 /// Captures of real screens (`vpro scanout save`), composed new and pixel
 /// by pixel: the frames must match, and the timings are printed.
 ///
-///     VPRO_SCANOUT=a.scan,b.scan cargo test --release --lib odyssey::display_bench::compose_captures -- --ignored --nocapture
+///     IRIS_VPRO_SCANOUT=a.scan,b.scan cargo test --release --lib odyssey::display_bench::compose_captures -- --ignored --nocapture
 #[test]
-#[ignore = "needs VPRO_SCANOUT"]
+#[ignore = "needs IRIS_VPRO_SCANOUT"]
 fn compose_captures() {
     use super::frame::Capture;
     use super::vram::Vram;
-    let Ok(list) = std::env::var("VPRO_SCANOUT") else {
-        println!("compose_captures: set VPRO_SCANOUT=file,file,... to compose captures");
+    let Some(list) = iris_env::VPRO_SCANOUT.get() else {
+        println!("compose_captures: set IRIS_VPRO_SCANOUT=file,file,... to compose captures");
         return;
     };
     for path in list.split(',') {
@@ -283,7 +283,7 @@ fn compose_captures() {
         });
         println!("{path}: {w}x{h}: compose {ms:.3} ms (snapshot included), pixel by pixel {old:.3} ms");
         assert!(out == want, "{path}: the frames differ");
-        if let Ok(dir) = std::env::var("VPRO_SCANOUT_PNG") {
+        if let Some(dir) = iris_env::VPRO_SCANOUT_PNG.get() {
             let px: Vec<u32> = out.iter().map(|&p| (p & 0xff) << 16 | (p & 0xff00) | p >> 16).collect();
             let name = std::path::Path::new(path).file_stem().unwrap().to_string_lossy().into_owned();
             crate::disp::save_png(&format!("{dir}/{name}.png"), &px, w, h, None).unwrap();

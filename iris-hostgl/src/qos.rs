@@ -21,12 +21,10 @@
 //! then must answer at once. Nothing else is raised -- this is not a licence
 //! to mark everything important.
 //!
-//! `IRIS_HOSTGL_QOS=default` leaves them alone, so the same binary can be
-//! measured both ways. That is the point: a difference between two builds
-//! proves much less than a difference between two runs of one.
-
-#[cfg(target_os = "macos")]
-use std::sync::OnceLock;
+//! `IRIS_HOSTGL_QOS=off` leaves them alone, so the same binary can be
+//! measured both ways (`quiet` applies the policy without the report). That
+//! is the point: a difference between two builds proves much less than a
+//! difference between two runs of one.
 
 /// `QOS_CLASS_USER_INTERACTIVE` from `<sys/qos.h>`.
 #[cfg(target_os = "macos")]
@@ -50,23 +48,15 @@ fn current() -> u32 {
 
 #[cfg(target_os = "macos")]
 fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        // One switch for the whole emulator, so a controlled comparison is
-        // one variable on one binary. `IRIS_HOSTGL_QOS=default` predates
-        // `IRIS_QOS` and means the same thing, so runs already recorded
-        // against that name stay comparable.
-        if std::env::var("IRIS_HOSTGL_QOS").as_deref() == Ok("default") {
-            return false;
-        }
-        !matches!(std::env::var("IRIS_QOS").as_deref(), Ok("default") | Ok("off"))
-    })
+    // One switch for the whole emulator, so a controlled comparison is one
+    // variable on one binary.
+    !iris_env::HOSTGL_QOS.is("off")
 }
 
 /// Whether the report is wanted as well as the policy.
 #[cfg(target_os = "macos")]
 fn report() -> bool {
-    std::env::var("IRIS_QOS").as_deref() != Ok("quiet")
+    !iris_env::HOSTGL_QOS.is("quiet")
 }
 
 /// Say that this thread is on a frame's path: it should be scheduled where a
@@ -77,7 +67,7 @@ fn report() -> bool {
 pub fn latency_critical(what: &str) {
     let before = current();
     if !enabled() {
-        eprintln!("iris: qos {what}: left at {before:#x} (IRIS_QOS=default)");
+        eprintln!("iris: qos {what}: left at {before:#x} (IRIS_HOSTGL_QOS=off)");
         return;
     }
     // SAFETY: sets the calling thread's own class; no pointers involved.

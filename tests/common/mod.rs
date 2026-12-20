@@ -39,13 +39,9 @@ pub fn require_optimised_build() {
 }
 
 /// Seconds before a guest is declared hung. A hang detector, not a performance
-/// budget; `IRIS_SUITE_TIMEOUT` overrides it.
+/// budget; `IRIS_TEST_SUITE_TIMEOUT` overrides it.
 pub fn timeout(default_s: u64) -> Duration {
-    let s = std::env::var("IRIS_SUITE_TIMEOUT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default_s);
-    Duration::from_secs(s)
+    Duration::from_secs(iris_env::TEST_SUITE_TIMEOUT.or(default_s))
 }
 
 /// A fresh directory for one run: the emulator's working directory, its
@@ -217,8 +213,8 @@ pub fn headline(cell: &str, findings: &[Finding]) -> String {
 }
 
 /// Where the per-guest-test JUnit report `<name>.xml` goes, when
-/// `IRIS_SUITE_JUNIT` names a directory (CI points it beside nextest's own).
+/// `IRIS_TEST_SUITE_JUNIT` names a directory (CI points it beside nextest's own).
 pub fn junit_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os("IRIS_SUITE_JUNIT").map(|d| Path::new(&d).join(format!("{name}.xml")))
+    iris_env::TEST_SUITE_JUNIT.get().map(|d| Path::new(d).join(format!("{name}.xml")))
 }
 

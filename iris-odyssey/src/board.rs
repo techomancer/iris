@@ -1318,9 +1318,9 @@ impl Board {
         s.slot = slot;
         s.configure()?;
         s.allocate()?;
-        // VPRO_GPU=1 puts every test board on the GPU unit.
+        // IRIS_VPRO_GPU=1 puts every test board on the GPU unit.
         #[cfg(all(test, feature = "wgpu"))]
-        if std::env::var("VPRO_GPU").is_ok() {
+        if iris_env::VPRO_GPU.on() {
             s.enable_gpu(&iris_display::wgpu::GpuOptions::default())?;
         }
         Ok(s)

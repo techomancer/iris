@@ -134,7 +134,7 @@ Bt445 state is copied under each device's own lock.
 The Cranelift JIT is not in the default build. `rex-jit` is left out of the default
 features. When it is on, some shapes are refused and stay on the generic path:
 lines with host data, primitives with full host data, some opcodes and some
-address modes (`rex3_jit/compiler.rs`). `IRIS_NO_JIT` turns it off at run time. A shape the
+address modes (`rex3_jit/compiler.rs`). `IRIS_GFX_JIT=0` turns it off at run time. A shape the
 monitor disables with `rex jit disable` also stays on the generic path.
 
 The pixel pipeline covers the write modes: compare, logic op, blend, dither, host
@@ -236,8 +236,8 @@ The device commands: `vc2 status|ramdump`, `xmap status|dump`,
   `make_rex3`, drive it through the bus, and read the frame buffers directly.
 - `rex3_rec.rs`: a replayable recording of every bus access and DMA, with hash
   checkpoints. `rex rec <file>` (or `--startup "rex rec <file>"`) writes one. The ignored
-  test `rex3_replay_file` replays the file named by `REX3_REPLAY`, and needs
-  `gputrace`. `REX3_REPLAY_ENGINE=interp|jit|gpu` picks the draw path.
+  test `rex3_replay_file` replays the file named by `IRIS_REX_REPLAY`, and needs
+  `gputrace`. `IRIS_REX_REPLAY_ENGINE=interp|jit|gpu` picks the draw path.
 - `rex3_corpus.rs` and `testdata/`: a synthetic set of seven recordings with a
   manifest, generated from register programs and checked against the interpreter
   and, with `rex-jit`, the compiled shaders. `rex3_replay_testdata` replays them;

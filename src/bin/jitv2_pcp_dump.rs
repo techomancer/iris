@@ -218,13 +218,13 @@ fn run_compile_attempt(analyzer: &mut Analyzer, fr1: bool) {
     // Both are process-wide statics read at `Codegen::new()`/compile time, so
     // they must be set before the `Codegen` is built. Without this the tool
     // silently disassembles `opt_level=none`, `intrun=1` code whatever the
-    // caller asked for — which made an `IRIS_INTRUN` comparison print two
+    // caller asked for — which made an `IRIS_JIT_INTRUN` comparison print two
     // byte-identical listings.
-    if std::env::var_os("IRIS_OPT_SPEED").is_some() {
+    if iris_env::JIT_OPT.is("speed") {
         Codegen::set_opt_level_speed(true);
     }
-    if let Some(n) = std::env::var("IRIS_INTRUN").ok().and_then(|v| v.parse::<u32>().ok()) {
-        Codegen::set_interrupt_run(n);
+    if let Some(n) = iris_env::JIT_INTRUN.get() {
+        Codegen::set_interrupt_run(u32::try_from(n).unwrap_or(u32::MAX));
     }
     println!("(codegen: opt_level={} intrun={})",
         if Codegen::opt_level_speed() { "speed" } else { "none" },

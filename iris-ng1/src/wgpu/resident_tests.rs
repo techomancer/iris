@@ -32,7 +32,7 @@ fn on_large_stack(f: impl FnOnce() + Send + 'static) {
 }
 
 fn required_gpu() -> Arc<Gpu> {
-    let backend = std::env::var("REX3_RESIDENT_BACKEND").unwrap_or_else(|_| "auto".into());
+    let backend = iris_env::REX_RESIDENT_BACKEND.get().unwrap_or("auto").to_string();
     let gpu = Gpu::new(&GpuOptions { backend: backend.clone(), ..GpuOptions::default() })
         .unwrap_or_else(|error| panic!("required resident backend {backend}: {error}"));
     let expected = match backend.as_str() {
@@ -4297,21 +4297,21 @@ impl BusDevice for ResidentReplayBus<'_> {
 /// live workload timing data.
 #[cfg(feature = "gputrace")]
 #[test]
-#[ignore = "optional local recording; set REX3_RESIDENT_REPLAY"]
+#[ignore = "optional local recording; set IRIS_REX_RESIDENT_REPLAY"]
 fn resident_replay_aggregate_file() {
     on_large_stack(|| {
         use crate::rex3::rec;
-        let path = std::env::var("REX3_RESIDENT_REPLAY").expect("set REX3_RESIDENT_REPLAY");
-        let mut records = rec::load(&path).unwrap_or_else(|_| panic!("cannot load local REX3 recording"));
-        if let Some(limit) = std::env::var("REX3_RESIDENT_REPLAY_LIMIT").ok().and_then(|v| v.parse::<usize>().ok()) {
-            records.truncate(limit);
+        let path = iris_env::REX_RESIDENT_REPLAY.get().expect("set IRIS_REX_RESIDENT_REPLAY");
+        let mut records = rec::load(path).unwrap_or_else(|_| panic!("cannot load local REX3 recording"));
+        if let Some(limit) = iris_env::REX_RESIDENT_REPLAY_LIMIT.get() {
+            records.truncate(limit as usize);
         }
         let gpu = required_gpu();
         let mut board = TestRex(Box::new(Rex3::new(crate::status::MachineStatus::detached())));
         if let Some(state) = rec::tests::start_state(&records) {
             board.0.rec_state_decode(state).unwrap_or_else(|_| panic!("cannot decode local recording state"));
         }
-        let profile = std::env::var_os("REX3_RESIDENT_PROFILE").is_some();
+        let profile = iris_env::REX_RESIDENT_PROFILE.on();
         board.0.activate_resident_gpu_with_profiling(Arc::clone(&gpu), profile).unwrap();
         board.0.start();
         let before = board.0.resident_telemetry_snapshot().unwrap();
@@ -4320,9 +4320,8 @@ fn resident_replay_aggregate_file() {
             deadline: Instant::now() + std::time::Duration::from_secs(120),
         };
         let report = rec::tests::replay_recs_with_hook(&board.0, &bus, &records, false, |_, _| {});
-        if let Some(frames) = std::env::var("REX3_RESIDENT_REPLAY_FRAMES").ok()
-            .and_then(|value| value.parse::<usize>().ok())
-        {
+        if let Some(frames) = iris_env::REX_RESIDENT_REPLAY_FRAMES.get() {
+
             use crate::rex3::frame::{ResidentDisplay, ResidentDisplayMode};
             let mut display = ResidentDisplay::new(&board.0, &gpu, ResidentDisplayMode::DirectWgpu)
                 .unwrap_or_else(|_| panic!("cannot create the replay presentation path"));

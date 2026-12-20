@@ -10,9 +10,9 @@
 //! throughput varies by more than most real regressions.
 //!
 //! `iris-bench run --iris` runs the guest on this build's `iris` and saves the
-//! parsed result; set `IRIS_BENCH_RESULTS` to collect those for
+//! parsed result; set `IRIS_TEST_BENCH_RESULTS` to collect those for
 //! `iris-bench report`. The guest is the checked-in
-//! `bench/prebuilt/irisbench.elf`, or `IRIS_BENCH_ELF` to judge a rebuilt one.
+//! `bench/prebuilt/irisbench.elf`, or `IRIS_TEST_BENCH_ELF` to judge a rebuilt one.
 
 mod common;
 
@@ -52,7 +52,8 @@ fn judge(run: &Run, cpu: &str) -> Vec<Finding> {
 }
 
 fn guest_elf() -> std::path::PathBuf {
-    std::env::var_os("IRIS_BENCH_ELF")
+    iris_env::TEST_BENCH_ELF
+        .get()
         .map(Into::into)
         .unwrap_or_else(|| repo("bench/prebuilt/irisbench.elf"))
 }
@@ -64,8 +65,9 @@ fn cell(cpu: &str) {
     let dir = run_dir(&format!("bench-{cpu}"));
     // iris-bench runs the emulator from the config's grandparent, `dir`.
     let config = machine_config("bench/run/bare.toml", &dir);
-    let results = std::env::var_os("IRIS_BENCH_RESULTS")
-        .map(Into::into)
+    let results = iris_env::TEST_BENCH_RESULTS
+        .get()
+        .map(std::path::PathBuf::from)
         .unwrap_or_else(|| dir.join("results"));
 
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_iris-bench"));

@@ -29,8 +29,8 @@
 //! Kernels are compiled on one background thread and kept for the life of
 //! the process; a primitive whose kernel is not ready yet, or that a build
 //! without a compiler has no kernel for, runs in the interpreter.
-//! `IRIS_CRM_JIT=off|async|sync` picks the mode (`re jit` changes it);
-//! `IRIS_NO_JIT` stops the compiling and leaves the built-in kernels.
+//! `IRIS_CRIME_JIT=off|async|sync` picks the mode (`re jit` changes it);
+//! `IRIS_GFX_JIT=0` stops the compiling and leaves the built-in kernels.
 
 #[cfg(feature = "crm-jit")]
 #[macro_use]
@@ -85,10 +85,10 @@ static MODE: OnceLock<AtomicU32> = OnceLock::new();
 
 fn mode_cell() -> &'static AtomicU32 {
     MODE.get_or_init(|| {
-        let m = match std::env::var("IRIS_CRM_JIT").as_deref() {
-            Ok("off") | Ok("0") => MODE_OFF,
-            Ok("sync") => MODE_SYNC,
-            Ok("async") | Ok("on") | Ok("1") => MODE_ASYNC,
+        let m = match iris_env::CRIME_JIT.get() {
+            Some("off") | Some("0") => MODE_OFF,
+            Some("sync") => MODE_SYNC,
+            Some("async") | Some("on") | Some("1") => MODE_ASYNC,
             // Unit tests stay on the interpreter unless asked.
             _ if cfg!(test) => MODE_OFF,
             _ => MODE_ASYNC,
@@ -108,11 +108,10 @@ pub(in crate::re) fn set_mode(m: u32) {
 
 /// Whether keys the binary has no kernel for are compiled: only with
 /// Cranelift built in (`crm-jit`) and the host allowing JIT code
-/// (`IRIS_NO_JIT` unset). The built-in kernels are ordinary code and run
-/// either way.
+/// (`IRIS_GFX_JIT` not turned off, by the environment or the GUI). The
+/// built-in kernels are ordinary code and run either way.
 fn may_compile() -> bool {
-    static MAY: OnceLock<bool> = OnceLock::new();
-    *MAY.get_or_init(|| cfg!(feature = "crm-jit") && std::env::var_os("IRIS_NO_JIT").is_none())
+    cfg!(feature = "crm-jit") && iris_env::GFX_JIT.on()
 }
 
 /// Primitives drawn by a kernel / by the interpreter while theirs compiled /
@@ -665,11 +664,12 @@ pub(in crate::re) fn store() -> &'static Store {
     })
 }
 
-/// Whether the kernels built into the binary are used: `IRIS_CRM_NATIVE=off`
+/// Whether the kernels built into the binary are used: `IRIS_CRIME_NATIVE=0`
 /// leaves every key to Cranelift, for comparing the two.
 fn native_on() -> bool {
-    !matches!(std::env::var("IRIS_CRM_NATIVE").as_deref(), Ok("off") | Ok("0"))
+    iris_env::CRIME_NATIVE.on()
 }
+
 
 impl Store {
     #[cfg(feature = "crm-jit")]

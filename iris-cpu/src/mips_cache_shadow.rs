@@ -185,7 +185,7 @@ const WAYS: usize = 2;
 /// slowed the guest so much a run never reached the test it was there to
 /// observe.
 ///
-/// This used to be `std::env::var_os("IRIS_SHADOW_CACHEOPS")`, uncached, six
+/// This used to be an `IRIS_SHADOW_CACHEOPS` environment read, uncached, six
 /// times per `cache_op` — a getenv on every CACHE instruction in every build.
 /// `devlog` costs one relaxed atomic load and can be turned on, masked and
 /// redirected to a file while the machine runs.

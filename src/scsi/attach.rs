@@ -47,11 +47,11 @@ pub struct Attached {
 
 /// A target that will not attach ends a command-line run, since booting on
 /// without it only yields a confusing PROM "no such device" later. An
-/// embedder (the GUI sets `IRIS_NO_EXIT_ON_POWEROFF`) must never be torn
+/// embedder (the GUI turns `IRIS_EXIT_ON_POWEROFF` off) must never be torn
 /// down by the library, so it skips the one target and boots without it; the
 /// GUI's Start preflight already warns about an unreadable disk.
 pub fn attach_failed(msg: String, at: &str) -> Result<(), String> {
-    if std::env::var_os("IRIS_NO_EXIT_ON_POWEROFF").is_some() {
+    if !iris_env::EXIT_ON_POWEROFF.on() {
         eprintln!("iris: warning: {msg}; continuing without {at}");
         Ok(())
     } else {

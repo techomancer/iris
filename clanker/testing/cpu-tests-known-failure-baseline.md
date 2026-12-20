@@ -38,7 +38,7 @@ or pass `IRIS=/path/to/iris` to `make run`.
 
 ## A timeout is no result, not a failing test
 
-The cargo test kills IRIS after 900 s (`IRIS_SUITE_TIMEOUT` overrides it) and
+The cargo test kills IRIS after 900 s (`IRIS_TEST_SUITE_TIMEOUT` overrides it) and
 fails with "timed out"; `run/run-local.sh` exits 124 after `TIMEOUT` seconds
 (600 by default). A run next to several parallel `cargo test` suites can hit
 either. Rerun on a quiet machine. The exit code of a finished run is its

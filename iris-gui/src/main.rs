@@ -143,7 +143,7 @@ fn main() -> eframe::Result<()> {
     // Prevent the iris lib from calling process::exit on guest soft-power-off
     // or CI `quit`. iris-gui never wants the embedder to die from a guest event.
     // Set this once, before any worker thread can read it.
-    std::env::set_var("IRIS_NO_EXIT_ON_POWEROFF", "1");
+    iris::env_vars::EXIT_ON_POWEROFF.set(false);
     // Terminate a still-alive previous instance (a crash/hang or forgotten
     // copy that would otherwise keep the monitor/serial ports bound) and claim
     // the single-instance lock for ourselves.
@@ -2875,7 +2875,7 @@ mod machine_storage_integration {
     fn machine_storage_child() {
         let Some(root) = std::env::var_os("IRIS_GUI_STORAGE_TEST") else { return; };
         let root = PathBuf::from(root);
-        std::env::set_var("IRIS_NO_EXIT_ON_POWEROFF", "1");
+        iris::env_vars::EXIT_ON_POWEROFF.set(false);
         let mut prefs = GuiSettings::load_in(root.clone(), launch_dir());
         let mut cfg = iris::config::MachineConfig::default();
         cfg.banks = iris::config::banks_from4([8, 8, 0, 0]);

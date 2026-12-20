@@ -1837,10 +1837,10 @@ fn show_debug(ui: &mut Ui, cfg: &mut MachineConfig) -> ConfigAction {
         ui.label(cfg.cpu().label());
         ui.end_row();
         // `gpujit` = all three graphics JITs. The App Store build turns them
-        // off at run time with IRIS_NO_JIT, so report what will actually run.
+        // off at run time (IRIS_GFX_JIT off), so report what will actually run.
         let jit = |built: bool| if !built {
             t!("config-build-not-built")
-        } else if std::env::var_os("IRIS_NO_JIT").is_some() {
+        } else if !iris::env_vars::GFX_JIT.on() {
             t!("config-build-jit-off")
         } else {
             t!("config-build-jit-on")

@@ -2,7 +2,7 @@
 //! through the board's own GL draw, printed in the guest program's format,
 //! to compare with a real board's output (ignore/linetest/).
 //!
-//!     LINETEST_OUT=<dir> cargo test --release --lib odyssey::golden::linetest -- --ignored
+//!     IRIS_VPRO_LINETEST_OUT=<dir> cargo test --release --lib odyssey::golden::linetest -- --ignored
 //!
 //! writes `model.txt` (the angle cases) and `model-fine.txt` (`fine`).
 //! A frame's rows run up the GL window, as glReadPixels returns them.
@@ -35,8 +35,8 @@ fn at(f: &Frame, x: i32, y: i32) -> u32 {
 #[test]
 #[ignore]
 fn the_model_draws_linetest() {
-    let Ok(dir) = std::env::var("LINETEST_OUT") else {
-        eprintln!("SKIPPED: set LINETEST_OUT");
+    let Some(dir) = iris_env::VPRO_LINETEST_OUT.get() else {
+        eprintln!("SKIPPED: set IRIS_VPRO_LINETEST_OUT");
         return;
     };
     let mut out = String::new();

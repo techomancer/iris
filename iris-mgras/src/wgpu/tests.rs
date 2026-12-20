@@ -287,10 +287,11 @@ fn observation_accounting_and_faults_are_sticky() {
     assert_eq!(p.unit.fault(), Some("injected readback failure"));
 }
 
-/// `MGRAS_GPU_CHECK_EACH=1`: compare after every primitive, not every step.
+/// `IRIS_MGRAS_GPU_CHECK_EACH=1`: compare after every primitive, not every step.
 fn each() -> bool {
-    std::env::var("MGRAS_GPU_CHECK_EACH").is_ok()
+    iris_env::MGRAS_GPU_CHECK_EACH.on()
 }
+
 
 fn sweep(prim: Prim, salt: u64, steps: usize, tex_bias: f64, loads: bool) {
     let Some(g) = gpu() else { return };

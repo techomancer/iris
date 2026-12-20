@@ -452,7 +452,7 @@ impl SessionController {
 
     /// The executor this build runs guests on, for the status-bar chip.
     pub fn executor() -> &'static str {
-        let jit_off = std::env::var_os("IRIS_NO_JIT").is_some();
+        let jit_off = !iris::env_vars::GFX_JIT.on();
         if iris::build_features::JITV2 && !jit_off {
             "jitv2"
         } else if iris::build_features::LIGHTNING {

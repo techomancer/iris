@@ -16,7 +16,7 @@ Drawing time (replay "(x s drawing)"):
 | | before | after |
 |---|---|---|
 | CPU unit, inline | 2.55 s | 2.49 s |
-| CPU unit, threads (`VPRO_REPLAY_THREADS`) | 3.90 s | 3.22 s |
+| CPU unit, threads (`IRIS_VPRO_REPLAY_THREADS`) | 3.90 s | 3.22 s |
 | GPU unit | 6.09 s | 2.51 s |
 | GPU records / batches | 4.18M / 1218 | 345k / 285 |
 
@@ -35,8 +35,8 @@ Open:
   by 1 in one channel (0xff30386c CPU, 0xff30386d GPU). It is first
   visible after record 7,611,589, the GL_END of a GL_POLYGON triangle;
   word offset 0xb363ec of board memory. `ignore/perf/bisect.sh` found it
-  (it bisects VPRO_REPLAY_LIMIT on the final memory hash), and
-  `VPRO_REPLAY_DUMP` diffs the boards. Everything before agrees. Likely
+  (it bisects IRIS_VPRO_REPLAY_LIMIT on the final memory hash), and
+  `IRIS_VPRO_REPLAY_DUMP` diffs the boards. Everything before agrees. Likely
   smooth colour interpolation or rounding in the triangle kernel.
 - **The threaded CPU unit is slower than inline** (3.2 s against 2.5 s).
   Single-pixel line quads through `QuadRing` cost more in hand-off than

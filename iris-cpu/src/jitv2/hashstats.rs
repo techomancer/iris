@@ -47,8 +47,7 @@ pub fn note_compile_time(d: std::time::Duration) {
 const REPORT_EVERY: u64 = 500;
 
 pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| matches!(std::env::var("IRIS_JIT_HASHSTATS").as_deref(), Ok("1")))
+    iris_env::JIT_HASHSTATS.on()
 }
 
 struct Seen {
@@ -84,7 +83,7 @@ struct Stats {
 fn log_line(kp: u64, pfn: u32, epoch: u64, entries: &[u64; BITMAP_WORDS], fr1: bool, instrs: usize) {
     static LOG: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
     let log = LOG.get_or_init(|| {
-        std::env::var_os("IRIS_JIT_HASHSTATS_LOG").and_then(|p| {
+        iris_env::JIT_HASHSTATS_LOG.get().and_then(|p| {
             std::fs::OpenOptions::new().create(true).append(true).open(p).ok().map(Mutex::new)
         })
     });

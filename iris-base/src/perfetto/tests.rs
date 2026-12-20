@@ -222,14 +222,14 @@ fn parse_args() {
     assert!(parse_start_args(&["x", "nope"]).is_err());
 }
 
-/// Writes a small multi-thread trace to `$IRIS_PERFETTO_DEMO` for checking
+/// Writes a small multi-thread trace to `$IRIS_TEST_PERFETTO_DEMO` for checking
 /// with the real trace processor or ui.perfetto.dev:
-/// `IRIS_PERFETTO_DEMO=/tmp/demo.pftrace cargo test --features perfetto -- --ignored demo_trace`
+/// `IRIS_TEST_PERFETTO_DEMO=/tmp/demo.pftrace cargo test --features perfetto -- --ignored demo_trace`
 #[test]
 #[ignore]
 fn demo_trace() {
     let _g = SERIAL.lock();
-    let path = std::env::var("IRIS_PERFETTO_DEMO").expect("set IRIS_PERFETTO_DEMO");
+    let path = iris_env::TEST_PERFETTO_DEMO.get().expect("set IRIS_TEST_PERFETTO_DEMO");
     static OUTER: EventDef = EventDef::new("outer", cat::CPU).with_arg("i");
     static INNER: EventDef = EventDef::new("inner", cat::JIT);
     static DMA: EventDef = EventDef::new("dma busy", cat::DMA).on_track("DMA channel");

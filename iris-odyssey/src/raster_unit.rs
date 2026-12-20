@@ -591,9 +591,9 @@ impl RasterQueue {
     }
 
     /// Start the raster thread and the back end's (pipe/thread.rs);
-    /// IRIS_ODSY_BACKEND=inline keeps the back end on the raster thread.
+    /// IRIS_VPRO_BACKEND=inline keeps the back end on the raster thread.
     pub fn start(self: &std::sync::Arc<Self>) {
-        self.start_threads(std::env::var("IRIS_ODSY_BACKEND").as_deref() != Ok("inline"));
+        self.start_threads(!iris_env::VPRO_BACKEND.is("inline"));
     }
 
     /// The fragment pipeline's workers and tile size for the next start.
@@ -620,7 +620,7 @@ impl RasterQueue {
         if ctx.ring.is_none() && backend {
             // The shader's thread shades in the ring, so it comes with the
             // back end's.
-            let shader = std::env::var("IRIS_ODSY_SHADER").as_deref() != Ok("inline");
+            let shader = !iris_env::VPRO_SHADER.is("inline");
 
             ctx.ring = Some(super::pipe::ring::QuadRing::start(shader, self.pool.0.load(SeqCst) as usize, self.pool.1.load(SeqCst)));
         }

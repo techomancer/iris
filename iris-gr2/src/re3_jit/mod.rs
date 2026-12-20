@@ -21,7 +21,7 @@
 //! process-wide map; a span whose shader is not ready yet runs in the
 //! interpreter. `IRIS_GR2_JIT=off|sync|async` picks the mode (`sync`
 //! compiles on first use and waits, for tests and comparisons), as does the
-//! monitor's `gr2 jit`. `IRIS_NO_JIT` forces it off, as it does the other
+//! monitor's `gr2 jit`. `IRIS_GFX_JIT=0` forces it off, as it does the other
 //! graphics JITs.
 
 pub mod compiler;
@@ -44,10 +44,10 @@ pub const MODE_ASYNC: u32 = 1;
 /// Compile on first use and wait (tests, comparisons).
 pub const MODE_SYNC: u32 = 2;
 
-/// Whether the host forbids JIT code (`IRIS_NO_JIT`): off then, whatever
-/// `IRIS_GR2_JIT` or `gr2 jit` ask for.
+/// Whether the host forbids JIT code (`IRIS_GFX_JIT=0`, or the GUI turning
+/// it off): off then, whatever `IRIS_GR2_JIT` or `gr2 jit` ask for.
 pub fn forbidden() -> bool {
-    std::env::var_os("IRIS_NO_JIT").is_some()
+    !iris_env::GFX_JIT.on()
 }
 
 /// The mode a new board starts in: off if `forbidden`, else `IRIS_GR2_JIT`,
@@ -56,10 +56,11 @@ pub fn default_mode() -> u32 {
     if forbidden() {
         return MODE_OFF;
     }
-    match std::env::var("IRIS_GR2_JIT").as_deref() {
-        Ok("off") | Ok("0") => MODE_OFF,
-        Ok("sync") => MODE_SYNC,
-        Ok("async") | Ok("on") | Ok("1") => MODE_ASYNC,
+    match iris_env::GR2_JIT.get() {
+        Some("off") | Some("0") => MODE_OFF,
+        Some("sync") => MODE_SYNC,
+        Some("async") | Some("on") | Some("1") => MODE_ASYNC,
+
         _ if cfg!(test) => MODE_OFF,
         _ => MODE_ASYNC,
     }

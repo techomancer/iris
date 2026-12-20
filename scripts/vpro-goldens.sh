@@ -38,16 +38,16 @@ check)
     cargo_test -- golden
     ;;
 tolerance)
-    cargo_test VPRO_GOLDEN=tolerance -- golden
+    cargo_test IRIS_VPRO_GOLDEN=tolerance -- golden
     ;;
 bless)
-    cargo_test VPRO_GOLDEN_BLESS=1 -- golden::bless --ignored --nocapture
+    cargo_test IRIS_VPRO_GOLDEN_BLESS=1 -- golden::bless --ignored --nocapture
     ;;
 replay)
-    cargo_test VPRO_REPLAY_REQUIRE=1 -- golden::replay::recorded_sessions --nocapture
+    cargo_test IRIS_VPRO_REPLAY_REQUIRE=1 -- golden::replay::recorded_sessions --nocapture
     ;;
 replay-bless)
-    cargo_test VPRO_REPLAY_BLESS=1 -- golden::replay::replay_bless --ignored --nocapture
+    cargo_test IRIS_VPRO_REPLAY_BLESS=1 -- golden::replay::replay_bless --ignored --nocapture
     ;;
 *)
     sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'

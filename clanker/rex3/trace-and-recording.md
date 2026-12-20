@@ -7,8 +7,8 @@ wrappers call bus_* directly and none of this is compiled.
 Same monitor syntax as gr2/mgras:
   rex trace <file> [gfifo,cpu|all]   rex trace off|flush
   rex rec <file>[.txt]               rex rec mark|off      (`--startup "rex rec <file>"` from power-on)
-  REX3_REPLAY=<file> cargo test -p iris-ng1 --lib --features gputrace rex3_replay_file -- --ignored --nocapture
-    (REX3_REPLAY_ENGINE=interp|jit|resident, REX3_REPLAY_TRACE, REX3_REPLAY_NOCHECK)
+  IRIS_REX_REPLAY=<file> cargo test -p iris-ng1 --lib --features gputrace rex3_replay_file -- --ignored --nocapture
+    (IRIS_REX_REPLAY_ENGINE=interp|jit|resident, IRIS_REX_REPLAY_TRACE, IRIS_REX_REPLAY_NOCHECK)
 `rex buslog` is gone; the GF trace lines replace rex3.log (bulk-transfer
 lines keep the same word-count/first/last text).
 

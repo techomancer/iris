@@ -9,6 +9,8 @@ publish = false
 # Tests only: the checks read artifacts that are already built, so this crate
 # must never depend on iris (that would make `cargo test` rebuild it).
 [dev-dependencies]
+# The environment-variable table: no dependencies of its own, so it costs no rebuild of iris.
+iris-env = { path = "../iris-env" }
 iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "instr_info"] }
 object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
 regex = "1"

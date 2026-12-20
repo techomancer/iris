@@ -1504,10 +1504,9 @@ impl NfsServer {
     }
 }
 
-/// `IRIS_NFS_TRACE` set: every call and reply goes to stderr in hex.
+/// `IRIS_NET_NFS_TRACE` set: every call and reply goes to stderr in hex.
 pub(crate) fn trace_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("IRIS_NFS_TRACE").is_some())
+    iris_env::NET_NFS_TRACE.on()
 }
 
 /// Whether a procedure is safe to re-run (so it skips the dedup cache). Version-

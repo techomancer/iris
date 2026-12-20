@@ -27,8 +27,8 @@ the block brings back the same bytes. Any new GPU path that writes id or
 overlay bytes must do the same, or the front end must read them back first.
 
 **How it was found.** Short guest recordings of the failing cases
-(`vpro rec`), replayed on both units with `VPRO_REPLAY_WRITES` hashing the
+(`vpro rec`), replayed on both units with `IRIS_VPRO_REPLAY_WRITES` hashing the
 board's writes to guest memory; three diverged. The regression test
 `the_raster_units_agree_on_recorded_sessions` replays local recordings on
 the CPU unit, the GPU unit and the GPU unit with live-style slice ends
-(`VPRO_REPLAY_TICK`) and compares host writes and memory.
+(`IRIS_VPRO_REPLAY_TICK`) and compares host writes and memory.

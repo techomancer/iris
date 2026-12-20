@@ -1952,7 +1952,7 @@ mod controller_lifetime_tests {
         assert_eq!(counted(), Some(1), "nothing has flushed yet: the second sector is only appended");
 
         // The handler would otherwise exit this test process.
-        std::env::set_var("IRIS_NO_EXIT_ON_POWEROFF", "1");
+        iris_env::EXIT_ON_POWEROFF.set(false);
         machine.register_system_controller();
         machine.event_tx.send(crate::traits::MachineEvent::PowerOff).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -2033,8 +2033,7 @@ mod production_newport_wgpu_tests {
         cfg.ci = true;
         cfg.monitor_port = Some(0);
         cfg.graphics.raster = crate::config::RasterUnit::Wgpu;
-        cfg.graphics.gpu_backend = std::env::var("REX3_RESIDENT_BACKEND")
-            .unwrap_or_else(|_| "vulkan".into());
+        cfg.graphics.gpu_backend = iris_env::REX_RESIDENT_BACKEND.get().unwrap_or("vulkan").into();
         cfg
     }
 

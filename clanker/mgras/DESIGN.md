@@ -78,9 +78,9 @@ each with its own 12MB; scanline y belongs to RE4 y % 2 (ignore/gr4/PP1.h
     both heads and both busy flags), and read raster state through engine 0.
     Engine 0 alone traces and counts.
   - IRIS_MGRAS_ENGINES=1 runs a Maximum Impact on one RSS thread (same
-    memory layout). MGRAS_TEST_BOARD=max runs mgras_tests on two engines;
-    MGRAS_REPLAY_BOARD=max replays goldens on them (desktop2: 35/35, same
-    hashes), MGRAS_REPLAY_NOCHECK=1 times a mid-session recording. A 2-engine
+    memory layout). IRIS_MGRAS_TEST_BOARD=max runs mgras_tests on two engines;
+    IRIS_MGRAS_REPLAY_BOARD=max replays goldens on them (desktop2: 35/35, same
+    hashes), IRIS_MGRAS_REPLAY_NOCHECK=1 times a mid-session recording. A 2-engine
     replay of a gltest fill/triangle session: same final state, 1.75x faster.
   - Solid and High expose one fitted GE11 diagnostic port; Maximum exposes
     two. An absent port no longer aliases GE0. Geometry work still converges
@@ -150,7 +150,7 @@ Deliberate behaviour changes (2D fixes) make old goldens fail from the
 first checkpoint after the changed drawing: check the replayed screen
 against the capture's PNGs (diff the changed pixels), then re-capture.
 Every refactor step must replay them bit-exact:
-  MGRAS_REPLAY=ignore/mgras-golden/dense.rec cargo test --release -p iris-mgras mgras_replay_file -- --nocapture
+  IRIS_MGRAS_REPLAY=ignore/mgras-golden/dense.rec cargo test --release -p iris-mgras mgras_replay_file -- --nocapture
 
 phases:
   - goldens from the single-threaded model

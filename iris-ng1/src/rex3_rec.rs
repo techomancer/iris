@@ -9,15 +9,15 @@
 //! at any time: the recording opens with the board's state (`S`), so it does
 //! not have to start at power-on. `--startup "rex rec <file>"` starts one
 //! before the CPU runs. Replay:
-//! `REX3_REPLAY=<file> cargo test -p iris --lib --features gputrace rex3_replay_file -- --ignored --nocapture`
-//! (`REX3_REPLAY_OUT=<dir>` saves the final framebuffers there,
-//! `REX3_REPLAY_TRACE=<file>` writes the annotated trace of the replay,
-//! `REX3_REPLAY_ENGINE=interp|jit|resident` picks the draw path
+//! `IRIS_REX_REPLAY=<file> cargo test -p iris --lib --features gputrace rex3_replay_file -- --ignored --nocapture`
+//! (`IRIS_REX_REPLAY_OUT=<dir>` saves the final framebuffers there,
+//! `IRIS_REX_REPLAY_TRACE=<file>` writes the annotated trace of the replay,
+//! `IRIS_REX_REPLAY_ENGINE=interp|jit|resident` picks the draw path
 //! (`resident` is the GPU raster `raster = "wgpu"` runs, with the `wgpu`
 //! feature, and prints its telemetry),
-//! `REX3_GPU_BACKEND=auto|vulkan|metal|dx12|gl` selects its wgpu backend,
-//! `REX3_REPLAY_NOCHECK=1` skips the checkpoints, `REX3_REPLAY_LIMIT=<n>`
-//! replays only the first n records, `REX3_REPLAY_STATE=<file>` writes the
+//! `IRIS_REX_GPU_BACKEND=auto|vulkan|metal|dx12|gl` selects its wgpu backend,
+//! `IRIS_REX_REPLAY_NOCHECK=1` skips the checkpoints, `IRIS_REX_REPLAY_LIMIT=<n>`
+//! replays only the first n records, `IRIS_REX_REPLAY_STATE=<file>` writes the
 //! final register state as TOML).
 //!
 //! File: `REX3REC\0` + u32 version, then records, little-endian. Offsets are
@@ -706,11 +706,11 @@ pub mod tests {
 
     /// A replay board on the GPU raster: the start state is loaded on the
     /// CPU planes, which activation then seeds the GPU from.
-    /// `REX3_GPU_BACKEND` picks the wgpu backend.
+    /// `IRIS_REX_GPU_BACKEND` picks the wgpu backend.
     #[cfg(feature = "wgpu")]
     fn resident_replay_board(state: Option<&[u8]>) -> Result<ReplayBoard, String> {
         let state = state.map(|s| s.to_vec());
-        let backend = std::env::var("REX3_GPU_BACKEND").unwrap_or_else(|_| "auto".into());
+        let backend = iris_env::REX_GPU_BACKEND.get().unwrap_or("auto").to_string();
         let gpu = iris_display::wgpu::Gpu::new(&iris_display::wgpu::GpuOptions {
             backend: backend.clone(),
             ..Default::default()
@@ -979,26 +979,26 @@ pub mod tests {
         spawn: impl FnOnce(CleanupTask) -> std::io::Result<()>,
     ) -> Result<(), String> {
         let mut recs = load(path).map_err(|e| format!("{path}: {e}"))?;
-        // REX3_REPLAY_LIMIT=<n>: only the first n records (bisecting).
-        if let Some(n) = std::env::var("REX3_REPLAY_LIMIT").ok().and_then(|v| v.parse::<usize>().ok()) {
-            recs.truncate(n);
+        // IRIS_REX_REPLAY_LIMIT=<n>: only the first n records (bisecting).
+        if let Some(n) = iris_env::REX_REPLAY_LIMIT.get() {
+            recs.truncate(n as usize);
         }
-        let engine = match std::env::var("REX3_REPLAY_ENGINE").as_deref() {
-            Ok("interp") => ReplayEngine::Interp,
-            Ok("jit") | Err(_) => ReplayEngine::Jit,
-            Ok("resident") => {
+        let engine = match iris_env::REX_REPLAY_ENGINE.get() {
+            Some("interp") => ReplayEngine::Interp,
+            Some("jit") | None => ReplayEngine::Jit,
+            Some("resident") => {
                 #[cfg(feature = "wgpu")]
                 {
                     ReplayEngine::Resident
                 }
                 #[cfg(not(feature = "wgpu"))]
                 {
-                    return Err("REX3_REPLAY_ENGINE=resident requires cargo --features wgpu".into());
+                    return Err("IRIS_REX_REPLAY_ENGINE=resident requires cargo --features wgpu".into());
                 }
             }
-            Ok(other) => {
+            Some(other) => {
                 return Err(format!(
-                    "REX3_REPLAY_ENGINE={other}: want interp, jit, or resident"
+                    "IRIS_REX_REPLAY_ENGINE={other}: want interp, jit, or resident"
                 ))
             }
         };
@@ -1012,10 +1012,11 @@ pub mod tests {
         let mut board = make_board(start_state(&recs), engine == ReplayEngine::Jit)?;
         let result = (|| {
             let rex = board.rex();
-            if let Ok(t) = std::env::var("REX3_REPLAY_TRACE") {
+            // IRIS_REX_REPLAY_TRACE=<file>: the annotated trace of the replay.
+            if let Some(t) = iris_env::REX_REPLAY_TRACE.get() {
                 rex.start_trace(&t, super::super::trace::TRACE_ALL).map_err(|e| format!("{t}: {e}"))?;
             }
-            let check = std::env::var("REX3_REPLAY_NOCHECK").is_err();
+            let check = !iris_env::REX_REPLAY_NOCHECK.on();
             let t0 = std::time::Instant::now();
             let rep = replay_recs(rex, &recs, check);
             let took = t0.elapsed();
@@ -1026,14 +1027,14 @@ pub mod tests {
             if let Some(p) = png {
                 rex.save_framebuffers_named(std::path::Path::new(p), "replay").map_err(|e| format!("{p}: {e}"))?;
             }
-            // REX3_REPLAY_STATE=<file>: the final register state as TOML, to diff
-            // two replays (engines, or before and after a change).
-            if let Ok(f) = std::env::var("REX3_REPLAY_STATE") {
+            // IRIS_REX_REPLAY_STATE=<file>: the final register state as TOML,
+            // to diff two replays (engines, or before and after a change).
+            if let Some(f) = iris_env::REX_REPLAY_STATE.get() {
                 let mut st = rex.save_state();
                 if let Some(t) = st.as_table_mut() {
                     t.insert("rec_extra".into(), rex.rec_extra());
                 }
-                std::fs::write(&f, toml::to_string(&st).unwrap_or_default()).map_err(|e| format!("{f}: {e}"))?;
+                std::fs::write(f, toml::to_string(&st).unwrap_or_default()).map_err(|e| format!("{f}: {e}"))?;
             }
             #[cfg(feature = "wgpu")]
             if engine == ReplayEngine::Resident {
@@ -1727,11 +1728,12 @@ pub mod tests {
     }
 
     #[test]
-    #[ignore = "optional one-file replay; set REX3_REPLAY and run with --ignored"]
+    #[ignore = "optional one-file replay; set IRIS_REX_REPLAY and run with --ignored"]
     fn rex3_replay_file() {
-        let path = std::env::var("REX3_REPLAY").expect("set REX3_REPLAY to a recording");
-        let png = std::env::var("REX3_REPLAY_OUT").ok();
-        replay(&path, png.as_deref()).unwrap();
+        let path = iris_env::REX_REPLAY.get().expect("set IRIS_REX_REPLAY to a recording");
+        let png = iris_env::REX_REPLAY_OUT.get();
+        replay(path, png).unwrap();
+
     }
 
     fn all() -> Vec<Rec> {

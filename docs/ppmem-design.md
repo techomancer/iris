@@ -389,7 +389,7 @@ mach_vm_map(task, &at, len, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
 
 It is anonymous and zero-filled, every view is the same pages, and
 `VM_FLAGS_OVERWRITE` replaces the range atomically, as `MAP_FIXED` does.
-`IRIS_PPMEM_BACKEND=mach` selects it outside the sandbox, for testing.
+`IRIS_MEM_PPMEM_BACKEND=mach` selects it outside the sandbox, for testing.
 
 ### 7.3 Windows — placeholders, not plain VirtualAlloc
 

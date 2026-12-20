@@ -7,11 +7,11 @@
 //!
 //! Started from the monitor (`mgras rec <file>`, `mgras rec mark`, `mgras rec
 //! off`); `--startup "mgras rec <file>"` records from power-on, which is what
-//! replay needs. Replay: `MGRAS_REPLAY=<file> cargo test --release mgras_replay_file
-//! -- --nocapture` (`MGRAS_REPLAY_OUT=<file.png>` saves the final screen,
-//! `MGRAS_REPLAY_TRACE=<file>` writes the annotated trace of the replay).
-//! After a deliberate change to the board state, `MGRAS_REBASELINE=<in>
-//! MGRAS_REBASELINE_OUT=<out> cargo test --release mgras_rebaseline_file`
+//! replay needs. Replay: `IRIS_MGRAS_REPLAY=<file> cargo test --release mgras_replay_file
+//! -- --nocapture` (`IRIS_MGRAS_REPLAY_OUT=<file.png>` saves the final screen,
+//! `IRIS_MGRAS_REPLAY_TRACE=<file>` writes the annotated trace of the replay).
+//! After a deliberate change to the board state, `IRIS_MGRAS_REBASELINE=<in>
+//! IRIS_MGRAS_REBASELINE_OUT=<out> cargo test --release mgras_rebaseline_file`
 //! re-takes a recording's checkpoints (`rebaseline`).
 //!
 //! File: `MGRASREC` + u32 version, then records, little-endian:
@@ -295,10 +295,10 @@ pub(super) mod tests {
     use crate::traits::BUS_BUSY;
 
     /// A High IMPACT board with its engine threads running (no display);
-    /// Maximum Impact's two raster engines with `MGRAS_TEST_BOARD=max`, to
-    /// run the board tests on them.
+    /// Maximum Impact's two raster engines with `IRIS_MGRAS_TEST_BOARD=max`,
+    /// to run the board tests on them.
     pub fn live_board() -> Arc<Mgras> {
-        let max = std::env::var("MGRAS_TEST_BOARD").is_ok_and(|v| v == "max");
+        let max = iris_env::MGRAS_TEST_BOARD.get() == Some("max");
         live_board_of(if max { GraphicsBoard::MaxImpact } else { GraphicsBoard::HighImpact })
     }
 
@@ -466,21 +466,21 @@ pub(super) mod tests {
     /// checkpoint.
     pub fn replay(path: &str, png: Option<&str>) -> Result<(), String> {
         let recs = load(path).map_err(|e| format!("{path}: {e}"))?;
-        // MGRAS_REPLAY_BOARD=max: replay on Maximum Impact's two raster
+        // IRIS_MGRAS_REPLAY_BOARD=max: replay on Maximum Impact's two raster
         // engines (the recording's drawing must come out the same).
-        let kind = match std::env::var("MGRAS_REPLAY_BOARD").as_deref() {
-            Ok("max") => GraphicsBoard::MaxImpact,
+        let kind = match iris_env::MGRAS_REPLAY_BOARD.get() {
+            Some("max") => GraphicsBoard::MaxImpact,
             _ => GraphicsBoard::HighImpact,
         };
-        // MGRAS_REPLAY_GPU=1: the raster engine on the GPU unit (`wgpu`).
-        let raster = if std::env::var("MGRAS_REPLAY_GPU").is_ok() { crate::gfx_display::RasterUnit::Wgpu } else { crate::gfx_display::RasterUnit::Cpu };
-        // MGRAS_REPLAY_OCTANE=1: the board as the Octane sets it up (a
+        // IRIS_MGRAS_REPLAY_GPU=1: the raster engine on the GPU unit (`wgpu`).
+        let raster = if iris_env::MGRAS_REPLAY_GPU.on() { crate::gfx_display::RasterUnit::Wgpu } else { crate::gfx_display::RasterUnit::Cpu };
+        // IRIS_MGRAS_REPLAY_OCTANE=1: the board as the Octane sets it up (a
         // recording made there).
-        let octane = std::env::var("MGRAS_REPLAY_OCTANE").is_ok();
-        // MGRAS_REPLAY_WARM=1: replay once untimed first, on a board of its
-        // own, so the raster JIT's shaders (kept per process) are compiled
-        // before the timed replay.
-        if std::env::var("MGRAS_REPLAY_WARM").is_ok() {
+        let octane = iris_env::MGRAS_REPLAY_OCTANE.on();
+        // IRIS_MGRAS_REPLAY_WARM=1: replay once untimed first, on a board of
+        // its own, so the raster JIT's shaders (kept per process) are
+        // compiled before the timed replay.
+        if iris_env::MGRAS_REPLAY_WARM.on() {
             let w = live_board_with(kind, raster, octane);
             let t = std::time::Instant::now();
             replay_recs(&w, &recs, false)?;
@@ -488,29 +488,29 @@ pub(super) mod tests {
             eprintln!("{path}: warm-up replay {:.3} s", t.elapsed().as_secs_f64());
         }
         let m = live_board_with(kind, raster, octane);
-        // MGRAS_REPLAY_INIT=<reg>=<val>,...: raster registers to write
+        // IRIS_MGRAS_REPLAY_INIT=<reg>=<val>,...: raster registers to write
         // before the stream (hex), for a recording that starts mid-session
         // after the X server set up registers it never writes again
         // (DRBsize, 0x16e).
-        if let Ok(init) = std::env::var("MGRAS_REPLAY_INIT") {
+        if let Some(init) = iris_env::MGRAS_REPLAY_INIT.get() {
             for kv in init.split(',').filter(|s| !s.is_empty()) {
-                let (r, v) = kv.split_once('=').ok_or(format!("MGRAS_REPLAY_INIT: {kv}"))?;
-                let hex = |s: &str| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).map_err(|e| format!("MGRAS_REPLAY_INIT {s}: {e}"));
+                let (r, v) = kv.split_once('=').ok_or(format!("IRIS_MGRAS_REPLAY_INIT: {kv}"))?;
+                let hex = |s: &str| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).map_err(|e| format!("IRIS_MGRAS_REPLAY_INIT {s}: {e}"));
                 write(&m, 32, crate::hq3::host::RASTER + 4 * hex(r)?, hex(v)? as u64);
             }
         }
-        // MGRAS_REPLAY_TRACE=<file>: the annotated trace of the replay
+        // IRIS_MGRAS_REPLAY_TRACE=<file>: the annotated trace of the replay
         // (`mgras trace`), all categories.
-        // MGRAS_REPLAY_TRACE_MASK: the categories (`mgras trace`'s, e.g.
+        // IRIS_MGRAS_REPLAY_TRACE_MASK: the categories (`mgras trace`'s, e.g.
         // `rss`), all by default.
-        if let Ok(t) = std::env::var("MGRAS_REPLAY_TRACE") {
-            let mask = std::env::var("MGRAS_REPLAY_TRACE_MASK").map_or(Ok(crate::debug::TRACE_ALL), |s| crate::debug::CLASSES.parse(&s))?;
-            m.start_trace(&t, mask).map_err(|e| format!("{t}: {e}"))?;
+        if let Some(t) = iris_env::MGRAS_REPLAY_TRACE.get() {
+            let mask = iris_env::MGRAS_REPLAY_TRACE_MASK.get().map_or(Ok(crate::debug::TRACE_ALL), |s| crate::debug::CLASSES.parse(s))?;
+            m.start_trace(t, mask).map_err(|e| format!("{t}: {e}"))?;
         }
-        // MGRAS_REPLAY_NOCHECK=1: a recording that starts mid-session (its
-        // checkpoints cannot match a fresh board's): replay it for timing
-        // and the final state, unchecked.
-        let check = std::env::var("MGRAS_REPLAY_NOCHECK").is_err();
+        // IRIS_MGRAS_REPLAY_NOCHECK=1: a recording that starts mid-session
+        // (its checkpoints cannot match a fresh board's): replay it for
+        // timing and the final state, unchecked.
+        let check = !iris_env::MGRAS_REPLAY_NOCHECK.on();
         let t0 = std::time::Instant::now();
         // On the GPU unit, at every checkpoint: the GPU scan-out's frame
         // must be the CPU compose's of the same memory.
@@ -518,8 +518,8 @@ pub(super) mod tests {
         let mut frames = 0usize;
         #[cfg_attr(not(feature = "wgpu"), allow(unused_mut))]
         let mut scan_bad: Vec<String> = Vec::new();
-        // MGRAS_REPLAY_NOSCAN=1: no scan-out comparisons (timing).
-        let scan = std::env::var("MGRAS_REPLAY_NOSCAN").is_err();
+        // IRIS_MGRAS_REPLAY_NOSCAN=1: no scan-out comparisons (timing).
+        let scan = !iris_env::MGRAS_REPLAY_NOSCAN.on();
         #[cfg_attr(not(feature = "wgpu"), allow(unused_mut))]
         let mut compare = |m: &Mgras| {
             #[cfg(feature = "wgpu")]
@@ -531,12 +531,12 @@ pub(super) mod tests {
             }
             let _ = (m, scan);
         };
-        // MGRAS_REPLAY_HASHES_OUT=<file>: every checkpoint's state hash
-        // (hex, a line each); MGRAS_REPLAY_HASHES_IN=<file>: compare with
-        // such a list (a replay of a mid-session recording on another
+        // IRIS_MGRAS_REPLAY_HASHES_OUT=<file>: every checkpoint's state hash
+        // (hex, a line each); IRIS_MGRAS_REPLAY_HASHES_IN=<file>: compare
+        // with such a list (a replay of a mid-session recording on another
         // engine), reporting the first checkpoint that differs.
-        let hashes_out = std::env::var("MGRAS_REPLAY_HASHES_OUT").ok();
-        let hashes_in: Option<Vec<String>> = std::env::var("MGRAS_REPLAY_HASHES_IN").ok().map(|f| std::fs::read_to_string(f).unwrap_or_default().lines().map(str::to_owned).collect());
+        let hashes_out = iris_env::MGRAS_REPLAY_HASHES_OUT.get();
+        let hashes_in: Option<Vec<String>> = iris_env::MGRAS_REPLAY_HASHES_IN.get().map(|f| std::fs::read_to_string(f).unwrap_or_default().lines().map(str::to_owned).collect());
         let mut taken: Vec<String> = Vec::new();
         let mut first_diff: Option<usize> = None;
         let mut checkpoint = |m: &Mgras| {
@@ -551,11 +551,11 @@ pub(super) mod tests {
                 }
                 taken.push(h);
             }
-            // MGRAS_REPLAY_DUMP_AT=<n> with MGRAS_REPLAY_DUMP=<file>: pixel
-            // memory (u64 words, little-endian) and the clip IDs after
+            // IRIS_MGRAS_REPLAY_DUMP_AT=<n> with IRIS_MGRAS_REPLAY_DUMP=<file>:
+            // pixel memory (u64 words, little-endian) and the clip IDs after
             // checkpoint n, synced from the GPU unit where one draws.
-            if let (Ok(n), Ok(f)) = (std::env::var("MGRAS_REPLAY_DUMP_AT"), std::env::var("MGRAS_REPLAY_DUMP")) {
-                if n.parse::<usize>().ok() == Some(taken.len().saturating_sub(1)) {
+            if let (Some(n), Some(f)) = (iris_env::MGRAS_REPLAY_DUMP_AT.get(), iris_env::MGRAS_REPLAY_DUMP.get()) {
+                if n == taken.len().saturating_sub(1) as u64 {
                     let _sub = m.submit.lock();
                     m.wait_idle();
                     m.mirror_sync(
@@ -669,21 +669,22 @@ pub(super) mod tests {
         Ok(hashes.len())
     }
 
-    /// MGRAS_REBASELINE=<in> MGRAS_REBASELINE_OUT=<out> cargo test --release
-    /// mgras_rebaseline_file -- --nocapture: see `rebaseline`.
+    /// IRIS_MGRAS_REBASELINE=<in> IRIS_MGRAS_REBASELINE_OUT=<out> cargo test
+    /// --release mgras_rebaseline_file -- --nocapture: see `rebaseline`.
     #[test]
     fn mgras_rebaseline_file() {
-        let Ok(path) = std::env::var("MGRAS_REBASELINE") else { return };
-        let out = std::env::var("MGRAS_REBASELINE_OUT").expect("MGRAS_REBASELINE_OUT");
+        let Some(path) = iris_env::MGRAS_REBASELINE.get() else { return };
+        let out = iris_env::MGRAS_REBASELINE_OUT.get().expect("IRIS_MGRAS_REBASELINE_OUT");
         let n = rebaseline(&path, &out).unwrap();
         eprintln!("{path}: {n} checkpoints re-taken into {out}");
     }
 
     #[test]
     fn mgras_replay_file() {
-        let Ok(path) = std::env::var("MGRAS_REPLAY") else { return };
-        let png = std::env::var("MGRAS_REPLAY_OUT").ok();
-        replay(&path, png.as_deref()).unwrap();
+        let Some(path) = iris_env::MGRAS_REPLAY.get() else { return };
+        let png = iris_env::MGRAS_REPLAY_OUT.get();
+        replay(path, png).unwrap();
+
     }
 
     const ALL: [Rec; 8] = [

@@ -96,8 +96,8 @@ lines, both engines), test_fline_fsn_label_stroke.
 MAME is no reference here: its line code ignores ZPATTERN and steps x/y in
 1/16-pixel units, which hides any wrong first step.
 
-Also found with fsn.rec (REX3_REPLAY_ENGINE=interp vs jit, bisected with
-REX3_REPLAY_LIMIT, diffed with REX3_REPLAY_STATE): the Cranelift shader ended
+Also found with fsn.rec (IRIS_REX_REPLAY_ENGINE=interp vs jit, bisected with
+IRIS_REX_REPLAY_LIMIT, diffed with IRIS_REX_REPLAY_STATE): the Cranelift shader ended
 a SPAN like a BLOCK row (x back to XSAVE, y + 1); a span leaves XSTART one
 past XEND and YSTART alone (spec §3.5.3, draw_span, MAME). And at a row end
 it left a disabled pattern's bit position stale where the interpreter

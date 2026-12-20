@@ -615,7 +615,7 @@ impl MaceAudio {
                 // A channel that is not running has no rate yet; it sets
                 // its own when it first plays.
                 let open_rates = rates.map(|r| if r == 0 { IDLE_RATE } else { r });
-                p.out = crate::host_audio::open_outputs(&cfg, "O2 audio", 2, &open_rates, "IRIS_O2_AUDIO_CAPTURE");
+                p.out = crate::host_audio::open_outputs(&cfg, "O2 audio", 2, &open_rates, &iris_env::AUDIO_CAPTURE_MACE);
             }
         }
         let Some(outs) = p.out.as_mut() else { return };

@@ -1501,32 +1501,32 @@ impl Drop for TestListDeny {
 #[test]
 #[ignore = "internal child for the explicitly selected filesystem security test"]
 fn rex3_corpus_junction_mutator_child() {
-    let link = std::env::var_os("REX3_CORPUS_MUTATOR_LINK").expect("child link");
-    let target = std::env::var_os("REX3_CORPUS_MUTATOR_TARGET").expect("child target");
-    let dir = open_test_junction(Path::new(&link)).expect("attribute-only directory open");
+    let link = iris_env::REX_CORPUS_MUTATOR_LINK.get().expect("child link");
+    let target = iris_env::REX_CORPUS_MUTATOR_TARGET.get().expect("child target");
+    let dir = open_test_junction(Path::new(link)).expect("attribute-only directory open");
     eprintln!("FILE_WRITE_ATTRIBUTES directory open succeeded");
-    let result = set_test_junction_on_handle(&dir, Path::new(&target));
-    match std::env::var("REX3_CORPUS_MUTATOR_EXPECT").as_deref() {
-        Ok("blocked") => {
+    let result = set_test_junction_on_handle(&dir, Path::new(target));
+    match iris_env::REX_CORPUS_MUTATOR_EXPECT.get() {
+        Some("blocked") => {
             let error = result.expect_err("the held directory accepted a junction");
             assert_eq!(error.raw_os_error(), Some(145), "{error}");
             eprintln!("junction mutation blocked while the anchor keeps the directory nonempty");
         }
-        Ok("nonempty") => {
+        Some("nonempty") => {
             let error = result.expect_err("the directory with its anchor accepted a junction");
             assert_eq!(error.raw_os_error(), Some(145), "{error}");
             eprintln!("junction mutation still blocked after guard release while anchor remains");
         }
-        Ok("allowed") => {
+        Some("allowed") => {
             result
                 .expect("junction mutation should succeed after guard release and anchor removal");
             eprintln!("junction mutation succeeded after guard release and anchor removal");
         }
-        Ok("unanchored") => {
+        Some("unanchored") => {
             result.expect("attribute-only mutation should succeed without an anchor");
             eprintln!("attribute-only mutation succeeded against the unanchored directory guard");
         }
-        Ok("unavailable") => {
+        Some("unavailable") => {
             let error = result.expect_err("the junction capability probe disagreed with the child");
             assert!(
                 junction_unavailable(&error),
@@ -1546,9 +1546,9 @@ fn attempt_junction_from_child(link: &Path, target: &Path, expected: &str) {
             "--ignored",
             "--nocapture",
         ])
-        .env("REX3_CORPUS_MUTATOR_LINK", link)
-        .env("REX3_CORPUS_MUTATOR_TARGET", target)
-        .env("REX3_CORPUS_MUTATOR_EXPECT", expected)
+        .env(iris_env::REX_CORPUS_MUTATOR_LINK.name, link)
+        .env(iris_env::REX_CORPUS_MUTATOR_TARGET.name, target)
+        .env(iris_env::REX_CORPUS_MUTATOR_EXPECT.name, expected)
         .output()
         .expect("start junction-mutator process");
     assert!(
@@ -1569,9 +1569,10 @@ fn attempt_junction_from_child(link: &Path, target: &Path, expected: &str) {
 #[ignore = "requires an explicitly selected writable build directory"]
 fn rex3_corpus_filesystem_security() {
     let root = crate::repo_root();
-    let base = std::env::var_os("REX3_CORPUS_IO_DIR")
-        .expect("set REX3_CORPUS_IO_DIR to an existing relative build directory");
-    let base = Path::new(&base);
+    let base = iris_env::REX_CORPUS_IO_DIR
+        .get()
+        .expect("set IRIS_REX_CORPUS_IO_DIR to an existing relative build directory");
+    let base = Path::new(base);
     let parent = SafeDirectory::open(root, base).expect("safe filesystem-test parent");
     let relative = base.join(format!("rex3-corpus-io-{}", std::process::id()));
     let scratch = root.join(&relative);
@@ -1796,7 +1797,8 @@ fn rex3_corpus_filesystem_security() {
     let anchor_before = std::fs::read(generated_dir.join(OUTPUT_ANCHOR)).unwrap();
     let generator = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["rex3_corpus_generate", "--ignored", "--nocapture"])
-        .env("REX3_CORPUS_OUT", &generated_relative)
+        .env(iris_env::REX_CORPUS_OUT.name, &generated_relative)
+
         .output()
         .expect("start the generator with a pre-provisioned anchor");
     let generator_stdout = String::from_utf8_lossy(&generator.stdout);

@@ -598,7 +598,7 @@ faster overall. Run the current serial-versus-packed comparison with:
 
 ```powershell
 $env:LIBCHDMAN_FORCE_SOURCE = '1'
-$env:REX3_RESIDENT_BACKEND = 'dx12' # or vulkan
+$env:IRIS_REX_RESIDENT_BACKEND = 'dx12' # or vulkan
 cargo test --locked -p iris-ng1 --lib --features wgpu,rex-jit,rexdiag did_expansion_dispatch_latency -- --ignored --nocapture --test-threads=1
 ```
 

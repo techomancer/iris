@@ -1001,10 +1001,11 @@ impl Mgras {
     /// where a row lives in pixel memory follows DRBsize (`Buffer::locate`),
     /// not the thread count, and the threads share pixel memory and TRAM.
     fn engines_for(board: GraphicsBoard) -> usize {
-        match std::env::var("IRIS_MGRAS_ENGINES").ok().as_deref().map(str::trim) {
-            Some("1") => 1,
-            Some("2") => 2,
-            Some("4") => 4,
+        match iris_env::MGRAS_ENGINES.get() {
+            Some(1) => 1,
+            Some(2) => 2,
+            Some(4) => 4,
+
             _ if board == GraphicsBoard::MaxImpact => 2,
             _ => 1,
         }
