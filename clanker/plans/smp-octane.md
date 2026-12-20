@@ -624,7 +624,12 @@ into `docs/datasheets/octane/`.
     tools) will see offsets. Re-anchor both cores from one instant at start.
 11. **Snapshots** of a 2-CPU machine need both CPUs parked at a preamble;
     the rendezvous gives that. Resuming a 2-CPU snapshot on a 1-CPU config
-    must be refused.
+    must be refused. *Done 2026-12-20, without a rendezvous:* each CPU thread
+    exits at its own boundary and memory is read after both; HEART's load
+    puts back the per-CPU levels and disable holds, and the saved Cause has
+    no host request bits. States `cpu`, `cpu1`; manifest `cpus` (written only
+    above 1). Checked live: IRIX 6.5.22, a counter pinned to each CPU, save,
+    load, both resume from the saved counts.
 12. **No reference emulator.** MAME and QEMU have no Octane; the only
     oracle for the PROM's MP path is the PROM itself. Make the HEART MP
     registers monitor-visible from the start (`heart` command: per-CPU

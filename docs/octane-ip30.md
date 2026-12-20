@@ -205,8 +205,7 @@ board, two processors, an IRIX release, no VPro beside an IMPACT), so the pair
 takes one processor or two and any board may sit beside any other. The board in
 `slot_ab` is head 0 and the one in `slot_cd` head 1 (the higher port first is a guess; iris-ci `screenshot head=1`,
 a second window, the GUI's side-by-side view). With two boards the monitor takes
-a slot first, `vpro slot_cd status`, and a bare `vpro` means the first. A
-two-processor Octane cannot be saved to a snapshot yet.
+a slot first, `vpro slot_cd status`, and a bare `vpro` means the first.
 
 A second IMPACT goes the same way: an `impact` entry at `slot_b`, `slot_c` or
 `slot_d` adds a board to the default one, or to the one another entry names, and
@@ -329,9 +328,9 @@ through its event channel. `HACKING.md` lists the thread names.
 - RAD audio input records silence; only the analog output reaches the host.
 - Board identity records carry made-up barcodes and serial numbers.
 - Snapshots (the monitor's `save` and `load`, iris-ci's `save`, `restore` and
-  `rollback`) cover a one-processor Octane, including IMPACT or VPro
-  V6/V8/V10/V12 graphics. A two-processor Octane and virtio-serial are refused
-  with the reason.
+  `rollback`) cover the Octane with one or two processors, including IMPACT
+  or VPro V6/V8/V10/V12 graphics. A snapshot loads only with the processor
+  count it was taken with. virtio-serial is refused with the reason.
   Restoring also rewrites the configured flash and NVRAM files, and the
   guest's clocks resume from the time they showed at the save.
 

@@ -1002,7 +1002,7 @@ impl OctaneMachine {
 }
 
 // Snapshots of the Octane, in the O2's format: a manifest naming the
-// machine, the CPU and the board's devices as postcard tables, all RAM as
+// machine, each CPU (`cpu`, `cpu1`) and the board's devices as postcard tables, all RAM as
 // one chunk list in the shared store, the boot flash's bytes, and each SCSI
 // controller's copy-on-write overlays. Written to `saves/<name>/` under the
 // current directory, like the other machines' snapshots.
@@ -1012,18 +1012,20 @@ impl OctaneMachine {
 // state in the devices is saved relative to the stop, so the guest's clocks
 // resume where they stopped.
 //
-// Not supported, and refused with the reason: two processors (the stop does
-// not yet bring both to a common instruction boundary that a snapshot can
-// record). In a jitv2 build, putting memory back bumps every page's generation,
-// so code compiled from the memory before the load is not run.
+// With two processors each thread exits at its own instruction boundary, one
+// after the other; memory is read only once both have. That is a state the
+// machine could have reached with the second processor running a little
+// longer, as processors that share nothing but memory and HEART do. Neither
+// keeps a request of the host's: the saved Cause holds only the guest's lines,
+// and HEART's load puts back each processor's interrupt levels and the holds
+// of its disable bits. A snapshot loads only with the processor count it was
+// taken with. In a jitv2 build, putting memory back bumps every page's
+// generation, so code compiled from the memory before the load is not run.
 
-/// Why an Octane with this configuration cannot be saved, when it cannot.
-fn snapshot_refusal_for(_impact: bool, _vpro: bool, cpus: usize) -> Option<String> {
-    if cpus > 1 {
-        return Some("snapshots of a two-processor Octane are not supported yet: \
-            the stop does not bring both processors to one recorded instruction boundary".into());
-    }
-    None
+/// The state a snapshot keeps processor `n` in: `cpu` for the first, as a
+/// one-processor snapshot always had it, then `cpu1`.
+fn cpu_state(n: usize) -> String {
+    if n == 0 { "cpu".into() } else { format!("cpu{n}") }
 }
 
 /// The state a snapshot keeps a board's metadata in. A lone board in slot B keeps `kind`, the name it always had; any
@@ -1207,12 +1209,13 @@ impl Workstation for OctaneMachine {
         self
     }
     fn snapshot_refusal(&self) -> Option<String> {
-        snapshot_refusal_for(!self.gfx.is_empty(), !self.vpro.is_empty(), self.cpus.len()).or_else(|| self.cards.snapshot_blocker())
+        self.cards.snapshot_blocker()
     }
     fn snapshot_layout(&self) -> crate::snapshot::Layout {
         use crate::snapshot::BoardList;
         let cpu = &self.cpus[0];
-        let mut states = vec!["cpu".to_string(), "octane".into()];
+        let mut states: Vec<String> = (0..self.cpus.len()).map(cpu_state).collect();
+        states.push("octane".into());
         states.extend((!self.cards.is_empty()).then(|| "cards".to_string()));
         let impact = self.gfx.iter().map(|(at, _)| (board_state("impact", at, self.gfx.len()), BoardList::Impact));
         let vpro = self.vpro.iter().map(|(at, _)| (board_state("vpro", at, self.vpro.len()), BoardList::Vpro));
@@ -1222,6 +1225,7 @@ impl Workstation for OctaneMachine {
             slots: self.cards.manifest(),
             nvram: Some(self.nvram_path.clone()),
             cpu: (cpu.model_name().into(), cpu.cache_kind().into()),
+            cpus: self.cpus.len(),
             states,
             files: vec![("flash.bin".into(), self.flash.size())],
             memory: vec![self.ram.bank_words().iter().map(|b| b.len()).sum()],
@@ -1231,7 +1235,8 @@ impl Workstation for OctaneMachine {
     }
     fn capture(&self) -> Result<crate::snapshot::Image<'_>, String> {
         use crate::snapshot::{Board, BoardList};
-        let mut states = vec![("cpu".to_string(), self.cpus[0].save_state()), ("octane".into(), self.save_board())];
+        let mut states: Vec<_> = self.cpus.iter().enumerate().map(|(n, c)| (cpu_state(n), c.save_state())).collect();
+        states.push(("octane".into(), self.save_board()));
         if !self.cards.is_empty() {
             states.push(("cards".into(), self.cards.save_state()));
         }
@@ -1247,7 +1252,10 @@ impl Workstation for OctaneMachine {
     }
     fn apply_image(&mut self, image: &crate::snapshot::Image) -> Result<(), String> {
         self.power_on_all();
-        self.cpus[0].load_state(image.state("cpu")?).map_err(|e| format!("cpu: {e}"))?;
+        for (n, c) in self.cpus.iter().enumerate() {
+            let name = cpu_state(n);
+            c.load_state(image.state(&name)?).map_err(|e| format!("{name}: {e}"))?;
+        }
         self.flash.restore_contents(image.file("flash.bin")?)?;
         self.ram.restore_bank_words(&image.memory[0].1)?;
         let none = toml::Value::Table(Default::default());
@@ -1723,6 +1731,48 @@ mod snapshot_tests {
         }).unwrap().join().unwrap();
     }
 
+    /// Two processors: run both some way, interleaved, save, restore into a
+    /// fresh two-processor machine. Each processor and memory come back
+    /// exactly, the two machines agree as both run on, and a one-processor
+    /// Octane refuses the snapshot before it is touched.
+    #[cfg(feature = "embedded-proms")]
+    #[test]
+    fn a_restored_two_processor_octane_continues_from_the_saved_state() {
+        let prom = prom();
+        std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+            let dir = scratch("continue-smp");
+            let two = |cfg: &mut MachineConfig| cfg.machine.cpus = Some(2);
+            let run = |m: &OctaneMachine, n: u64| {
+                for _ in 0..4 {
+                    for c in &m.cpus {
+                        c.step_n_inline(n).unwrap();
+                    }
+                }
+            };
+            let all = |m: &OctaneMachine| (m.cpus.iter().map(|c| c.save_state()).collect::<Vec<_>>(), digest(m).1);
+            let mut a = machine_with(&prom, &dir, two);
+            assert_eq!(a.cpus.len(), 2);
+            run(&a, 500_000);
+            crate::snapshot::save_in(&mut a, &dir.join("saves"), "smp").unwrap();
+            let manifest = crate::snapshot::Snapshot::new(dir.join("saves/smp")).read_manifest().unwrap().unwrap();
+            assert_eq!(manifest.cpus, 2);
+            assert!(dir.join("saves/smp/cpu1.bin").exists(), "the second processor has its own state");
+            let saved = all(&a);
+            assert_ne!(saved.0[0], saved.0[1], "the two processors are in different places");
+            let mut b = machine_with(&prom, &dir, two);
+            let snap = crate::snapshot::read(&b, &dir.join("saves"), "smp").unwrap();
+            b.apply_image(&snap.image).unwrap();
+            assert_eq!(all(&b), saved, "the restore puts back both processors and memory");
+            run(&a, 250_000);
+            run(&b, 250_000);
+            assert_eq!(all(&a), all(&b));
+
+            let one = machine(&prom, &dir);
+            let e = crate::snapshot::read(&one, &dir.join("saves"), "smp").err().expect("a one-processor Octane refuses it");
+            assert!(e.contains("cpus = 2"), "{e}");
+        }).unwrap().join().unwrap();
+    }
+
     /// `[nvme]` puts a card in a slot of an option board, behind a
     /// PCI-to-PCI bridge when asked, and in no slot of the onboard Bridge. The
     /// machine starts and stops it with the other parts and records its disk.
@@ -2101,13 +2151,9 @@ mod snapshot_tests {
     /// building a machine for each: every Octane a test builds holds one of
     /// the process's 64 device-map tables until the process ends.)
     #[test]
-    fn each_refused_case_gives_its_reason() {
-        assert_eq!(snapshot_refusal_for(false, false, 1), None);
-        assert_eq!(snapshot_refusal_for(true, false, 1), None);
-        assert_eq!(snapshot_refusal_for(false, true, 1), None);
-        assert!(snapshot_refusal_for(false, false, 2)
-            .unwrap()
-            .contains("two-processor"));
+    fn each_processor_has_its_own_state() {
+        assert_eq!(cpu_state(0), "cpu", "the first keeps the one-processor name");
+        assert_eq!(cpu_state(1), "cpu1");
     }
 
     /// The Octane wrapper and its IMPACT pipeline return to the saved point.
