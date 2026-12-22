@@ -50,6 +50,14 @@ those never differed.
   than trusting the driver's conversions.
 - Expect denormals to flush on the GPU; nothing in the pipelines produces
   them.
+- **Metal reorders sums** (2026-12-22, Apple M1). wgpu sets no maths mode
+  in `MTLCompileOptions`, so shaders compile with Metal's default fast
+  maths, which may add three terms in another order. `(a + b) + c` then
+  needs the wrap on the first sum, `p(a + b) + c`. Found as one pixel a
+  colour step off in two VPro golden scenes (`blend_triangles_over`,
+  `polygon_stipple`) from the colour weights' `((1.0 - l1) - l2) * iw0 + w1
+  + w2`; the depth and texture-coordinate sums are wrapped the same way
+  now, though the parity tests had passed with them bare.
 
 The parity tests (`cargo test --features wgpu -p iris-odyssey --lib wgpu`) are
 the check: they compare whole board memories word for word.

@@ -109,6 +109,12 @@ fn r64(pi: u32, i: u32) -> I64 {
 
 // Make x's f32 bits observable through a value the compiler cannot fold,
 // so its producing operation is rounded before it joins a sum.
+//
+// A sum of three terms needs it on the first sum too, `p(a + b) + c`: Metal
+// compiles with fast maths, which may add them in another order, and
+// `(a + b) + c` then differs from the CPU's by a unit in rare pixels (two
+// golden scenes, one pixel each, before the colour weights' sum was
+// wrapped). Vulkan and D3D12 only fuse products into sums.
 fn p(x: f32) -> f32 {
     let mask = bitcast<u32>(nc) ^ 0x3f800000u;
     return bitcast<f32>(bitcast<u32>(x) ^ mask);
@@ -169,7 +175,7 @@ fn tex_coords(pi: u32, l1: f32, l2: f32) -> vec4<f32> {
         let v0 = rf(pi, T_TEX + 3u * a);
         let v1 = rf(pi, T_TEX + 3u * a + 1u);
         let v2 = rf(pi, T_TEX + 3u * a + 2u);
-        c[a] = (v0 + p(l1 * (v1 - v0))) + p(l2 * (v2 - v0));
+        c[a] = p(v0 + p(l1 * (v1 - v0))) + p(l2 * (v2 - v0));
     }
     return c;
 }
@@ -228,8 +234,8 @@ fn shade_pixel(pi: u32, si: u32, px: i32, py: i32, s: ShadeIn) -> Frag {
     let none = Frag(false, 0u, vec4<u32>(0u));
     // Triangle::depth4: the planes, the ratio, the slack clamps, the range
     // and the word with the polygon offset.
-    let zz = (rf(pi, T_Z) + p(l1 * rf(pi, T_Z + 1u))) + p(l2 * rf(pi, T_Z + 2u));
-    let dd = (rf(pi, T_D) + p(l1 * rf(pi, T_D + 1u))) + p(l2 * rf(pi, T_D + 2u));
+    let zz = p(rf(pi, T_Z) + p(l1 * rf(pi, T_Z + 1u))) + p(l2 * rf(pi, T_Z + 2u));
+    let dd = p(rf(pi, T_D) + p(l1 * rf(pi, T_D + 1u))) + p(l2 * rf(pi, T_D + 2u));
     var z = div_exact(zz, dd);
     let slack = rf(pi, T_SLACK);
     if z < 0.0 && z >= -slack {
@@ -278,7 +284,7 @@ fn shade_pixel(pi: u32, si: u32, px: i32, py: i32, s: ShadeIn) -> Frag {
         let iw0 = rf(pi, T_IW);
         let w1 = p(l1 * rf(pi, T_IW + 1u));
         let w2 = p(l2 * rf(pi, T_IW + 2u));
-        let sum = (p(((1.0 - l1) - l2) * iw0) + w1) + w2;
+        let sum = p(p(p(p(1.0 - l1) - l2) * iw0) + w1) + w2;
         if sum == 0.0 || !(abs(sum) < bitcast<f32>(0x7f800000u)) {
             return none;
         }

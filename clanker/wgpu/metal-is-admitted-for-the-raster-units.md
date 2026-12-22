@@ -29,6 +29,23 @@ rejections, 0 faults, 0 readbacks.
 A visible window: standalone `iris` and the AppKit shell both show the
 Newport's GPU-composed frames with no readback (`Frame::Gpu`).
 
+## What that run missed
+
+The suites above do not draw the VPro golden scenes on the GPU unit; that
+takes `IRIS_VPRO_GPU=1 cargo test -p iris-odyssey --lib --features wgpu
+golden::scenes`. Run later the same day it failed two of 90 scenes by one
+colour step in one pixel: Metal's fast maths reordering a sum
+([gpu-floats-are-not-the-hosts.md](gpu-floats-are-not-the-hosts.md)). Fixed
+in the kernel, and CI's GPU job runs the scenes now. So VPro was admitted a
+few hours before it was in fact exact; a backend's gate should include the
+scenes.
+
+With `IRIS_VPRO_GPU=1` over the whole suite, three display tests still fail
+(`an_unchanged_frame_is_not_composed_again` and two like it: "frames keep
+being composed"). They fail the same before this work. They are about not
+composing a frame nothing changed, not about its pixels; whether they pass
+on Vulkan with that switch is not known here.
+
 ## What the tests needed (not Metal's fault)
 
 - `resident_plane_raw_pointer_faults_in_child_processes` expected SIGSEGV;
