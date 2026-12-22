@@ -68,8 +68,11 @@ the stub binary leaves the crates unused.
 and `UISupportedInterfaceOrientations` for the phone. Status: run in
 an iPhone 17 simulator (iOS 27.2), upright: the library page, the New Machine
 sheet, the machine's page and small bar, an Indy PROM's screen, pinch zoom
-and the two-finger pan. Not checked: landscape (`simctl` cannot turn it), the
-on-screen keyboard (the simulator had a hardware one), any real iPhone. The
+and the two-finger pan; then landscape (the whole toolbar fits there) and
+the on-screen keyboard in both orientations, typing into the PROM (the
+desktop app's simulator tool turns the device and shows the keyboard, which
+`simctl` cannot). In landscape with the keyboard up about 60 points of
+screen are left: usable only zoomed. Not checked: any real iPhone. The
 iPhone Duo simulator's closed screen is no stand-in for a phone. What the
 phone needed:
 
@@ -92,8 +95,14 @@ phone needed:
   Zoomed in, the pan moves the picture and sends no wheel. The script's
   `zoom:FACTOR` step sets it, and `log` prints it.
 - *The wheel.* The two-finger pan recognises with the pinch, so it sends no
-  wheel while the pinch is active; a first few points before the pinch
-  begins can still reach the guest.
+  wheel while the pinch is active, and fingers on the screen turn nothing
+  for their first `WHEEL_SLACK` points, by when a pinch has been recognised.
+- *Summary page.* A button with a title squeezed beside a path wraps inside
+  a word; at required compression resistance it takes the path's room
+  instead. Browse Files is its picture alone on a phone's width.
+- *The bar before layout.* The machine's page has no width until its first
+  layout, so `refresh` takes a collapsed split view for a small bar then;
+  otherwise the full toolbar flashes during the first push.
 - *Keys bar.* Its nine keys are wider than a phone: the row sits in a
   horizontal `UIScrollView`, at least as wide as the bar, the buttons at
   required compression resistance (a plain stack squeezed them into each

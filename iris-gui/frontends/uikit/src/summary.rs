@@ -129,7 +129,20 @@ fn details(o: &Overview) -> Vec<Retained<UIView>> {
         }
         if let Some(LightTarget::Disk { key } | LightTarget::CdRom { key }) = &r.target {
             if r.browsable {
-                parts.push(view(&ui::command_button(&t!("ov-browse"), ui::icon(Icon::BrowseFiles), &item::id(item::BROWSE_DISK, key))));
+                // Keeps its width: the path beside it gives way (it truncates
+                // in the middle), not the button's title, which would wrap
+                // inside a word.
+                // On a phone's width the picture alone: with its title there
+                // is room for three letters of the path.
+                let phone = objc2_ui_kit::UIScreen::mainScreen(ui::mtm()).bounds().size.width < 500.0;
+                let title = t!("ov-browse");
+                let browse = ui::command_button(if phone { "" } else { &title }, ui::icon(Icon::BrowseFiles), &item::id(item::BROWSE_DISK, key));
+                {
+                    use objc2_ui_kit::NSObjectUIAccessibility;
+                    browse.setAccessibilityLabel(Some(&ui::ns(&title)), ui::mtm());
+                }
+                browse.setContentCompressionResistancePriority_forAxis(1000.0, objc2_ui_kit::UILayoutConstraintAxis::Horizontal);
+                parts.push(view(&browse));
             }
         }
         if r.convertible {

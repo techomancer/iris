@@ -81,6 +81,10 @@ struct Touch {
 /// How far a pinch zooms in: this many points to a guest pixel.
 const ZOOM_POINTS_PER_PIXEL: f32 = 2.0;
 
+/// How far two fingers travel, in points, before they turn the guest's
+/// wheel: by then a pinch has been recognised as one.
+const WHEEL_SLACK: f32 = 24.0;
+
 pub struct State {
     /// Which head this is. Head 0 takes the pointer and the keys.
     head: usize,
@@ -99,6 +103,8 @@ pub struct State {
     touch: Cell<Option<Touch>>,
     /// The pinch, to keep its fingers' drift from turning the guest's wheel.
     pinch: RefCell<Option<Retained<objc2_ui_kit::UIPinchGestureRecognizer>>>,
+    /// What is left of `WHEEL_SLACK` in the two-finger drag under way.
+    wheel_slack: Cell<f32>,
     /// The picture's size when last looked at (`attach`): a new one starts
     /// from the whole picture.
     picture: Cell<Option<(u32, u32)>>,
@@ -276,6 +282,9 @@ define_class!(
             if !matches!(g.state(), UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed) {
                 return;
             }
+            if g.state() == UIGestureRecognizerState::Began {
+                self.ivars().wheel_slack.set(WHEEL_SLACK);
+            }
             let t = g.translationInView(Some(self));
             g.setTranslation_inView(CGPoint::new(0.0, 0.0), Some(self));
             if let Some((px, win)) = self.sizes() {
@@ -292,6 +301,17 @@ define_class!(
             });
             if pinching {
                 return;
+            }
+            // Two fingers on the screen may yet turn out to be a pinch, which
+            // is recognised a little after the drag: their first points of
+            // travel turn nothing. A trackpad's or mouse's scrolling has no
+            // fingers on the screen and goes straight through.
+            if g.numberOfTouches() > 0 {
+                let slack = self.ivars().wheel_slack.get() - (t.y.abs() + t.x.abs()) as f32;
+                self.ivars().wheel_slack.set(slack);
+                if slack > 0.0 {
+                    return;
+                }
             }
             let (x, y) = self.ivars().at.get();
             crate::app::display(DisplayAction::PointerAt { x, y, buttons: 0, wheel_lines: 0.0, wheel_points: -t.y as f32 });
@@ -369,6 +389,7 @@ impl DisplayView {
             hider: RefCell::new(None),
             touch: Cell::new(None),
             pinch: RefCell::new(None),
+            wheel_slack: Cell::new(0.0),
             picture: Cell::new(None),
             cover: cover.clone(),
         };

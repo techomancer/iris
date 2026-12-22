@@ -481,7 +481,10 @@ impl MainWindow {
         let title = app.selected().map(str::to_string).unwrap_or_else(|| t!("app-name"));
         item.setTitle(Some(&ns(&title)));
         let width = self.machine.ivars().width.get();
-        let layout = (app.toolbar_layout(), width > 0.0 && width < SMALL_BAR);
+        // Before the machine's page has been laid out (its first push on an
+        // iPhone) its width is unknown: one column is a narrow window.
+        let small = if width > 0.0 { width < SMALL_BAR } else { self.split.isCollapsed() };
+        let layout = (app.toolbar_layout(), small);
         if *self.layout.borrow() != layout {
             self.build_bar(mtm, &layout.0, layout.1);
             *self.layout.borrow_mut() = layout;
