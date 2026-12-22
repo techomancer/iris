@@ -547,6 +547,7 @@ Test harnesses: cpu-tests and bench, JIT equivalence tests, CI flakiness, disk h
 | Note | Kind | Title |
 |---|---|---|
 | [o2-image-sweep-against-the-real-o2.md](testing/o2-image-sweep-against-the-real-o2.md) | howto | Comparing the emulated O2 with the real one (192.168.86.5): NAS relay, imgsweep.sh/imgsweep-compare.sh, lodtest, cidtest.sh with xcover, irix-sh background-job gotcha |
+| [count-deadline-starts-at-a-count-write.md](testing/count-deadline-starts-at-a-count-write.md) | rule | Host-timed Count tests: read `Instant::now()`, then write Count, then Compare; `count_now` repeats a stale Count until the next instruction |
 | [cpu-tests-must-not-depend-on-code-size.md](testing/cpu-tests-must-not-depend-on-code-size.md) | rule | cpu-tests: a moved stack broke `index_tag_rt` (discarded dirty lines) and `load_miss_third` (a silent Virtual Coherency exception); clean lines first, keep VA[14:12] |
 | [cpu-tests-make-dry-run-is-a-fork-bomb.md](testing/cpu-tests-make-dry-run-is-a-fork-bomb.md) | rule | `make -n` in cpu-tests recurses without end: 11k processes and an OOM |
 | [ci-irix53-disk.md](testing/ci-irix53-disk.md) | howto | The boot test's stock IRIX 5.3 disk: its pinned URL and checksum, how it was built, and how to rotate it |
