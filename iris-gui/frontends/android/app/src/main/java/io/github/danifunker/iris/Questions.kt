@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
@@ -35,16 +36,36 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import java.io.IOException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** Copies outlive the window they were started from. */
 private val copies = MainScope()
+private val oneAtATime = Mutex()
 private var copy: Job? = null
+
+/** Copy, after the copy under way if there is one; what fails is told. */
+fun startCopy(work: suspend () -> Unit): Job = copies.launch {
+    oneAtATime.withLock {
+        copy = currentCoroutineContext().job
+        try {
+            work()
+        } catch (e: IOException) {
+            Iris.act("copy-failed", e.message ?: e.javaClass.simpleName)
+        } catch (e: SecurityException) {
+            Iris.act("copy-failed", e.message ?: e.javaClass.simpleName)
+        } finally {
+            Iris.copying = null
+        }
+    }
+}
 
 /** The question the controllers wait on, if any, and a copy under way. */
 @Composable
@@ -75,7 +96,7 @@ private fun Choose(q: JSONObject) {
         title = { Text(q.getString("title")) },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text(q.getString("message")) } },
         confirmButton = {
-            FlowRow {
+            FlowRow(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
                 for ((i, c) in q.getJSONArray("choices").strings().withIndex()) {
                     CommandButton(JSONObject().put("label", c), danger = i in dangers) { Native.answer(n, "$i") }
                 }
@@ -129,22 +150,11 @@ private fun Picker(q: JSONObject?) {
         val n = asked
         if (uris.isEmpty()) return Native.answer(n, null)
         val keepThem = keep
-        copy = copies.launch {
-            var answer: String? = null
-            try {
-                val files = if (tree) listOf(Picking.tree(context, uris[0])) else Picking.files(context, uris, keepThem)
-                answer = JSONArray(files.map { it.path }).toString()
-            } catch (e: IOException) {
-                Iris.act("copy-failed", e.message ?: e.javaClass.simpleName)
-            } catch (e: SecurityException) {
-                Iris.act("copy-failed", e.message ?: e.javaClass.simpleName)
-            } catch (_: CancellationException) {
-                // The user's own doing.
-            } finally {
-                Iris.copying = null
-                Native.answer(n, answer)
-            }
-        }
+        var answer: String? = null
+        startCopy {
+            val files = if (tree) listOf(Picking.tree(context, uris[0])) else Picking.files(context, uris, keepThem)
+            answer = JSONArray(files.map { it.path }).toString()
+        }.invokeOnCompletion { Iris.later(0) { Native.answer(n, answer) } }
     }
     val one = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picked(listOfNotNull(it), false) }
     val many = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked(it, false) }

@@ -43,6 +43,12 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
         }
         getSystemService(InputManager::class.java).registerInputDeviceListener(this, null)
         lookForMouse()
+        if (savedInstanceState == null) Incoming.take(this, intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        Incoming.take(this, intent)
     }
 
     override fun onDestroy() {

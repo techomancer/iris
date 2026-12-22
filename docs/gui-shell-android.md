@@ -61,6 +61,7 @@ may come from any thread and only posts a `tick`.
 | `App.kt`, `Sheets.kt`, `Fields.kt`, `Questions.kt` | the window, the sheets, the form fields, the questions |
 | `GuestView.kt` | the surface the guest is drawn in, touch, mouse and keyboard |
 | `Picking.kt`, `IrisDocuments.kt` | files in, and IRIS's folder in the Files app |
+| `Incoming.kt`, `src/incoming.rs` | a disk image shared from or opened in another app |
 | `SuspendService.kt` | time to suspend a machine |
 
 ## The guest's screen stays on the GPU
@@ -96,6 +97,16 @@ path. So a disk image picked elsewhere is copied into IRIS's folder, with
 progress; one that is already in that folder is used where it is.
 `IrisDocuments` shows the folder in the Files app as **IRIS**, which is the way
 to put a large image there without a second copy, and to take exports out.
+
+A disk image can also come from another app, with **Share** or, where that app
+says enough about the file, by opening it. Android has a type for ISO images
+only; the others are "unknown data", so IRIS is offered for every unknown file
+that is shared, and refuses by name what is not an image. For opening it
+claims only the image types and names ending in `.chd`. Once the image is
+copied IRIS asks which machine should have it, New Machine among them. A CD-ROM
+goes in the machine's drive, or a new one; a hard disk takes the place of a
+blank disk nothing was written to, or is added. While a machine runs only its
+CD-ROM drive can take an image; a hard disk stays in the `images` folder.
 
 Uninstalling the app deletes the folder. Android's cloud backup takes only the
 preferences, because its limit is 25 MB; a transfer from one tablet to another

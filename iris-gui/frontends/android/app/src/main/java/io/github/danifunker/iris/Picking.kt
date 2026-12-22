@@ -64,9 +64,18 @@ object Picking {
         }
     }
 
+    /** Where a machine's disks and discs are kept. */
+    fun images(context: Context) = File(Iris.folder(context), "images")
+
+    suspend fun kept(context: Context): Set<String> = withContext(Dispatchers.IO) {
+        images(context).list().orEmpty().toSet()
+    }
+
+    suspend fun name(context: Context, uri: Uri): String = withContext(Dispatchers.IO) { item(context, uri).name }
+
     private fun folder(context: Context, keep: Boolean): File {
         val dir =
-            if (keep) File(Iris.folder(context), "images") else File(context.cacheDir, "imports/${System.nanoTime()}")
+            if (keep) images(context) else File(context.cacheDir, "imports/${System.nanoTime()}")
         dir.mkdirs()
         return dir
     }
@@ -74,7 +83,8 @@ object Picking {
     private fun item(context: Context, uri: Uri): Item {
         val columns = arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_SIZE)
         context.contentResolver.query(uri, columns, null, null, null)?.use { c ->
-            if (c.moveToFirst()) return Item(uri, c.getString(0) ?: "file", if (c.isNull(1)) 0 else c.getLong(1))
+            // Another app's word: a name, never a path.
+            if (c.moveToFirst()) return Item(uri, (c.getString(0) ?: "file").substringAfterLast('/'), if (c.isNull(1)) 0 else c.getLong(1))
         }
         return Item(uri, uri.lastPathSegment?.substringAfterLast('/') ?: "file", 0)
     }

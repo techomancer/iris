@@ -21,3 +21,13 @@ android-resume-later = Not Now
 android-suspending = Suspending the machine
 android-browser-choose-partition = Choose Partition
 android-actual-size = Whole Screen
+# A disk image shared from, or opened in, another app.
+android-not-an-image = IRIS opens disk images (.img, .raw, .chd, .iso and others), not this file: { $file }
+android-image-medium = Is this image a hard disk or a CD-ROM?
+android-image-hard-disk = Hard Disk
+android-image-disc = CD-ROM
+android-image-which-disk = Which machine should have this hard disk?
+android-image-which-disc = Which machine should have this CD-ROM?
+android-image-added = Added { $file } to { $name }
+# The image was copied, but no machine can take it while one is running.
+android-image-kept = { $file } is in the “images” folder of IRIS. Power off the machine to use it.
