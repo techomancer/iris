@@ -2,9 +2,13 @@
 
 Status: rule, 2026-12-22 (branch `apple-wgpu-display`). Seen in an iPhone 17
 simulator (iOS 27.2) and in the AppKit shell on an Apple-silicon Mac (an Indy
-PROM's screen at Actual Size and Fit, a scripted pointer). Not run: a real
-iPhone or iPad, two heads, the Mac's detached display and full screen, a
-window resized by hand or minimised. Reviewed by a second session the same
+PROM's screen at Actual Size and Fit, a scripted pointer; the window resized
+with the script's `window:W,H`, full screen, the detached display window and
+back, minimised and restored from lldb). Not run: a real iPhone or iPad. Two
+heads were tried on the Mac with a second Newport added to an Indy by hand
+(`type = "newport"`, `at = "gio0"`): head 0 never draws and head 1 is black
+at the PROM, the same on the shell from before this work, so that machine
+shows nothing about the new path. Reviewed by a second session the same
 day; its findings are folded in below, and after them both shells were run
 again: a real stop and a second start draw on each (the Mac three starts),
 and on the iPhone the library shown over a running machine and back neither
