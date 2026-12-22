@@ -365,6 +365,20 @@ impl SessionController {
         (&self.emu.frame_sink, &self.emu.frame_sink_head1)
     }
 
+    /// Whether the shell has the frames drawn straight into a view of its
+    /// own (`FrameSink::present_directly`), on the board's GPU device when
+    /// it has one. Only then can a board that draws on the GPU be shown.
+    pub fn presents_directly(&self) -> bool {
+        #[cfg(feature = "wgpu")]
+        {
+            self.emu.frame_sink.direct().is_some()
+        }
+        #[cfg(not(feature = "wgpu"))]
+        {
+            false
+        }
+    }
+
     /// Whether the machine draws a second display head, so a shell shows both
     /// side by side. The second Newport is a `[[devices]]` entry
     /// (clanker/gui/gui-disks-and-cards-are-devices-by-slot.md), and the

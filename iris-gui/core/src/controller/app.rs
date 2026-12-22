@@ -348,10 +348,14 @@ impl AppController {
     }
 
     /// The selected machine's settings, as sections of fields.
+    ///
+    /// The GPU raster switch is offered once the shell has given its view
+    /// for the frames ([`FrameSink::present_directly`]): a shell that reads
+    /// frames back cannot show a board that draws on the GPU.
     pub fn settings_sections(&self) -> Vec<super::settings::Section> {
         let dir = self.machine_dir();
         let readable = |p: &str| self.disk_readable(dir.as_deref(), p);
-        self.settings.sections_with(&self.cfg, self.session.is_running(), &readable)
+        self.settings.sections_for(&self.cfg, self.session.is_running(), &readable, self.session.presents_directly())
     }
 
     /// Whether a disk image path (relative to the machine folder) was readable
