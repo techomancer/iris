@@ -6,7 +6,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// What the release scripts say (scripts/dist/android.sh); a build by hand is
+// What the release scripts say (scripts/dist/package-android.sh); a build by hand is
 // version 1, which Play would refuse.
 val versionFromEnv: String? = System.getenv("IRIS_ANDROID_VERSION_NAME")
 val codeFromEnv: Int? = System.getenv("IRIS_ANDROID_VERSION_CODE")?.toInt()
@@ -35,8 +35,9 @@ android {
             create("release") {
                 storeFile = file(keystore)
                 storePassword = System.getenv("IRIS_ANDROID_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("IRIS_ANDROID_KEY_ALIAS")
-                keyPassword = System.getenv("IRIS_ANDROID_KEY_PASSWORD")
+                keyAlias = "upload"
+                // A PKCS12 keystore, which is what keytool makes, has one password.
+                keyPassword = storePassword
             }
         }
     }
