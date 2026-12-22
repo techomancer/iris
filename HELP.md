@@ -837,6 +837,21 @@ reach it from elsewhere.
 
 ---
 
+## Little-endian Indy and Indigo2
+
+An R4400 Indy or Indigo2 starts little-endian when word 0 of its CPU-config
+EEROM says so: bit 15 is the MC's byte order (1 = little) and bit 10 the
+R4400's (1 = big), so `0xfbff` is little-endian and `0x7fff` big-endian. iris
+keeps the EEROM in `<nvram>.cpu-eerom`, creates it big-endian, and reads it at
+power-on and at a `WR_ST` restart, which is how a program switches the byte
+order. Delete the file to go back to big-endian.
+
+A little-endian CPU sees the same bits in each doubleword of memory: the byte a
+big-endian CPU reads at A is at A xor 7, a halfword at A xor 6, a word at A xor
+4. HPC3, its devices, the GIO slots and the boot PROM keep their word addresses,
+and a byte register is the low byte of its word. `jitv2` leaves a little-endian
+CPU to the interpreter.
+
 ## Configuration file (`iris.toml`)
 
 `iris.toml` is read from the current working directory on startup (override
