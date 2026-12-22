@@ -77,7 +77,7 @@
 //! Ported from hw/pci-host/sgi-bridge.c in jamesbraid/qemu-sgi-origami.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::{Mutex, RwLock};
 
@@ -570,7 +570,7 @@ impl State {
 
     /// The chip's own core: the register file, the table and the latched
     /// errors. The interrupt pins' levels belong to whatever drives them.
-    fn reset_core(&mut self, part: Part, flash_strap: bool, revision: u32, control_strap: u32) {
+    fn reset_core(&mut self, part: Part, flash_strap: bool, revision: u32, control_strap: u32, gio: bool) {
         for (i, slot) in self.reg.iter_mut().enumerate() {
             *slot = reg_info(part, i as u32 * 8).map_or(0, |r| r.reset);
         }
@@ -582,6 +582,10 @@ impl State {
         if flash_strap {
             let s = self.r(reg::STATUS);
             self.set_r(reg::STATUS, s | STATUS_FLASH_SELECT);
+        }
+        if gio {
+            let s = self.r(reg::STATUS);
+            self.set_r(reg::STATUS, s & !STATUS_PCI_MODE);
         }
         let c = self.r(reg::CONTROL);
         self.set_r(reg::CONTROL, c | control_strap);
@@ -631,6 +635,9 @@ pub struct Bridge {
     me: Weak<Bridge>,
     flash: RwLock<[Option<FlashPart>; 2]>,
     flash_strap: AtomicBool,
+    /// What a board that straps the Bridge for GIO has behind it, in place of
+    /// the PCI bus.
+    gio: OnceLock<Arc<dyn BusDevice>>,
     /// The silicon revision in the identification word, bits 31:28.
     revision: AtomicU32,
     /// The devices made for BAR mappings, once each.
@@ -728,7 +735,7 @@ impl Bridge {
             dma_64bit: 0,
             multiple: 0,
         };
-        st.reset_core(part, false, REVISION, 0);
+        st.reset_core(part, false, REVISION, 0, false);
         let hosts = (0..16u8).filter(|&w| up.get(w).is_some()).fold(0u16, |m, w| m | 1 << w);
         let this = Arc::new_cyclic(|me: &Weak<Bridge>| Self {
             st: Mutex::new(st),
@@ -738,6 +745,7 @@ impl Bridge {
             me: me.clone(),
             flash: RwLock::new(Default::default()),
             flash_strap: AtomicBool::new(false),
+            gio: OnceLock::new(),
             revision: AtomicU32::new(REVISION),
             microlan: Mutex::new(None),
             bar_devices: Default::default(),
@@ -890,6 +898,20 @@ impl Bridge {
         st.set_r(reg::STATUS, if select1 { s | STATUS_FLASH_SELECT } else { s & !STATUS_FLASH_SELECT });
     }
 
+    /// Strap the Bridge for a GIO bus with `dev` on it: the status register's
+    /// PCI mode bit reads clear, by which IRIX tells the two apart, and
+    /// `dev` answers every access to the device windows, 0x20_0000 up to the
+    /// flash, at the small-window offset. The board wires this, so it
+    /// survives a reset and is done once, before the machine runs. The
+    /// board drives its interrupt pins through the [`InterruptController`]
+    /// face; the PCI bus stays empty.
+    pub fn attach_gio(&self, dev: Arc<dyn BusDevice>) {
+        assert!(self.gio.set(dev).is_ok(), "a Bridge has one GIO bus");
+        let mut st = self.st.lock();
+        let s = st.r(reg::STATUS);
+        st.set_r(reg::STATUS, s & !STATUS_PCI_MODE);
+    }
+
     /// The silicon revision the identification word reports in bits 31:28
     /// (the board's chip: 3 on the 175 MHz Octane, 4 on a measured Octane2).
     /// It survives a reset, as the chip's mask does.
@@ -948,7 +970,7 @@ impl Bridge {
         let strap = self.flash_strap.load(Ordering::Acquire);
         let revision = self.revision.load(Ordering::Acquire);
         let control = self.control_strap.load(Ordering::Acquire);
-        self.st.lock().reset_core(self.part, strap, revision, control);
+        self.st.lock().reset_core(self.part, strap, revision, control, self.gio.get().is_some());
         self.bus.set_host_windows(&|| self.windows());
     }
 
@@ -966,9 +988,21 @@ impl Bridge {
     /// nothing reaches the PCI side. Approximation: the core is reset once
     /// and released, not held until the link is re-established; what a core
     /// held in reset answers is not established.
+    ///
+    /// With a GIO bus the interrupt destination pair is kept: IRIX's `giobr`
+    /// programs it, resets the link, and connects its devices' interrupts
+    /// without writing it again.
     pub fn link_reset(&self) {
         crate::dlog!(LogModule::Bridge, "bridge: inbound link reset");
+        let destination = {
+            let st = self.st.lock();
+            [reg::INT_DEST_UPPER, reg::INT_DEST_LOWER].map(|off| (off, st.r(off)))
+        };
         self.reset();
+        if self.gio.get().is_some() {
+            let mut st = self.st.lock();
+            destination.into_iter().for_each(|(off, v)| st.set_r(off, v));
+        }
     }
 
     /// The register at slot base `off` (such as [`reg::CONTROL`]), for
@@ -1567,7 +1601,9 @@ impl Bridge {
     fn translate_bridge(st: &State, slot: usize, addr: u64) -> Option<(u64, Placement, u8)> {
         let dev = st.r(reg::device(slot as u32));
         let wide = st.dma_64bit >> slot & 1 != 0;
-        let placement_for = |swap_bit: u32| match (dev & swap_bit != 0, wide) {
+        // GIO is big-endian, as XIO is: nothing is swapped on the way.
+        let gio = st.r(reg::STATUS) & STATUS_PCI_MODE == 0;
+        let placement_for = |swap_bit: u32| match (gio || dev & swap_bit != 0, wide) {
             (true, _) => Placement::Identity,
             (false, false) => Placement::Word,
             (false, true) => Placement::Doubleword,
@@ -1793,6 +1829,9 @@ impl Bridge {
             // unguarded probe, and all-ones probes as zero.
             _ if (SSRAM_BASE..SSRAM_BASE + SSRAM_SIZE).contains(&off) => Some(u64::MAX >> (64 - 8 * size)),
             _ if (DEVICE_WINDOW_BASE..FLASH_BASE).contains(&off) => {
+                if let Some(gio) = self.gio.get() {
+                    return gio_read(&**gio, off as u64, size);
+                }
                 let slot = window_slot(off)?;
                 self.window_access(slot as usize, off - device_window_offset(slot), size, None)
             }
@@ -1817,6 +1856,9 @@ impl Bridge {
             }
             _ if (CFG0_BASE..CFG0_BASE + CFG0_SIZE).contains(&off) => self.cfg_write(off - CFG0_BASE, size, val),
             _ if (SSRAM_BASE..SSRAM_BASE + SSRAM_SIZE).contains(&off) => true,
+            _ if (DEVICE_WINDOW_BASE..FLASH_BASE).contains(&off) && self.gio.get().is_some() => {
+                self.gio.get().is_some_and(|gio| gio_write(&**gio, off as u64, size, val))
+            }
             _ if (DEVICE_WINDOW_BASE..FLASH_BASE).contains(&off) => match window_slot(off) {
                 Some(s) => self.window_access(s as usize, off - device_window_offset(s), size, Some(val)).is_some(),
                 None => false,
@@ -1837,6 +1879,27 @@ impl Bridge {
         } else {
             BUS_ERR
         }
+    }
+}
+
+/// A processor read of `size` bytes from a GIO slave. `None` is a bus error.
+fn gio_read(dev: &dyn BusDevice, addr: u64, size: usize) -> Option<u64> {
+    let (ok, v) = match size {
+        1 => { let r = dev.read8(addr); (r.is_ok(), r.data as u64) }
+        2 => { let r = dev.read16(addr); (r.is_ok(), r.data as u64) }
+        4 => { let r = dev.read32(addr); (r.is_ok(), r.data as u64) }
+        _ => { let r = dev.read64(addr); (r.is_ok(), r.data) }
+    };
+    ok.then_some(v)
+}
+
+/// As [`gio_read`]; whether the slave took the write.
+fn gio_write(dev: &dyn BusDevice, addr: u64, size: usize, val: u64) -> bool {
+    BUS_OK == match size {
+        1 => dev.write8(addr, val as u8),
+        2 => dev.write16(addr, val as u16),
+        4 => dev.write32(addr, val as u32),
+        _ => dev.write64(addr, val),
     }
 }
 
