@@ -48,9 +48,7 @@ pub struct Eeprom93c56 {
     log_module: LogModule,
 
     /// On-disk path this instance is persisted to, if any (mirrors
-    /// `Ds1x86::nvram_path`). `None` for the MC-side CPU-config chip, which
-    /// has no on-disk persistence — only the HPC3-side chip (env vars/MAC)
-    /// is loaded at startup and has a `save` command.
+    /// `Ds1x86::nvram_path`). Both chips on the Indy and Indigo2 have one.
     path: Option<String>,
 }
 
@@ -110,8 +108,7 @@ impl Eeprom93c56 {
         crate::nv_storage::save(filename, &bytes)
     }
 
-    /// Save the motherboard EEPROM when the machine stops. CPU EEPROMs have
-    /// no backing path and remain in memory.
+    /// Save the EEPROM to its file, if it has one, when the machine stops.
     pub fn stop(&self) {
         if let Some(path) = self.path().filter(|p| !p.is_empty()) {
             if let Err(err) = self.save(path) {
