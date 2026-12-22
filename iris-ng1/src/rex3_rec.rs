@@ -9,7 +9,7 @@
 //! at any time: the recording opens with the board's state (`S`), so it does
 //! not have to start at power-on. `--startup "rex rec <file>"` starts one
 //! before the CPU runs. Replay:
-//! `IRIS_REX_REPLAY=<file> cargo test -p iris --lib --features gputrace rex3_replay_file -- --ignored --nocapture`
+//! `IRIS_REX_REPLAY=<file> cargo test -p iris-ng1 --lib --features gputrace rex3_replay_file -- --ignored --nocapture`
 //! (`IRIS_REX_REPLAY_OUT=<dir>` saves the final framebuffers there,
 //! `IRIS_REX_REPLAY_TRACE=<file>` writes the annotated trace of the replay,
 //! `IRIS_REX_REPLAY_ENGINE=interp|jit|resident` picks the draw path
