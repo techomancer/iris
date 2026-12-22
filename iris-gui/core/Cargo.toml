@@ -18,7 +18,7 @@ bundled = []
 # Mac App Store build: security-scoped bookmarks, container storage.
 appstore = ["bundled"]
 # Experimental GPU-authoritative raster backends (see iris-gui/Cargo.toml).
-wgpu = ["iris/wgpu"]
+wgpu = ["iris/wgpu", "dep:wgpu"]
 # Bridged networking (libpcap), for shells that build with it.
 iris-pcap = ["iris/pcap"]
 
@@ -33,6 +33,8 @@ parking_lot = "0.12"
 # winit::keyboard::KeyCode. Only its key codes are used here.
 winit = "0.30"
 png = "0.18"
+# Named only by the renderer drawing into a shell's window (model::direct).
+wgpu = { version = "30", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
@@ -57,9 +59,6 @@ rb-fsexporter = { version = "0.2.0", default-features = false }
 rb-fsimporter = { version = "0.2.0", default-features = false, features = ["native-zstd"] }
 fs-tar = { version = "0.3.1", default-features = false, features = ["native-zstd"] }
 part-tables = { version = "0.3.0", default-features = false, features = ["sgi"] }
-# Converting a machine's CHD disk to a quicker format (model::chd_convert):
-# the CHD library the emulator itself uses, same version and features.
-libchdman-rs = { version = "0.289.2", features = ["prebuilt"] }
 libc = "0.2"
 # Not used here: a cap. filetime 0.2.30 calls std's `fs::set_times`, which is
 # still unstable on the nightly `rust-toolchain.toml` pins, so it does not
@@ -70,6 +69,14 @@ libc = "0.2"
 # us and a 0.2.30 for fs-mac. Lift it when the pinned toolchain has
 # `fs_set_times`.
 filetime = ">=0.2, <=0.2.29"
+
+# Converting a machine's CHD disk to a quicker format (model::chd_convert):
+# the CHD library the emulator itself uses, same version and features.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+libchdman-rs = { version = "0.289.2", features = ["prebuilt"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+libchdman-rs = { version = "0.289.2", default-features = false }
 
 # Security-scoped bookmarks (Foundation, not a UI toolkit) for the App Store
 # build; see model/macos_sandbox.rs.

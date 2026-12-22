@@ -72,7 +72,7 @@ pub mod library {
 pub use batch::{ArchShaders, Batch, BatchPipelines, Full, SlotChanges};
 pub use device::{set_display, Gpu, GpuOptions};
 pub use memory::{GpuMemory, Staging};
-pub use present::{Frame, Placement, Presenter};
+pub use present::{Frame, Placement, Placer, Presenter, Window};
 pub use scanout::{Scanout, ScanoutPipeline, ScanoutShaders};
 pub use shader::{Fragment, Source};
 pub use tiles::{TileBox, TileGrid, TILE_H, TILE_W};

@@ -48,11 +48,13 @@ pub mod stream;
 pub mod tee;
 pub mod wav;
 
+#[cfg(target_os = "android")]
+pub use backend::aaudio::AAudioBackend;
 #[cfg(all(target_os = "macos", feature = "coreaudio"))]
 pub use backend::coreaudio::CoreAudioBackend;
 pub use backend::file::FileBackend;
 pub use backend::null::NullBackend;
-#[cfg(all(unix, feature = "pulse"))]
+#[cfg(all(unix, not(target_os = "android"), feature = "pulse"))]
 pub use backend::pulse::PulseBackend;
 #[cfg(all(target_os = "ios", feature = "coreaudio"))]
 pub use backend::remoteio::RemoteIoBackend;
@@ -143,17 +145,19 @@ impl Audio {
         let backend: Arc<dyn Backend> = match choice {
             BackendChoice::File(path) => Arc::new(FileBackend::new(path)),
             BackendChoice::Null => Arc::new(NullBackend::new()),
-            #[cfg(all(unix, feature = "pulse"))]
+            #[cfg(all(unix, not(target_os = "android"), feature = "pulse"))]
             BackendChoice::Pulse => Arc::new(PulseBackend::new(app.clone())),
-            #[cfg(not(all(unix, feature = "pulse")))]
+            #[cfg(not(all(unix, not(target_os = "android"), feature = "pulse")))]
             BackendChoice::Pulse => return Err(Error::Unsupported("the PulseAudio backend")),
             #[cfg(all(windows, feature = "wasapi"))]
             BackendChoice::Wasapi | BackendChoice::Default => Arc::new(WasapiBackend::new()),
             #[cfg(not(all(windows, feature = "wasapi")))]
             BackendChoice::Wasapi => return Err(Error::Unsupported("the WASAPI backend")),
-            // Every Unix but Apple's: Linux, and the BSDs until they have a
+            #[cfg(target_os = "android")]
+            BackendChoice::Default => Arc::new(AAudioBackend::new()),
+            // Every Unix but Apple's and Android: Linux, and the BSDs until they have a
             // backend for their own sound.
-            #[cfg(all(unix, not(target_vendor = "apple"), feature = "pulse"))]
+            #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), feature = "pulse"))]
             BackendChoice::Default => Arc::new(PulseBackend::new(app.clone())),
             #[cfg(all(target_os = "macos", feature = "coreaudio"))]
             BackendChoice::CoreAudio | BackendChoice::Default => Arc::new(CoreAudioBackend::new()),
@@ -162,6 +166,7 @@ impl Audio {
             #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "coreaudio")))]
             BackendChoice::CoreAudio => return Err(Error::Unsupported("the CoreAudio backend")),
             #[cfg(not(any(
+                target_os = "android",
                 all(unix, not(target_vendor = "apple"), feature = "pulse"),
                 all(windows, feature = "wasapi"),
                 all(any(target_os = "macos", target_os = "ios"), feature = "coreaudio")

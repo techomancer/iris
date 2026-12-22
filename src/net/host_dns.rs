@@ -3,9 +3,22 @@
 //! only permits its own resolver. See clanker/net/nat-dns-host-resolver.md.
 use std::net::Ipv4Addr;
 
+/// The server a front end reported ([`set_dns_server`]), as a `u32`; 0 for none.
+static REPORTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Report the host's DNS server, on a host that tells only the app around
+/// the emulator (Android: `ConnectivityManager`). It is preferred to what the
+/// host's own configuration says; `None` takes the report back.
+pub fn set_dns_server(server: Option<Ipv4Addr>) {
+    REPORTED.store(server.map_or(0, u32::from), std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The host's first usable IPv4 DNS server, if one is configured.
 pub fn system_dns_server() -> Option<Ipv4Addr> {
-    lookup()
+    match REPORTED.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => lookup(),
+        ip => Some(Ipv4Addr::from(ip)),
+    }
 }
 
 // macOS keeps /etc/resolv.conf in sync with the primary resolver (VPN included);

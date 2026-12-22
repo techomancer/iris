@@ -635,16 +635,24 @@ fn worker_loop(
                 let vnc_listen = cfg_owned.vnc.listen.clone();
                 let vnc_max_fps = cfg_owned.vnc.max_fps;
                 let gpu_present = cfg_owned.graphics.wgpu_present();
+                // Whether the shell gave its window for the frames.
+                #[cfg(feature = "wgpu")]
+                let direct = frame_sink.direct().is_some();
+                #[cfg(not(feature = "wgpu"))]
+                let direct = false;
+                #[cfg(feature = "wgpu")]
+                let gpu_backend = cfg_owned.graphics.gpu_backend.clone();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     // A machine that cannot be built panics here, so the
                     // catch_unwind below reports why.
                     let mut m = iris::workstation::build(cfg_owned).unwrap_or_else(|e| panic!("{e}"));
                     // The capture renderer reads every frame back. A GPU
                     // raster gets that only when `gpu_present = "readback"`
-                    // asks: iris-gui has no presenter on the board's device.
+                    // asks, or the shell's window is drawn on the board's
+                    // device; the egui and most native shells have none.
                     // The machine has not started: nothing to stop or flush.
                     let mut heads = (0..if dual { 2 } else { 1 }).filter_map(|n| m.display(n));
-                    if heads.any(|d| iris::gfx_display::needs_board_presenter(&*d, gpu_present)) {
+                    if !direct && heads.any(|d| iris::gfx_display::needs_board_presenter(&*d, gpu_present)) {
                         panic!(
                             "iris-gui cannot present a GPU raster directly; set [graphics] \
                              gpu_present = \"readback\" to read every frame back"
@@ -654,11 +662,25 @@ fn worker_loop(
                     // Install the capture renderer before the CPU starts
                     // so the very first REX3 frame already lands in the
                     // sink the GUI can read.
-                    if let Some(display) = m.get_display() {
+                    #[cfg(feature = "wgpu")]
+                    if direct {
+                        // One device for both heads when the board has none.
+                        let mut gpu = None;
+                        for (n, sink) in [(0, &sink_for_machine), (1, &sink_for_head1)] {
+                            let Some(display) = (n == 0 || dual).then(|| m.display(n)).flatten() else { continue };
+                            let r = crate::model::direct::DirectRenderer::new(sink, display.gpu().or(gpu), &gpu_backend)
+                                .unwrap_or_else(|e| panic!("{e}"));
+                            gpu = Some(r.device());
+                            *display.renderer_slot().lock() = Some(Box::new(r));
+                        }
+                    }
+                    if direct {
+                        // Done above.
+                    } else if let Some(display) = m.get_display() {
                         *display.renderer_slot().lock() =
                             Some(new_capture_renderer(sink_for_machine));
                     }
-                    if dual {
+                    if dual && !direct {
                         if let Some(display) = m.display(1) {
                             *display.renderer_slot().lock() =
                                 Some(new_capture_renderer(sink_for_head1));

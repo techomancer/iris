@@ -83,7 +83,9 @@ impl SharedMem {
                 Err(e) => Err(e),
             }
         }
-        #[cfg(not(target_vendor = "apple"))]
+        #[cfg(target_os = "android")]
+        return Self::new_memfd(len);
+        #[cfg(not(any(target_vendor = "apple", target_os = "android")))]
         Self::new_shm(len)
     }
 
@@ -93,7 +95,24 @@ impl SharedMem {
         Ok(Self { backing: Backing::Mach(mach::create(len)?), len })
     }
 
+    /// A memfd of `len` bytes, zero-filled. Android's C library has no
+    /// `shm_open`, and gives an app no tmpfs to put a file on.
+    #[cfg(target_os = "android")]
+    fn new_memfd(len: usize) -> io::Result<Self> {
+        let fd = unsafe { libc::memfd_create(c"iris-ppmem".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(oserr("memfd_create"));
+        }
+        if unsafe { libc::ftruncate(fd, len as libc::off_t) } != 0 {
+            let e = oserr("ftruncate");
+            unsafe { libc::close(fd) };
+            return Err(e);
+        }
+        Ok(Self { backing: Backing::Fd(fd), len })
+    }
+
     /// A POSIX shm object of `len` bytes, zero-filled.
+    #[cfg(not(target_os = "android"))]
     fn new_shm(len: usize) -> io::Result<Self> {
         // Unique per process *and* per object, so O_EXCL can never collide with
         // one of our own live objects.
@@ -138,10 +157,10 @@ impl SharedMem {
     /// primitive: one syscall instead of memsetting the whole bank, and it
     /// returns the RAM to the OS.
     ///
-    /// Only Linux has hole-punching for shm objects; elsewhere the caller must
+    /// Only Linux (Android too) has hole-punching for shm objects; elsewhere the caller must
     /// fall back to writing zeroes, so this reports whether it did anything.
     pub fn discard(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         unsafe {
             let Backing::Fd(fd) = self.backing;
             libc::fallocate(
@@ -151,7 +170,7 @@ impl SharedMem {
                 self.len as libc::off_t,
             ) == 0
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             false
         }

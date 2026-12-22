@@ -53,7 +53,7 @@ fn apply_core(core: u32) -> bool {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn apply_core(core: u32) -> bool {
     use std::mem::MaybeUninit;
     let mut set: libc::cpu_set_t = unsafe { MaybeUninit::zeroed().assume_init() };
@@ -64,7 +64,7 @@ fn apply_core(core: u32) -> bool {
     }
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 fn apply_core(_core: u32) -> bool {
     false
 }

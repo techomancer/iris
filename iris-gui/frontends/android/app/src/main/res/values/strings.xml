@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only what Android itself shows. The app's words are in iris-gui/locales. -->
+<resources>
+    <string name="app_name">IRIS</string>
+    <string name="documents_summary">Machines, disk images and exports</string>
+</resources>
