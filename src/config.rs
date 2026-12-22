@@ -4486,14 +4486,16 @@ newport_mode = \"readback\"
             cfg.set_graphics(Some(crate::devices::BoardConfig::new(board)));
             cfg.graphics.raster = RasterUnit::Wgpu;
             cfg.renderer = UiRenderer::Wgpu;
-            for backend in ["metal", "gl"] {
-                cfg.graphics.gpu_backend = backend.into();
-                let error = cfg.validate_gpu_raster_gate().unwrap_err();
-                if cfg!(feature = "wgpu") {
-                    assert!(error.contains("only validated Vulkan and D3D12"), "{board:?}: {error}");
-                } else {
-                    assert!(error.contains("wgpu feature"), "{error}");
-                }
+            cfg.graphics.gpu_backend = "gl".into();
+            let error = cfg.validate_gpu_raster_gate().unwrap_err();
+            if cfg!(feature = "wgpu") {
+                assert!(error.contains("only validated Vulkan, D3D12 and Metal"), "{board:?}: {error}");
+            } else {
+                assert!(error.contains("wgpu feature"), "{error}");
+            }
+            if cfg!(feature = "wgpu") {
+                cfg.graphics.gpu_backend = "metal".into();
+                assert!(cfg.validate_gpu_raster_gate().is_ok(), "{board:?} on Metal");
             }
         }
     }
@@ -5127,6 +5129,15 @@ newport_mode = \"readback\"
         assert!(!indy.has_second_head());
         indy.set_dual_head(true);
         assert!(indy.has_second_head());
+        // The second head sits beside the Indy's own Newport, which is still placed (by default) and still the main board.
+        let placed = DevicePlacement::new(&indy).unwrap();
+        assert_eq!(placed.board().map(|b| b.model), Some(GraphicsBoard::Newport), "the Indy keeps its own board");
+        assert_eq!(placed.graphics().map(|at| at.to_string()).as_deref(), Some("gfx"));
+        assert_eq!(placed.heads().count(), 1);
+        assert_eq!(indy.graphics_board(), Some(GraphicsBoard::Newport));
+        // Changing the main board leaves the second head where it is.
+        indy.set_graphics(Some(crate::devices::BoardConfig::new(GraphicsBoard::Newport)));
+        assert!(indy.dual_head());
     }
 
     #[test]

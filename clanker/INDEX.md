@@ -207,6 +207,7 @@ Non-graphics devices: MC/MEMCFG and RAM banks, HPC3, VDMA, EEPROMs and NVRAM, PS
 | [vdma-transfers-are-always-translated.md](devices/vdma-transfers-are-always-translated.md) | rule | VDMA image transfers are always address-translated |
 | [vdma-8-byte-ptes-map-2mb.md](devices/vdma-8-byte-ptes-map-2mb.md) | rule | VDMA 8-byte PTEs (IRIX 4.0.5): the PTE is the first word; one µTLB entry maps 2 MB, tag vaddr[31:21] |
 | [serial-clients-never-hold-the-guest.md](devices/serial-clients-never-hold-the-guest.md) | rule | A slow serial client never holds the guest: per-client 1 MiB queue, oldest dropped in whole telnet units and counted; log and CI first |
+| [a-second-head-slot-is-not-the-main-slot.md](devices/a-second-head-slot-is-not-the-main-slot.md) | rule | A board at `gio0` sits beside the machine's own: counted as naming the main slot it suppressed the default board, so a config with only the second head listed (`set_dual_head`) had no primary Newport (broken 2026-11-29 to 12-22) |
 | [machine-slots.md](devices/machine-slots.md) | design | A machine is a list of slots and `[[devices]]` are placed into it: the four types, the placement order, how a machine declares its slots, how `[scsi.N]` is translated, what `--list-slots` prints |
 
 ## scsi/
@@ -602,6 +603,7 @@ The host-GPU raster path (`iris-display/src/wgpu`, `src/dev/<board>/wgpu`): what
 
 | Note | Kind | Title |
 |---|---|---|
+| [metal-is-admitted-for-the-raster-units.md](wgpu/metal-is-admitted-for-the-raster-units.md) | measure | Newport, IMPACT and VPro on Metal (Apple M1, 2026-12-22): every GPU suite passes with the hardware-gated tests, each board's PROM screen is byte-identical to the CPU raster's; not done: an IRIX workload, performance of the non-host-memory buffers, iOS (the simulator has no indirect dispatch); how to run a board headless for it |
 | [apple-surfaces-are-made-on-the-main-thread.md](wgpu/apple-surfaces-are-made-on-the-main-thread.md) | rule | wgpu makes a Metal surface only on the main thread: `DirectRenderer` leaves the window alone on Apple targets and the shell calls `DirectHead::attach`; the Mac shell's child view per head, and how to test it on a scratch library; `auto` is Metal on iOS too, and default limits are lowered to the adapter's (the simulator has 15 inter-stage variables) |
 | [gl-backend-presents-only-on-the-windows-display.md](wgpu/gl-backend-presents-only-on-the-windows-display.md) | rule | wgpu's GL backend presents only from an instance opened on the window's display; without it, surfaceless EGL and a readback per frame through the GL renderer. Headless/CI/iris-gui stay displayless; keep PreferEgl when the GL renderer shares a thread with a board device |
 | [gpu-floats-are-not-the-hosts.md](wgpu/gpu-floats-are-not-the-hosts.md) | rule | GPU float division is not correctly rounded and products get fused: use `div_exact` and a bit-observable f32 barrier before comparing with the CPU model (measured on RADV and D3D12) |

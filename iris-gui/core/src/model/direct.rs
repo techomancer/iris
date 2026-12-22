@@ -57,6 +57,8 @@ impl State {
         if let Err(e) = r {
             if self.error.as_ref() != Some(&e) {
                 log::error!("drawing the display: {e}");
+                // A shell may have no logger: this must not pass unseen.
+                eprintln!("iris: drawing the display: {e}");
                 self.error = Some(e);
             }
         }
@@ -101,6 +103,16 @@ impl DirectHead {
         }
         if let Some(p) = &mut s.presenter {
             p.resize(width, height);
+            let r = p.redraw();
+            s.check(r);
+        }
+    }
+
+    /// Show the last frame again: the window is back on screen (frames that
+    /// came while it was hidden were kept, not drawn).
+    pub fn redraw(&self) {
+        let mut s = self.state.lock();
+        if let Some(p) = &mut s.presenter {
             let r = p.redraw();
             s.check(r);
         }

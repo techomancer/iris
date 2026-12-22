@@ -406,7 +406,7 @@ How the host draws the graphics board. The board itself is a `[[devices]]` entry
 | `graphics.tile` | `32` | The fragment pipeline's screen tile size in pixels. VPro and InfiniteReality: a power of two from 8 to 256; with many threads, 64 can be faster. O2: the bin size, 32 to 128. Each tile's or bin's work runs in order on one worker at a time. |
 | `graphics.raster` | `cpu` | VPro, IMPACT and Newport: where the raster unit runs. `cpu` keeps the existing board path; `wgpu` draws on the host GPU through wgpu compute (needs a build with the `wgpu` feature). Newport's experimental production mode makes its complete RGB and auxiliary planes GPU-authoritative and has no unsupported-operation CPU fallback. An IMPACT board then has one raster engine, whatever `IRIS_MGRAS_ENGINES` says. With `wgpu` a GPU failure is terminal: the board answers bus errors, the window keeps its last frame, and the machine stops and refuses to start or reset again. |
 | `graphics.gpu_present` | `direct` when a board uses wgpu | How a `raster = "wgpu"` board (Newport, IMPACT, VPro) reaches a visible window. `direct` presents the board's GPU frames through `renderer = "wgpu"` with no readback, and startup fails if the renderer is not wgpu. `readback` explicitly selects the slow path that reads each newly composed frame back for the GL/CPU compositor (Newport synchronizes both complete planes; IMPACT and VPro read the composed frame). `newport_mode` (and `--newport-mode`), its earlier Newport-only name, is still read. |
-| `graphics.gpu_backend` | `auto` | The wgpu backend for `raster = "wgpu"`: auto, vulkan, metal, dx12 or gl. `WGPU_BACKEND` overrides it. Newport, IMPACT and VPro accept only Vulkan or D3D12, the backends their GPU rasters have been validated on: `metal` and `gl` are refused, and startup fails if `auto` or `WGPU_BACKEND` resolves to another. On macOS use `raster = "cpu"`. |
+| `graphics.gpu_backend` | `auto` | The wgpu backend for `raster = "wgpu"`: auto, vulkan, metal, dx12 or gl. `WGPU_BACKEND` overrides it. Newport, IMPACT and VPro accept Vulkan, D3D12 and Metal, the backends their GPU rasters have been validated on: `gl` is refused, and startup fails if `auto` or `WGPU_BACKEND` resolves to it. On macOS `auto` is Metal. A GPU without indirect dispatch or below wgpu's default limits (the iOS simulator's) is refused whatever the backend. |
 
 <a id="devices"></a>
 
@@ -1015,8 +1015,9 @@ Unsupported work and device loss are fatal to the machine; neither can switch
 to CPU raster or claim success from stale CPU shadows.
 
 The default direct mode requires the visible window to use
-`renderer = "wgpu"` on that same device. Vulkan and D3D12 are the initial
-validated production backends. Direct-mode screenshots, CI capture and VNC
+`renderer = "wgpu"` on that same device, or one of the native apps that draw
+the screen on it (the Mac, iPad, iPhone and Android apps). Vulkan, D3D12 and,
+on Apple silicon, Metal are the validated production backends. Direct-mode screenshots, CI capture and VNC
 map only requested composed output; ordinary presentation maps neither raw
 planes nor composed output. If the required presenter cannot be created,
 startup fails and the already-started machine is stopped and flushed.

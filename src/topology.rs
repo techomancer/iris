@@ -385,8 +385,15 @@ impl SlotPoints {
 
 /// Whether `at` is a slot for the machine's own board and `board` is not one that goes there only by name, as a second does.
 /// Any board named at the `graphics` slot takes the place of its default, so it is the machine's own.
+///
+/// An expansion slot that takes a second head (the Indy's and Indigo2's `gio0`) is not one: a board there sits beside the
+/// machine's own, which keeps its place and its default. Counted as one, a config that lists only the second head (what
+/// `MachineConfig::set_dual_head` writes) built a machine with no primary board at all.
 fn names_main_slot(slots: &[MachineSlot], at: &str, board: Option<GraphicsBoard>) -> bool {
-    slots.iter().filter(|s| !s.boards.is_empty() || s.aliases.iter().any(|a| a == "graphics")).any(|s| {
+    // (A `none` there keeps its old meaning: no board, the slot left free for a card.)
+    let second = |s: &MachineSlot| board.is_some() && s.kind.takes(DeviceFamily::Gio, true);
+    let main = |s: &&MachineSlot| (!s.boards.is_empty() || s.aliases.iter().any(|a| a == "graphics")) && !second(s);
+    slots.iter().filter(main).any(|s| {
         let graphics = s.aliases.iter().any(|a| a == "graphics");
         (s.path.to_string() == at || s.aliases.iter().any(|a| a == at)) && board.is_none_or(|b| graphics || s.boards.contains(&b) || !s.named.contains(&b))
     })

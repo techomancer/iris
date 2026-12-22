@@ -32,6 +32,14 @@ hashes are given where a change is easiest to understand by reading the commit.
 - On iPad and iPhone, pinching the guest's screen zooms in (two fingers then move the picture), and the screen and
   bars move up above the on-screen keyboard.
 - App Store uploads of the iPad build carry iPhone support only when the workflow's `iphone` input is ticked.
+- `[graphics] raster = "wgpu"` works on macOS: Newport, IMPACT and VPro accept Metal (checked on Apple silicon: each
+  board's GPU tests and its PROM's screen, identical to the CPU raster's). In the Mac app such a machine's frames stay
+  on the GPU up to the window. A GPU that cannot run the rasters, such as the iOS simulator's, is refused at start.
+- A machine with only its second Newport listed (what the dual-head switch writes) has its main board again; since
+  late November it started with none and showed nothing.
+- A window hidden behind others no longer comes back black or a frame behind when the guest's screen is still.
+- In the native apps a machine that cannot be built (a refused graphics setting, a missing file) reports "start failed"
+  where it used to end the app.
 - The App Store workflow builds the iPad app too (`platform`: macos, ipad or both) and uploads it to TestFlight, as
   the same App Store app as the Mac one.
 - An Android app (`iris-gui/frontends/android`) for tablets, foldables and Chromebooks, with the iPad app's features,

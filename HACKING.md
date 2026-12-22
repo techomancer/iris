@@ -1164,7 +1164,7 @@ GPU-generated active-tile dispatch, 1,024 state slots and three reusable sets.
 These are replay measurements, not representative IRIX application timing.
 
 Production activation accepts `[graphics] raster = "wgpu"` only in a `wgpu`
-build and initially only when the resolved backend is Vulkan or D3D12. Direct
+build and only when the resolved backend is Vulkan, D3D12 or Metal. Direct
 mode requires a visible same-device wgpu presenter and fails startup rather
 than falling back to GL or CPU raster. Explicit readback compatibility is
 fixed at startup and allows a two-second fresh-frame request because its first

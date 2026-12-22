@@ -1002,7 +1002,7 @@ pub fn display_fit() {
 /// The display's window came back on screen: draw the picture it holds
 /// (a still guest sends no new frame).
 pub fn display_redraw() {
-    let _ = with(|s| s.win.display.draw());
+    let _ = with(|s| s.win.display.reshow());
 }
 
 pub fn select_machine(name: String) {

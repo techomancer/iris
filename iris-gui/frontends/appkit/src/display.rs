@@ -481,6 +481,19 @@ impl DisplayView {
         result
     }
 
+    /// The window is back on screen: show what the heads hold now. Frames
+    /// that came while it was hidden were kept and not drawn (wgpu draws
+    /// into no hidden window), and a still guest sends no new one.
+    pub fn reshow(&self) {
+        self.draw();
+        let st = self.ivars();
+        for head in 0..st.heads.get() {
+            if st.shown[head].get().is_some() {
+                st.direct[head].redraw();
+            }
+        }
+    }
+
     /// Forget the picture (a new run starts with the placeholder).
     pub fn clear(&self) {
         for s in &self.ivars().sizes {
