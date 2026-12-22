@@ -36,7 +36,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   board's GPU tests and its PROM's screen, identical to the CPU raster's; on Newport also an IRIX 6.5 desktop). In the Mac app such a machine's frames stay
   on the GPU up to the window. A GPU that cannot run the rasters, such as the iOS simulator's, is refused at start.
 - The Mac, iPad/iPhone and Android apps have a **Draw on the GPU** switch in a machine's Display settings, for
-  Newport, IMPACT and VPro. It sets `[graphics] raster`; off (the CPU raster) stays the default.
+  Newport, IMPACT and VPro. It sets `[graphics] raster`; off (the CPU raster) stays the default. A machine
+  that has it on shows the switch in every app, so it can be turned off there.
 - The iPad and iPhone app can use the device's camera as the IndyCam (Video In source **camera**: 0 is the front
   camera, 1 the back), and has the Camera Test under More > Tools. Not yet tried on a real device.
 - Camera Test says why there is no picture when the camera cannot be opened on an iPad or iPhone (no permission,

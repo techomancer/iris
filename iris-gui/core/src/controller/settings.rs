@@ -472,11 +472,6 @@ pub struct SettingsController {
     /// while the config still resolves to the built-in PROM (no file chosen
     /// yet), so the checkbox does not snap back on.
     prom_custom: bool,
-    /// Whether a board's raster can run on the host GPU in this app: a build
-    /// with `wgpu`, in a shell that has the frames drawn into its own view
-    /// (the app says so, `set_gpu_raster_available`). Elsewhere the switch
-    /// is not offered: the machine would refuse to start.
-    gpu_raster: bool,
 }
 
 fn disk_filters() -> Vec<(String, Vec<String>)> {
@@ -488,11 +483,6 @@ fn any_file() -> PickKind {
 }
 
 impl SettingsController {
-    /// Offer the "draw on the GPU" switch, or not (see the field).
-    pub fn set_gpu_raster_available(&mut self, available: bool) {
-        self.gpu_raster = available;
-    }
-
     /// The sections for `cfg`. `running` disables what only applies at power on.
     pub fn sections(&self, cfg: &MachineConfig, running: bool) -> Vec<Section> {
         self.sections_with(cfg, running, &|p| crate::model::machines::readable(p))
@@ -501,11 +491,15 @@ impl SettingsController {
     /// The sections, asking `readable` whether each disk image can be read
     /// (the app passes its non-blocking probe).
     pub fn sections_with(&self, cfg: &MachineConfig, running: bool, readable: &dyn Fn(&str) -> bool) -> Vec<Section> {
-        self.sections_for(cfg, running, readable, self.gpu_raster)
+        self.sections_for(cfg, running, readable, false)
     }
 
-    /// As [`sections_with`](Self::sections_with), with whether the GPU
-    /// raster switch is offered said by the caller.
+    /// As [`sections_with`](Self::sections_with). `gpu_raster` is whether a
+    /// board's raster can run on the host GPU in this app: a build with
+    /// `wgpu`, in a shell that has the frames drawn into its own view.
+    /// Elsewhere the "draw on the GPU" switch is not offered, since the
+    /// machine would refuse to start, unless the machine already has it on:
+    /// then it shows, so that it can be turned off.
     pub fn sections_for(&self, cfg: &MachineConfig, running: bool, readable: &dyn Fn(&str) -> bool, gpu_raster: bool) -> Vec<Section> {
         let p = cfg.machine.profile;
         let t = traits(p);
@@ -677,12 +671,13 @@ impl SettingsController {
         // Newport, IMPACT and VPro can draw on the host's GPU. One switch a
         // machine: `[graphics] raster` holds for every such board in it.
         let gpu_board = board.is_some_and(|b| b == GraphicsBoard::Newport || b.is_impact() || b.is_vpro());
-        if gpu_raster && gpu_board {
+        let gpu_on = cfg.graphics.raster == iris::config::RasterUnit::Wgpu;
+        if gpu_board && (gpu_raster || gpu_on) {
             f.push(Field {
                 id: field::GPU_RASTER,
                 label: t!("settings-gpu-raster"),
                 help: Some(t!("settings-gpu-raster-help")),
-                kind: FieldKind::Toggle(cfg.graphics.raster == iris::config::RasterUnit::Wgpu),
+                kind: FieldKind::Toggle(gpu_on),
                 enabled: at_power_on(),
             });
         }
@@ -1513,6 +1508,12 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
                     if !p.second_newport_beside(b.as_ref().map(|b| b.model)) {
                         cfg.set_dual_head(false);
                     }
+                    // A board with no GPU raster leaves no switch to turn
+                    // the setting off with.
+                    if !b.as_ref().is_some_and(|b| b.model == GraphicsBoard::Newport || b.model.is_impact() || b.model.is_vpro()) {
+                        cfg.graphics.raster = iris::config::RasterUnit::Cpu;
+                        cfg.graphics.gpu_present = None;
+                    }
                     cfg.set_graphics(b);
                     true
                 }
@@ -1533,6 +1534,15 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
                 return false;
             }
             cfg.graphics.raster = unit;
+            if on {
+                // The standalone emulator's window must be the wgpu one to
+                // show such a board, and the config is checked as it would be.
+                cfg.renderer = iris::config::UiRenderer::Wgpu;
+            } else {
+                // How the GPU raster's frames are shown means nothing
+                // without it, and the config is refused with it left set.
+                cfg.graphics.gpu_present = None;
+            }
             true
         }
         (field::HEADS, Value::Index(i)) => {
@@ -1814,26 +1824,46 @@ mod tests {
     #[test]
     fn the_gpu_raster_switch_is_offered_for_boards_that_have_one_where_it_can_be_shown() {
         use iris::config::RasterUnit;
-        let fields = |c: &SettingsController, cfg: &MachineConfig| -> Vec<Field> { c.sections(cfg, false).into_iter().flat_map(|s| s.fields).collect() };
+        use iris::config::{UiRenderer, WgpuPresent};
+        let c = SettingsController::default();
+        // As the app asks: `direct` is whether its shell draws the frames itself.
+        let fields = |cfg: &MachineConfig, running: bool, direct: bool| -> Vec<Field> {
+            c.sections_for(cfg, running, &|_| true, direct).into_iter().flat_map(|s| s.fields).collect()
+        };
+        let switch = |cfg: &MachineConfig, running: bool, direct: bool| fields(cfg, running, direct).into_iter().find(|f| f.id == field::GPU_RASTER);
         let mut cfg = MachineConfig::default();
-        let mut c = SettingsController::default();
         // A shell that reads frames back does not offer it.
-        assert!(!fields(&c, &cfg).iter().any(|f| f.id == field::GPU_RASTER));
-        c.set_gpu_raster_available(true);
-        let f = fields(&c, &cfg).into_iter().find(|f| f.id == field::GPU_RASTER).expect("an Indy's Newport has a GPU raster");
+        assert!(switch(&cfg, false, false).is_none());
+        let f = switch(&cfg, false, true).expect("an Indy's Newport has a GPU raster");
         assert_eq!(f.kind, FieldKind::Toggle(false));
+        // On: a file written for the GL window is one the emulator accepts.
+        cfg.renderer = UiRenderer::Gl;
         assert!(set(&mut cfg, field::GPU_RASTER, Value::Bool(true)));
         assert_eq!(cfg.graphics.raster, RasterUnit::Wgpu);
+        assert_eq!(cfg.renderer, UiRenderer::Wgpu);
         assert!(!set(&mut cfg, field::GPU_RASTER, Value::Bool(true)), "already on");
-        let f = fields(&c, &cfg).into_iter().find(|f| f.id == field::GPU_RASTER).unwrap();
-        assert_eq!(f.kind, FieldKind::Toggle(true));
+        assert_eq!(switch(&cfg, false, true).unwrap().kind, FieldKind::Toggle(true));
         // Only at power on.
-        let running: Vec<Field> = c.sections(&cfg, true).into_iter().flat_map(|s| s.fields).collect();
-        assert!(matches!(running.iter().find(|f| f.id == field::GPU_RASTER).unwrap().enabled, Enabled::No(_)));
-        // A board with no GPU raster has no switch.
+        assert!(matches!(switch(&cfg, true, true).unwrap().enabled, Enabled::No(_)));
+        // A machine that has it on shows it in every shell, to turn it off.
+        let f = switch(&cfg, false, false).expect("shown while on");
+        assert_eq!((f.kind, f.enabled), (FieldKind::Toggle(true), Enabled::Yes));
+        // Off takes the presentation mode with it: alone it is refused.
+        cfg.graphics.gpu_present = Some(WgpuPresent::Readback);
+        assert!(set(&mut cfg, field::GPU_RASTER, Value::Bool(false)));
+        assert_eq!((cfg.graphics.raster, cfg.graphics.gpu_present), (RasterUnit::Cpu, None));
+        assert!(switch(&cfg, false, false).is_none());
+        // A board with no GPU raster has no switch, and choosing one turns it off.
+        assert!(set(&mut cfg, field::GPU_RASTER, Value::Bool(true)));
+        cfg.graphics.gpu_present = Some(WgpuPresent::Readback);
         cfg.machine.profile = MachineProfile::Indigo2Ip22;
-        cfg.set_graphics(Some(BoardConfig::new(GraphicsBoard::Extreme)));
-        assert!(!fields(&c, &cfg).iter().any(|f| f.id == field::GPU_RASTER));
+        let extreme = hardware::board_choices(cfg.machine.profile)
+            .iter()
+            .position(|b| b.as_ref().is_some_and(|b| b.model == GraphicsBoard::Extreme))
+            .expect("an Indigo2 takes an Extreme");
+        assert!(set(&mut cfg, field::BOARD, Value::Index(extreme)));
+        assert_eq!((cfg.graphics.raster, cfg.graphics.gpu_present), (RasterUnit::Cpu, None));
+        assert!(switch(&cfg, false, true).is_none());
     }
 
 }
