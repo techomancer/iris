@@ -58,10 +58,47 @@ raster, driven alike with `iris-ci` and the monitor's `key`/`ptr`:
 Metal ended at 7,382,758 records accepted in 3,339 batches, 0 unsupported.
 
 So it is right, and 2D scrolling is about 2.6 times slower than the CPU
-raster on this machine. Not looked into: that workload is many small
-screen-to-screen copies and host writes, each a record through the upload
-ring. An R4400 Indy draws its GL in software too, so it says nothing about
-where a GPU raster pays (IMPACT and VPro geometry).
+raster on this machine. An R4400 Indy draws its GL in software too, so it
+says nothing about where a GPU raster pays (IMPACT and VPro geometry).
+
+### Why the scroll is slower (profiled the same day)
+
+It is the raster kernel's own GPU time on the M1, not Metal plumbing.
+
+- Live, the GFIFO sat full (`gfifo_p50=65535`) and the guest retried
+  394 million busy writes (`backpressure`): the X server spins while the
+  raster thread waits for a batch set (`waits=6034`, `wait_ns` 54.9 s over a
+  session, 9 ms a wait). The raster thread's own CPU work, the upload ring
+  and the `HostBuffer` fallback do not show in a sample.
+- Offline: `rex rec` the scroll on a CPU-raster machine (a resident board
+  refuses to record; needs a `gputrace` build), then
+  `IRIS_REX_REPLAY=<file> IRIS_REX_REPLAY_ENGINE=jit|resident
+  IRIS_REX_GPU_BACKEND=metal cargo test --profile developer -p iris-ng1 --lib
+  --features gputrace,wgpu,rex-jit rex3_replay_file -- --ignored --nocapture`
+  (the test moved from `iris` to `iris-ng1` with the crate split; the comment
+  in `rex3_rec.rs` still says `-p iris`, where it runs nothing). 3,997,726
+  records: **1.38 s on the JIT, 5.7 s on Metal**, of which 5.07 s is
+  `wait_ns`.
+- With pass timing (`IRIS_REX_RESIDENT_REPLAY=<file>
+  IRIS_REX_RESIDENT_PROFILE=1 ... resident_replay_aggregate_file`): bin
+  0.75 s, **raster 5.4 s** over about 1,790 batches. By kind of batch:
+
+  | Batches | What | Raster time |
+  |---|---|---|
+  | 699 full text batches (4,096 commands, about 5,160 busy tiles) | glyph rows, 31 pixels each over 3 tiles | 4.9 ms each, 3.4 s |
+  | 203 with one or two commands and about 5,600 tiles | the window's screen-to-screen copy | 6.1 ms each, 1.2 s |
+  | 490 with under 64 busy tiles | mostly work one lane does alone (lane-0 copies and host writes) | 2.6 ms each, 1.3 s |
+
+  Text and copies cost close to 1 microsecond a busy tile, 16 ns a pixel
+  thread, whatever the batch.
+- Tried and no use: `IRIS_WGPU_SUBGROUPS=0` (same), and testing the
+  command's destination box before the 256-byte state slot is read in
+  `arch_prim` (5.74 s against 5.67 s, checkpoints equal; reverted).
+
+What would help is kernel work, not backend work: a cheaper path for flat
+and patterned block fills, and the lane-0 loops spread over lanes. An RTX
+5070 ran Atlantis 42% faster than the CPU raster (`GPUTodo.md`); a text
+flood on an M1 is the other end of that.
 
 The guests were told `init 0` and had not printed their power-off line two
 minutes later when `iris-ci quit` ended them; they were scratch copies.
