@@ -126,6 +126,9 @@ catalogue! {
     /// The Octane's Bridge ASIC: register and translation-table accesses,
     /// and transfers a function started that reached no memory.
     Bridge "bridge" &[],
+    /// The Octane's Personal Video board: board and DMA chip registers and
+    /// its I2C chips.
+    Evo "evo" &[],
     /// The Octane's HEART: processor-interface register accesses (not
     /// counter reads), interrupt vectors raised and lowered, and bus
     /// accesses nothing answers.
