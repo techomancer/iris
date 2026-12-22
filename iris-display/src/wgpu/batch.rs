@@ -72,6 +72,8 @@ pub struct BatchPipelines {
     pub bin_layout: wgpu::BindGroupLayout,
     pub batch_layout: wgpu::BindGroupLayout,
     pub records_layout: wgpu::BindGroupLayout,
+    /// The bin pass's first dispatch: each primitive marks its coarse tiles.
+    pub mark: wgpu::ComputePipeline,
     pub bin: wgpu::ComputePipeline,
     pub raster: wgpu::ComputePipeline,
     bin_uses_arch_groups: bool,
@@ -95,6 +97,8 @@ impl BatchPipelines {
         });
         let mut with_args = common(false);
         with_args.push(layout_entry(5, wgpu::BufferBindingType::Storage { read_only: false }));
+        // The coarse tiles' masks, between the bin pass's two dispatches.
+        with_args.push(layout_entry(6, wgpu::BufferBindingType::Storage { read_only: false }));
         let bin_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("batch bin"),
             entries: &with_args,
@@ -133,6 +137,7 @@ impl BatchPipelines {
         };
         let mut bin_src = base(&format!("{} bin", arch.label)).body(BIN);
         bin_src = bin_src.body(arch.bin_accept.unwrap_or(BIN_ACCEPT_ALL));
+        let mark = bin_src.clone().compute_pipeline(&gpu.device, "mark", &bin_layouts)?;
         let bin = bin_src.compute_pipeline(&gpu.device, "bin", &bin_layouts)?;
 
         let sub = quad_subgroups(gpu);
@@ -148,6 +153,7 @@ impl BatchPipelines {
             bin_layout,
             batch_layout,
             records_layout,
+            mark,
             bin,
             raster,
             bin_uses_arch_groups,
@@ -590,6 +596,9 @@ pub struct Batch<R: Pod, S: Pod> {
     list_buf: wgpu::Buffer,
     busy_buf: wgpu::Buffer,
     args_buf: wgpu::Buffer,
+    /// Per coarse tile of the grid, the primitives that touch it: between
+    /// the bin pass's two dispatches, zeroes otherwise.
+    mask_buf: wgpu::Buffer,
     sets: Vec<BatchSet>,
     set_policy: SetPolicy,
     /// The set the next flush writes, once chosen (`next_set`).
@@ -669,6 +678,11 @@ impl<R: Pod, S: Pod> Batch<R, S> {
         let list_buf = gpu.buffer("batch tile lists", LIST_CAP as u64 * 4, storage);
         let busy_buf = gpu.buffer("batch busy", 16 + tiles as u64 * BUSY_ENTRY, storage | wgpu::BufferUsages::COPY_SRC);
         let args_buf = gpu.buffer("batch dispatch args", 16, storage | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_SRC);
+        // A mask for every coarse tile of any grid `set_grid` may give: a
+        // grid of n tiles has at most n coarse tiles (a single row or column
+        // of them does). Zeroes from creation, and the bin pass leaves
+        // zeroes (shaders/bin.wgsl).
+        let mask_buf = gpu.buffer("batch coarse masks", tiles as u64 * MASK_WORDS as u64 * 4, wgpu::BufferUsages::STORAGE);
         let mut b = Batch {
             gpu: Arc::clone(gpu),
             grid,
@@ -677,6 +691,7 @@ impl<R: Pod, S: Pod> Batch<R, S> {
             list_buf,
             busy_buf,
             args_buf,
+            mask_buf,
             sets: Vec::with_capacity(initial_sets),
             set_policy,
             claimed: None,
@@ -714,7 +729,7 @@ impl<R: Pod, S: Pod> Batch<R, S> {
         let bin_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("batch bin"),
             layout: &pipelines.bin_layout,
-            entries: &[entry(0, &header.buffer), entry(1, &self.list_buf), entry(2, &self.busy_buf), entry(4, &boxes.buffer), entry(5, &self.args_buf)],
+            entries: &[entry(0, &header.buffer), entry(1, &self.list_buf), entry(2, &self.busy_buf), entry(4, &boxes.buffer), entry(5, &self.args_buf), entry(6, &self.mask_buf)],
         });
         let records_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("batch records"),
@@ -944,7 +959,8 @@ impl<R: Pod, S: Pod> Batch<R, S> {
         let mut enc = self.gpu.encoder("batch");
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("bin"), timestamp_writes: self.timing.as_ref().and_then(|t| t.writes(0)) });
-            pass.set_pipeline(&pipelines.bin);
+            // Both dispatches share the layout, so the groups are bound once.
+            pass.set_pipeline(&pipelines.mark);
             pass.set_bind_group(0, &set.bin_group, &[]);
             pass.set_bind_group(1, &set.records_group, &[]);
             if pipelines.bin_uses_arch_groups {
@@ -952,6 +968,8 @@ impl<R: Pod, S: Pod> Batch<R, S> {
                     pass.set_bind_group(2 + i as u32, *g, &[]);
                 }
             }
+            pass.dispatch_workgroups(header.prim_count.div_ceil(64), 1, 1);
+            pass.set_pipeline(&pipelines.bin);
             pass.dispatch_workgroups(coarse_cols, coarse_rows, 1);
         }
         {

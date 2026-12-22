@@ -460,7 +460,9 @@ fn validate_limits(limits: &wgpu::Limits) -> Result<(), ResidentError> {
         }
     };
     let grid = TileGrid::new(REX3_SCREEN_WIDTH as u32, REX3_SCREEN_HEIGHT as u32);
-    let workgroup_bytes = 4 * (MASK_WORDS * (1 + COARSE * COARSE) + 64 + 2);
+    // The bin kernel's workgroup memory: the coarse mask, a count a lane,
+    // and two words.
+    let workgroup_bytes = 4 * (MASK_WORDS + 64 + 2);
     check(
         "max_buffer_size",
         limits.max_buffer_size,

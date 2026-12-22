@@ -14,9 +14,11 @@ pub const LANES: u32 = TILE_W * TILE_H;
 pub const MAX_PRIMS: u32 = 4096;
 pub const MASK_WORDS: u32 = MAX_PRIMS / 32;
 
-/// A coarse tile is COARSE x COARSE tiles (32x32 pixels): the bin pass's
-/// workgroup, which bins its 16 tiles from the primitives that touch it.
-pub const COARSE: u32 = 4;
+/// A coarse tile is COARSE x COARSE tiles (64x64 pixels): the bin pass's
+/// workgroup, which bins its 64 tiles, a lane each, from the primitives that
+/// touch it. COARSE * COARSE must be the kernel's 64 lanes.
+pub const COARSE: u32 = 8;
+const _: () = assert!(COARSE * COARSE == 64);
 
 /// Tile-primitive pairs a batch's lists can hold. The bin pass writes each
 /// tile's primitives as one run of indices in a shared list; the recorder

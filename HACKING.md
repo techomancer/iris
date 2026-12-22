@@ -1195,10 +1195,12 @@ VPro's.
 The front end runs every draw inside its submit and appends one *record*
 per primitive (a triangle's setup, a quad it shaded itself, a clear's
 rectangle, a row of pixels of an image put) to a *batch*, with the state
-each was issued under in a *slot*; a batch is two dispatches. The bin pass
-runs one workgroup per 32x32 coarse tile: it finds, in workgroup memory,
-the primitives whose boxes touch the coarse tile and then each of its
-sixteen 8x8 tiles, and writes every busy tile's primitives as one run of
+each was issued under in a *slot*; a batch is a bin pass and a raster pass.
+The bin pass is two dispatches. In the first, one lane per primitive sets
+the primitive's bit in the mask of every 64x64 coarse tile its box touches.
+The second runs one workgroup per coarse tile, one lane for each of its
+sixty-four 8x8 tiles: it takes the coarse tile's mask (leaving zeroes for
+the next batch), and each lane writes its tile's primitives as one run of
 indices, in record order, into a shared list, with the tile's entry
 (tile, first, count) on the busy list. The raster pass runs one workgroup
 per busy tile that walks its run and stores pixels itself. Order per pixel
