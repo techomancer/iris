@@ -57,8 +57,8 @@ raster, driven alike with `iris-ci` and the monitor's `key`/`ptr`:
 
 Metal ended at 7,382,758 records accepted in 3,339 batches, 0 unsupported.
 
-So it is right, and 2D scrolling is about 2.6 times slower than the CPU
-raster on this machine. An R4400 Indy draws its GL in software too, so it
+So it is right, and 2D scrolling was about 2.6 times slower than the CPU
+raster on this machine (since fixed, see below). An R4400 Indy draws its GL in software too, so it
 says nothing about where a GPU raster pays (IMPACT and VPro geometry).
 
 ### Why the scroll is slower (profiled the same day)
@@ -95,10 +95,12 @@ It is the raster kernel's own GPU time on the M1, not Metal plumbing.
   command's destination box before the 256-byte state slot is read in
   `arch_prim` (5.74 s against 5.67 s, checkpoints equal; reverted).
 
-What would help is kernel work, not backend work: a cheaper path for flat
-and patterned block fills, and the lane-0 loops spread over lanes. An RTX
-5070 ran Atlantis 42% faster than the CPU raster (`GPUTodo.md`); a text
-flood on an M1 is the other end of that.
+**Fixed the same day**: the kernel copied each command's 256-byte state slot
+by value. Read in place, the replay takes 1.91 s and the live scroll 2.2 to
+2.7 s: [pass-the-state-slots-index-not-the-slot.md](pass-the-state-slots-index-not-the-slot.md).
+The table above is the kernel before that. What is left (the lane-0 loops,
+a cheaper path for flat block fills) is smaller: the kernel's floor on this
+recording is about 0.9 s.
 
 The guests were told `init 0` and had not printed their power-off line two
 minutes later when `iris-ci quit` ended them; they were scratch copies.
