@@ -204,7 +204,7 @@ jobs:
       - name: Toolchain
         run: rustup show && rustup target add aarch64-apple-ios aarch64-apple-ios-sim
       - name: Build
-        run: iris-gui/frontends/uikit/scripts/bundle.sh --sim --iphone --out dist/ios-sim
+        run: iris-gui/frontends/uikit/scripts/bundle.sh --sim --out dist/ios-sim
       - name: Pack
         run: cd dist/ios-sim && /usr/bin/zip -qry IRIS-ipad-simulator.zip IRIS.app
       - uses: actions/upload-artifact@v7

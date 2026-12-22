@@ -16,7 +16,7 @@ use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThr
 use objc2_foundation::NSArray;
 use objc2_ui_kit::{
     NSObjectUIAccessibility, UIAccessibilityIdentification, UIBarButtonItem, UIButton, UIColor, UIFont, UILabel, UIMenuElement, UINavigationController,
-    UIProgressView, UIScrollView, UISplitViewController, UISplitViewControllerColumn, UISplitViewControllerDisplayMode,
+    UIProgressView, UIScrollView, UISplitViewController, UISplitViewControllerColumn, UISplitViewControllerDelegate, UISplitViewControllerDisplayMode,
     UISplitViewControllerStyle, UIStackView, UIView, UIViewController, UIWindow, UIWindowScene,
 };
 use iris_gui_core::controller::app::AppController;
@@ -100,7 +100,27 @@ define_class!(
             crate::capture::captured()
         }
     }
+
+    /// Its own delegate, to say which page is in front as one column (an
+    /// iPhone, a narrow Split View): the library, unless a machine runs.
+    /// UIKit would put the machine's there, and an iPhone would open on a
+    /// machine nobody picked.
+    unsafe impl UISplitViewControllerDelegate for SplitController {
+        #[unsafe(method(splitViewController:topColumnForCollapsingToProposedTopColumn:))]
+        fn top_column(&self, _s: &UISplitViewController, proposed: UISplitViewControllerColumn) -> UISplitViewControllerColumn {
+            if RUNNING.get() {
+                proposed
+            } else {
+                UISplitViewControllerColumn::Primary
+            }
+        }
+    }
 );
+
+thread_local! {
+    /// Whether a machine runs, for the split view's delegate.
+    static RUNNING: Cell<bool> = const { Cell::new(false) };
+}
 
 impl MachineController {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
@@ -115,6 +135,12 @@ const WIDE: f64 = 980.0;
 /// The window's width from which the library comes back beside a machine
 /// that stopped (an iPad in landscape).
 const LIBRARY_BESIDE: f64 = 1000.0;
+/// The machine side's width below which the navigation bar has room for two
+/// buttons and More (an iPhone, an iPad's narrowest Split View).
+const SMALL_BAR: f64 = 600.0;
+/// What a small bar keeps, of a stopped and of a running machine's toolbar;
+/// the rest goes to the top of the More menu.
+const SMALL_BAR_KEEPS: [&str; 4] = [tb::MACHINE_SETTINGS, tb::POWER_ON, tb::DISC, tb::SHUT_DOWN_GUEST];
 
 /// The modifiers the keys bar latches, by their keycap symbols: held down
 /// in the guest from one tap to the next.
@@ -145,7 +171,7 @@ pub struct MainWindow {
     was_running: Cell<bool>,
     /// The window was narrow at the last refresh (`fit_library`).
     narrow: Cell<Option<bool>>,
-    keys_bar: Retained<UIStackView>,
+    keys_bar: Retained<UIScrollView>,
     latches: Vec<(GuestKey, Retained<UIButton>)>,
     status: Retained<UIStackView>,
     status_label: Retained<UILabel>,
@@ -161,8 +187,10 @@ pub struct MainWindow {
     /// The display's top and bottom: below the navigation bar and above the
     /// keys bar, or the whole view in full screen.
     edges: [Retained<objc2_ui_kit::NSLayoutConstraint>; 4],
-    /// The toolbar layout the bar was built for.
-    layout: RefCell<Vec<&'static str>>,
+    /// The toolbar layout the bar was built for, and whether as a small bar.
+    layout: RefCell<(Vec<&'static str>, bool)>,
+    /// The toolbar's buttons a small bar left out, for the More menu.
+    overflow: RefCell<Vec<&'static str>>,
     bar_items: RefCell<Vec<(&'static str, Retained<UIBarButtonItem>)>>,
 }
 
@@ -222,7 +250,9 @@ impl MainWindow {
         status.setBackgroundColor(Some(&UIColor::secondarySystemBackgroundColor()));
         root.addSubview(&status);
         pin_edges(&status, &root);
-        status.bottomAnchor().constraintEqualToAnchor(&safe.bottomAnchor()).setActive(true);
+        // Above the on-screen keyboard when it is up (the guide is the safe
+        // area's foot otherwise), so the screen and the keys bar stay in view.
+        status.bottomAnchor().constraintEqualToAnchor(&root.keyboardLayoutGuide().topAnchor()).setActive(true);
         status.heightAnchor().constraintEqualToConstant(36.0).setActive(true);
 
         // The keys bar, above it while the machine runs.
@@ -258,10 +288,29 @@ impl MainWindow {
         let kb = ui::plain_button("", ui::symbol("keyboard"), crate::app::toggle_keyboard);
         kb.setAccessibilityLabel(Some(&ns(&t!("ipad-keyboard"))), mtm);
         keys.push(view(&kb));
-        let keys_bar = ui::stack(&keys, false, 2.0);
-        keys_bar.setLayoutMarginsRelativeArrangement(true);
-        keys_bar.setDirectionalLayoutMargins(objc2_ui_kit::NSDirectionalEdgeInsets { top: 2.0, leading: 8.0, bottom: 2.0, trailing: 8.0 });
+        let keys_row = ui::stack(&keys, false, 2.0);
+        keys_row.setLayoutMarginsRelativeArrangement(true);
+        keys_row.setDirectionalLayoutMargins(objc2_ui_kit::NSDirectionalEdgeInsets { top: 2.0, leading: 8.0, bottom: 2.0, trailing: 8.0 });
+        // The row scrolls sideways where the bar is narrower than its keys
+        // (an iPhone held upright); with room to spare it fills the bar, and
+        // the spacer keeps capture and the keyboard at the far end.
+        let keys_bar = UIScrollView::new(mtm);
+        keys_bar.setShowsHorizontalScrollIndicator(false);
         keys_bar.setBackgroundColor(Some(&UIColor::secondarySystemBackgroundColor()));
+        keys_row.setTranslatesAutoresizingMaskIntoConstraints(false);
+        keys_bar.addSubview(&keys_row);
+        {
+            let (content, frame) = (keys_bar.contentLayoutGuide(), keys_bar.frameLayoutGuide());
+            keys_row.leadingAnchor().constraintEqualToAnchor(&content.leadingAnchor()).setActive(true);
+            keys_row.trailingAnchor().constraintEqualToAnchor(&content.trailingAnchor()).setActive(true);
+            keys_row.topAnchor().constraintEqualToAnchor(&content.topAnchor()).setActive(true);
+            keys_row.bottomAnchor().constraintEqualToAnchor(&content.bottomAnchor()).setActive(true);
+            keys_row.heightAnchor().constraintEqualToAnchor(&frame.heightAnchor()).setActive(true);
+            keys_row.widthAnchor().constraintGreaterThanOrEqualToAnchor(&frame.widthAnchor()).setActive(true);
+        }
+        for k in keys.iter().filter(|k| k.downcast_ref::<UIButton>().is_some()) {
+            k.setContentCompressionResistancePriority_forAxis(1000.0, objc2_ui_kit::UILayoutConstraintAxis::Horizontal);
+        }
         root.addSubview(&keys_bar);
         pin_edges(&keys_bar, &root);
         keys_bar.bottomAnchor().constraintEqualToAnchor(&status.topAnchor()).setActive(true);
@@ -324,6 +373,8 @@ impl MainWindow {
             let this = mtm.alloc::<SplitController>().set_ivars(());
             // SAFETY: UISplitViewController's designated initialiser.
             let s: Retained<SplitController> = unsafe { msg_send![super(this), initWithStyle: UISplitViewControllerStyle::DoubleColumn] };
+            // Held weakly, and it is the controller itself.
+            s.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*s)));
             Retained::into_super(s)
         };
         split.setViewController_forColumn(Some(&lib_nav), UISplitViewControllerColumn::Primary);
@@ -363,7 +414,8 @@ impl MainWindow {
             exit_full,
             capture,
             edges: [below_bar, above_keys, to_top, to_bottom],
-            layout: RefCell::new(Vec::new()),
+            layout: RefCell::new((Vec::new(), false)),
+            overflow: RefCell::new(Vec::new()),
             bar_items: RefCell::new(Vec::new()),
         }
     }
@@ -412,9 +464,10 @@ impl MainWindow {
         let item = self.machine.navigationItem();
         let title = app.selected().map(str::to_string).unwrap_or_else(|| t!("app-name"));
         item.setTitle(Some(&ns(&title)));
-        let layout = app.toolbar_layout();
+        let width = self.machine.ivars().width.get();
+        let layout = (app.toolbar_layout(), width > 0.0 && width < SMALL_BAR);
         if *self.layout.borrow() != layout {
-            self.build_bar(mtm, &layout);
+            self.build_bar(mtm, &layout.0, layout.1);
             *self.layout.borrow_mut() = layout;
         }
         for (id, b) in self.bar_items.borrow().iter() {
@@ -437,12 +490,13 @@ impl MainWindow {
                 *self.last_overview.borrow_mut() = Some(o);
             }
         }
+        RUNNING.set(running);
         // A machine starting takes the whole width for its screen; one
         // stopping gives the library back where the window is wide enough to
         // show it beside. In between the sidebar button decides.
         if self.was_running.replace(running) != running {
             if running {
-                self.split.hideColumn(UISplitViewControllerColumn::Primary);
+                self.to_machine();
             } else if self.window.bounds().size.width >= LIBRARY_BESIDE {
                 self.split.showColumn(UISplitViewControllerColumn::Primary);
             }
@@ -471,7 +525,7 @@ impl MainWindow {
         if self.machine.ivars().full.replace(full) != full {
             self.machine_nav.setNavigationBarHidden_animated(full, true);
             if full {
-                self.split.hideColumn(UISplitViewControllerColumn::Primary);
+                self.to_machine();
             }
             let [below_bar, above_keys, to_top, to_bottom] = &self.edges;
             for c in [below_bar, above_keys] {
@@ -515,20 +569,31 @@ impl MainWindow {
         }
     }
 
-    /// Show or hide the library, as its button does.
-    pub fn show_library(&self, show: bool) {
-        if show {
-            self.split.showColumn(UISplitViewControllerColumn::Primary);
+    /// Give the machine the window: the library steps aside, or as one
+    /// column (where hiding the first page does nothing) the machine's page
+    /// is pushed.
+    fn to_machine(&self) {
+        if self.split.isCollapsed() {
+            self.split.showColumn(UISplitViewControllerColumn::Secondary);
         } else {
             self.split.hideColumn(UISplitViewControllerColumn::Primary);
         }
     }
 
+    /// Show or hide the library, as its button does.
+    pub fn show_library(&self, show: bool) {
+        if show {
+            self.split.showColumn(UISplitViewControllerColumn::Primary);
+        } else {
+            self.to_machine();
+        }
+    }
+
     /// A machine was picked in the library: over the machine, it gets out
-    /// of the way.
+    /// of the way; as one column, the machine's page comes.
     pub fn chose_machine(&self) {
-        if self.narrow.get() == Some(true) {
-            self.split.hideColumn(UISplitViewControllerColumn::Primary);
+        if self.narrow.get() == Some(true) || self.split.isCollapsed() {
+            self.to_machine();
         }
     }
 
@@ -555,13 +620,24 @@ impl MainWindow {
         *self.summary_page.borrow_mut() = Some(page);
     }
 
-    /// The navigation bar's buttons for `layout`, then More.
-    fn build_bar(&self, mtm: MainThreadMarker, layout: &[&'static str]) {
+    /// The toolbar's buttons a small bar has no room for.
+    pub fn overflow(&self) -> Vec<&'static str> {
+        self.overflow.borrow().clone()
+    }
+
+    /// The navigation bar's buttons for `layout`, then More. A `small` bar
+    /// keeps `SMALL_BAR_KEEPS` and leaves the rest to the More menu.
+    fn build_bar(&self, mtm: MainThreadMarker, layout: &[&'static str], small: bool) {
         let keys = KeyMap::default();
         let mut items: Vec<Retained<UIBarButtonItem>> = Vec::new();
         let mut kept = Vec::new();
+        let mut overflow = Vec::new();
         for &id in layout.iter().rev() {
             if matches!(id, tb::SHOW_LIBRARY | tb::TITLE | tb::GAP) {
+                continue;
+            }
+            if small && !SMALL_BAR_KEEPS.contains(&id) {
+                overflow.insert(0, id);
                 continue;
             }
             let Some(tip) = commands::tip(id, &keys) else { continue };
@@ -593,6 +669,7 @@ impl MainWindow {
         items.insert(0, more);
         self.machine.navigationItem().setRightBarButtonItems(Some(&NSArray::from_retained_slice(&items)));
         *self.bar_items.borrow_mut() = kept;
+        *self.overflow.borrow_mut() = overflow;
     }
 
     fn refresh_status(&self, mtm: MainThreadMarker, app: &AppController) {
@@ -819,7 +896,16 @@ fn more_menu() -> Vec<Retained<UIMenuElement>> {
     help_items.push(ui::section(HelpPage::all().into_iter().map(|p| entry(p.id(), p.menu_title())).collect()));
     help_items.push(entry(m::REPORT_ISSUE, t!("mb-report-issue")));
     let help = sub(t!("mb-help"), "questionmark.circle", help_items);
+    // What a small bar left out and no menu below has (the others are in
+    // Machine, View and File).
+    let keys = KeyMap::default();
+    let left_out: Vec<Retained<UIMenuElement>> = crate::app::toolbar_overflow()
+        .into_iter()
+        .filter(|id| *id == tb::BROWSE_FILES)
+        .filter_map(|id| commands::tip(id, &keys).map(|tip| entry(id, tip.tooltip)))
+        .collect();
     vec![
+        ui::section(left_out),
         machine,
         devices,
         view_menu,

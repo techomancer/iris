@@ -63,6 +63,43 @@ entry with that feature would reach the Mac apps through feature
 unification in a workspace build, and without one the Mac build warns that
 the stub binary leaves the crates unused.
 
+**iPhone** (2026-12-22, branch `add-iPhone`). The same shell and bundle:
+`bundle.sh` now writes both device families (`--ipad-only` for the old one)
+and `UISupportedInterfaceOrientations` for the phone. Status: run in
+an iPhone 17 simulator (iOS 27.2), upright: the library page, the New Machine
+sheet, the machine's page and small bar, an Indy PROM's screen, pinch zoom
+and the two-finger pan. Not checked: landscape (`simctl` cannot turn it), the
+on-screen keyboard (the simulator had a hardware one), any real iPhone. The
+iPhone Duo simulator's closed screen is no stand-in for a phone. What the
+phone needed:
+
+- *One column.* A `DoubleColumn` split view collapses on compact width into
+  one stack, and shows the secondary (machine) page first. `SplitController`
+  is its own delegate and answers `topColumnForCollapsing` with the library
+  unless a machine runs. Collapsed, `hideColumn(Primary)` does nothing (the
+  library is the stack's root): `to_machine` calls `showColumn(Secondary)`
+  there, which pushes the machine's page. Do not act on `isCollapsed()`
+  changing in `refresh`: a first version showed the library whenever it
+  changed, and the machine's page was popped right after every push.
+- *Small bar.* Under `SMALL_BAR` points of machine-side width the navigation
+  bar keeps `SMALL_BAR_KEEPS` and More; `MainWindow::overflow` holds the
+  rest, and `more_menu` adds the ones no menu has (Browse Files).
+- *Zoom.* `display.rs` keeps `zoom` and `pan` (a layout point `p` is drawn at
+  `zoom * p + pan`); `shown_rect` is what `draw` and `to_guest` use. The pinch
+  and the two-finger pan recognise together (the view is their delegate).
+  Zoomed in, the pan moves the picture and sends no wheel. The script's
+  `zoom:FACTOR` step sets it, and `log` prints it.
+- *Keys bar.* Its nine keys are wider than a phone: the row sits in a
+  horizontal `UIScrollView`, at least as wide as the bar, the buttons at
+  required compression resistance (a plain stack squeezed them into each
+  other).
+- *Debugging without a rebuild* (a rebuild is 3 to 4 minutes): `lldb -p PID
+  -b` with `expr -l objc -O -- [...rootViewController _printHierarchy]`
+  shows the controllers, and `showColumn:` can be called from it. A tap sent
+  while a push is still animating lands on the old page.
+- *Keyboard.* The status bar's foot is pinned to `keyboardLayoutGuide`, so
+  the bars and the screen sit above the on-screen keyboard.
+
 **iPadOS 26 split views.** The sidebar floats over the secondary column:
 the machine side's view keeps the window's width and only its safe area
 gives way. Pin content to `safeAreaLayoutGuide` and measure the safe area's

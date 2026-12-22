@@ -881,6 +881,11 @@ pub fn saved_states() -> Vec<SavedState> {
     with(|s| s.app.saved_states()).unwrap_or_default()
 }
 
+/// The toolbar's buttons the navigation bar had no room for.
+pub fn toolbar_overflow() -> Vec<&'static str> {
+    with(|s| s.win.as_ref().map(|w| w.overflow())).flatten().unwrap_or_default()
+}
+
 pub fn display_size_item() -> &'static str {
     with(|s| s.app.display_size_item()).unwrap_or("")
 }
@@ -893,7 +898,7 @@ pub fn with_app<R>(f: impl FnOnce(&mut AppController) -> R) -> Option<R> {
 /// The script hook: steps separated by `;`, one every few seconds
 /// (`IRIS_UIKIT_SCRIPT_DELAY`, default 3). `select:NAME`, `click:X,Y`,
 /// `type:TEXT` (\n for Enter), `set:ID=i:N|b:0/1|t:TEXT|n:NUMBER`,
-/// `orient:portrait|landscape`, `library:show|hide`, `close:SHEET` (settings, new-machine, prefs, help, net, serial, bench,
+/// `orient:portrait|landscape`, `library:show|hide`, `zoom:FACTOR` (the screen's pinch zoom), `close:SHEET` (settings, new-machine, prefs, help, net, serial, bench,
 /// browser, create-disk), `bg`/`fg` (the app going to and from the
 /// background), `log`, and
 /// anything else is a command id. `IRIS_UIKIT_ANSWERS` answers questions.
@@ -959,6 +964,11 @@ fn script_step() {
         }
         "library" => {
             with(|s| s.win.as_ref().map(|w| w.show_library(arg != "hide")));
+        }
+        "zoom" => {
+            if let Ok(z) = arg.parse::<f32>() {
+                with(|s| s.win.as_ref().map(|w| w.display.zoom_to(z)));
+            }
         }
         "bg" => crate::host::entered_background(),
         "fg" => crate::host::entering_foreground(),
