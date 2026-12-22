@@ -301,6 +301,31 @@ fn nv12_to_yuyv(src: &[u8], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
+/// The middle 4:3 of a two-plane 4:2:0 frame, as one tightly packed NV12
+/// buffer with its size. `y` and `uv` are the planes, each with its own row
+/// stride. A frame that is already 4:3 is only packed. `None` for a frame too
+/// small to cut or planes shorter than the size says.
+#[cfg_attr(not(any(target_os = "ios", iris_camera_avf, test)), allow(dead_code))]
+pub(crate) fn nv12_middle_4x3(y: &[u8], y_stride: usize, uv: &[u8], uv_stride: usize,
+                              w: usize, h: usize) -> Option<(Vec<u8>, u32, u32)> {
+    let (w, h) = (w & !1, h & !1);
+    let (cw, ch) = if w * 3 > h * 4 { ((h * 4 / 3) & !1, h) } else { (w, (w * 3 / 4) & !1) };
+    if cw == 0 || ch == 0 || y_stride < w || uv_stride < w
+        || y.len() < y_stride * (h - 1) + w || uv.len() < uv_stride * (h / 2 - 1) + w
+    {
+        return None;
+    }
+    let (x0, y0) = (((w - cw) / 2) & !1, ((h - ch) / 2) & !1);
+    let mut out = Vec::with_capacity(cw * ch * 3 / 2);
+    for row in y0..y0 + ch {
+        out.extend_from_slice(&y[row * y_stride + x0..][..cw]);
+    }
+    for row in y0 / 2..(y0 + ch) / 2 {
+        out.extend_from_slice(&uv[row * uv_stride + x0..][..cw]);
+    }
+    Some((out, cw as u32, ch as u32))
+}
+
 /// BT.601 studio-range Y'CbCr from full-range RGB, in 8.8 fixed point.
 fn rgb_to_ycbcr(r: i32, g: i32, b: i32) -> (u8, i32, i32) {
     let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
@@ -411,6 +436,32 @@ fn decode_mjpeg(data: &[u8]) -> Result<YuyvFrame<'static>, FrameError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_middle_4x3_of_a_portrait_and_of_a_wide_frame_is_kept() {
+        // 4 wide, 8 high, rows padded to 6 bytes: luma holds its row number,
+        // chroma 100 + its row number.
+        let y: Vec<u8> = (0..8u8).flat_map(|r| [r, r, r, r, 0xEE, 0xEE]).collect();
+        let uv: Vec<u8> = (0..4u8).flat_map(|r| [100 + r, 100 + r, 100 + r, 100 + r, 0xEE, 0xEE]).collect();
+        let (out, w, h) = nv12_middle_4x3(&y, 6, &uv, 6, 4, 8).unwrap();
+        // 4:3 of 4 wide is 3 high, 2 once even: rows 2 and 3, chroma row 1.
+        assert_eq!((w, h), (4, 2));
+        assert_eq!(out, [2, 2, 2, 2, 3, 3, 3, 3, 101, 101, 101, 101]);
+
+        // 16 wide, 6 high: the middle 8 columns, from column 4.
+        let y: Vec<u8> = (0..6).flat_map(|_| 0..16u8).collect();
+        let uv: Vec<u8> = (0..3).flat_map(|_| 50..66u8).collect();
+        let (out, w, h) = nv12_middle_4x3(&y, 16, &uv, 16, 16, 6).unwrap();
+        assert_eq!((w, h), (8, 6));
+        assert_eq!(&out[..8], [4, 5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(&out[48..56], [54, 55, 56, 57, 58, 59, 60, 61]);
+        assert_eq!(out.len(), 8 * 6 * 3 / 2);
+        assert!(to_yuyv(PixelFormat::Nv12, w, h, None, &out).is_ok());
+
+        // Already 4:3: packed whole. Planes too short: refused.
+        assert_eq!(nv12_middle_4x3(&[9; 48], 8, &[7; 24], 8, 8, 6).unwrap().0.len(), 72);
+        assert!(nv12_middle_4x3(&[9; 40], 8, &[7; 24], 8, 8, 6).is_none());
+    }
     use PixelFormat::*;
 
     const NTSC: (u32, u32) = (640, 486);

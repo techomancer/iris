@@ -18,10 +18,11 @@ use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{NSArray, NSRange};
 use objc2_ui_kit::{
     NSObjectUIAccessibility, NSTextAlignment, UIBarButtonItem, UIBarButtonSystemItem, UIButton, UIButtonConfiguration,
-    UIColor, UIControlContentHorizontalAlignment, UIControlEvents, UIFont, UIFontWeightRegular, UILabel,
+    UIColor, UIControlContentHorizontalAlignment, UIControlEvents, UIFont, UIFontWeightRegular, UIImage, UIImageView, UILabel,
     UIProgressView, UIProgressViewStyle, UIStackView, UIStackViewAlignment, UISwitch, UITextAutocapitalizationType,
     UITextAutocorrectionType, UITextBorderStyle, UITextField, UITextFieldDelegate, UITextInputTraits,
-    UITextSmartDashesType, UITextSmartQuotesType, UITextSpellCheckingType, UITextView, UIView, UIViewController,
+    UITextSmartDashesType, UITextSmartQuotesType, UITextSpellCheckingType, UITextView, UIView, UIViewContentMode,
+    UIViewController,
 };
 use iris_gui_core::controller::app::AppController;
 use iris_gui_core::controller::bench::{BenchAction, BenchController, ResultRow, Results};
@@ -62,6 +63,7 @@ pub enum Which {
     Serial,
     Bench,
     CreateDisk,
+    Camera,
     Help,
     Settings,
     NewMachine,
@@ -241,6 +243,73 @@ impl NetSheet {
     pub fn adopt(&self) -> Option<String> {
         self.last.as_ref().and_then(|c| c.adopt.clone())
     }
+}
+
+// ---- Camera test -------------------------------------------------------------
+
+/// The camera the selected machine would use, live, with the capture's
+/// status under it. Opening it is also what makes the system ask for the
+/// camera the first time.
+pub struct CameraSheet {
+    pub vc: Retained<UIViewController>,
+    image: Retained<UIImageView>,
+    status: Retained<UILabel>,
+    shown: String,
+    seq: u64,
+}
+
+impl CameraSheet {
+    pub fn new(mtm: MainThreadMarker) -> Self {
+        let sheet = Sheet::new(mtm, &t!("window-camera-title"), Which::Camera);
+        let image = UIImageView::new(mtm);
+        image.setContentMode(UIViewContentMode::ScaleAspectFit);
+        image.setBackgroundColor(Some(&UIColor::blackColor()));
+        // VINO's picture is 4:3.
+        image.heightAnchor().constraintEqualToAnchor_multiplier(&image.widthAnchor(), 0.75).setActive(true);
+        ui::set_id(&image, "camera.preview");
+        let status = ui::secondary(&t!("window-camera-starting"));
+        ui::set_id(&status, "camera.status");
+        let body = ui::stack(&[view(&image), view(&status)], true, 12.0);
+        sheet.scrolling(&body);
+        Self { vc: sheet.vc, image, status, shown: String::new(), seq: 0 }
+    }
+
+    pub fn refresh(&mut self, app: &AppController) {
+        if let Some((text, error)) = app.camera().status() {
+            let text = if error { format!("{text}\n{}", t!("window-camera-error-detail-ios")) } else { text };
+            if self.shown != text {
+                self.status.setText(Some(&ns(&text)));
+                let colour = if error { UIColor::systemRedColor() } else { UIColor::secondaryLabelColor() };
+                set_color(&self.status, &colour);
+                self.shown = text;
+            }
+        }
+        if let Some((w, h, rgba)) = app.camera().take_new_frame(&mut self.seq) {
+            if let Some(img) = rgba_image(w, h, &rgba) {
+                self.image.setImage(Some(&img));
+            }
+        }
+    }
+}
+
+/// A UIImage holding a copy of `rgba` (`w` x `h`, 8 bits a channel, the
+/// fourth unused).
+fn rgba_image(w: u32, h: u32, rgba: &[u8]) -> Option<Retained<UIImage>> {
+    use objc2_core_graphics::{CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo};
+    let (w, h) = (w as usize, h as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return None;
+    }
+    let data = objc2_core_foundation::CFData::from_bytes(&rgba[..w * h * 4]);
+    let provider = CGDataProvider::with_cf_data(Some(&data))?;
+    let space = CGColorSpace::new_device_rgb()?;
+    // SAFETY: the provider holds w*h*4 bytes, which is what the size, the
+    // 32 bits a pixel and the row length describe.
+    let image = unsafe {
+        CGImage::new(w, h, 8, 32, w * 4, Some(&space), CGBitmapInfo(CGImageAlphaInfo::NoneSkipLast.0), Some(&provider),
+                     std::ptr::null(), true, CGColorRenderingIntent::RenderingIntentDefault)
+    }?;
+    Some(UIImage::imageWithCGImage(&image))
 }
 
 // ---- Serial console ----------------------------------------------------------

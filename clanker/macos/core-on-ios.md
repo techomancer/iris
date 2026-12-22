@@ -25,7 +25,7 @@ has no iOS target. Calling `~/.cargo/bin/cargo` is not enough: cargo runs the
 | `src/ui.rs`, `src/headless_gl.rs` (glutin, rfd) | not compiled. Since 2026-12-22 (branch `apple-wgpu-display`) wgpu draws each head on Metal straight into its `DisplayView`'s layer (`DirectHead`; see [apple-surfaces-are-made-on-the-main-thread.md](../wgpu/apple-surfaces-are-made-on-the-main-thread.md)); before, the shell drew from the `FrameSink` with its own Metal quad. `IRIS_GUI_GL` does nothing |
 | `iris` binary | always headless; only for running in a simulator (`xcrun simctl spawn`) |
 | Ultra64 board (shared_memory, raw_sync) | `src/dev/ultra64_none.rs`: never made, the machine runs without it |
-| Camera | `src/dev/camera_none.rs`: the black field |
+| Camera | `src/dev/camera_avf.rs` (AVFoundation through objc2) since 2026-12-22; see [the-ios-camera-is-its-own-avfoundation-backend.md](../video/the-ios-camera-is-its-own-avfoundation-backend.md). The simulator has no camera |
 | Sound | `iris-audio/src/backend/remoteio.rs`; the shell owns the AVAudioSession |
 | JITs | `AppController::launch` sets `IRIS_GFX_JIT=0`; do not build with `jitv2` |
 | Single instance | skipped: it runs `ps` and `kill` |

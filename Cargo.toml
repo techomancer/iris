@@ -397,6 +397,17 @@ libchdman-rs = { version = "0.289.2", features = ["prebuilt"] }
 winit = { version = "0.30", features = ["android-native-activity"] }
 libchdman-rs = { version = "0.289.2", default-features = false }
 
+# The iPad and iPhone camera (src/dev/camera_avf.rs). `--cfg iris_camera_avf`
+# builds that backend on a Mac too, to test it against a real camera.
+[target.'cfg(any(target_os = "ios", iris_camera_avf))'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-av-foundation = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+block2 = "0.6"
+dispatch2 = "0.3"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 nokhwa = { version = "0.10", features = ["input-avfoundation"] }
 
@@ -457,7 +468,7 @@ serde_json = "1.0"
 loom = "0.7"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)", "cfg(iris_camera_avf)"] }
 
 # Every dependency is built optimised in debug and test builds, iris itself is
 # not. The tests spend most of their time in dependencies: Cranelift and
