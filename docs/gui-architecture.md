@@ -16,6 +16,7 @@ time. Each app then has a page of its own:
 | Linux (`iris-gtk`) | GTK 4 and libadwaita | `iris-gui/frontends/gtk4` | [gui-shell-gtk4.md](gui-shell-gtk4.md) |
 | Cross-platform (`iris-gui`), the older app | egui | `iris-gui/src` | [gui-shell-egui.md](gui-shell-egui.md) |
 | Windows (`iris-win32`) | Win32 with Direct2D | `iris-gui/frontends/win32` | [gui-shell-win32.md](gui-shell-win32.md) |
+| Android tablets, foldables, Chromebooks | Kotlin with Jetpack Compose | `iris-gui/frontends/android` | [gui-shell-android.md](gui-shell-android.md) |
 
 For what the apps do from a user's point of view, see
 [iris-gui-README.md](../iris-gui-README.md).

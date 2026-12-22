@@ -24,7 +24,8 @@ coreaudio = []
 [dependencies]
 rtrb = "0.4"
 
-[target.'cfg(unix)'.dependencies]
+# AAudio, on Android, is part of the system and needs no crate or feature.
+[target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
 pulseaudio = { version = "0.3", optional = true }
 
 [target.'cfg(windows)'.dependencies]

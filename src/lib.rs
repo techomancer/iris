@@ -231,8 +231,8 @@ pub mod scsi_monitor;
 pub mod host_audio;
 pub mod pci;
 pub mod xtalk;
-// The emulator's own window; on iOS the app around it draws the picture.
-#[cfg(not(target_os = "ios"))]
+// The emulator's own window; on iOS and Android the app around it draws the picture.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod ui;
 pub use iris_cpu as cpu;
 pub use iris_cpu::with_cpu;

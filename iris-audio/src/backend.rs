@@ -20,11 +20,13 @@ use std::time::Duration;
 use crate::Error;
 use crate::format::DeviceFormat;
 
+#[cfg(target_os = "android")]
+pub mod aaudio;
 #[cfg(all(target_os = "macos", feature = "coreaudio"))]
 pub mod coreaudio;
 pub mod file;
 pub mod null;
-#[cfg(all(unix, feature = "pulse"))]
+#[cfg(all(unix, not(target_os = "android"), feature = "pulse"))]
 pub mod pulse;
 #[cfg(all(target_os = "ios", feature = "coreaudio"))]
 pub mod remoteio;

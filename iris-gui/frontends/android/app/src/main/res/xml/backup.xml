@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11: the machines' settings, not their disks and states, which are
+     far past what a backup may hold. -->
+<full-backup-content>
+    <include domain="file" path="iris/gui.json" />
+</full-backup-content>

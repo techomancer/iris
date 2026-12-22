@@ -21,7 +21,7 @@ pub(super) struct NatIcmpEntry {
     pub(super) last_use: Instant,
 }
 
-/// Linux: unprivileged SOCK_DGRAM+ICMPV4 works (kernel ≥3.11) but Time Exceeded
+/// Linux and Android: unprivileged SOCK_DGRAM+ICMPV4 works (kernel ≥3.11) but Time Exceeded
 ///   replies are not delivered, so traceroute sees * * * for intermediate hops.
 /// macOS and iOS: unprivileged SOCK_DGRAM works for any user and, unlike Linux, recv
 ///   yields the full IP header and delivers Time Exceeded; SOCK_RAW (root) is
@@ -29,11 +29,11 @@ pub(super) struct NatIcmpEntry {
 /// Windows: SOCK_RAW+ICMPV4 needs admin; Time Exceeded is delivered on recv.
 fn icmp_socket() -> std::io::Result<Socket> {
     let new = |t| Socket::new(Domain::IPV4, t, Some(Protocol::ICMPV4));
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     { new(Type::DGRAM) }
     #[cfg(target_vendor = "apple")]
     { new(Type::DGRAM).or_else(|_| new(Type::RAW)) }
-    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
     { new(Type::RAW) }
 }
 
@@ -101,11 +101,11 @@ impl NatEngine {
                 let raw = &self.icmp_rx[..n];
                 // Linux (SOCK_DGRAM) delivers only the ICMP message; Windows
                 // (SOCK_RAW) and macOS prepend the outer IP header.
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 let Some(ip) = packet::Ipv4::parse(raw) else { continue };
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 let (outer_src, icmp) = (ip.src(), ip.payload().to_vec());
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 let (outer_src, icmp) = (Ipv4Addr::from(key.0), raw.to_vec());
                 replies.push((icmp, outer_src, key));
             }
@@ -114,7 +114,7 @@ impl NatEngine {
             let Some(msg) = Icmp::parse(&icmp) else { continue };
             // Time Exceeded (non-Linux only): find the flow from the probe
             // embedded in it, rewrite its source back to the guest.
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
             if msg.ty() == packet::ICMP_TIME_EXCEEDED {
                 let Some(emb) = packet::Ipv4::parse(msg.body()) else { continue };
                 let Some(probe) = Icmp::parse(&msg.body()[emb.header_len()..]) else { continue };

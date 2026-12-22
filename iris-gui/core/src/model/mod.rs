@@ -9,6 +9,8 @@ pub mod i18n;
 pub mod camera_test;
 pub mod chd_convert;
 pub mod capture_access;
+#[cfg(feature = "wgpu")]
+pub mod direct;
 pub mod disk_browser;
 pub mod disk_image;
 pub mod disk_probe;

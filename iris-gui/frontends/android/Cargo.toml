@@ -1,0 +1,43 @@
+[package]
+name = "iris-gui-android"
+version = "0.1.0"
+edition = "2021"
+description = "IRIS for Android tablets and Chromebooks: the native half, over iris-gui-core's controllers"
+license = "BSD-3-Clause"
+publish = false
+
+# A pure view over iris_gui_core::controller, as the other shells are. The
+# screens are drawn in Kotlin with Jetpack Compose (app/); this library keeps
+# the controllers and hands Compose what they say as JSON. That half
+# (src/shell.rs, src/json.rs) builds and is tested on any host; what talks to
+# Android (src/jni.rs, src/screen.rs) is only built for it. Gradle builds the
+# library through scripts/build-native.sh.
+
+[lib]
+name = "iris_android"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The interpreter's speed features, and the JIT: Android lets an app run code
+# it made.
+lightning = ["iris/lightning"]
+jitv2 = ["iris/jitv2"]
+
+[dependencies]
+serde_json = "1"
+iris-gui-core = { path = "../../core" }
+# Only so the features reach the emulator. The shell's code never names it
+# (iris-gui/scripts/check-boundaries.sh).
+iris = { path = "../../.." }
+
+[target.'cfg(target_os = "android")'.dependencies]
+iris = { path = "../../..", features = ["gpujit", "idle-pause"] }
+# The guest's screen is drawn by wgpu straight into the app's surface.
+iris-gui-core = { path = "../../core", features = ["wgpu"] }
+jni = "0.22"
+ndk = "0.9"
+raw-window-handle = "0.6"
+libc = "0.2"
+log = "0.4"
+# Draws the shared icons (iris-gui/assets/icons) as Android bitmaps.
+resvg = { version = "0.50", default-features = false }

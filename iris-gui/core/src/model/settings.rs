@@ -388,6 +388,16 @@ pub const WINDOW_DEFAULT_SIZE: [f32; 2] = [1512.0, 1024.0];
 fn default_ui_scale() -> f32 { UI_SCALE_DEFAULT }
 fn default_vm_scale() -> f32 { VM_SCALE_DEFAULT }
 
+/// Where the shell said the library lives ([`set_data_dir`]).
+static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Keep machines and preferences in `dir`, on a host where only the shell can
+/// find the app's storage out (Android). Before the preferences are loaded;
+/// the first call wins.
+pub fn set_data_dir(dir: PathBuf) {
+    let _ = DATA_DIR.set(dir);
+}
+
 impl GuiSettings {
     /// Foundation returns the actual container home for sandboxed macOS apps,
     /// including launches from a shell whose HOME still points outside it.
@@ -405,6 +415,11 @@ impl GuiSettings {
             // open to it.
             if let Some(dir) = std::env::var_os("IRIS_GUI_DATA_DIR").filter(|d| !d.is_empty()) {
                 return Some(PathBuf::from(dir));
+            }
+            // Android: the app's own storage, which only the shell can ask
+            // the system for (`set_data_dir`).
+            if let Some(dir) = DATA_DIR.get() {
+                return Some(dir.clone());
             }
             // iOS: the app's Documents folder, which the Files app shows as
             // On My iPad > IRIS, so machines and disks can be copied in.

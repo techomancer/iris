@@ -234,6 +234,7 @@ thread that does.
 | `wasapi` | Windows | done | device-change notification, reopen; discards while there is none |
 | `coreaudio` | macOS | done | property listeners, reopen; discards while there is none |
 | `remoteio` | iOS | run silently in a simulator, not yet on a device | the system moves the output; reopened when it is taken away and given back; discards meanwhile |
+| `aaudio` | Android | run silently in an emulator, not yet on a device | the stream reports itself disconnected; reopened, discards meanwhile |
 
 **file.** A thread paced by the host's clock appends to a WAV. It behaves
 like a card at a fixed rate and period, underruns included, so tests can

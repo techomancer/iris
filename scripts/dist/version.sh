@@ -12,6 +12,10 @@
 #                                     pipeline run RUN: 20261129.RUN (both apps)
 #   version.sh appstore-name          the release's name (2.0), from
 #                                     scripts/dist/appstore-name
+#   version.sh play [V]               the Google Play version: V, or the one in
+#                                     scripts/dist/play-version
+#   version.sh play-code RUN ATTEMPT  Google Play's version code for that attempt
+#                                     of pipeline run RUN
 #   version.sh dev                    dev.<short commit>
 #
 # The same string goes into the About window, iris/iris-ci --version, the macOS
@@ -31,7 +35,7 @@ APPSTORE_APPROVED=20260824.1231
 # were dated (20261128.156), so the run number goes after this.
 APPSTORE_BUILD_FLOOR=20261129
 
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 # Whether dotted version $1 is above $2, number by number (missing parts are 0).
 version_above() {
@@ -101,6 +105,18 @@ case "$channel" in
         # CFBundleVersion: new on every upload, higher than every earlier one.
         [ $# -gt 0 ] && [[ "$1" =~ ^[0-9]+$ ]] || { echo "appstore-build needs the pipeline's run number" >&2; exit 2; }
         echo "${APPSTORE_BUILD_FLOOR}.$1"
+        ;;
+    play)
+        # What Play and Android show. Only the version code has to grow.
+        if [ $# -gt 0 ] && [ -n "$1" ]; then v="${1#v}"; else v=$(tr -d '[:space:]' < scripts/dist/play-version); fi
+        [[ "$v" =~ $APPSTORE_RE ]] || { echo "'$v' is not a version (up to three numbers, e.g. 1.0)" >&2; exit 2; }
+        echo "$v"
+        ;;
+    play-code)
+        # Play takes each code once, also when what followed the upload
+        # failed, so a second attempt of a run needs one of its own.
+        { [ $# -eq 2 ] && [[ "$1" =~ ^[0-9]+$ ]] && [[ "$2" =~ ^[1-9]$ ]]; } || { echo "play-code needs the pipeline's run number and attempt (1 to 9)" >&2; exit 2; }
+        echo $((10#$1 * 10 + $2))
         ;;
     dev)
         sha=$(git rev-parse --short=8 HEAD 2>/dev/null || echo unknown)

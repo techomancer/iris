@@ -132,6 +132,13 @@ get (`scripts/dist/lib.sh`'s `DEFAULT_GUI_FEATURES`, plus `bundled`).
 | `lightning`, `jitv2`, `idle-pause` | The emulator's speed features. | `iris/...` |
 | `hostgl` | Host OpenGL for IRIX programs. | `iris/hostgl`, `iris/hostcall` |
 
+### iris-gui-android (the Android app)
+
+`scripts/dist/package-android.sh --debug` builds an APK; Gradle runs Cargo. The
+features are fixed in the crate: `lightning`, `jitv2`, `gpujit`, `idle-pause`
+and wgpu, which draws the guest's screen. There is no `pcap`, `hostgl` or
+camera. See [docs/gui-shell-android.md](docs/gui-shell-android.md).
+
 ### iris-audio
 
 Source: [iris-audio/Cargo.toml](iris-audio/Cargo.toml). The host audio output
@@ -145,6 +152,9 @@ core's path dependency, and the core takes its default features.
 | `pulse` | PulseAudio native-protocol backend, which also reaches PipeWire's pipewire-pulse. Pure Rust; Unix only. | `dep:pulseaudio` |
 | `wasapi` | WASAPI backend, using only libraries that are part of Windows. | `dep:windows`, `dep:windows-core` |
 | `coreaudio` | CoreAudio backend, using only macOS frameworks. | — |
+
+The AAudio backend for Android has no feature: it is always built there and
+uses only the system's library.
 
 ### iris-prom
 

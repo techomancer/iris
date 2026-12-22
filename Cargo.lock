@@ -3077,6 +3077,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-gui-android"
+version = "0.1.0"
+dependencies = [
+ "iris",
+ "iris-gui-core",
+ "jni",
+ "libc",
+ "log",
+ "ndk",
+ "raw-window-handle",
+ "resvg",
+ "serde_json",
+]
+
+[[package]]
 name = "iris-gui-appkit"
 version = "0.1.0"
 dependencies = [
@@ -3123,6 +3138,7 @@ dependencies = [
  "sys-locale",
  "toml",
  "unic-langid",
+ "wgpu",
  "winit",
 ]
 

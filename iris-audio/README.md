@@ -40,6 +40,7 @@ println!("{:?}", out.stats());
 | WASAPI backend (Windows 10 and later) | working, follows a switch of the default output device; discards like the null backend while there is no device |
 | CoreAudio backend (macOS) | working; written to follow the default output device, which has not been watched yet; discards like the null backend while there is no device |
 | CoreAudio backend (iOS, RemoteIO) | run silently in a simulator, not yet on a device; discards like the null backend while the system has taken the output away. The app sets up the audio session |
+| AAudio backend (Android 8 and later) | run silently in an emulator, not yet on a device; written to reopen when the output changes, which has not been watched; discards like the null backend meanwhile |
 | ALSA, native PipeWire backends | not started |
 | Input | interface only (`Capture`, `Backend::open_input`, `Input`) |
 
@@ -216,6 +217,16 @@ output, 44.1 kHz stereo, runs of 10 to 60 seconds:
   underruns on about two stalls in three: `tone` catches up after a stall,
   which leaves the ring far enough above its target to ride out some of the
   next.
+
+Android 17 (API 37) in the x86-64 emulator on Windows, AAudio, 48 kHz, no
+sound output (the emulator ran with `-no-audio`), 6 to 12 s each:
+
+- `--burst 4`, `--burst 1024 --rate 48000 --prebuffer 30`, `--rate 11025` and
+  `--drift -2000` ran without an underrun; `--drift 2000` had one, before the
+  clock follower had caught up. The queue settled at 24 to 37 ms.
+- A guest thread stalling for 30 ms every 0.7 s underran six times in 6 s.
+- The device reported no underrun of its own, and no delay either: AAudio had
+  no time stamps to give there.
 
 ## Known limits
 

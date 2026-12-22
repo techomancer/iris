@@ -7,7 +7,13 @@
 //! or from a buffer already on the device ([`Frame::Gpu`], a board's
 //! scan-out output, unpacked by a small kernel with no readback). Sampling
 //! is nearest at an integer scale and linear otherwise, as the GL renderer
-//! does.
+//! does; a front end with its own ideas about the picture's size gives a
+//! [`Placer`].
+//!
+//! On a phone or tablet the system takes the window away and gives another
+//! while the machine runs on. [`Presenter::set_window`] exchanges it: the
+//! textures stay on the device, so the new window shows the last frame at
+//! once, and with no window the frames are still taken but not shown.
 //!
 //! The surface must come from the instance the device was opened on; a
 //! board that draws on a [`Gpu`] shares it with the window this way
@@ -55,13 +61,27 @@ struct Layer {
     last: Quad,
 }
 
+/// A window a surface can be made for again and again.
+pub type Window = Arc<dyn wgpu::DisplayAndWindowHandle>;
+
+/// Where a frame of (width, height) pixels goes in a window of (width,
+/// height) pixels: its x0, y0, x1, y1, and whether to sample it nearest.
+pub type Placer = Arc<dyn Fn((f32, f32), (f32, f32)) -> ([f32; 4], bool) + Send + Sync>;
+
 /// The window's surface and what draws into it.
 pub struct Presenter {
     gpu: Arc<Gpu>,
-    surface: wgpu::Surface<'static>,
+    /// None while the host has taken the window away.
+    surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
+    module: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
     opaque: wgpu::RenderPipeline,
     blended: wgpu::RenderPipeline,
+    placer: Option<Placer>,
+    /// The size of the frame in `frame`'s texture, and whether the overlay
+    /// goes over it.
+    shown: Option<(u32, u32, bool)>,
     frame: Layer,
     overlay: Layer,
     status: Layer,
@@ -110,42 +130,37 @@ impl Presenter {
         window: impl Into<wgpu::SurfaceTarget<'static>>,
         (width, height): (u32, u32),
         (frame_w, frame_h): (u32, u32),
-        (status_w, status_rows): (u32, u32),
+        status: (u32, u32),
     ) -> Result<Presenter, String> {
-        let surface = gpu.instance.create_surface(window).map_err(|e| format!("create surface: {e}"))?;
-        if !gpu.adapter.is_surface_supported(&surface) {
-            return Err(format!("{} cannot present to this window", gpu.caps.adapter));
-        }
-        let caps = surface.get_capabilities(&gpu.adapter);
-        // A plain (non-sRGB) format: the frame's bytes are display values
-        // already, as on the GL path; an sRGB target would encode them again.
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| !f.is_srgb())
-            .or_else(|| caps.formats.first().copied())
-            .ok_or("the surface offers no format")?;
-        // Without `vsync` a present must not wait for the host: the newest
-        // frame replaces a waiting one (Mailbox), or is shown at once.
-        let wanted: &[wgpu::PresentMode] = if crate::display::host_vsync() {
-            &[wgpu::PresentMode::Fifo]
-        } else {
-            &[wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate, wgpu::PresentMode::Fifo]
-        };
-        let present_mode = wanted.iter().copied().find(|m| caps.present_modes.contains(m)).unwrap_or(caps.present_modes[0]);
+        let (surface, config) = open_surface(gpu, window.into(), width, height)?;
+        Self::build(gpu, Some(surface), config, (frame_w, frame_h), status)
+    }
+
+    /// A presenter with no window yet ([`set_window`](Self::set_window)).
+    pub fn windowless(gpu: &Arc<Gpu>, frame: (u32, u32), status: (u32, u32)) -> Result<Presenter, String> {
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width: width.max(1),
-            height: height.max(1),
-            present_mode,
-            desired_maximum_frame_latency: if crate::display::host_vsync() { 2 } else { 1 },
-            alpha_mode: caps.alpha_modes[0],
+            // A guess at the first window's, which spares its pipelines.
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            width: 1,
+            height: 1,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![],
             color_space: Default::default(),
         };
-        gpu.configure_surface(&surface, &config)?;
+        Self::build(gpu, None, config, frame, status)
+    }
+
+    fn build(
+        gpu: &Arc<Gpu>,
+        surface: Option<wgpu::Surface<'static>>,
+        config: wgpu::SurfaceConfiguration,
+        (frame_w, frame_h): (u32, u32),
+        (status_w, status_rows): (u32, u32),
+    ) -> Result<Presenter, String> {
+        let format = config.format;
 
         let device = &gpu.device;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -181,26 +196,7 @@ impl Presenter {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |blend: Option<wgpu::BlendState>| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("present"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some("quad_vs"), compilation_options: Default::default(), buffers: &[] },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("quad_fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let opaque = pipeline(None);
-        let blended = pipeline(Some(wgpu::BlendState::ALPHA_BLENDING));
+        let (opaque, blended) = pipelines(device, &module, &pipeline_layout, format);
 
         let sampler = |filter: wgpu::FilterMode| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -216,9 +212,8 @@ impl Presenter {
         let make_layer = |label: &str, w: u32, h: u32, storage: bool| {
             let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
             if storage {
-                usage |= wgpu::TextureUsages::STORAGE_BINDING;
-                #[cfg(any(test, feature = "test-support"))]
-                { usage |= wgpu::TextureUsages::COPY_SRC; }
+                // COPY_SRC for `picture`.
+                usage |= wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
             }
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -284,8 +279,12 @@ impl Presenter {
             gpu: Arc::clone(gpu),
             surface,
             config,
+            module,
+            pipeline_layout,
             opaque,
             blended,
+            placer: None,
+            shown: None,
             frame,
             overlay,
             status,
@@ -319,10 +318,74 @@ impl Presenter {
         }
     }
 
+    /// Draw into `window` (its size in pixels) from now on, or into none.
+    /// Shows the last frame there. When this returns the old window is no
+    /// longer used and its owner may destroy it.
+    pub fn set_window(&mut self, window: Option<(Window, u32, u32)>) -> Result<(), String> {
+        // The old surface goes first: a window takes one at a time.
+        self.surface = None;
+        self.stale = false;
+        let Some((window, width, height)) = window else { return Ok(()) };
+        let (surface, config) = open_surface(&self.gpu, window.into(), width, height)?;
+        if config.format != self.config.format {
+            (self.opaque, self.blended) = pipelines(&self.gpu.device, &self.module, &self.pipeline_layout, config.format);
+        }
+        self.surface = Some(surface);
+        self.config = config;
+        self.redraw()
+    }
+
+    /// Place the frame with `placer`, or letterboxed with none. A placed
+    /// frame has no status bar under it.
+    pub fn set_placer(&mut self, placer: Option<Placer>) {
+        self.placer = placer;
+    }
+
+    /// Show the last frame again (the window or the placement changed).
+    pub fn redraw(&mut self) -> Result<(), String> {
+        if self.shown.is_none() {
+            return Ok(());
+        }
+        let Some(target) = self.acquire()? else { return Ok(()) };
+        let enc = self.gpu.encoder("present");
+        self.draw(target, enc)
+    }
+
+    /// The size of the frame shown last.
+    pub fn frame_size(&self) -> Option<(u32, u32)> {
+        self.shown.map(|(w, h, _)| (w, h))
+    }
+
+    /// The frame shown last, read back as tight RGBA rows without the
+    /// overlay. Waits for the device: for pictures, not for every frame.
+    pub fn picture(&self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        let Some((w, h, _)) = self.shown else { return Ok(None) };
+        let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let size = u64::from(row) * u64::from(h);
+        let buffer = self.gpu.buffer("present picture", size, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
+        let mut enc = self.gpu.encoder("present picture");
+        enc.copy_texture_to_buffer(
+            self.frame.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.gpu.submit(enc);
+        let bytes = super::memory::Staging::default().read(&self.gpu, &buffer, &[(0, size)])?;
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for line in bytes.chunks_exact(row as usize) {
+            rgba.extend_from_slice(&line[..(w * 4) as usize]);
+        }
+        Ok(Some((w, h, rgba)))
+    }
+
     /// Configure the surface for `config`. One that fails (the window
     /// changing under it) is logged and tried again at the next frame.
     fn configure(&mut self) {
-        match self.gpu.configure_surface(&self.surface, &self.config) {
+        let Some(surface) = &self.surface else { return };
+        match self.gpu.configure_surface(surface, &self.config) {
             Ok(()) => self.stale = false,
             Err(e) => {
                 if !self.stale {
@@ -353,48 +416,12 @@ impl Presenter {
         if fw == 0 || fh == 0 {
             return Ok(());
         }
-        // A texture the surface calls suboptimal (the window changed size
-        // under it, as while its border is dragged) is given back before the
-        // surface is configured again: wgpu refuses to configure a surface
-        // with a texture of its outstanding, and that refusal left the
-        // surface stale for every frame after. One retry on the fresh
-        // configuration; a frame that still cannot be had is skipped.
-        if self.stale {
-            self.configure();
-            if self.stale {
-                return Ok(());
-            }
+        let target = self.acquire()?;
+        // No window at all: keep the frame for the next one. A window that
+        // cannot take a frame now skips it.
+        if target.is_none() && self.surface.is_some() {
+            return Ok(());
         }
-        let mut target = None;
-        for attempt in 0..2 {
-            match self.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(t) => {
-                    target = Some(t);
-                    break;
-                }
-                wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                    if attempt == 1 {
-                        // Still suboptimal on the fresh configuration: the
-                        // window moved again; draw it, the next frame catches up.
-                        target = Some(t);
-                        break;
-                    }
-                    drop(t);
-                    self.configure();
-                    if self.stale {
-                        return Ok(());
-                    }
-                }
-                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                    self.configure();
-                    return Ok(());
-                }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(()),
-                wgpu::CurrentSurfaceTexture::Validation => return self.gpu.check(),
-            }
-        }
-        let Some(target) = target else { return Ok(()) };
-
         let mut enc = self.gpu.encoder("present");
         match frame {
             Frame::Cpu { rgba, stride, .. } => self.upload(&self.frame, rgba, stride, fw, fh),
@@ -423,15 +450,80 @@ impl Presenter {
             self.upload(&self.overlay, o, stride, fw, fh);
         }
         self.upload(&self.status, status, stride, fw, self.status_rows);
+        self.shown = Some((fw, fh, overlay.is_some()));
+        match target {
+            Some(target) => self.draw(target, enc),
+            None => {
+                self.gpu.submit(enc);
+                self.gpu.check()
+            }
+        }
+    }
 
+    /// The window's next image. None when there is no window or it cannot
+    /// take a frame now.
+    fn acquire(&mut self) -> Result<Option<wgpu::SurfaceTexture>, String> {
+        // A texture the surface calls suboptimal (the window changed size
+        // under it, as while its border is dragged) is given back before the
+        // surface is configured again: wgpu refuses to configure a surface
+        // with a texture of its outstanding, and that refusal left the
+        // surface stale for every frame after. One retry on the fresh
+        // configuration; a frame that still cannot be had is skipped.
+        if self.stale {
+            self.configure();
+            if self.stale {
+                return Ok(None);
+            }
+        }
+        let mut target = None;
+        for attempt in 0..2 {
+            let Some(surface) = &self.surface else { return Ok(None) };
+            match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(t) => {
+                    target = Some(t);
+                    break;
+                }
+                wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                    if attempt == 1 {
+                        // Still suboptimal on the fresh configuration: the
+                        // window moved again; draw it, the next frame catches up.
+                        target = Some(t);
+                        break;
+                    }
+                    drop(t);
+                    self.configure();
+                    if self.stale {
+                        return Ok(None);
+                    }
+                }
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    self.configure();
+                    return Ok(None);
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(None),
+                wgpu::CurrentSurfaceTexture::Validation => return self.gpu.check().map(|()| None),
+            }
+        }
+        Ok(target)
+    }
+
+    /// Draw what the layers hold into `target` after the work in `enc`, and
+    /// present it.
+    fn draw(&mut self, target: wgpu::SurfaceTexture, mut enc: wgpu::CommandEncoder) -> Result<(), String> {
+        let Some((fw, fh, overlay)) = self.shown else { return Ok(()) };
         let p = Placement::letterbox(fw as f32, fh as f32, self.status_rows as f32, self.config.width as f32, self.config.height as f32);
-        let integer = p.scale == p.scale.round() && p.scale >= 1.0;
-        let r = p.frame;
         let win = (self.config.width as f32, self.config.height as f32);
+        let (r, integer, bar) = match &self.placer {
+            Some(place) => {
+                let (r, nearest) = place((fw as f32, fh as f32), win);
+                (r, nearest, 0.0)
+            }
+            None => (p.frame, p.scale == p.scale.round() && p.scale >= 1.0, p.status),
+        };
         let q = &*self.gpu;
         place(q, win, &mut self.frame, r, fw, fh);
         place(q, win, &mut self.overlay, r, fw, fh);
-        place(q, win, &mut self.status, [r[0], r[3], r[2], r[3] + p.status], fw, self.status_rows);
+        place(q, win, &mut self.status, [r[0], r[3], r[2], r[3] + bar], fw, self.status_rows);
 
         let view = target.texture.create_view(&Default::default());
         {
@@ -451,20 +543,94 @@ impl Presenter {
             pass.set_pipeline(&self.opaque);
             pass.set_bind_group(0, group(&self.frame, integer), &[]);
             pass.draw(0..6, 0..1);
-            if overlay.is_some() {
+            if overlay {
                 pass.set_pipeline(&self.blended);
                 pass.set_bind_group(0, group(&self.overlay, integer), &[]);
                 pass.draw(0..6, 0..1);
                 pass.set_pipeline(&self.opaque);
             }
-            pass.set_bind_group(0, group(&self.status, integer), &[]);
-            pass.draw(0..6, 0..1);
+            if bar > 0.0 {
+                pass.set_bind_group(0, group(&self.status, integer), &[]);
+                pass.draw(0..6, 0..1);
+            }
         }
         self.gpu.submit(enc);
         self.gpu.queue.present(target);
         self.frames += 1;
         self.gpu.check()
     }
+}
+
+/// A surface for `window` and its configuration.
+fn open_surface(
+    gpu: &Gpu,
+    window: wgpu::SurfaceTarget<'static>,
+    width: u32,
+    height: u32,
+) -> Result<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration), String> {
+    let surface = gpu.instance.create_surface(window).map_err(|e| format!("create surface: {e}"))?;
+    if !gpu.adapter.is_surface_supported(&surface) {
+        return Err(format!("{} cannot present to this window", gpu.caps.adapter));
+    }
+    let caps = surface.get_capabilities(&gpu.adapter);
+    // A plain (non-sRGB) format: the frame's bytes are display values
+    // already, as on the GL path; an sRGB target would encode them again.
+    let format = caps
+        .formats
+        .iter()
+        .copied()
+        .find(|f| !f.is_srgb())
+        .or_else(|| caps.formats.first().copied())
+        .ok_or("the surface offers no format")?;
+    // Without `vsync` a present must not wait for the host: the newest
+    // frame replaces a waiting one (Mailbox), or is shown at once.
+    let wanted: &[wgpu::PresentMode] = if crate::display::host_vsync() {
+        &[wgpu::PresentMode::Fifo]
+    } else {
+        &[wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate, wgpu::PresentMode::Fifo]
+    };
+    let present_mode = wanted.iter().copied().find(|m| caps.present_modes.contains(m)).unwrap_or(caps.present_modes[0]);
+    let config = wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format,
+        width: width.max(1),
+        height: height.max(1),
+        present_mode,
+        desired_maximum_frame_latency: if crate::display::host_vsync() { 2 } else { 1 },
+        alpha_mode: caps.alpha_modes[0],
+        view_formats: vec![],
+        color_space: Default::default(),
+    };
+    gpu.configure_surface(&surface, &config)?;
+    Ok((surface, config))
+}
+
+/// The opaque and the alpha-blended pipeline drawing to `format`.
+fn pipelines(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+    let pipeline = |blend: Option<wgpu::BlendState>| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("present"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState { module, entry_point: Some("quad_vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some("quad_fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    (pipeline(None), pipeline(Some(wgpu::BlendState::ALPHA_BLENDING)))
 }
 
 /// Point `layer`'s quad at window pixels `r` (x0, y0, x1, y1) of a window
@@ -485,7 +651,31 @@ fn place(gpu: &Gpu, (ww, wh): (f32, f32), layer: &mut Layer, r: [f32; 4], w: u32
 
 #[cfg(test)]
 mod tests {
-    use super::Placement;
+    use super::{Frame, Placement, Presenter};
+    use crate::wgpu::test_gpu;
+
+    /// While the host has the window, a frame is still taken: a picture of
+    /// it can be read back, and the next window can show it.
+    #[test]
+    fn a_presenter_without_a_window_keeps_the_frame() {
+        let Some(gpu) = test_gpu::gpu() else { return };
+        let mut p = Presenter::windowless(&gpu, (256, 256), (1, 0)).unwrap();
+        assert_eq!(p.picture().unwrap(), None);
+        // A width whose rows need padding in a readback.
+        let (w, h, stride) = (67usize, 5usize, 128usize);
+        let mut rgba = vec![0u32; stride * h];
+        for y in 0..h {
+            for x in 0..w {
+                rgba[y * stride + x] = 0xFF00_0000 | (y as u32) << 8 | x as u32;
+            }
+        }
+        p.present(Frame::Cpu { rgba: &rgba, stride, width: w as u32, height: h as u32 }, None, &[], stride).unwrap();
+        p.redraw().unwrap();
+        assert_eq!(p.frame_size(), Some((67, 5)));
+        let (pw, ph, bytes) = p.picture().unwrap().unwrap();
+        assert_eq!((pw, ph, bytes.len()), (67, 5, w * h * 4));
+        assert_eq!(bytes[(4 * w + 66) * 4..], [66, 4, 0, 255]);
+    }
 
     /// The GL renderer's letterbox: a 1280 x 1024 frame with a 16-row bar in
     /// a window of exactly that size is drawn at 1x from the top left, and in

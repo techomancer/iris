@@ -96,6 +96,10 @@ struct FrameSinkInner {
     /// What to wake when a frame lands. Installed once the shell exists (the
     /// sink outlives it, being created with the worker thread).
     wake: Mutex<Option<Arc<dyn Notify>>>,
+    /// The head's window, for a shell that has the frames drawn straight
+    /// into one: no frame passes through the pool then.
+    #[cfg(feature = "wgpu")]
+    direct: std::sync::OnceLock<Arc<crate::model::direct::DirectHead>>,
 }
 
 /// Shared latest-frame slot. The renderer publishes; the GUI takes.
@@ -116,11 +120,38 @@ impl FrameSink {
                 whole: Mutex::new((0, 0, Vec::new())),
                 seq: AtomicU64::new(0),
                 wake: Mutex::new(None),
+                #[cfg(feature = "wgpu")]
+                direct: std::sync::OnceLock::new(),
             }),
         }
     }
 
     pub fn seq(&self) -> u64 { self.inner.seq.load(Ordering::Acquire) }
+
+    /// Have the frames drawn into a window of the shell's instead of handed
+    /// over here, from the next start on: they stay on the GPU. The window
+    /// comes and goes on the head this returns.
+    #[cfg(feature = "wgpu")]
+    pub fn present_directly(&self) -> Arc<crate::model::direct::DirectHead> {
+        self.inner.direct.get_or_init(Default::default).clone()
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn direct(&self) -> Option<&Arc<crate::model::direct::DirectHead>> {
+        self.inner.direct.get()
+    }
+
+    /// Count a frame drawn directly. The shell is woken only for the first
+    /// and for a new size: it has nothing to do for the others.
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn drawn(&self, news: bool) {
+        self.inner.seq.fetch_add(1, Ordering::AcqRel);
+        if news {
+            if let Some(wake) = self.inner.wake.lock().clone() {
+                wake.wake();
+            }
+        }
+    }
 
     /// Install what every publish wakes. Called once, from the GUI thread, as
     /// soon as the shell has a wake to give. Cheap to call again.
@@ -161,12 +192,20 @@ impl FrameSink {
         // across a Stop/Start boundary.
         drop(stale);
         *self.inner.whole.lock() = (0, 0, Vec::new());
+        #[cfg(feature = "wgpu")]
+        if let Some(d) = self.direct() {
+            d.close();
+        }
         self.inner.seq.store(0, Ordering::Release);
     }
 
     /// The whole current picture (width, height, RGBA), `None` before the
     /// first frame. A copy: for pictures of the screen, not for drawing.
     pub fn whole(&self) -> Option<(usize, usize, Vec<u8>)> {
+        #[cfg(feature = "wgpu")]
+        if let Some(d) = self.direct() {
+            return d.picture();
+        }
         let w = self.inner.whole.lock();
         (w.0 > 0 && w.1 > 0).then(|| (w.0, w.1, w.2.clone()))
     }

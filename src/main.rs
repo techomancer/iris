@@ -1,5 +1,5 @@
 // The window's settings have nothing to set on iOS.
-#![cfg_attr(target_os = "ios", allow(unused_variables))]
+#![cfg_attr(any(target_os = "ios", target_os = "android"), allow(unused_variables))]
 
 use iris::config::load_config;
 use iris::machine::Machine;
@@ -42,8 +42,8 @@ fn main() {
     let ui_renderer = cfg.renderer;
     let gpu_present = cfg.graphics.wgpu_present();
     iris::display::set_host_vsync(cfg.vsync);
-    // An iOS simulator runs this program for tests; it has no window to open.
-    let headless = cfg.headless || cfg!(target_os = "ios");
+    // An iOS simulator or an adb shell runs this program for tests; it has no window to open.
+    let headless = cfg.headless || cfg!(any(target_os = "ios", target_os = "android"));
     let gdb_port = cfg.gdb_port;
     let ci_enabled = cfg.ci;
     let ci_display = cfg.ci_display;
@@ -76,9 +76,9 @@ fn main() {
     // loop per process, failed attempts included, so this one is kept for
     // the window below.
     let wants_window = !headless && !(ci_enabled && !ci_display);
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let mut early_loop = (wants_window && gpu_raster).then(winit::event_loop::EventLoop::new);
-    #[cfg(all(feature = "wgpu", not(target_os = "ios")))]
+    #[cfg(all(feature = "wgpu", not(any(target_os = "ios", target_os = "android"))))]
     if let Some(Ok(event_loop)) = &early_loop {
         iris::wgpu::set_display(event_loop.owned_display_handle());
     }
@@ -195,7 +195,7 @@ fn main() {
         // std::process::exit.
         std::thread::park();
     } else {
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             use iris::ui::Ui;
             use winit::event_loop::EventLoop;

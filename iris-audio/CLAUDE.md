@@ -66,7 +66,7 @@ it. `PulseBackend::new` no longer fails when there is no server: the first
 and `.server(path)` names a socket.
 
 `pulse` is built on every Unix and is `BackendChoice::Default` on all of
-them except macOS and iOS, so FreeBSD has it. It has never been compiled or run
+them except macOS, iOS and Android, so FreeBSD has it. It has never been compiled or run
 there: this host has no cross toolchain.
 
 Done on macOS: the `coreaudio` backend (`src/backend/coreaudio.rs`).
@@ -76,6 +76,8 @@ discarding and reopening have only run with the loss of the device
 simulated in the code.
 
 On iOS: the `remoteio` backend, run only in a simulator (see the notes).
+
+On Android: the `aaudio` backend, run only in an emulator (see the notes).
 
 Not started: `pipewire`, `alsa`. Input is interface only.
 
@@ -242,6 +244,16 @@ Run each with `examples/tone` and record the numbers in the README's
 - Commit only when asked. Do not push anywhere unless asked.
 
 ## Notes between sessions
+
+- 2026-12-21, Windows: the `aaudio` backend (`src/backend/aaudio.rs`) written
+  for Android, where it is `BackendChoice::Default`. Checklist steps 1 to 5
+  were run silently and briefly in an x86-64 emulator (6 to 12 s each); see
+  the README's measurements. Not run on a device, nobody has heard it, and
+  steps 6 to 8 are open: a Bluetooth or wired headset coming and going while
+  it plays is the case to watch. The device's delay was never reported in
+  the emulator; see whether a real device gives time stamps. To run it:
+  `cargo ndk -t arm64-v8a -P 30 build --release --example tone`, push to
+  `/data/local/tmp`.
 
 - 2026-12-11, macOS: the `remoteio` backend (`src/backend/remoteio.rs`)
   written for iOS, where it is `BackendChoice::Default`. Run silently in an

@@ -7,5 +7,8 @@ iris-odyssey/src/testdata/golden/*.txt text eol=lf
 iris-odyssey/src/testdata/golden/*.tsv text eol=lf
 # iris-env checks it against its table (`cargo run -p iris-env`).
 clanker/env.md text eol=lf
+# Run by a Unix shell, which stops at a carriage return.
+*.sh text eol=lf
+iris-gui/frontends/android/gradlew text eol=lf
 # Embedded with include_bytes!: never touch their bytes.
 data/proms/*.deflate binary

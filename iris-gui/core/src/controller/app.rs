@@ -185,6 +185,18 @@ pub struct AppController {
 }
 
 impl AppController {
+    /// Where a shell that knows better keeps the library (Android's app
+    /// storage). Call before [`launch`](Self::launch).
+    pub fn set_data_dir(dir: PathBuf) {
+        crate::model::settings::set_data_dir(dir);
+    }
+
+    /// The host's DNS server, on a host that tells only the shell (Android).
+    /// The guest's lookups go there; `None` when there is no network.
+    pub fn set_host_dns(server: Option<std::net::Ipv4Addr>) {
+        iris::net::set_dns_server(server);
+    }
+
     /// Start-up for a shell: claim the single-instance lock (ending a stale
     /// copy that holds the ports), load the preferences, pick the language,
     /// set the environment the embedded core reads, and select the machine.

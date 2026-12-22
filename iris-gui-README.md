@@ -598,6 +598,38 @@ uploads the build to TestFlight; the iPad and the Mac app are one App Store
 app with one bundle id, each platform with its own version (the iPad's is in
 `scripts/dist/appstore-ipad-version`).
 
+### The Android app
+
+The Android app (`iris-gui/frontends/android`, Kotlin and Jetpack Compose over
+the same controllers) is for tablets, foldables, Chromebooks and Googlebooks
+with Android 11 or later and a 64-bit ARM or x86 processor. Unlike on the
+iPad, the JITs are on. It has what the iPad app has, with these differences:
+
+- **The library** is beside the machine in a wide window and a drawer in a
+  narrow one, such as a folded foldable. Folding does not stop a machine.
+- **The guest's screen** is drawn by wgpu with Vulkan straight into the
+  window.
+- **Touch** works as on the iPad. In addition, pinching enlarges the guest's
+  screen, two fingers dragged then move it, and **Whole Screen** in the keys
+  bar goes back.
+- **Files.** Android gives an app paths only in its own folder, so a disk
+  image picked elsewhere is copied in, and needs that much free space. The
+  Files app shows IRIS's folder as **IRIS**: put a large image into `images/`
+  there and pick it from there, and it is used in place. **Uninstalling the
+  app deletes this folder and every disk in it**; copy out what you want to
+  keep first.
+- **Leaving the screen** with a machine running suspends it, and IRIS offers
+  to resume it when you return. Beside another app in split screen it runs on.
+
+Not on Android: the IndyCam, PCAP networking, host OpenGL and the Ultra64
+board.
+
+`scripts/dist/package-android.sh --debug` builds an APK to install with
+`adb install`. [docs/gui-shell-android.md](docs/gui-shell-android.md) describes
+the build and how the app works, and
+[scripts/dist/README.md](scripts/dist/README.md#google-play) how it gets to
+Google Play.
+
 ## 4. Storage model
 
 ### Where things live
@@ -831,7 +863,7 @@ reclaims them at exit). The same bound is applied on **Quit**.
 
 ```
 iris/
-├── Cargo.toml         [workspace] iris, iris-gui, iris-hostcall, iris-checks, iris-prom, iris-gui/frontends/{appkit,uikit,gtk4,win32}; iris-hostgl and iris-audio excluded
+├── Cargo.toml         [workspace] iris, iris-gui, iris-hostcall, iris-checks, iris-prom, iris-gui/frontends/{android,appkit,uikit,gtk4,win32}; iris-hostgl and iris-audio excluded
 ├── src/               iris library + CLI
 └── iris-gui/
     ├── Cargo.toml     the egui app; depends on iris with gpujit and on iris-gui-core
@@ -861,6 +893,8 @@ iris/
     │           ├── capture_access.rs  per-OS packet-capture permission (PCAP)
     │           ├── macos_sandbox.rs   security-scoped bookmarks (App Store)
     │           └── single_instance.rs previous-instance reclaim
+    ├── frontends/android/  iris-gui-android: the Android shell, a Rust library
+    │                       and a Kotlin and Compose app
     ├── frontends/appkit/   iris-gui-appkit: the native macOS shell (binary iris-appkit)
     │   └── scripts/bundle.sh   builds the AppKit "IRIS.app" and its DMG
     ├── frontends/gtk4/     iris-gui-gtk: the native Linux shell, GTK 4 and

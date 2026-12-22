@@ -1,5 +1,5 @@
 [workspace]
-members = ["iris-env", "iris-base", "iris-mem", "iris-cpu", "iris-display", "iris-gr2", "iris-kona", "iris-crime", "iris-mgras", "iris-odyssey", "iris-ng1", "iris-gui", "iris-time", "iris-hostcall", "iris-checks", "iris-prom", "iris-gui/frontends/appkit", "iris-gui/frontends/uikit", "iris-gui/frontends/gtk4", "iris-gui/frontends/win32"]
+members = ["iris-env", "iris-base", "iris-mem", "iris-cpu", "iris-display", "iris-gr2", "iris-kona", "iris-crime", "iris-mgras", "iris-odyssey", "iris-ng1", "iris-gui", "iris-time", "iris-hostcall", "iris-checks", "iris-prom", "iris-gui/frontends/appkit", "iris-gui/frontends/uikit", "iris-gui/frontends/android", "iris-gui/frontends/gtk4", "iris-gui/frontends/win32"]
 # iris-hostgl is built only through `--features hostgl`, never by a plain or
 # `--workspace` build: it links the host's OpenGL (OpenGL.framework, libGL), which hosts
 # such as RISC-V boards do not have.
@@ -361,7 +361,6 @@ wgpu = { version = "30", optional = true }
 # The wgpu feature's host-memory buffers (src/wgpu/host.rs): Vulkan memory
 # chosen by type, which wgpu itself does not offer. The version wgpu-hal uses.
 ash = { version = "0.38", optional = true }
-libchdman-rs = { version = "0.289.2", features = ["prebuilt"] }
 pcap = { version = "2", optional = true }
 iris-hostcall = { path = "iris-hostcall", optional = true }
 iris-hostgl = { path = "iris-hostgl", optional = true }
@@ -375,10 +374,10 @@ ratatui = { version = "0.30", optional = true, features = ["unstable-rendered-li
 # `http-media`'s client: ring-backed rustls with the bundled Mozilla roots, no gzip.
 ureq = { version = "3.5", optional = true, default-features = false, features = ["rustls"] }
 
-# What iOS has no version of: OpenGL windows and contexts (src/ui.rs),
+# What iOS and Android have no version of: OpenGL windows and contexts (src/ui.rs),
 # file dialogs (src/ui.rs), and the shared memory and
 # cross-process events of the Ultra64 bridge (src/dev/ultra64.rs).
-[target.'cfg(not(target_os = "ios"))'.dependencies]
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 glutin = "0.32"
 glutin-winit = "0.5"
 # rfd >= 0.16 dropped the async-std/tokio runtime features: `xdg-portal` now
@@ -386,6 +385,17 @@ glutin-winit = "0.5"
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 shared_memory = { package = "shared_memory_extended", version = "0.13" }
 raw_sync      = { version = "0.1" }
+
+# The CHD library publishes prebuilt archives for every host but Android,
+# where the NDK compiles it from source.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+libchdman-rs = { version = "0.289.2", features = ["prebuilt"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# winit builds for Android only with one of its activity glues chosen. Only
+# its key codes are used there; the app has an activity of its own.
+winit = { version = "0.30", features = ["android-native-activity"] }
+libchdman-rs = { version = "0.289.2", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nokhwa = { version = "0.10", features = ["input-avfoundation"] }

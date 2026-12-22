@@ -13,6 +13,8 @@ a local run with the same options produces the same files. Output goes to
 | `iris-gui/frontends/appkit/scripts/bundle.sh` | just the AppKit `IRIS.app`: builds iris-appkit (or wraps `--binary`), adds Info.plist and icon, signs |
 | `package-linux.sh` | the GTK app (`iris-gtk`) as deb, rpm, Arch pkg, optional GUI tarball; plus the CLI tarball |
 | `appimage.sh` | the GTK app as an AppImage (in the Arch container CI uses) |
+| `package-android.sh` | the Android app: an APK to install by hand, or the bundle Google Play takes |
+| `upload-play.sh` | puts a bundle on a Google Play testing track |
 | `version.sh` | the version string: `nightly.YYYY.MM.DD`, `X.Y.Z`, or `dev.<commit>` |
 | `release-notes.sh` | the release body with the downloads table, and the list of expected files |
 | `publish-github.sh` | replaces a GitHub release with the files in a directory |
@@ -71,6 +73,61 @@ scripts/dist/package-linux.sh --version 1.2.3
   `scripts/dist/appstore-name`, is what About and App Store Connect show. Its
   build number is `20261129.<run>`, the workflow's run number after a fixed
   first part that keeps it above the dated builds uploaded before.
+
+- `play.yml` (manual) builds the signed Android bundle and, when the service
+  account's key is there, uploads it to a Google Play testing track. The
+  version people see is in `scripts/dist/play-version` (or the `version`
+  input); the version code Play orders builds by is the workflow's run number
+  times ten plus the attempt, so it always rises.
+
+## Google Play
+
+Play serves Android tablets, foldables, Chromebooks and Googlebooks alike, from
+one bundle. Someone with a Play developer account has to set it up once; none
+of it can be done from this repository:
+
+1. **Create the app** in the [Play Console](https://play.google.com/console):
+   free, and an app rather than a game. The package name,
+   `io.github.danifunker.iris`, is fixed by the first upload.
+2. **Make an upload key** and keep a copy somewhere safe:
+   `keytool -genkeypair -v -keystore upload.jks -alias upload -keyalg RSA -keysize 4096 -validity 10000`.
+   Accept Play App Signing: Google holds the key devices see, so a lost upload
+   key can be replaced.
+3. **Add the repository secrets** in the table below.
+4. **Upload the first bundle by hand.** Play's API cannot do it for a new app.
+   Run `play.yml` without the service account's secret and it attaches the
+   bundle to the run; upload that under Testing > Internal testing.
+5. **Make a service account** in a Google Cloud project with the Google Play
+   Android Developer API enabled, and invite its address under Users and
+   permissions with the right to release to testing tracks of this app only.
+   Its JSON key is `PLAY_SERVICE_ACCOUNT`.
+
+| Secret | What it is |
+|---|---|
+| `ANDROID_UPLOAD_KEYSTORE` | base64 of `upload.jks` |
+| `ANDROID_UPLOAD_KEYSTORE_PASSWORD`, `ANDROID_UPLOAD_KEY_ALIAS`, `ANDROID_UPLOAD_KEY_PASSWORD` | what opens it |
+| `PLAY_SERVICE_ACCOUNT` | the service account's JSON key; without it the bundle is only built |
+
+Until the app's first release is out, Play accepts API uploads as `draft`
+only, which is the workflow's default. A new personal developer account must
+also run a closed test before it may publish; the console says how many
+testers and days it wants. The workflow never releases to production: promote
+a build that testers have had.
+
+What the console asks, and what is true of this app:
+
+- **Devices.** Leave phones out under Reach and devices > Device catalog. The
+  manifest does not exclude small screens, because that would exclude
+  foldables, which Play judges by their outer screen.
+- **Data safety.** Nothing is collected or shared; `PRIVACY.md` is the policy
+  to link.
+- **Foreground service.** If asked: type `shortService`, to save the state of
+  a running machine when the app leaves the screen.
+- **App access.** No sign-in. Reviewers have no IRIX disk, so say that a new
+  machine starts to its PROM without one: New Machine, Continue to the end,
+  Power On.
+- **Listing.** Screenshots of a tablet and a Chromebook are separate slots.
+  Say that IRIX is not included.
 
 ## macOS signing and notarization
 

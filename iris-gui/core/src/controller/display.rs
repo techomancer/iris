@@ -12,6 +12,11 @@ use std::time::{Duration, Instant};
 pub use winit::keyboard::KeyCode as GuestKey;
 /// The guest's frames as the shell's presenter takes them.
 pub use crate::model::framebuffer::{Frame, FrameSink};
+#[cfg(feature = "wgpu")]
+pub use crate::model::direct::DirectHead;
+/// A window for [`FrameSink::present_directly`].
+#[cfg(feature = "wgpu")]
+pub use iris::wgpu::Window as HostWindow;
 
 use super::keys::{CaptureChords, ModKey};
 use super::Effect;
@@ -581,6 +586,121 @@ pub fn picture_size(sizing: Sizing, avail: (f32, f32), px: (f32, f32), ppp: f32)
     }
 }
 
+/// How a shell that gives its window for the frames
+/// ([`FrameSink::present_directly`]) wants the picture: the preferences, the
+/// screen's density, and a part of it magnified.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Layout {
+    pub sizing: Sizing,
+    pub filter: DisplayFilter,
+    /// Device pixels per point.
+    pub ppp: f32,
+    /// How much larger than `sizing` asks for, at least 1.
+    pub zoom: f32,
+    /// The part of the picture in the window's middle when it is larger than
+    /// the window: 0 to 1 across and down.
+    pub centre: (f32, f32),
+}
+
+impl Layout {
+    pub fn new(prefs: &GuiSettings, ppp: f32) -> Self {
+        Self { sizing: sizing(prefs), filter: prefs.display_filter, ppp, zoom: 1.0, centre: (0.5, 0.5) }
+    }
+
+    /// Where a picture of `px` pixels goes in a window of `win` pixels (x0,
+    /// y0, x1, y1), and whether to sample it nearest.
+    ///
+    /// Actual Size is one guest pixel to a point; where that does not fit it
+    /// is one to a device pixel, and where that does not fit either, the
+    /// picture is fitted: these windows have no scroll bars.
+    pub fn place(&self, px: (f32, f32), win: (f32, f32)) -> ([f32; 4], bool) {
+        let ppp = if self.ppp > 0.0 { self.ppp } else { 1.0 };
+        let avail = (win.0 / ppp, win.1 / ppp);
+        let fits = |(w, h): (f32, f32)| w <= avail.0 + 0.5 && h <= avail.1 + 0.5;
+        let ((mut w, mut h), mut whole) = picture_size(self.sizing, avail, px, ppp);
+        if !fits((w, h)) {
+            let exact = (px.0 / ppp, px.1 / ppp);
+            ((w, h), whole) = if self.sizing == Sizing::Actual && fits(exact) {
+                (exact, true)
+            } else {
+                picture_size(Sizing::Fit { integer_only: false }, avail, px, ppp)
+            };
+        }
+        let zoom = self.zoom.max(1.0);
+        let (w, h) = ((w * ppp * zoom).round(), (h * ppp * zoom).round());
+        let start = |size: f32, room: f32, centre: f32| {
+            if size <= room {
+                ((room - size) / 2.0).floor()
+            } else {
+                (room / 2.0 - centre * size).clamp(room - size, 0.0).round()
+            }
+        };
+        let (x, y) = (start(w, win.0, self.centre.0), start(h, win.1, self.centre.1));
+        let nearest = match self.filter {
+            DisplayFilter::Auto => whole && zoom.fract() == 0.0,
+            DisplayFilter::Nearest => true,
+            DisplayFilter::Linear => false,
+        };
+        ([x, y, x + w, y + h], nearest)
+    }
+
+    /// The guest pixel under window pixel `at`, the nearest one when that is
+    /// beside the picture.
+    pub fn guest_at(&self, px: (f32, f32), win: (f32, f32), at: (f32, f32)) -> Option<(i32, i32)> {
+        let ([x0, y0, x1, y1], _) = self.place(px, win);
+        if px.0 < 1.0 || px.1 < 1.0 || x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let along = |p: f32, a: f32, b: f32, n: f32| ((p - a) / (b - a) * n).clamp(0.0, n - 1.0) as i32;
+        Some((along(at.0, x0, x1, px.0), along(at.1, y0, y1, px.1)))
+    }
+
+    /// Zoom by `factor`, up to `max`, keeping what is under window pixel
+    /// `focus` there (a pinch).
+    pub fn zoom_at(&mut self, px: (f32, f32), win: (f32, f32), focus: (f32, f32), factor: f32, max: f32) {
+        let ([x0, y0, x1, y1], _) = self.place(px, win);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let was = self.zoom.max(1.0);
+        self.zoom = (was * factor).clamp(1.0, max.max(1.0));
+        let grown = self.zoom / was;
+        let along = |a: f32, b: f32, focus: f32, room: f32| {
+            let size = (b - a) * grown;
+            centre_within((focus - a) / (b - a) + (room / 2.0 - focus) / size, size, room)
+        };
+        self.centre = (along(x0, x1, focus.0, win.0), along(y0, y1, focus.1, win.1));
+    }
+
+    /// Move a picture larger than the window by window pixels `by`; whether
+    /// it could move at all.
+    pub fn pan(&mut self, px: (f32, f32), win: (f32, f32), by: (f32, f32)) -> bool {
+        let ([x0, y0, x1, y1], _) = self.place(px, win);
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w <= win.0 && h <= win.1 {
+            return false;
+        }
+        self.centre =
+            (centre_within(self.centre.0 - by.0 / w, w, win.0), centre_within(self.centre.1 - by.1 / h, h, win.1));
+        true
+    }
+
+    /// This layout as the presenter asks for it.
+    #[cfg(feature = "wgpu")]
+    pub fn placer(self) -> iris::wgpu::Placer {
+        std::sync::Arc::new(move |px, win| self.place(px, win))
+    }
+}
+
+/// `centre` no further out than where the picture's edge meets the window's.
+fn centre_within(centre: f32, size: f32, room: f32) -> f32 {
+    if size <= room {
+        return 0.5;
+    }
+    let half = room / 2.0 / size;
+    centre.clamp(half, 1.0 - half)
+}
+
 /// Whether to sample nearest, given the filter preference and whether the
 /// size is a whole number of device pixels per guest pixel.
 pub fn nearest(prefs: &GuiSettings, integer: bool) -> bool {
@@ -595,6 +715,58 @@ pub fn nearest(prefs: &GuiSettings, integer: bool) -> bool {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    fn layout(sizing: Sizing) -> Layout {
+        Layout { sizing, filter: DisplayFilter::Auto, ppp: 2.0, zoom: 1.0, centre: (0.5, 0.5) }
+    }
+
+    #[test]
+    fn a_pinch_keeps_what_is_under_it_and_a_drag_stops_at_the_edge() {
+        let mut l = Layout::new(&GuiSettings::default(), 1.0);
+        l.sizing = Sizing::Fit { integer_only: false };
+        let (px, win) = ((1280.0, 1024.0), (1000.0, 800.0));
+        assert!(!l.pan(px, win, (50.0, 0.0)), "a fitted picture has nowhere to go");
+        let at = (600.0, 350.0);
+        let before = l.guest_at(px, win, at).unwrap();
+        l.zoom_at(px, win, at, 2.0, 8.0);
+        let after = l.guest_at(px, win, at).unwrap();
+        assert!((before.0 - after.0).abs() <= 2 && (before.1 - after.1).abs() <= 2, "{before:?} {after:?}");
+        assert!(l.pan(px, win, (10_000.0, 10_000.0)));
+        assert_eq!(l.guest_at(px, win, (0.0, 0.0)), Some((0, 0)));
+        l.zoom_at(px, win, at, 0.01, 8.0);
+        assert_eq!((l.zoom, l.centre), (1.0, (0.5, 0.5)));
+    }
+
+    #[test]
+    fn actual_size_shrinks_to_device_pixels_then_to_the_window() {
+        let l = layout(Sizing::Actual);
+        let indy = (1280.0, 1024.0);
+        assert_eq!(l.place(indy, (2560.0, 2048.0)), ([0.0, 0.0, 2560.0, 2048.0], true));
+        assert_eq!(l.place(indy, (2560.0, 1600.0)), ([640.0, 288.0, 1920.0, 1312.0], true));
+        assert_eq!(l.place(indy, (640.0, 1024.0)), ([0.0, 256.0, 640.0, 768.0], false));
+    }
+
+    #[test]
+    fn a_magnified_picture_never_leaves_a_gap_at_an_edge() {
+        let mut l = layout(Sizing::Fit { integer_only: false });
+        l.zoom = 3.0;
+        for centre in [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)] {
+            l.centre = centre;
+            let ([x0, y0, x1, y1], _) = l.place((1280.0, 1024.0), (1280.0, 1024.0));
+            assert!(x0 <= 0.0 && y0 <= 0.0 && x1 >= 1280.0 && y1 >= 1024.0, "{centre:?}: {x0} {y0} {x1} {y1}");
+        }
+    }
+
+    #[test]
+    fn a_touch_finds_the_guest_pixel_under_it() {
+        let mut l = layout(Sizing::Fit { integer_only: false });
+        let (px, win) = ((1280.0, 1024.0), (2560.0, 1024.0));
+        assert_eq!(l.guest_at(px, win, (640.0, 0.0)), Some((0, 0)));
+        assert_eq!(l.guest_at(px, win, (0.0, 5000.0)), Some((0, 1023)), "beside the picture: its edge");
+        l.zoom = 2.0;
+        l.centre = (1.0, 1.0);
+        assert_eq!(l.guest_at(px, win, (2559.0, 1023.0)), Some((1279, 1023)));
+    }
 
     #[derive(Default)]
     struct Rec(RefCell<Vec<(GuestKey, bool)>>);

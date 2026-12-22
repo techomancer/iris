@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <!-- The cloud holds 25 MB, a disk image is a hundred times that: only the
+         preferences go. A new tablet beside the old one gets everything. -->
+    <cloud-backup>
+        <include domain="file" path="iris/gui.json" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="iris" />
+    </device-transfer>
+</data-extraction-rules>

@@ -18,7 +18,8 @@ walks through installing IRIX 5.3 or 6.5.22 from the original CDs. Prefer
 windows and menus? `cargo run -p iris-gui --release`, or the native front
 ends: `cargo run -p iris-gui-gtk --release` on Linux (GTK 4 and libadwaita)
 and `cargo run -p iris-gui-appkit --release` on macOS (see
-[iris-gui-README.md](iris-gui-README.md)).
+[iris-gui-README.md](iris-gui-README.md), which also covers the iPad and
+Android apps).
 
 Building without network access, for example for a Linux distribution
 package: vendor the dependencies and set `LIBCHDMAN_FORCE_SOURCE=1`, as

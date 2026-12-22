@@ -329,5 +329,8 @@ jobs:
         [ "$(scripts/dist/version.sh appstore 20270101)" = 20270101 ]
         ! scripts/dist/version.sh appstore 2.0 2>/dev/null
         ! scripts/dist/version.sh appstore 20260824.1231 2>/dev/null
+        scripts/dist/version.sh play >/dev/null
+        [ "$(scripts/dist/version.sh play-code 12 2)" = 122 ]
+        ! scripts/dist/version.sh play-code 12 2>/dev/null
     - name: Release notes render
       run: scripts/dist/release-notes.sh --channel nightly --version nightly.2026.01.05 --tag nightly

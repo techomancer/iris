@@ -214,6 +214,34 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The Android app (iris-gui/frontends/android), signed with a throwaway debug
+  # key: proof that it still builds, and an APK to put on a tablet by hand.
+  # It cannot hold up a release. Google Play builds come from play.yml.
+  android:
+    name: Android app (debug-signed)
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Toolchain
+        run: scripts/dist/package-android.sh --setup
+      - name: Build
+        run: scripts/dist/package-android.sh --debug --version "${{ needs.version.outputs.version }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-debug-apk
+          path: dist/android/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
   macos:
     name: macOS (universal)
     needs: [version, macos-build]

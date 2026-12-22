@@ -35,6 +35,7 @@ mod engine;
 mod fwd;
 mod frag;
 mod host_dns;
+pub use host_dns::set_dns_server;
 mod link;
 mod nat_icmp;
 mod nat_tcp;
