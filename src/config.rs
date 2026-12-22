@@ -3082,6 +3082,15 @@ impl MachineConfig {
         }
     }
 
+    /// Whether `raster = "auto"` means the GPU for this machine, where the
+    /// front end can show a GPU raster's frames: every board in it that has
+    /// a GPU raster is an IMPACT or a VPro. Newport stays on the CPU, which
+    /// is as fast for its 2D work.
+    pub fn auto_raster_prefers_gpu(&self) -> bool {
+        let boards = self.gpu_raster_boards();
+        self.graphics.raster == RasterUnit::Auto && !boards.is_empty() && boards.iter().all(|b| b.is_impact() || b.is_vpro())
+    }
+
     /// The configured boards whose raster can run on the GPU (Newport,
     /// IMPACT, VPro): the machine's board and every other board entry.
     fn gpu_raster_boards(&self) -> Vec<GraphicsBoard> {

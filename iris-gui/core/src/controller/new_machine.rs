@@ -125,6 +125,8 @@ impl NewMachineSpec {
         cfg.machine.profile = p;
         cfg.set_cpu(self.cpu);
         cfg.banks_set = true;
+        // The app chooses where the board draws: see `RasterUnit::Auto`.
+        cfg.graphics.raster = iris::config::RasterUnit::Auto;
         if !p.graphics_boards().is_empty() {
             cfg.set_graphics(self.graphics.clone().map(|b| BoardConfig {
                 resolution: if b.model == GraphicsBoard::Newport { self.resolution } else { b.resolution },

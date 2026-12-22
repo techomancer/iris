@@ -129,7 +129,7 @@ pub fn show(ui: &mut Ui, cfg: &mut MachineConfig, running: bool) {
                 &t!("extra-raster"),
                 "raster",
                 &mut cfg.graphics.raster,
-                &[RasterUnit::Cpu, RasterUnit::Wgpu],
+                &[RasterUnit::Cpu, RasterUnit::Wgpu, RasterUnit::Auto],
             );
             ui.horizontal(|ui| {
                 ui.label(t!("extra-gpu-backend"));

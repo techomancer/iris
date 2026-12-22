@@ -38,6 +38,9 @@ hashes are given where a change is easiest to understand by reading the commit.
 - The Mac, iPad/iPhone and Android apps have a **Draw on the GPU** switch in a machine's Display settings, for
   Newport, IMPACT and VPro. It sets `[graphics] raster`; off (the CPU raster) stays the default. A machine
   that has it on shows the switch in every app, so it can be turned off there.
+- New IMPACT and VPro machines made in the Mac, iPad/iPhone and Android apps draw on the GPU (`[graphics] raster =
+  "auto"`), and on the CPU, with a notice, where the GPU cannot run them. New Newport machines and existing
+  machines are unchanged.
 - The iPad and iPhone app can use the device's camera as the IndyCam (Video In source **camera**: 0 is the front
   camera, 1 the back), and has the Camera Test under More > Tools. Not yet tried on a real device.
 - Camera Test says why there is no picture when the camera cannot be opened on an iPad or iPhone (no permission,
