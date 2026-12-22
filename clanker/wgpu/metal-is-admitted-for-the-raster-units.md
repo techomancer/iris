@@ -2,8 +2,8 @@
 
 Status: measure, 2026-12-22, branch `apple-wgpu-display`, an Apple M1 (macOS
 27.2, wgpu 30). Newport, IMPACT and VPro list `Backend::Metal` in
-`gate.rs`. One Mac, PROM-level guests only: no IRIX desktop or 3D program has
-run on it.
+`gate.rs`. One Mac. PROM-level guests on all three boards; an IRIX 6.5
+desktop on Newport only (below). No IMPACT or VPro IRIX run, no 3D program.
 
 ## What ran
 
@@ -42,16 +42,40 @@ Newport's GPU-composed frames with no readback (`Frame::Gpu`).
 Ignored tests rot: these two had been wrong since late November and nothing
 ran them. CI's Metal job runs the board tests now (`rust.yml`, not gating).
 
+## IRIX 6.5 on Newport (Indy, R4400, 256 MB, interpreter + lightning)
+
+Two copies of one installed IRIX 6.5 disk (CHD), `iris --ci`, one on each
+raster, driven alike with `iris-ci` and the monitor's `key`/`ptr`:
+
+| Step | CPU raster | Metal raster |
+|---|---|---|
+| power-on to `login:` | 2 min 48 s | 2 min 56 s |
+| X login screen (`clogin`) | | PNG byte-identical |
+| root's desktop (4Dwm, Toolchest, icons) | | `screen hash` equal |
+| Showcase open | | 12 pixels differ, all in its status window's clock |
+| `xterm` scrolling 11,128 lines (`timex`, twice) | 2.02 s, 1.96 s | 5.43 s, 5.14 s |
+
+Metal ended at 7,382,758 records accepted in 3,339 batches, 0 unsupported.
+
+So it is right, and 2D scrolling is about 2.6 times slower than the CPU
+raster on this machine. Not looked into: that workload is many small
+screen-to-screen copies and host writes, each a record through the upload
+ring. An R4400 Indy draws its GL in software too, so it says nothing about
+where a GPU raster pays (IMPACT and VPro geometry).
+
+The guests were told `init 0` and had not printed their power-off line two
+minutes later when `iris-ci quit` ended them; they were scratch copies.
+
 ## Not done
 
-- **A real guest workload.** The plan asks for IRIX with a program per
-  board. No IRIX disk was to hand. Until one has run, treat Metal as
-  "passes the gate", not "used in anger".
-- **Performance.** CPU-written buffers are `HostBuffer`s in Vulkan host
-  memory; on Metal they are ordinary buffers written through the upload
-  ring. Correct, unmeasured. Apple silicon has unified memory, so the 256 MiB
-  BAR problem that motivated host memory does not exist there, but the extra
-  copy per write does.
+- **IMPACT and VPro under IRIX**, and any 3D program. The plan asks for a
+  program per board; only Newport's desktop has run.
+- **Performance beyond the one number above.** CPU-written buffers are
+  `HostBuffer`s in Vulkan host memory; on Metal they are ordinary buffers
+  written through the upload ring. Apple silicon has unified memory, so the
+  256 MiB BAR problem that motivated host memory does not exist there, but
+  the extra copy per write does, and it is the first suspect for the
+  scrolling number.
 - **iOS.** The simulator's GPU reports no indirect dispatch (a
   `DownlevelFlags::INDIRECT_EXECUTION` validation error at the first batch
   buffer) and 15 inter-stage variables. `Caps::below_default` now carries

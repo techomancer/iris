@@ -33,7 +33,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   bars move up above the on-screen keyboard.
 - App Store uploads of the iPad build carry iPhone support only when the workflow's `iphone` input is ticked.
 - `[graphics] raster = "wgpu"` works on macOS: Newport, IMPACT and VPro accept Metal (checked on Apple silicon: each
-  board's GPU tests and its PROM's screen, identical to the CPU raster's). In the Mac app such a machine's frames stay
+  board's GPU tests and its PROM's screen, identical to the CPU raster's; on Newport also an IRIX 6.5 desktop, where
+  scrolling text is about 2.6 times slower than on the CPU raster). In the Mac app such a machine's frames stay
   on the GPU up to the window. A GPU that cannot run the rasters, such as the iOS simulator's, is refused at start.
 - A machine with only its second Newport listed (what the dual-head switch writes) has its main board again; since
   late November it started with none and showed nothing.
