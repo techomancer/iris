@@ -8428,11 +8428,15 @@ mod tests {
             }
         });
 
-        let now = exec.core.count_now();
-        exec.core.write_cp0(11, now.wrapping_add(90_000) as u64);
+        // The Count write starts the 1 ms, so the clock is read before it: a
+        // host that stalls anywhere from here on only makes the interrupt
+        // later. `count_now` would not do as the start, because until the next
+        // instruction it repeats the last Count, however old that is.
+        let t0 = Instant::now();
+        exec.core.write_cp0(9, 0);
+        exec.core.write_cp0(11, 90_000);
         exec.core.cp0_status |= STATUS_IE;
         assert_eq!(exec.core.hot.interrupts.load(Ordering::SeqCst) & crate::mips_core::CAUSE_IP7 as u64, 0);
-        let t0 = Instant::now();
         while exec.core.cp0_status & STATUS_EXL == 0 && !parked(&exec) {
             step(&mut exec);
         }
