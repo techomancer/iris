@@ -222,10 +222,13 @@ pub(crate) fn downscale_yuyv_to_uyvy(src: &[u8], sw: u32, sh: u32, dw: u32, dh: 
             if n == 0 { n = 1; }
 
             let di = ((dy * dw + dx0) * 2) as usize;
-            dst[di    ] = (u_s  / n) as u8;
-            dst[di + 1] = (y0_s / n) as u8;
-            dst[di + 2] = (v_s  / n) as u8;
-            dst[di + 3] = (y1_s / n) as u8;
+            // To nearest: rounding down pulls neutral chroma below 128, which
+            // tints dark areas green.
+            let mean = |sum: u32| ((sum + n / 2) / n) as u8;
+            dst[di    ] = mean(u_s);
+            dst[di + 1] = mean(y0_s);
+            dst[di + 2] = mean(v_s);
+            dst[di + 3] = mean(y1_s);
         }
     }
     dst
@@ -378,5 +381,13 @@ mod tests {
         //   V  = (0x80 + 0xA0) / 2 = 0x90
         //   Y1 = (0x20 + 0x40) / 2 = 0x30
         assert_eq!(dst, vec![0x50, 0x20, 0x90, 0x30]);
+    }
+
+    /// Chroma a hair under neutral stays neutral, so black is not green.
+    #[test]
+    fn downscale_rounds_to_nearest() {
+        let mut src = [18, 128, 19, 128].repeat(4);
+        (src[1], src[3]) = (127, 127);
+        assert_eq!(downscale_yuyv_to_uyvy(&src, 8, 1, 2, 1), [128, 18, 128, 19]);
     }
 }
