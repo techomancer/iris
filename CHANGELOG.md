@@ -30,7 +30,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - The iPad app also runs on iPhones: the library and the machine are two pages, the navigation bar keeps two buttons
   and leaves the rest to More, and the keys bar scrolls sideways. Run in the iOS simulator only so far.
 - On iPad and iPhone, pinching the guest's screen zooms in (two fingers then move the picture), and the screen and
-  bars move up above the on-screen keyboard (the keyboard part not yet run).
+  bars move up above the on-screen keyboard.
 - App Store uploads of the iPad build carry iPhone support only when the workflow's `iphone` input is ticked.
 - The App Store workflow builds the iPad app too (`platform`: macos, ipad or both) and uploads it to TestFlight, as
   the same App Store app as the Mac one.
