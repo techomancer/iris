@@ -96,6 +96,11 @@ pub fn open_raster_gpu(board: RasterBoard, opts: &GpuOptions) -> Result<Arc<Gpu>
     check_backend_name(board, &opts.backend)?;
     let gpu = Gpu::new(opts).map_err(|e| format!("create {} GPU raster device: {e}", board.name()))?;
     check_opened(board, &opts.backend, &gpu)?;
+    // The device opens on an adapter below wgpu's default limits (a window
+    // needs little); the raster kernels are written against them.
+    if let Some(short) = &gpu.caps.below_default {
+        return Err(format!("{} GPU raster needs wgpu's default limits; {} has {short}", board.name(), gpu.caps.adapter));
+    }
     gpu.check().map_err(|e| format!("initialize {} GPU raster device: {e}", board.name()))?;
     Ok(gpu)
 }

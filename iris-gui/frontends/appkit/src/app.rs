@@ -202,9 +202,10 @@ fn activate_app(mtm: MainThreadMarker) {
 fn start(mtm: MainThreadMarker) {
     let wake = Arc::new(MacWake::default());
     let app = AppController::launch(wake.clone());
-    let win = MainWindow::new(mtm);
     // Frames wake the shell like any event: the sink calls the same wake.
+    // They are drawn straight into the display's views, not handed over.
     let (head0, head1) = app.session().frame_sinks();
+    let win = MainWindow::new(mtm, [head0.present_directly(), head1.present_directly()]);
     head0.set_wake(wake.clone());
     head1.set_wake(wake.clone());
     win.window.makeKeyAndOrderFront(None);
@@ -393,13 +394,8 @@ pub fn tick() {
             let heads = if dual { 2 } else { 1 };
             s.win.display.set_heads(heads);
             s.win.display.set_head1_waiting(mtm(), dual && !s.app.session().head1_live());
-            let (sink, sink1) = s.app.session().frame_sinks();
-            let mut took = s.win.display.take(sink);
-            if heads > 1 {
-                took |= s.win.display.take_head(1, sink1);
-            }
-            if took {
-                s.win.display.draw();
+            if let Err(e) = s.win.display.poll() {
+                s.win.toast(&e);
             }
             if s.win.display.take_resized() {
                 later(Box::new(|| snap_window(true)));

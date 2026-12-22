@@ -1,26 +1,22 @@
-//! The guest display (D4): a `CAMetalLayer`-backed view fed by the frame
-//! sink's damaged bands (`replaceRegion` per band), drawn as one textured quad
-//! with nearest or linear sampling at the size the display controller's
-//! `draw_size` rule gives. The view also takes the keyboard and mouse while
-//! the controller says input is captured.
+//! The guest display (D4): where each head's picture goes in the view, at the
+//! size the display controller's `draw_size` rule gives, and the keyboard and
+//! mouse while the controller says input is captured.
+//!
+//! The pictures themselves are drawn by wgpu, on the board's own device, each
+//! into a child view the size of its picture ([`HeadView`], through the
+//! core's `DirectHead`): a frame a board made on the GPU never leaves it. The
+//! display view only moves and sizes those children.
 
 use std::cell::{Cell, RefCell};
-use std::ptr::NonNull;
+use std::sync::Arc;
 
 use objc2::rc::Retained;
-use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+use objc2::runtime::NSObjectProtocol;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSCursor, NSEvent, NSEventModifierFlags, NSView};
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-use objc2_metal::{
-    MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice,
-    MTLDrawable, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
-    MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerState, MTLSize, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
-};
-use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
-use iris_gui_core::controller::display::{DisplayAction, FrameSink};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+use raw_window_handle as rwh;
+use iris_gui_core::controller::display::{DirectHead, DisplayAction, HostWindow};
 use iris_gui_core::controller::keys::Mods;
 
 use crate::keys;
@@ -31,59 +27,70 @@ extern "C" {
     fn CGAssociateMouseAndMouseCursorPosition(connected: u32) -> i32;
 }
 
-const SHADER: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-struct V { float4 pos [[position]]; float2 uv; };
-vertex V vs(uint id [[vertex_id]]) {
-    float2 p = float2((id & 1) ? 1.0 : -1.0, (id & 2) ? -1.0 : 1.0);
-    V v; v.pos = float4(p, 0.0, 1.0); v.uv = float2((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5); return v;
-}
-fragment float4 fs(V v [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {
-    return float4(t.sample(s, v.uv).rgb, 1.0);
-}
-"#;
+/// A head's view as wgpu takes a window: it makes its surface on a layer of
+/// the view's.
+struct Handle(std::ptr::NonNull<std::ffi::c_void>);
 
-type Device = ProtocolObject<dyn MTLDevice>;
+// SAFETY: the pointer is only handed to wgpu, which reads the view's layer
+// from it on the main thread (`DirectHead::attach`, `set_window`); the view
+// lives as long as the display view, which the shell keeps for its life.
+unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
 
-/// The Metal objects shared by every display view.
-struct Gpu {
-    device: Retained<Device>,
-    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
-    pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    nearest: Retained<ProtocolObject<dyn MTLSamplerState>>,
-    linear: Retained<ProtocolObject<dyn MTLSamplerState>>,
+impl rwh::HasWindowHandle for Handle {
+    fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
+        let h = rwh::AppKitWindowHandle::new(self.0);
+        // SAFETY: the view outlives the handle (see above).
+        Ok(unsafe { rwh::WindowHandle::borrow_raw(rwh::RawWindowHandle::AppKit(h)) })
+    }
 }
 
-fn gpu() -> Option<Gpu> {
-    let device = MTLCreateSystemDefaultDevice()?;
-    let queue = device.newCommandQueue()?;
-    let lib = device.newLibraryWithSource_options_error(&NSString::from_str(SHADER), None).ok()?;
-    let vs = lib.newFunctionWithName(&NSString::from_str("vs"))?;
-    let fs = lib.newFunctionWithName(&NSString::from_str("fs"))?;
-    let desc = MTLRenderPipelineDescriptor::new();
-    desc.setVertexFunction(Some(&vs));
-    desc.setFragmentFunction(Some(&fs));
-    // SAFETY: index 0 always exists on a pipeline descriptor.
-    unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) }.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-    let pipeline = device.newRenderPipelineStateWithDescriptor_error(&desc).ok()?;
-    let sampler = |f: MTLSamplerMinMagFilter| {
-        let d = MTLSamplerDescriptor::new();
-        d.setMinFilter(f);
-        d.setMagFilter(f);
-        device.newSamplerStateWithDescriptor(&d)
-    };
-    let nearest = sampler(MTLSamplerMinMagFilter::Nearest)?;
-    let linear = sampler(MTLSamplerMinMagFilter::Linear)?;
-    Some(Gpu { device, queue, pipeline, nearest, linear })
+impl rwh::HasDisplayHandle for Handle {
+    fn display_handle(&self) -> Result<rwh::DisplayHandle<'_>, rwh::HandleError> {
+        Ok(rwh::DisplayHandle::appkit())
+    }
+}
+
+define_class!(
+    /// One head's picture: a view exactly the picture's size, hosting a
+    /// `CAMetalLayer` of its own, which takes no events (the display view
+    /// under it does). The layer is the view's own so that wgpu draws on it
+    /// every time: given a plain layer it adds a new Metal sublayer for each
+    /// surface and never takes one away.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "IRISHeadView"]
+    pub struct HeadView;
+
+    unsafe impl NSObjectProtocol for HeadView {}
+
+    impl HeadView {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _p: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+/// What wgpu knows of a head's view.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown {
+    /// The view's size in pixels.
+    size: (u32, u32),
+    nearest: bool,
 }
 
 /// What a display view keeps between frames.
 pub struct State {
-    gpu: Option<Gpu>,
-    layer: Retained<CAMetalLayer>,
-    /// Each head's picture: head 0, and head 1 with a second Newport.
-    textures: [RefCell<Option<(Retained<ProtocolObject<dyn MTLTexture>>, usize, usize)>>; 2],
+    /// Where wgpu draws each head: head 0, and head 1 with a second Newport.
+    direct: [Arc<DirectHead>; 2],
+    /// Each head's view, placed over its picture's rectangle.
+    views: [Retained<HeadView>; 2],
+    /// Each head's picture size in guest pixels, once it has drawn.
+    sizes: [Cell<Option<(usize, usize)>>; 2],
+    /// What each head's view was last given to wgpu as; `None` while it has
+    /// no window (no picture yet).
+    shown: [Cell<Option<Shown>>; 2],
     /// How many heads to draw: two while the session has a second Newport
     /// (`SessionController::dual_head`).
     heads: Cell<usize>,
@@ -120,9 +127,10 @@ define_class!(
             true
         }
 
+        /// The black around the pictures is the scroll view's.
         #[unsafe(method(isOpaque))]
         fn is_opaque(&self) -> bool {
-            true
+            false
         }
 
         /// Its y grows down, as a page's: a picture larger than the window
@@ -136,14 +144,12 @@ define_class!(
         fn set_frame_size(&self, size: NSSize) {
             // SAFETY: NSView's own setter.
             let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
-            self.resize_drawable();
             self.place_head1_label();
             self.draw();
         }
 
         #[unsafe(method(viewDidChangeBackingProperties))]
         fn backing_changed(&self) {
-            self.resize_drawable();
             self.draw();
         }
 
@@ -335,23 +341,25 @@ fn mods(e: &NSEvent) -> Mods {
 }
 
 impl DisplayView {
-    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let layer = CAMetalLayer::new();
-        let gpu = gpu();
-        if let Some(g) = &gpu {
-            layer.setDevice(Some(&g.device));
-        }
-        layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-        layer.setFramebufferOnly(true);
-        // While the view is resized (the window, the sidebar sliding), the
-        // last frame stays its size in the middle until the next is drawn,
-        // where the picture is, instead of stretching to the new shape.
-        // SAFETY: a constant Core Animation defines.
-        layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityCenter });
+    /// `direct`: where each head's frames are drawn
+    /// (`FrameSink::present_directly`).
+    pub fn new(mtm: MainThreadMarker, direct: [Arc<DirectHead>; 2]) -> Retained<Self> {
+        let head = || {
+            let this = mtm.alloc::<HeadView>().set_ivars(());
+            // SAFETY: NSView's designated initialiser.
+            let v: Retained<HeadView> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
+            // A layer-hosting view: the layer is set before the view wants one.
+            let layer = objc2_quartz_core::CAMetalLayer::new();
+            v.setLayer(Some(&layer));
+            v.setWantsLayer(true);
+            v.setHidden(true);
+            v
+        };
         let state = State {
-            gpu,
-            layer: layer.clone(),
-            textures: [RefCell::new(None), RefCell::new(None)],
+            direct,
+            views: [head(), head()],
+            sizes: [Cell::new(None), Cell::new(None)],
+            shown: [Cell::new(None), Cell::new(None)],
             heads: Cell::new(1),
             head1_label: RefCell::new(None),
             sizing: Cell::new((iris_gui_core::controller::display::Sizing::Actual, None)),
@@ -365,9 +373,10 @@ impl DisplayView {
         // SAFETY: NSView's designated initialiser.
         let v: Retained<DisplayView> =
             unsafe { msg_send![super(this), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(640.0, 512.0))] };
-        // A layer-hosting view: the layer is set before the view wants one.
-        v.setLayer(Some(&layer));
         v.setWantsLayer(true);
+        for h in &v.ivars().views {
+            v.addSubview(h);
+        }
         // Cursor moves over the view arrive without capture (Follow mode),
         // whichever view has the keyboard; the area follows the view's size.
         // SAFETY: a tracking area owned by the view it reports to.
@@ -386,11 +395,9 @@ impl DisplayView {
         v
     }
 
-    fn resize_drawable(&self) {
-        let scale = self.window().map(|w| w.backingScaleFactor()).unwrap_or(2.0);
-        let b = self.bounds().size;
-        self.ivars().layer.setContentsScale(scale);
-        self.ivars().layer.setDrawableSize(NSSize::new((b.width * scale).max(1.0), (b.height * scale).max(1.0)));
+    /// Device pixels per point where the view is shown.
+    fn scale(&self) -> f32 {
+        self.window().map(|w| w.backingScaleFactor()).unwrap_or(2.0) as f32
     }
 
     /// How many heads to draw, side by side ([`head_areas`]).
@@ -398,7 +405,7 @@ impl DisplayView {
         let n = n.clamp(1, 2);
         if self.ivars().heads.replace(n) != n {
             if n == 1 {
-                *self.ivars().textures[1].borrow_mut() = None;
+                self.ivars().sizes[1].set(None);
             }
             self.fit();
             self.place_head1_label();
@@ -444,79 +451,40 @@ impl DisplayView {
         l.setFrameOrigin(NSPoint::new(x.round(), y.round()));
     }
 
-    /// Take head 0's newest frame from `sink`; see [`DisplayView::take_head`].
-    pub fn take(&self, sink: &FrameSink) -> bool {
-        self.take_head(0, sink)
-    }
-
-    /// Take the newest frame of head `head` from `sink` and upload its
-    /// damaged band. Returns whether there was one.
-    pub fn take_head(&self, head: usize, sink: &FrameSink) -> bool {
-        let Some(frame) = sink.take() else { return false };
+    /// Follow the running machine: give it its views (a surface is the main
+    /// thread's to make), and take up each head's picture size. Call on
+    /// every tick while a machine runs; the frames themselves never come
+    /// here.
+    ///
+    /// An error is a head's surface that could not be made, to tell the
+    /// user: that head stays black.
+    pub fn poll(&self) -> Result<(), String> {
         let st = self.ivars();
-        let Some(g) = &st.gpu else {
-            sink.recycle(frame);
-            return false;
-        };
-        let (w, h) = (frame.width, frame.height);
-        if w == 0 || h == 0 {
-            sink.recycle(frame);
-            return false;
-        }
-        let mut tex = st.textures[head.min(1)].borrow_mut();
-        let full = match tex.as_ref() {
-            Some((_, tw, th)) => *tw != w || *th != h,
-            None => true,
-        };
-        if full {
-            // SAFETY: plain texture descriptor values.
-            let d = unsafe {
-                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(MTLPixelFormat::RGBA8Unorm, w, h, false)
-            };
-            d.setUsage(MTLTextureUsage::ShaderRead);
-            match g.device.newTextureWithDescriptor(&d) {
-                Some(t) => *tex = Some((t, w, h)),
-                None => {
-                    sink.recycle(frame);
-                    return false;
-                }
+        let mut changed = false;
+        let mut result = Ok(());
+        for head in 0..st.heads.get() {
+            if let Err(e) = st.direct[head].attach() {
+                result = Err(e);
+            }
+            let size = st.direct[head].size().map(|(w, h)| (w as usize, h as usize));
+            if size.is_some() && st.sizes[head].replace(size) != size {
+                changed = true;
             }
         }
-        let (y, rows) = if full || frame.dirty_h == 0 || frame.dirty_h as usize >= h {
-            (0usize, h)
-        } else {
-            (frame.dirty_y as usize, frame.dirty_h as usize)
-        };
-        if let Some((t, _, _)) = tex.as_ref() {
-            let region = MTLRegion { origin: MTLOrigin { x: 0, y, z: 0 }, size: MTLSize { width: w, height: rows, depth: 1 } };
-            let start = y * w * 4;
-            if let Some(bytes) = frame.rgba.get(start..start + rows * w * 4) {
-                // SAFETY: `bytes` holds `rows` rows of `w` RGBA pixels, as the region says.
-                unsafe {
-                    t.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
-                        region,
-                        0,
-                        NonNull::new(bytes.as_ptr() as *mut _).unwrap(),
-                        w * 4,
-                    )
-                };
-            }
-        }
-        drop(tex);
-        sink.recycle(frame);
-        if full {
+        if changed {
             // A new guest resolution: Actual Size changes the view's size,
             // and the window follows (`MainWindow::fit_window`).
-            self.ivars().resized.set(true);
+            st.resized.set(true);
             self.fit();
+            self.draw();
         }
-        true
+        result
     }
 
     /// Forget the picture (a new run starts with the placeholder).
     pub fn clear(&self) {
-        for t in &self.ivars().textures {
-            *t.borrow_mut() = None;
+        for s in &self.ivars().sizes {
+            s.set(None);
         }
         self.draw();
     }
@@ -533,9 +501,9 @@ impl DisplayView {
             out.push_str(&format!(", {:.0}x{:.0} pt visible at ({:.0},{:.0})", c.size.width, c.size.height, c.origin.x, c.origin.y));
         }
         for head in 0..st.heads.get() {
-            match st.textures[head].borrow().as_ref() {
-                Some((_, w, h)) => {
-                    let ((x, y), (dw, dh), _) = self.picture_rect(head, *w as f32, *h as f32);
+            match st.sizes[head].get() {
+                Some((w, h)) => {
+                    let ((x, y), (dw, dh), _) = self.picture_rect(head, w as f32, h as f32);
                     out.push_str(&format!("\n  head {head}: {w}x{h} px at ({x:.0},{y:.0}) {dw:.0}x{dh:.0} pt"));
                 }
                 None => out.push_str(&format!("\n  head {head}: no picture yet")),
@@ -572,10 +540,7 @@ impl DisplayView {
     /// The pixel size of each head that has a picture, in head order.
     fn head_sizes(&self) -> Vec<(f32, f32)> {
         let st = self.ivars();
-        st.textures[..st.heads.get()]
-            .iter()
-            .filter_map(|t| t.borrow().as_ref().map(|(_, w, h)| (*w as f32, *h as f32)))
-            .collect()
+        st.sizes[..st.heads.get()].iter().filter_map(|s| s.get().map(|(w, h)| (w as f32, h as f32))).collect()
     }
 
     pub fn set_sizing(&self, sizing: iris_gui_core::controller::display::Sizing, nearest: Option<bool>) {
@@ -634,15 +599,15 @@ impl DisplayView {
         use iris_gui_core::controller::display::Sizing;
         let st = self.ivars();
         let areas = head_areas((avail.width as f32, avail.height as f32), st.heads.get());
-        let scale = st.layer.contentsScale() as f32;
+        let scale = self.scale();
         let sizing = match st.sizing.get().0 {
             Sizing::Stretch => Sizing::Fit { integer_only: false },
             s => s,
         };
         let mut sizes = Vec::new();
         for (head, ((_, _), avail)) in areas.iter().enumerate() {
-            if let Some((_, w, h)) = st.textures[head].borrow().as_ref() {
-                let ((dw, dh), _) = iris_gui_core::controller::display::picture_size(sizing, *avail, (*w as f32, *h as f32), scale);
+            if let Some((w, h)) = st.sizes[head].get() {
+                let ((dw, dh), _) = iris_gui_core::controller::display::picture_size(sizing, *avail, (w as f32, h as f32), scale);
                 sizes.push((dw, dh));
             }
         }
@@ -663,64 +628,65 @@ impl DisplayView {
         let b = self.bounds().size;
         let areas = head_areas((b.width as f32, b.height as f32), self.ivars().heads.get());
         let ((ax, ay), (aw, ah)) = areas.get(head).copied().unwrap_or(areas[0]);
-        let scale = self.ivars().layer.contentsScale() as f32;
+        let scale = self.scale();
         let (sizing, _) = self.ivars().sizing.get();
         let ((dw, dh), integer) = iris_gui_core::controller::display::picture_size(sizing, (aw, ah), (w, h), scale);
         ((ax + (aw - dw) / 2.0, ay + (ah - dh) / 2.0), (dw, dh), integer)
     }
 
-    /// Draw the texture into the layer's next drawable.
+    /// Put each head's view over its picture's rectangle and tell wgpu of
+    /// its size and filter; the picture is redrawn there at once. A head
+    /// with no picture has no view on screen.
     pub fn draw(&self) {
         let st = self.ivars();
-        let Some(g) = &st.gpu else { return };
-        // Not on screen (closed, minimized, covered): no drawable may come
-        // back, and nextDrawable would hold the main thread up to a second.
-        // The window's occlusion change draws again (`app::display_redraw`).
-        let shown = self.window().is_some_and(|w| {
-            w.isVisible() && w.occlusionState().contains(objc2_app_kit::NSWindowOcclusionState::Visible)
-        });
-        if !shown {
-            return;
-        }
-        let Some(drawable) = st.layer.nextDrawable() else { return };
-        let pass = MTLRenderPassDescriptor::new();
-        // SAFETY: index 0 always exists on a render pass descriptor.
-        let ca = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
-        ca.setTexture(Some(&drawable.texture()));
-        ca.setLoadAction(MTLLoadAction::Clear);
-        ca.setStoreAction(MTLStoreAction::Store);
-        ca.setClearColor(MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 });
-        let Some(cmd) = g.queue.commandBuffer() else { return };
-        let Some(enc) = cmd.renderCommandEncoderWithDescriptor(&pass) else { return };
-        for head in 0..st.heads.get() {
-            let slot = st.textures[head].borrow();
-            let Some((tex, w, h)) = slot.as_ref() else { continue };
-            let scale = st.layer.contentsScale() as f32;
-            let ((x, y), (dw, dh), integer) = self.picture_rect(head, *w as f32, *h as f32);
-            let nearest = st.sizing.get().1.unwrap_or(integer);
-            // Centre on the device-pixel grid.
-            let ox = (x * scale).round() as f64;
-            let oy = (y * scale).round() as f64;
-            enc.setViewport(MTLViewport {
-                originX: ox,
-                originY: oy,
-                width: (dw * scale).round() as f64,
-                height: (dh * scale).round() as f64,
-                znear: 0.0,
-                zfar: 1.0,
-            });
-            enc.setRenderPipelineState(&g.pipeline);
-            // SAFETY: slot 0 is what the fragment shader reads.
-            unsafe {
-                enc.setFragmentTexture_atIndex(Some(tex), 0);
-                enc.setFragmentSamplerState_atIndex(Some(if nearest { &g.nearest } else { &g.linear }), 0);
-                enc.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::TriangleStrip, 0, 4);
+        // A window off screen (minimized, covered) needs nothing here: wgpu
+        // skips the frames of a window that is not visible.
+        let scale = self.scale();
+        for head in 0..2 {
+            let view = &st.views[head];
+            let rect = (head < st.heads.get()).then(|| st.sizes[head].get()).flatten().map(|(w, h)| self.picture_rect(head, w as f32, h as f32));
+            let Some(((x, y), (dw, dh), integer)) = rect.filter(|(_, (dw, dh), _)| *dw >= 1.0 && *dh >= 1.0) else {
+                if st.shown[head].take().is_some() {
+                    st.direct[head].set_window(None);
+                }
+                view.setHidden(true);
+                continue;
+            };
+            // On the device-pixel grid.
+            let px = |v: f32| (v * scale).round();
+            let frame = NSRect::new(
+                NSPoint::new((px(x) / scale) as f64, (px(y) / scale) as f64),
+                NSSize::new((px(dw) / scale) as f64, (px(dh) / scale) as f64),
+            );
+            if view.frame() != frame {
+                view.setFrame(frame);
+            }
+            view.setHidden(false);
+            // The layer is the view's own, so its scale is ours to set.
+            if let Some(layer) = view.layer() {
+                if layer.contentsScale() != scale as f64 {
+                    layer.setContentsScale(scale as f64);
+                }
+            }
+            let want = Shown { size: (px(dw).max(1.0) as u32, px(dh).max(1.0) as u32), nearest: st.sizing.get().1.unwrap_or(integer) };
+            let was = st.shown[head].replace(Some(want));
+            if was == Some(want) {
+                continue;
+            }
+            // The picture fills its view: the view is the picture's rectangle.
+            if was.map(|s| s.nearest) != Some(want.nearest) {
+                let nearest = want.nearest;
+                st.direct[head].set_placer(Arc::new(move |_, win: (f32, f32)| ([0.0, 0.0, win.0, win.1], nearest)));
+            }
+            match was {
+                None => {
+                    let handle = Handle(std::ptr::NonNull::from(&***view).cast());
+                    st.direct[head].set_window(Some((Arc::new(handle) as HostWindow, want.size.0, want.size.1)));
+                }
+                Some(s) if s.size != want.size => st.direct[head].resize(want.size.0, want.size.1),
+                _ => {}
             }
         }
-        enc.endEncoding();
-        let d: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
-        cmd.presentDrawable(d);
-        cmd.commit();
     }
 
     /// Follow the controller's capture state: hide and lock the cursor while
@@ -781,11 +747,9 @@ impl DisplayView {
     fn guest_point(&self, e: &NSEvent) -> Option<(i32, i32)> {
         let st = self.ivars();
         // Only head 0 takes the pointer.
-        let tex = st.textures[0].borrow();
-        let (_, w, h) = tex.as_ref()?;
-        let (w, h) = (*w as f32, *h as f32);
+        let (w, h) = st.sizes[0].get()?;
+        let (w, h) = (w as f32, h as f32);
         let p = self.convertPoint_fromView(e.locationInWindow(), None);
-        drop(tex);
         let ((ox, oy), (dw, dh), _) = self.picture_rect(0, w, h);
         if dw <= 0.0 || dh <= 0.0 {
             return None;

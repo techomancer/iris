@@ -22,7 +22,7 @@ has no iOS target. Calling `~/.cargo/bin/cargo` is not enough: cargo runs the
 
 | Thing | On iOS |
 |---|---|
-| `src/ui.rs`, `src/headless_gl.rs` (glutin, rfd) | not compiled; the shell draws from the `FrameSink` (`CaptureRenderer`). `IRIS_GUI_GL` does nothing |
+| `src/ui.rs`, `src/headless_gl.rs` (glutin, rfd) | not compiled. Since 2026-12-22 (branch `apple-wgpu-display`) wgpu draws each head on Metal straight into its `DisplayView`'s layer (`DirectHead`; see [apple-surfaces-are-made-on-the-main-thread.md](../wgpu/apple-surfaces-are-made-on-the-main-thread.md)); before, the shell drew from the `FrameSink` with its own Metal quad. `IRIS_GUI_GL` does nothing |
 | `iris` binary | always headless; only for running in a simulator (`xcrun simctl spawn`) |
 | Ultra64 board (shared_memory, raw_sync) | `src/dev/ultra64_none.rs`: never made, the machine runs without it |
 | Camera | `src/dev/camera_none.rs`: the black field |
@@ -76,7 +76,8 @@ phone needed:
 - *One column.* A `DoubleColumn` split view collapses on compact width into
   one stack, and shows the secondary (machine) page first. `SplitController`
   is its own delegate and answers `topColumnForCollapsing` with the library
-  unless a machine runs. Collapsed, `hideColumn(Primary)` does nothing (the
+  the first time (launch) unless a machine runs; later collapses keep
+  UIKit's choice, so a narrowed iPad window stays on the machine's page. Collapsed, `hideColumn(Primary)` does nothing (the
   library is the stack's root): `to_machine` calls `showColumn(Secondary)`
   there, which pushes the machine's page. Do not act on `isCollapsed()`
   changing in `refresh`: a first version showed the library whenever it
@@ -84,11 +85,15 @@ phone needed:
 - *Small bar.* Under `SMALL_BAR` points of machine-side width the navigation
   bar keeps `SMALL_BAR_KEEPS` and More; `MainWindow::overflow` holds the
   rest, and `more_menu` adds the ones no menu has (Browse Files).
-- *Zoom.* `display.rs` keeps `zoom` and `pan` (a layout point `p` is drawn at
-  `zoom * p + pan`); `shown_rect` is what `draw` and `to_guest` use. The pinch
+- *Zoom.* On `add-iPhone`, `display.rs` keeps `zoom` and `pan` (a layout
+  point `p` is drawn at `zoom * p + pan`); on `apple-wgpu-display` it is the
+  core's `Layout` (`zoom_at`, `pan`, `guest_at`), shared with Android. The pinch
   and the two-finger pan recognise together (the view is their delegate).
   Zoomed in, the pan moves the picture and sends no wheel. The script's
   `zoom:FACTOR` step sets it, and `log` prints it.
+- *The wheel.* The two-finger pan recognises with the pinch, so it sends no
+  wheel while the pinch is active; a first few points before the pinch
+  begins can still reach the guest.
 - *Keys bar.* Its nine keys are wider than a phone: the row sits in a
   horizontal `UIScrollView`, at least as wide as the bar, the buttons at
   required compression resistance (a plain stack squeezed them into each

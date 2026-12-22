@@ -128,7 +128,14 @@ define_class!(
         #[unsafe(method(scene:willConnectToSession:options:))]
         fn will_connect(&self, scene: &UIScene, _session: &UISceneSession, _options: &UISceneConnectionOptions) {
             if let Some(ws) = scene.downcast_ref::<UIWindowScene>() {
-                let win = MainWindow::new(self.mtm(), ws);
+                // Each head's frames are drawn straight into its view.
+                let Some(heads) = with(|s| {
+                    let (a, b) = s.app.session().frame_sinks();
+                    [a.present_directly(), b.present_directly()]
+                }) else {
+                    return;
+                };
+                let win = MainWindow::new(self.mtm(), ws, heads);
                 with(|s| s.win = Some(win));
                 refresh();
                 run_effects(Vec::new());
@@ -232,16 +239,16 @@ pub fn tick() {
         for e in s.app.take_session_events() {
             if e == SessionEvent::Started {
                 w.display.clear();
+                w.display1.clear();
             }
         }
+        // The frames go from the machine straight into the views; all there
+        // is to do here is give a machine that has started its views.
         if s.app.session().is_running() {
-            let (sink, sink1) = s.app.session().frame_sinks();
-            let mut took = w.display.take_head(0, sink);
-            if s.app.session().dual_head() {
-                took |= w.display.take_head(1, sink1);
-            }
-            if took {
-                w.display.draw();
+            for d in [&w.display, &w.display1] {
+                if let Err(e) = d.attach() {
+                    w.toast(&e);
+                }
             }
         }
         fx

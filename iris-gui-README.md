@@ -588,6 +588,10 @@ sideways to reach its last keys. The guest's screen is fitted
 to the phone, so pinch to zoom in to read it, and turn the phone sideways for
 a larger picture.
 
+The guest's screen is drawn by wgpu on Metal straight into the view. The
+boards themselves still rasterise on the CPU here: their GPU raster units are
+validated on Vulkan and Direct3D 12 only.
+
 Not on the iPad or iPhone: the JITs, the camera test and the IndyCam (no camera
 backend yet), PCAP networking, host OpenGL, the Ultra64 board, the detached
 display window, and Show in Finder.
@@ -612,7 +616,9 @@ and Extended Virtual Addressing capabilities. The App Store workflow
 (`.github/workflows/appstore.yml`, platform *iPad* or *both*) does this and
 uploads the build to TestFlight; the iPad and the Mac app are one App Store
 app with one bundle id, each platform with its own version (the iPad's is in
-`scripts/dist/appstore-ipad-version`).
+`scripts/dist/appstore-ipad-version`). An upload includes iPhones only when
+the workflow's `iphone` input is ticked: App Store Connect does not let a
+later build drop a device family an approved one had.
 
 ### The Android app
 

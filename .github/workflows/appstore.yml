@@ -54,6 +54,12 @@
 # Build: the same 20261129.<run number> as the Mac's, which App Store Connect
 # allows across platforms.
 #
+# iPhones: the app runs on them too (bundle.sh's default), but an upload
+# carries the iPhone device family only with the `iphone` input ticked;
+# without it the build is made with --ipad-only. App Store Connect refuses a
+# build that drops a family an approved build had, so ticking it is one-way,
+# and it also asks for iPhone screenshots before review.
+#
 # TestFlight: an upload appears under the iPad version once App Store Connect
 # has processed it (usually 10–30 minutes). Export compliance is answered by
 # the app's Info.plist (ITSAppUsesNonExemptEncryption = false), so builds do
@@ -107,6 +113,11 @@ on:
         description: iPad version X.Y or X.Y.Z (leave empty for scripts/dist/appstore-ipad-version)
         required: false
         default: ''
+      iphone:
+        description: Also ship the iPad build for iPhones. One-way — App Store Connect does not let a later build drop a device family an approved one had. Leave off until the phone layout has run on a real iPhone.
+        required: false
+        type: boolean
+        default: false
       validate_only:
         description: Validate package but do not submit to App Store Connect
         required: false
@@ -843,9 +854,11 @@ jobs:
           BUNDLE_VER: ${{ needs.preflight.outputs.bundle_version }}
           # Shown in About, e.g. "1.0 (20261129.7)".
           RELEASE_VERSION: ${{ needs.preflight.outputs.ipad_version }} (${{ needs.preflight.outputs.bundle_version }})
+          # Empty for iPhone and iPad; see "iPhones" in the notes above.
+          FAMILY: ${{ github.event.inputs.iphone == 'true' && ' ' || '--ipad-only' }}
         run: |
           echo "$APP_STORE_IOS_PROVISIONING_PROFILE" | base64 --decode > "$RUNNER_TEMP/ipad.mobileprovision"
-          iris-gui/frontends/uikit/scripts/bundle.sh \
+          iris-gui/frontends/uikit/scripts/bundle.sh $FAMILY \
             --bundle-id "${{ env.BUNDLE_ID }}" \
             --version "$IPAD_VER" --build-version "$BUNDLE_VER" \
             --sign "$IDENTITY" --provisioning-profile "$RUNNER_TEMP/ipad.mobileprovision" \
