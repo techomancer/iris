@@ -84,7 +84,7 @@ pub const SETTINGS: &[Setting] = &[
     s("vnc.password_file", "\"vnc.pass\"", &[], "no password"),
     s("graphics.threads", "3", &[], "VPro 2 workers, O2 3 threads in all"),
     s("graphics.tile", "32", &[], ""),
-    s("graphics.raster", "\"cpu\"", &["cpu", "wgpu"], ""),
+    s("graphics.raster", "\"cpu\"", &["cpu", "wgpu", "auto"], ""),
     s("graphics.newport_mode", "\"direct\"", &["direct", "readback"], "direct"),
     s("graphics.gpu_backend", "\"auto\"", &["auto", "vulkan", "metal", "dx12", "gl"], ""),
     s("jitv2.threads", "2", &[], "one per CPU, at most 4"),

@@ -671,8 +671,11 @@ impl SettingsController {
         // Newport, IMPACT and VPro can draw on the host's GPU. One switch a
         // machine: `[graphics] raster` holds for every such board in it.
         let gpu_board = board.is_some_and(|b| b == GraphicsBoard::Newport || b.is_impact() || b.is_vpro());
-        let gpu_on = cfg.graphics.raster == iris::config::RasterUnit::Wgpu;
-        if gpu_board && (gpu_raster || gpu_on) {
+        // On, or left to the app (`auto`), which then takes the GPU for the
+        // boards it suits.
+        let gpu_set = cfg.graphics.raster == iris::config::RasterUnit::Wgpu;
+        let gpu_on = gpu_set || (gpu_raster && cfg.auto_raster_prefers_gpu());
+        if gpu_board && (gpu_raster || gpu_set) {
             f.push(Field {
                 id: field::GPU_RASTER,
                 label: t!("settings-gpu-raster"),
@@ -1510,7 +1513,9 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
                     }
                     // A board with no GPU raster leaves no switch to turn
                     // the setting off with.
-                    if !b.as_ref().is_some_and(|b| b.model == GraphicsBoard::Newport || b.model.is_impact() || b.model.is_vpro()) {
+                    // `auto` stays: it follows the board.
+                    let has_one = b.as_ref().is_some_and(|b| b.model == GraphicsBoard::Newport || b.model.is_impact() || b.model.is_vpro());
+                    if !has_one && cfg.graphics.raster == iris::config::RasterUnit::Wgpu {
                         cfg.graphics.raster = iris::config::RasterUnit::Cpu;
                         cfg.graphics.gpu_present = None;
                     }
@@ -1853,6 +1858,21 @@ mod tests {
         assert!(set(&mut cfg, field::GPU_RASTER, Value::Bool(false)));
         assert_eq!((cfg.graphics.raster, cfg.graphics.gpu_present), (RasterUnit::Cpu, None));
         assert!(switch(&cfg, false, false).is_none());
+        // Left to the app: on for an IMPACT or a VPro where the shell can
+        // show it, off for a Newport, and not offered where it cannot.
+        cfg.graphics.raster = RasterUnit::Auto;
+        assert_eq!(switch(&cfg, false, true).unwrap().kind, FieldKind::Toggle(false), "a Newport stays on the CPU");
+        let mut octane = MachineConfig::default();
+        octane.machine.profile = MachineProfile::OctaneIp30;
+        crate::model::hardware::switch_profile(&mut octane, MachineProfile::IndyIp24);
+        octane.graphics.raster = RasterUnit::Auto;
+        assert!(octane.auto_raster_prefers_gpu(), "an Octane's board is an IMPACT or a VPro");
+        assert_eq!(switch(&octane, false, true).unwrap().kind, FieldKind::Toggle(true));
+        assert!(switch(&octane, false, false).is_none());
+        // Either answer is then the user's own.
+        assert!(set(&mut octane, field::GPU_RASTER, Value::Bool(false)));
+        assert_eq!(octane.graphics.raster, RasterUnit::Cpu);
+        cfg.graphics.raster = RasterUnit::Cpu;
         // A board with no GPU raster has no switch, and choosing one turns it off.
         assert!(set(&mut cfg, field::GPU_RASTER, Value::Bool(true)));
         cfg.graphics.gpu_present = Some(WgpuPresent::Readback);

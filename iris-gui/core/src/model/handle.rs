@@ -647,7 +647,26 @@ fn worker_loop(
                     // below as a failed start. Not a panic: release builds
                     // abort on one, and a config the GPU cannot serve (a
                     // raster it refuses) would take the whole app down.
-                    let mut m = iris::workstation::build(cfg_owned)?;
+                    // `raster = "auto"`: an IMPACT or a VPro draws on the GPU
+                    // where the shell shows its frames itself. A GPU that
+                    // cannot run the raster is no reason not to start: the
+                    // CPU raster draws the same picture.
+                    let on_gpu = (cfg!(feature = "wgpu") && direct && cfg_owned.auto_raster_prefers_gpu()).then(|| {
+                        let mut gpu = cfg_owned.clone();
+                        gpu.graphics.raster = iris::config::RasterUnit::Wgpu;
+                        gpu.renderer = iris::config::UiRenderer::Wgpu;
+                        gpu
+                    });
+                    let mut m = match on_gpu.map(iris::workstation::build) {
+                        Some(Ok(m)) => m,
+                        Some(Err(e)) => {
+                            eprintln!("iris-gui: the board draws on the CPU: {e}");
+                            let m = iris::workstation::build(cfg_owned)?;
+                            let _ = evt_tx.send(Evt::Notice(t!("emu-raster-on-cpu")));
+                            m
+                        }
+                        None => iris::workstation::build(cfg_owned)?,
+                    };
                     // The capture renderer reads every frame back. A GPU
                     // raster gets that only when `gpu_present = "readback"`
                     // asks, or the shell's window is drawn on the board's

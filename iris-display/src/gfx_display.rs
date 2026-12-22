@@ -457,4 +457,9 @@ pub enum RasterUnit {
     #[default]
     Cpu,
     Wgpu,
+    /// The front end chooses. The apps that draw the guest's screen with
+    /// wgpu themselves take the GPU for IMPACT and VPro and fall back to the
+    /// CPU when it cannot run them; everything else, the standalone emulator
+    /// included, reads this as `cpu`.
+    Auto,
 }

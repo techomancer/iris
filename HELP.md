@@ -946,7 +946,7 @@ cpu     = "r4400"           # unset: the machine's first. Indy, IP22: r4400/r500
 # threads  = 2              # VPro, InfiniteReality: fragment pipeline workers (more on a host with cores to spare)
                             # O2: threads the rendering engine draws on in all, its own included (default 3; 1 = one thread)
 # tile     = 32             # VPro: screen tile size, a power of two from 8 to 256; O2: bin size, 32 to 128
-# raster   = "cpu"          # VPro, IMPACT, Newport: "wgpu" draws on the host GPU (needs the wgpu feature)
+# raster   = "cpu"          # VPro, IMPACT, Newport: "wgpu" draws on the host GPU (needs the wgpu feature); "auto": the apps choose
 # gpu_present = "direct"    # with raster = "wgpu": "direct" (needs renderer = "wgpu") or explicit slow "readback"
 # gpu_backend = "auto"      # with raster = "wgpu": Vulkan, D3D12 or Metal (GL is refused); WGPU_BACKEND overrides it
 
@@ -1220,7 +1220,7 @@ Storage
 Display and audio
   --2x                        2× window scaling
   --renderer <RENDERER>       wgpu (default with the wgpu feature) or gl
-  --raster <UNIT>             VPro, IMPACT: cpu (default) or wgpu
+  --raster <UNIT>             VPro, IMPACT: cpu (default), wgpu, or auto (the apps choose; cpu here)
   --keyboard <LAYOUT>         Host keyboard: ansi (default), iso or jis
   --headless                  No window, no keyboard; hardware otherwise unchanged
   --noaudio                   Disable sound device output (graphics unaffected)
