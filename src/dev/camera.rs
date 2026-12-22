@@ -63,6 +63,9 @@ pub(crate) struct Shared {
     pub capture_res: Option<(u32, u32)>,
     /// Why the backend gave up, when it says: the source then stays black.
     pub error:       Option<String>,
+    /// The camera's Y'CbCr is BT.709, as HD video is; the fields we hand out
+    /// are BT.601. The backend sets it if the host says so.
+    pub bt709: bool,
 }
 
 // ─── CameraSource ────────────────────────────────────────────────────────────
@@ -95,6 +98,7 @@ impl CameraSource {
             frame_count: 0,
             capture_res: None,
             error:       None,
+            bt709: false,
         }));
         let s2 = shared.clone();
         let running = Arc::new(AtomicBool::new(true));
@@ -234,6 +238,21 @@ pub(crate) fn downscale_yuyv_to_uyvy(src: &[u8], sw: u32, sh: u32, dw: u32, dh: 
     dst
 }
 
+/// Convert video-range UYVY from the BT.709 matrix to the BT.601 one, in place.
+/// Grays stay as they are.
+fn bt709_to_bt601(uyvy: &mut [u8]) {
+    // 16.16 fixed point; 0 and 255 are sync codes in BT.601 video.
+    let code = |v: i32| ((v + (1 << 15)) >> 16).clamp(1, 254) as u8;
+    for p in uyvy.chunks_exact_mut(4) {
+        let (u, v) = (p[0] as i32 - 128, p[2] as i32 - 128);
+        let luma = 6508 * u + 12563 * v;
+        p[0] = code((128 << 16) + 64871 * u - 7252 * v);
+        p[1] = code(((p[1] as i32) << 16) + luma);
+        p[2] = code((128 << 16) - 4748 * u + 64448 * v);
+        p[3] = code(((p[3] as i32) << 16) + luma);
+    }
+}
+
 /// Rate-limited reporting of frames the backend could not use, so a camera
 /// that never delivers what it negotiated says so clearly once instead of
 /// printing a line per frame or failing silently.
@@ -281,7 +300,12 @@ impl FrameReporter {
 /// publish them.
 pub(crate) fn publish_frame(shared: &Mutex<Shared>, f: &format::YuyvFrame,
                             frame_w: u32, frame_h: u32) -> u64 {
-    let frame = downscale_yuyv_to_uyvy(&f.data, f.width, f.height, frame_w, frame_h);
+    let bt709 = shared.lock().bt709;
+    let mut frame = downscale_yuyv_to_uyvy(&f.data, f.width, f.height, frame_w, frame_h);
+    // JPEG was decoded to RGB and is BT.601 already.
+    if bt709 && !f.was_jpeg {
+        bt709_to_bt601(&mut frame);
+    }
     let (even, odd) = split_fields(&frame, frame_w, frame_h);
     let mut s = shared.lock();
     s.even = Some(Arc::from(even));
@@ -389,5 +413,40 @@ mod tests {
         let mut src = [18, 128, 19, 128].repeat(4);
         (src[1], src[3]) = (127, 127);
         assert_eq!(downscale_yuyv_to_uyvy(&src, 8, 1, 2, 1), [128, 18, 128, 19]);
+    }
+
+    /// The primaries at full level, as each standard codes them.
+    #[test]
+    fn bt709_colours_become_bt601() {
+        for (name, [y, u, v], want) in [
+            ("red", [63, 102, 240], [81, 90, 240]),
+            ("green", [173, 42, 26], [145, 54, 34]),
+            ("blue", [32, 240, 118], [41, 240, 110]),
+            ("white", [235, 128, 128], [235, 128, 128]),
+            ("black", [16, 128, 128], [16, 128, 128]),
+        ] {
+            let mut p = [u, y, v, y];
+            bt709_to_bt601(&mut p);
+            let [y, u, v] = want;
+            for (got, want) in p.into_iter().zip([u, y, v, y]) {
+                assert!(got.abs_diff(want) <= 1, "{name}: {p:?}, not {want}");
+            }
+        }
+    }
+
+    /// The conversion happens only for a camera that says it is BT.709.
+    #[test]
+    fn only_a_bt709_camera_is_converted() {
+        for (bt709, luma) in [(false, 63), (true, 81)] {
+            let shared = Mutex::new(Shared {
+                even: None, odd: None, next_due: Instant::now(), next_parity: FieldParity::Even,
+                frame_count: 0, capture_res: None, error: None, bt709,
+            });
+            let red = [63, 102, 63, 240].repeat(2);
+            let f = format::to_yuyv(format::PixelFormat::Yuyv, 2, 2, None, &red).unwrap();
+            publish_frame(&shared, &f, 2, 2);
+            let got = shared.lock().even.clone().unwrap()[1];
+            assert!(got.abs_diff(luma) <= 1, "bt709 {bt709}: luma {got}");
+        }
     }
 }

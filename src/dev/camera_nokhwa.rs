@@ -38,6 +38,49 @@ fn capture_mode(f: &CameraFormat) -> CaptureMode {
     CaptureMode::new(pixel_format(f.format()), f.width(), f.height(), f.frame_rate())
 }
 
+/// Whether the host says the Y'CbCr of camera `id` (its unique ID), in the
+/// format it is set to, has the BT.709 matrix. nokhwa does not pass this on.
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)] // objc 0.2's macros test a cfg of its own
+fn is_bt709(id: &str) -> bool {
+    use std::ffi::{CString, c_void};
+    use objc::runtime::Object;
+    use objc::{class, msg_send, sel, sel_impl};
+
+    #[link(name = "CoreMedia", kind = "framework")]
+    unsafe extern "C" {
+        fn CMFormatDescriptionGetExtension(desc: *const c_void, key: *const Object) -> *const Object;
+    }
+    #[link(name = "CoreVideo", kind = "framework")]
+    unsafe extern "C" {
+        static kCVImageBufferYCbCrMatrixKey: *const Object;
+        static kCVImageBufferYCbCrMatrix_ITU_R_709_2: *const Object;
+    }
+
+    let Ok(id) = CString::new(id) else { return false };
+    // SAFETY: messages to nil return nil, and the format description, which
+    // must not be null, is checked. The device keeps its format alive, and the
+    // pool, which holds the device, is drained after the last use. CFString is
+    // NSString.
+    unsafe {
+        let pool: *mut Object = msg_send![class!(NSAutoreleasePool), new];
+        let id: *mut Object = msg_send![class!(NSString), stringWithUTF8String: id.as_ptr()];
+        let device: *mut Object = msg_send![class!(AVCaptureDevice), deviceWithUniqueID: id];
+        let format: *mut Object = msg_send![device, activeFormat];
+        let desc: *const c_void = msg_send![format, formatDescription];
+        let bt709 = !desc.is_null() && {
+            let matrix = CMFormatDescriptionGetExtension(desc, kCVImageBufferYCbCrMatrixKey);
+            let same: objc::runtime::BOOL = msg_send![matrix, isEqual: kCVImageBufferYCbCrMatrix_ITU_R_709_2];
+            same != objc::runtime::NO
+        };
+        let _: () = msg_send![pool, drain];
+        bt709
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_bt709(_id: &str) -> bool { false }
+
 pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u32,
                             camera_index: u32, running: Arc<AtomicBool>) {
     use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType};
@@ -84,8 +127,16 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
     }
 
     let negotiated = capture_mode(&cam.camera_format());
-    eprintln!("camera: streaming {} → downscale to {}×{}", negotiated, frame_w, frame_h);
-    shared.lock().capture_res = Some((negotiated.width, negotiated.height));
+    // The other formats are RGB inside, which `to_yuyv` makes BT.601.
+    let bt709 = matches!(negotiated.format, PixelFormat::Yuyv | PixelFormat::Uyvy | PixelFormat::Nv12)
+        && is_bt709(&cam.info().misc());
+    eprintln!("camera: streaming {}{} → downscale to {}×{}", negotiated,
+        if bt709 { " BT.709" } else { "" }, frame_w, frame_h);
+    {
+        let mut s = shared.lock();
+        s.capture_res = Some((negotiated.width, negotiated.height));
+        s.bt709 = bt709;
+    }
     let mut report = FrameReporter::new(negotiated);
 
     while running.load(Ordering::Relaxed) {

@@ -410,6 +410,7 @@ dispatch2 = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nokhwa = { version = "0.10", features = ["input-avfoundation"] }
+objc   = "0.2" # nokhwa's own; camera_nokhwa.rs asks AVFoundation for the colour matrix
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nokhwa = { version = "0.10" }
