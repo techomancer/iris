@@ -646,6 +646,14 @@ impl Machine {
             }));
         }
 
+        // CPUCTRL0 LITTLE steers the GIO devices' cycles.
+        {
+            let board = Arc::downgrade(&board);
+            mc.set_gio_order_callback(Box::new(move |little| {
+                if let Some(board) = board.upgrade() { board.set_gio_order(little); }
+            }));
+        }
+
         // Fire initial remap using MC's boot-time MEMCFG values
         {
             let (memcfg0, memcfg1) = mc.get_memcfg();
@@ -1827,6 +1835,18 @@ mod controller_lifetime_tests {
         machine.restore_live_checkpoint(&live).unwrap();
         assert!(!queue.is_current(sent), "a restore");
         machine.stop();
+    }
+
+    /// VINO sits below the GIO slots and follows the MC's byte order like them: a little-endian
+    /// doubleword's upper half is the word at +4, VINO's data word.
+    #[test]
+    fn vino_follows_the_mcs_byte_order() {
+        let nv = TempPath::dir("indy-vino-order");
+        let machine = build_machine(&nv);
+        let alpha_a = (crate::dev::vino::VINO_BASE + 0x28) as u64;
+        machine.board.set_gio_order(true);
+        machine.board.phys.write64(alpha_a, 0x42 << 32);
+        assert_eq!(machine.board.phys.read32(alpha_a).data, 0x42);
     }
 
     /// The Indy's console log adds to an existing file, and starts it over
