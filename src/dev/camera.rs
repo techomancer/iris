@@ -33,7 +33,7 @@ pub(crate) mod format;
 #[cfg(target_os = "linux")]
 #[path = "camera_v4l.rs"]
 mod backend;
-#[cfg(all(any(target_os = "macos", target_os = "windows"), not(iris_camera_avf)))]
+#[cfg(any(target_os = "windows", all(target_os = "macos", not(iris_camera_avf))))]
 #[path = "camera_nokhwa.rs"]
 mod backend;
 #[cfg(any(target_os = "ios", all(target_os = "macos", iris_camera_avf)))]
@@ -309,10 +309,13 @@ mod tests {
     fn live_host_camera_delivers_frames() {
         let cam = CameraSource::new(VideoStandard::Ntsc).unwrap();
         let deadline = Instant::now() + std::time::Duration::from_secs(20);
-        while cam.shared.lock().frame_count < 10 && Instant::now() < deadline {
+        while cam.shared.lock().frame_count < 10 && cam.error().is_none() && Instant::now() < deadline {
             thread::sleep(std::time::Duration::from_millis(100));
         }
         eprintln!("camera status: {}", cam.status());
+        if let Some(why) = cam.error() {
+            panic!("the camera backend gave up: {why}");
+        }
         if cam.shared.lock().frame_count < 10 {
             // The worker is stuck waiting for a frame and dropping would join
             // it forever (no permission, or the camera is in use).

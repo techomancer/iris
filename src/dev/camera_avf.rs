@@ -35,7 +35,8 @@ use objc2_core_media::CMSampleBuffer;
 use objc2_core_video::{
     kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
     kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, CVPixelBufferGetBaseAddressOfPlane,
-    CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType,
+    CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
+    CVPixelBufferGetPixelFormatType,
     CVPixelBufferGetPlaneCount, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
     CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
 };
@@ -44,6 +45,10 @@ use parking_lot::Mutex;
 
 use super::format::{self, CaptureMode, PixelFormat};
 use super::{publish_frame, FrameReporter, Shared};
+
+/// How often the worker looks at whether to stop, at the device's rotation
+/// and at the session's state.
+const POLL: Duration = Duration::from_millis(100);
 
 struct Ivars {
     shared: Arc<Mutex<Shared>>,
@@ -93,8 +98,7 @@ impl Frames {
         }
         if !planar || CVPixelBufferGetPlaneCount(&image) < 2 {
             if first {
-                eprintln!("camera: frames are in pixel format {kind:#x}, not the two-plane 4:2:0 asked for: \
-                           using the black source");
+                fail(&iv.shared, format!("frames are in pixel format {kind:#x}, not the two-plane 4:2:0 asked for"));
             }
             return;
         }
@@ -103,14 +107,14 @@ impl Frames {
         if unsafe { CVPixelBufferLockBaseAddress(&image, lock) } != 0 {
             return;
         }
-        let plane = |i: usize, rows: usize| {
-            let stride = CVPixelBufferGetBytesPerRowOfPlane(&image, i);
+        let plane = |i: usize| {
+            let (stride, rows) = (CVPixelBufferGetBytesPerRowOfPlane(&image, i), CVPixelBufferGetHeightOfPlane(&image, i));
             let at = CVPixelBufferGetBaseAddressOfPlane(&image, i) as *const u8;
             // SAFETY: the buffer is locked, and a plane is `rows` rows of
             // `stride` bytes.
             (!at.is_null()).then(|| (unsafe { std::slice::from_raw_parts(at, stride * rows) }, stride))
         };
-        let packed = match (plane(0, h), plane(1, h / 2)) {
+        let packed = match (plane(0), plane(1)) {
             (Some((y, ys)), Some((uv, uvs))) => format::nv12_middle_4x3(y, ys, uv, uvs, w, h),
             _ => None,
         };
@@ -132,20 +136,30 @@ impl Frames {
 }
 
 /// Whether the app may use the camera, asking the user the first time.
-fn allowed(media: &NSString) -> bool {
+/// `None` when the source was dropped before the user answered: the system's
+/// alert can stay up for as long as the app is in the background, and the
+/// machine must be able to stop meanwhile.
+fn allowed(media: &NSString, running: &AtomicBool) -> Option<bool> {
     let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(media) };
     if status == AVAuthorizationStatus::Authorized {
-        return true;
+        return Some(true);
     }
     if status != AVAuthorizationStatus::NotDetermined {
-        return false;
+        return Some(false);
     }
     let (tx, rx) = mpsc::channel();
     let answer = RcBlock::new(move |yes: Bool| {
         let _ = tx.send(yes.as_bool());
     });
     unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(media, &answer) };
-    rx.recv().unwrap_or(false)
+    while running.load(Ordering::Relaxed) {
+        match rx.recv_timeout(POLL) {
+            Ok(yes) => return Some(yes),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Some(false),
+        }
+    }
+    None
 }
 
 /// The cameras in the order the camera index counts them.
@@ -173,8 +187,10 @@ fn fail(shared: &Mutex<Shared>, why: String) {
 pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u32,
                            camera_index: u32, running: Arc<AtomicBool>) {
     let Some(media) = (unsafe { AVMediaTypeVideo }) else { return };
-    if !allowed(media) {
-        return fail(&shared, "no permission to use the camera".into());
+    match allowed(media, &running) {
+        Some(true) => {}
+        Some(false) => return fail(&shared, "no permission to use the camera".into()),
+        None => return,
     }
     let list = cameras(media);
     let Some(device) = list.get(camera_index as usize) else {
@@ -197,14 +213,14 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
     let kind = NSNumber::new_u32(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
     let kind: &AnyObject = &kind;
     let settings = NSDictionary::from_slices(&[key], &[kind]);
+    if unsafe { !session.canAddInput(&input) || !session.canAddOutput(&output) } {
+        return fail(&shared, format!("{name} cannot be captured from"));
+    }
     unsafe {
         session.beginConfiguration();
         // VGA: 4:3 like VINO's field, and the least to scale down.
         if session.canSetSessionPreset(AVCaptureSessionPreset640x480) {
             session.setSessionPreset(AVCaptureSessionPreset640x480);
-        }
-        if !session.canAddInput(&input) || !session.canAddOutput(&output) {
-            return fail(&shared, format!("{name} cannot be captured from"));
         }
         session.addInput(&input);
         output.setVideoSettings(Some(&settings));
@@ -227,6 +243,10 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
             AVCaptureDeviceRotationCoordinator::alloc(), device, None)
     };
     let mut turned = None;
+    // What this loop last said of the session, so that it takes back only
+    // its own report and not one a frame made.
+    let mut said: Option<&str> = None;
+    let mut restart = 0u32;
     while running.load(Ordering::Relaxed) {
         if let Some(c) = &connection {
             let angle = unsafe { level.videoRotationAngleForHorizonLevelCapture() };
@@ -235,10 +255,41 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
                 turned = Some(angle);
             }
         }
-        thread::sleep(Duration::from_millis(100));
+        // No frames come while something else has the camera (another app,
+        // a call, the app in the background), nor after a capture error.
+        // The system resumes an interrupted session itself; a stopped one
+        // is started again, once a second.
+        let state = if unsafe { session.isInterrupted() } {
+            Some("the camera is in use elsewhere, or the app is in the background")
+        } else if unsafe { !session.isRunning() } {
+            restart += 1;
+            if restart % 10 == 0 {
+                unsafe { session.startRunning() };
+            }
+            Some("the camera stopped")
+        } else {
+            None
+        };
+        if state != said {
+            match state {
+                Some(why) => {
+                    eprintln!("camera: {why}: the picture holds its last frame");
+                    shared.lock().error = Some(why.to_string());
+                }
+                None => {
+                    eprintln!("camera: capturing again");
+                    shared.lock().error = None;
+                }
+            }
+            said = state;
+        }
+        thread::sleep(POLL);
     }
     unsafe {
         session.stopRunning();
         output.setSampleBufferDelegate_queue(None, None);
     }
+    // A frame may still be in the delegate on the capture queue. Wait for
+    // the queue to empty before the delegate and what it holds are dropped.
+    queue.exec_sync(|| {});
 }

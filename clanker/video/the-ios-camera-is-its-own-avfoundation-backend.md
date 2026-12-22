@@ -16,8 +16,20 @@ AVFoundation through `objc2-av-foundation`, `objc2-core-media` and
 cameras deliver natively), a delegate object on a serial dispatch queue. Each
 frame: lock the pixel buffer, `format::nv12_middle_4x3` packs the two planes
 (each has its own row stride) and keeps the middle 4:3, then the shared
-`to_yuyv` and `publish_frame`. The worker thread only starts the session and
-then polls `running` every 100 ms.
+`to_yuyv` and `publish_frame`. The worker thread starts the session and then,
+every 100 ms, looks at `running`, the rotation and the session's state.
+
+**Stopping.** After `stopRunning` and clearing the delegate the worker runs
+an empty block synchronously on the capture queue, so no frame is still in
+the delegate when it is dropped. Whether AVFoundation would keep the
+delegate alive across a call itself was not established; the drain makes it
+not matter.
+
+**Interruptions.** Another app, a call or the background interrupts the
+session and the system resumes it; a session that is neither running nor
+interrupted (a capture error) is started again once a second. Both are
+polled (`isInterrupted`, `isRunning`), not observed, and reported through
+`Shared::error` until frames can come again.
 
 **Rotation.** A phone's sensor is landscape and the phone is held any way
 up. `AVCaptureDeviceRotationCoordinator` (iOS 17, the app's minimum) gives
@@ -31,12 +43,15 @@ observe `videoRotationAngleForHorizonLevelCapture` instead of polling.
 ones on an iPad). Only the wide-angle and external device types are listed.
 
 **Permission.** The backend asks (`requestAccessForMediaType`) and waits for
-the answer on the worker thread. The bundle needs `NSCameraUsageDescription`
+the answer on the worker thread, giving up when the source is dropped: the
+alert stays up while the app is in the background, and `CameraSource`'s drop
+joins the worker, so a wait with no way out would hang the machine's stop. The bundle needs `NSCameraUsageDescription`
 (`iris-gui/frontends/uikit/scripts/bundle.sh`), or iOS kills the app at the
 request. In a simulator: `xcrun simctl privacy <udid> grant camera <bundle id>`.
 
 **Errors reach the GUI.** `Shared::error`, `CameraSource::error()`; the
-camera test shows it. The other backends do not set it yet.
+camera test shows it. The other backends do not set it yet. The ignored
+`live_host_camera_delivers_frames` test fails at once with it.
 
 **Running it on a Mac.** The same file builds on macOS in nokhwa's place:
 

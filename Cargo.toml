@@ -399,7 +399,7 @@ libchdman-rs = { version = "0.289.2", default-features = false }
 
 # The iPad and iPhone camera (src/dev/camera_avf.rs). `--cfg iris_camera_avf`
 # builds that backend on a Mac too, to test it against a real camera.
-[target.'cfg(any(target_os = "ios", iris_camera_avf))'.dependencies]
+[target.'cfg(any(target_os = "ios", all(target_os = "macos", iris_camera_avf)))'.dependencies]
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-av-foundation = "0.3"
