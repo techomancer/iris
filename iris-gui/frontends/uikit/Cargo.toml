@@ -34,6 +34,7 @@ raw-window-handle = "0.6"
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
 objc2-ui-kit = { version = "0.3", features = ["objc2-uniform-type-identifiers"] }
 objc2-quartz-core = { version = "0.3", features = ["objc2-metal"] }
 objc2-metal = "0.3"

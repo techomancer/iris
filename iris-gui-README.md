@@ -594,8 +594,15 @@ rasterises on that GPU, and its frames then never leave it. That is checked
 on Apple-silicon Macs only: the iOS simulator's GPU cannot run the rasters
 (the machine refuses to start and says so), and no iPad or iPhone has tried.
 
-Not on the iPad or iPhone: the JITs, the camera test and the IndyCam (no camera
-backend yet), PCAP networking, host OpenGL, the Ultra64 board, the detached
+The IndyCam can show the device's camera: set the machine's Video In source
+to **camera**. Camera 0 is the front camera, 1 the back one, and an external
+camera on an iPad comes after them. The picture is kept level as the device
+turns, and the middle 4:3 of it is used. **Camera Test…** in the More menu's
+Tools shows what the running machine's camera setting gives, and is where
+iOS asks for permission the first time. The iOS simulator has no camera, and
+no iPad or iPhone has tried this yet.
+
+Not on the iPad or iPhone: the JITs, PCAP networking, host OpenGL, the Ultra64 board, the detached
 display window, and Show in Finder.
 
 Build and install with `iris-gui/frontends/uikit/scripts/bundle.sh` (it needs

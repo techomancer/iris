@@ -64,11 +64,12 @@ impl CameraTest {
                     let field = cam.next_field();
                     let rgba = uyvy_field_to_rgba(&field);
                     let status = cam.status();
+                    let error = cam.error();
                     let mut g = s2.lock();
                     g.status = status;
                     g.frame = Some((field.width, field.height, rgba));
                     g.seq = g.seq.wrapping_add(1);
-                    g.error = None;
+                    g.error = error.map(|e| t!("window-camera-error", error = e));
                 }
                 // `cam` drops here → camera stream closed, device released.
             })

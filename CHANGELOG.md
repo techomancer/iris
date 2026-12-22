@@ -37,6 +37,10 @@ hashes are given where a change is easiest to understand by reading the commit.
   on the GPU up to the window. A GPU that cannot run the rasters, such as the iOS simulator's, is refused at start.
 - The Mac, iPad/iPhone and Android apps have a **Draw on the GPU** switch in a machine's Display settings, for
   Newport, IMPACT and VPro. It sets `[graphics] raster`; off (the CPU raster) stays the default.
+- The iPad and iPhone app can use the device's camera as the IndyCam (Video In source **camera**: 0 is the front
+  camera, 1 the back), and has the Camera Test under More > Tools. Not yet tried on a real device.
+- Camera Test says why there is no picture when the camera cannot be opened on an iPad or iPhone (no permission,
+  no such camera), where before it could only show black.
 - Newport's GPU raster draws floods of small primitives (scrolling text) about four times faster: a recorded xterm
   scroll replays in 1.5 s on an Apple M1 where it took 6.0 s (the CPU raster takes 1.3 s). The binning step all three
   GPU rasters share costs a third to a quarter of what it did.

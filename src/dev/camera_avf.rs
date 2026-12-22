@@ -1,0 +1,244 @@
+//! The iPad and iPhone capture loop: AVFoundation through the objc2 bindings.
+//!
+//! nokhwa's AVFoundation backend is built on the Mac's Cocoa bindings and does
+//! not compile for iOS, so this one talks to AVFoundation itself. `--cfg
+//! iris_camera_avf` builds it on a Mac in nokhwa's place, to test it against a
+//! real camera (the iOS simulator has none).
+//!
+//! Camera 0 is the front camera, as an IndyCam faces its user; 1 is the back
+//! one, and cameras that are neither (external ones on an iPad) follow.
+//!
+//! A phone is held any way up and its sensor is a landscape one, so the
+//! frames are turned level with the horizon (the system's rotation
+//! coordinator says by how much, and turns them itself) and the middle 4:3 of
+//! each is kept: a portrait frame would otherwise be squeezed into VINO's
+//! landscape field.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::Duration;
+
+use block2::RcBlock;
+use dispatch2::DispatchQueue;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass};
+use objc2_av_foundation::{
+    AVAuthorizationStatus, AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession,
+    AVCaptureDeviceInput, AVCaptureDevicePosition, AVCaptureDeviceRotationCoordinator,
+    AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeExternal, AVCaptureOutput,
+    AVCaptureSession, AVCaptureSessionPreset640x480, AVCaptureVideoDataOutput,
+    AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaTypeVideo,
+};
+use objc2_core_media::CMSampleBuffer;
+use objc2_core_video::{
+    kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, CVPixelBufferGetBaseAddressOfPlane,
+    CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType,
+    CVPixelBufferGetPlaneCount, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
+    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
+use parking_lot::Mutex;
+
+use super::format::{self, CaptureMode, PixelFormat};
+use super::{publish_frame, FrameReporter, Shared};
+
+struct Ivars {
+    shared: Arc<Mutex<Shared>>,
+    frame_w: u32,
+    frame_h: u32,
+    /// Made at the first frame, which says what the camera really delivers.
+    report: Mutex<Option<FrameReporter>>,
+}
+
+define_class!(
+    // The capture queue calls this, one frame at a time.
+    #[unsafe(super(NSObject))]
+    #[name = "IrisCameraFrames"]
+    #[ivars = Ivars]
+    struct Frames;
+
+    unsafe impl NSObjectProtocol for Frames {}
+
+    unsafe impl AVCaptureVideoDataOutputSampleBufferDelegate for Frames {
+        #[unsafe(method(captureOutput:didOutputSampleBuffer:fromConnection:))]
+        fn frame(&self, _output: &AVCaptureOutput, sample: &CMSampleBuffer, _from: &AVCaptureConnection) {
+            self.take(sample);
+        }
+    }
+);
+
+impl Frames {
+    fn new(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u32) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(Ivars { shared, frame_w, frame_h, report: Mutex::new(None) });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn take(&self, sample: &CMSampleBuffer) {
+        let Some(image) = (unsafe { sample.image_buffer() }) else { return };
+        let kind = CVPixelBufferGetPixelFormatType(&image);
+        let planar = kind == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || kind == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+        let (w, h) = (CVPixelBufferGetWidth(&image), CVPixelBufferGetHeight(&image));
+        let iv = self.ivars();
+        let mut report = iv.report.lock();
+        let first = report.is_none();
+        let report = report.get_or_insert_with(|| {
+            FrameReporter::new(CaptureMode::new(PixelFormat::Nv12, w as u32, h as u32, 0))
+        });
+        if first {
+            iv.shared.lock().capture_res = Some((w as u32, h as u32));
+        }
+        if !planar || CVPixelBufferGetPlaneCount(&image) < 2 {
+            if first {
+                eprintln!("camera: frames are in pixel format {kind:#x}, not the two-plane 4:2:0 asked for: \
+                           using the black source");
+            }
+            return;
+        }
+
+        let lock = CVPixelBufferLockFlags::ReadOnly;
+        if unsafe { CVPixelBufferLockBaseAddress(&image, lock) } != 0 {
+            return;
+        }
+        let plane = |i: usize, rows: usize| {
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(&image, i);
+            let at = CVPixelBufferGetBaseAddressOfPlane(&image, i) as *const u8;
+            // SAFETY: the buffer is locked, and a plane is `rows` rows of
+            // `stride` bytes.
+            (!at.is_null()).then(|| (unsafe { std::slice::from_raw_parts(at, stride * rows) }, stride))
+        };
+        let packed = match (plane(0, h), plane(1, h / 2)) {
+            (Some((y, ys)), Some((uv, uvs))) => format::nv12_middle_4x3(y, ys, uv, uvs, w, h),
+            _ => None,
+        };
+        unsafe { CVPixelBufferUnlockBaseAddress(&image, lock) };
+
+        let Some((data, cw, ch)) = packed else {
+            report.bad_frame(&format::FrameError::BadSize { format: PixelFormat::Nv12, width: w as u32, height: h as u32 });
+            return;
+        };
+        match format::to_yuyv(PixelFormat::Nv12, cw, ch, None, &data) {
+            Ok(f) => {
+                if publish_frame(&iv.shared, &f, iv.frame_w, iv.frame_h) == 1 {
+                    eprintln!("camera: first frame received ({w}×{h}, the middle {cw}×{ch} kept): capture is live");
+                }
+            }
+            Err(e) => report.bad_frame(&e),
+        }
+    }
+}
+
+/// Whether the app may use the camera, asking the user the first time.
+fn allowed(media: &NSString) -> bool {
+    let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(media) };
+    if status == AVAuthorizationStatus::Authorized {
+        return true;
+    }
+    if status != AVAuthorizationStatus::NotDetermined {
+        return false;
+    }
+    let (tx, rx) = mpsc::channel();
+    let answer = RcBlock::new(move |yes: Bool| {
+        let _ = tx.send(yes.as_bool());
+    });
+    unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(media, &answer) };
+    rx.recv().unwrap_or(false)
+}
+
+/// The cameras in the order the camera index counts them.
+fn cameras(media: &NSString) -> Vec<Retained<AVCaptureDevice>> {
+    let kinds = unsafe { NSArray::from_slice(&[AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeExternal]) };
+    let found = unsafe {
+        AVCaptureDeviceDiscoverySession::discoverySessionWithDeviceTypes_mediaType_position(
+            &kinds, Some(media), AVCaptureDevicePosition::Unspecified)
+    };
+    let mut list: Vec<_> = unsafe { found.devices() }.to_vec();
+    list.sort_by_key(|d| match unsafe { d.position() } {
+        AVCaptureDevicePosition::Front => 0,
+        AVCaptureDevicePosition::Back => 1,
+        _ => 2,
+    });
+    list
+}
+
+/// Give up: say why on stderr and to whoever asks the source.
+fn fail(shared: &Mutex<Shared>, why: String) {
+    eprintln!("camera: {why}: using the black source");
+    shared.lock().error = Some(why);
+}
+
+pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u32,
+                           camera_index: u32, running: Arc<AtomicBool>) {
+    let Some(media) = (unsafe { AVMediaTypeVideo }) else { return };
+    if !allowed(media) {
+        return fail(&shared, "no permission to use the camera".into());
+    }
+    let list = cameras(media);
+    let Some(device) = list.get(camera_index as usize) else {
+        return fail(&shared, match list.len() {
+            0 => "this device has no camera".to_string(),
+            n => format!("no camera {camera_index}: this device has cameras 0 to {}", n - 1),
+        });
+    };
+    let name = unsafe { device.localizedName() };
+
+    let session = unsafe { AVCaptureSession::new() };
+    let input = match unsafe { AVCaptureDeviceInput::deviceInputWithDevice_error(device) } {
+        Ok(i) => i,
+        Err(e) => return fail(&shared, format!("could not open {name}: {}", e.localizedDescription())),
+    };
+    let output = unsafe { AVCaptureVideoDataOutput::new() };
+    let frames = Frames::new(shared.clone(), frame_w, frame_h);
+    let queue = DispatchQueue::new("iris.camera", None);
+    let key: &NSString = unsafe { &*(kCVPixelBufferPixelFormatTypeKey as *const _ as *const NSString) };
+    let kind = NSNumber::new_u32(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+    let kind: &AnyObject = &kind;
+    let settings = NSDictionary::from_slices(&[key], &[kind]);
+    unsafe {
+        session.beginConfiguration();
+        // VGA: 4:3 like VINO's field, and the least to scale down.
+        if session.canSetSessionPreset(AVCaptureSessionPreset640x480) {
+            session.setSessionPreset(AVCaptureSessionPreset640x480);
+        }
+        if !session.canAddInput(&input) || !session.canAddOutput(&output) {
+            return fail(&shared, format!("{name} cannot be captured from"));
+        }
+        session.addInput(&input);
+        output.setVideoSettings(Some(&settings));
+        output.setAlwaysDiscardsLateVideoFrames(true);
+        output.setSampleBufferDelegate_queue(Some(ProtocolObject::from_ref(&*frames)), Some(&queue));
+        session.addOutput(&output);
+        // An iPad shows two apps at once; without this the camera stops then.
+        #[cfg(target_os = "ios")]
+        if session.isMultitaskingCameraAccessSupported() {
+            session.setMultitaskingCameraAccessEnabled(true);
+        }
+        session.commitConfiguration();
+        session.startRunning();
+    }
+    eprintln!("camera: streaming {name} → {frame_w}×{frame_h}");
+
+    let connection = unsafe { output.connectionWithMediaType(media) };
+    let level = unsafe {
+        AVCaptureDeviceRotationCoordinator::initWithDevice_previewLayer(
+            AVCaptureDeviceRotationCoordinator::alloc(), device, None)
+    };
+    let mut turned = None;
+    while running.load(Ordering::Relaxed) {
+        if let Some(c) = &connection {
+            let angle = unsafe { level.videoRotationAngleForHorizonLevelCapture() };
+            if turned != Some(angle) && unsafe { c.isVideoRotationAngleSupported(angle) } {
+                unsafe { c.setVideoRotationAngle(angle) };
+                turned = Some(angle);
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    unsafe {
+        session.stopRunning();
+        output.setSampleBufferDelegate_queue(None, None);
+    }
+}

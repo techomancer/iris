@@ -903,6 +903,7 @@ fn more_menu() -> Vec<Retained<UIMenuElement>> {
         "wrench.and.screwdriver",
         vec![
             entry(m::CHECK_NETWORK, t!("mb-check-network")),
+            entry(m::CAMERA_TEST, t!("mb-camera-test")),
             entry(m::BENCHMARK, t!("mb-benchmark")),
             entry(m::DIAGNOSTICS, t!("mb-diagnostics")),
             ui::section(vec![entry(m::RESET_NVRAM, t!("mb-reset-nvram")), entry(m::SET_MAC, t!("mb-set-mac"))]),

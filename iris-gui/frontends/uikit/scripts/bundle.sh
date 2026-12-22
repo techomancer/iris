@@ -136,6 +136,7 @@ cat > "$APP/Info.plist" <<PLIST
     <key>BuildMachineOSBuild</key><string>$(sw_vers -buildVersion)</string>
     <key>MinimumOSVersion</key><string>$IPHONEOS_DEPLOYMENT_TARGET</string>
     <key>UIDeviceFamily</key><array>$FAMILY</array>
+    <key>NSCameraUsageDescription</key><string>Provides the IndyCam video input for SGI Indy emulation (VINO device).</string>
     <key>ITSAppUsesNonExemptEncryption</key><false/>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>UIRequiresFullScreen</key><false/>

@@ -42,6 +42,7 @@ struct Shell {
     net: Option<crate::panels::NetSheet>,
     serial: Option<crate::panels::SerialSheet>,
     bench: Option<crate::panels::BenchSheet>,
+    camera: Option<crate::panels::CameraSheet>,
     help: Option<crate::panels::HelpSheet>,
     /// The modifiers the keys bar holds down in the guest.
     latched: Vec<GuestKey>,
@@ -207,6 +208,7 @@ fn start() {
             net: None,
             serial: None,
             bench: None,
+            camera: None,
             help: None,
             latched: Vec::new(),
         })
@@ -308,6 +310,8 @@ pub fn refresh() {
         }
         refresh_panels(m, s);
         let bench = s.bench.as_ref().is_some_and(|b| b.is_running()).then(|| Duration::from_secs(1));
+        // The camera test shows a picture, so it ticks at its frame rate.
+        let bench = s.app.camera().is_open().then(|| Duration::from_millis(66)).or(bench);
         match (s.app.wake_due_in(), bench) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -353,6 +357,11 @@ fn refresh_panels(m: MainThreadMarker, s: &mut Shell) {
             w.refresh(&s.app);
         }
     }
+    if mirror(&mut s.camera, s.app.camera().is_open(), || CameraSheet::new(m), |w| w.vc.clone()) {
+        if let Some(w) = &mut s.camera {
+            w.refresh(&s.app);
+        }
+    }
     if let Some(w) = &mut s.prefs {
         w.refresh(m, &s.app);
     }
@@ -385,6 +394,7 @@ pub fn panel_closed(which: crate::panels::Which) {
         }
         Which::Network => dispatch(AppAction::Network(NetworkAction::CloseCheck)),
         Which::Serial => dispatch(AppAction::Serial(SerialAction::Close)),
+        Which::Camera => dispatch(AppAction::Camera(iris_gui_core::controller::camera::CameraAction::Close)),
         Which::CreateDisk => dispatch(AppAction::CreateDisk(CreateDiskAction::Close)),
         Which::Bench => {
             // A run keeps going until stopped; the sheet waits for it.
@@ -905,7 +915,7 @@ pub fn with_app<R>(f: impl FnOnce(&mut AppController) -> R) -> Option<R> {
 /// The script hook: steps separated by `;`, one every few seconds
 /// (`IRIS_UIKIT_SCRIPT_DELAY`, default 3). `select:NAME`, `click:X,Y`,
 /// `type:TEXT` (\n for Enter), `set:ID=i:N|b:0/1|t:TEXT|n:NUMBER`,
-/// `orient:portrait|landscape`, `library:show|hide`, `zoom:FACTOR` (the screen's pinch zoom), `close:SHEET` (settings, new-machine, prefs, help, net, serial, bench,
+/// `orient:portrait|landscape`, `library:show|hide`, `zoom:FACTOR` (the screen's pinch zoom), `close:SHEET` (settings, new-machine, prefs, help, net, serial, camera, bench,
 /// browser, create-disk), `bg`/`fg` (the app going to and from the
 /// background), `log`, and
 /// anything else is a command id. `IRIS_UIKIT_ANSWERS` answers questions.
@@ -951,6 +961,7 @@ fn script_step() {
                 "help" => Some(Which::Help),
                 "net" => Some(Which::Network),
                 "serial" => Some(Which::Serial),
+                "camera" => Some(Which::Camera),
                 "bench" => Some(Which::Bench),
                 "browser" => Some(Which::Browser),
                 "create-disk" => Some(Which::CreateDisk),
@@ -990,6 +1001,7 @@ fn script_step() {
                     ("prefs", s.prefs.is_some()),
                     ("net", s.net.is_some()),
                     ("serial", s.serial.is_some()),
+                    ("camera", s.camera.is_some()),
                     ("bench", s.bench.is_some()),
                     ("help", s.help.is_some()),
                     ("create-disk", s.create_disk.is_some()),
