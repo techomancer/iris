@@ -10,8 +10,8 @@
 #
 # A release is signed when these are set (Play keeps the real signing key; this
 # is the upload key):
-#   IRIS_ANDROID_KEYSTORE            path of the keystore
-#   IRIS_ANDROID_KEYSTORE_PASSWORD, IRIS_ANDROID_KEY_ALIAS, IRIS_ANDROID_KEY_PASSWORD
+#   IRIS_ANDROID_KEYSTORE            path of the keystore; the key is "upload"
+#   IRIS_ANDROID_KEYSTORE_PASSWORD
 #
 # Needs ANDROID_HOME, a JDK (17 or newer) and cargo-ndk.
 set -euo pipefail

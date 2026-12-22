@@ -1,16 +1,21 @@
-# Build the Android app (iris-gui/frontends/android) for Google Play and put it
-# on a testing track. Run by hand; production releases are made in the Play
+# Google Play build and upload pipeline for the Android app
+# (iris-gui/frontends/android), the counterpart of appstore.yml.
+#
+# Manual trigger only: run this when you're ready to give testers a new build.
+# It uploads to a testing track; production releases are made in the Play
 # Console, by promoting a build that testers have had.
 #
-# scripts/dist/README.md ("Google Play") says how to set up the Play Console
-# app, the upload key and the service account behind these secrets:
+# Version: scripts/dist/play-version, or the `version` input. The version code
+# comes from the run number, so every run has a higher one.
 #
-#   ANDROID_UPLOAD_KEYSTORE            base64 of the upload keystore
-#   ANDROID_UPLOAD_KEYSTORE_PASSWORD
-#   ANDROID_UPLOAD_KEY_ALIAS
-#   ANDROID_UPLOAD_KEY_PASSWORD
-#   PLAY_SERVICE_ACCOUNT               the service account's JSON key; without
-#                                      it the bundle is only built and attached
+# Required repository secrets (scripts/dist/README.md, "Google Play", has the
+# one-time setup):
+#   ANDROID_UPLOAD_KEYSTORE           base64-encoded upload keystore, whose key
+#                                     has the alias "upload"
+#   ANDROID_UPLOAD_KEYSTORE_PASSWORD  password for the above
+#   PLAY_SERVICE_ACCOUNT              the service account's JSON key. Not needed
+#                                     with validate_only, which is how the first
+#                                     bundle, uploaded by hand, is made
 
 name: Google Play
 
@@ -19,6 +24,7 @@ on:
     inputs:
       version:
         description: Version X.Y or X.Y.Z (leave empty for scripts/dist/play-version)
+        required: false
         default: ""
       track:
         description: Testing track
@@ -26,10 +32,18 @@ on:
         options: [internal, alpha, beta]
         default: internal
       status:
-        description: draft waits for someone in the console; completed goes to testers
+        description: completed goes to the track's testers; draft waits for someone in the console
         type: choice
-        options: [draft, completed]
-        default: draft
+        options: [completed, draft]
+        default: completed
+      validate_only:
+        description: Build and sign the bundle and attach it to the run, but do not upload it to Google Play
+        type: boolean
+        default: false
+      preflight_only:
+        description: Run ONLY the preflight (skip the build), a quick check of the secrets
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -43,10 +57,13 @@ env:
   LIBCHDMAN_PREBUILT_FALLBACK: "1"
 
 jobs:
-  play:
-    name: Build and upload
+  # A wrong secret fails here, in a minute, and not after the build.
+  preflight:
+    name: Preflight (validate Google Play secrets)
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
@@ -58,42 +75,74 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          echo "version=$(scripts/dist/version.sh play "$VERSION")" >> "$GITHUB_OUTPUT"
-          echo "code=$(scripts/dist/version.sh play-code "${{ github.run_number }}" "${{ github.run_attempt }}")" >> "$GITHUB_OUTPUT"
-      # Before the long build, not after it.
-      - name: Upload key
+          version=$(scripts/dist/version.sh play "$VERSION")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Verify the upload key
         env:
           KEYSTORE: ${{ secrets.ANDROID_UPLOAD_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
         run: |
           [ -n "$KEYSTORE" ] || { echo "::error::The ANDROID_UPLOAD_KEYSTORE secret is not set"; exit 1; }
-          (umask 077; base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/upload.jks")
+          [ -n "$KEYSTORE_PASSWORD" ] || { echo "::error::The ANDROID_UPLOAD_KEYSTORE_PASSWORD secret is not set"; exit 1; }
+          trap 'rm -f "$RUNNER_TEMP/upload.jks"' EXIT
+          (umask 077; base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/upload.jks") ||
+            { echo "::error::ANDROID_UPLOAD_KEYSTORE is not base64"; exit 1; }
+          keytool -list -keystore "$RUNNER_TEMP/upload.jks" -storepass:env KEYSTORE_PASSWORD -alias upload ||
+            { echo "::error::The keystore does not open with the password, or has no key called upload"; exit 1; }
+      - name: Verify the service account
+        if: ${{ !inputs.validate_only }}
+        env:
+          PLAY_SERVICE_ACCOUNT: ${{ secrets.PLAY_SERVICE_ACCOUNT }}
+        run: |
+          [ -n "$PLAY_SERVICE_ACCOUNT" ] || { echo "::error::The PLAY_SERVICE_ACCOUNT secret is not set (validate_only does without it)"; exit 1; }
+          scripts/dist/upload-play.sh --check
+
+  play:
+    name: Build and upload
+    needs: preflight
+    if: ${{ !inputs.preflight_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      # Here and not in the preflight, whose answer "Re-run failed jobs" keeps:
+      # a second attempt needs a code of its own.
+      - name: Version code
+        id: version
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          code=$(scripts/dist/version.sh play-code "${{ github.run_number }}" "${{ github.run_attempt }}")
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Google Play build: version $VERSION, version code $code" >> "$GITHUB_STEP_SUMMARY"
       - name: Toolchain
         run: scripts/dist/package-android.sh --setup
-      - name: Build
+      - name: Build and sign
         env:
+          KEYSTORE: ${{ secrets.ANDROID_UPLOAD_KEYSTORE }}
           IRIS_ANDROID_KEYSTORE: ${{ runner.temp }}/upload.jks
           IRIS_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
-          IRIS_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
-          IRIS_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
-          # The passwords would be in a configuration cache.
+          # The password would be in a configuration cache.
           GRADLE_OPTS: -Dorg.gradle.configuration-cache=false
-        run: scripts/dist/package-android.sh --release --version "${{ steps.version.outputs.version }}" --code "${{ steps.version.outputs.code }}"
+        run: |
+          (umask 077; base64 -d <<< "$KEYSTORE" > "$IRIS_ANDROID_KEYSTORE")
+          scripts/dist/package-android.sh --release --version "${{ needs.preflight.outputs.version }}" --code "${{ steps.version.outputs.code }}"
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks"
       - uses: actions/upload-artifact@v7
         with:
-          name: IRIS-android-${{ steps.version.outputs.version }}-${{ steps.version.outputs.code }}
+          name: IRIS-android-${{ needs.preflight.outputs.version }}-${{ steps.version.outputs.code }}
           path: dist/android/*.aab
           if-no-files-found: error
       - name: Upload to Google Play
+        if: ${{ !inputs.validate_only }}
         env:
           PLAY_SERVICE_ACCOUNT: ${{ secrets.PLAY_SERVICE_ACCOUNT }}
           TRACK: ${{ inputs.track }}
           STATUS: ${{ inputs.status }}
-        run: |
-          if [ -z "$PLAY_SERVICE_ACCOUNT" ]; then
-            echo "::warning::PLAY_SERVICE_ACCOUNT is not set: the bundle is attached to this run, not uploaded"
-            exit 0
-          fi
-          scripts/dist/upload-play.sh dist/android/*.aab "$TRACK" "$STATUS"
-      - name: Remove the key
-        if: always()
-        run: rm -f "$RUNNER_TEMP/upload.jks"
+        run: scripts/dist/upload-play.sh dist/android/*.aab "$TRACK" "$STATUS"
