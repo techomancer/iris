@@ -280,6 +280,9 @@ hashes are given where a change is easiest to understand by reading the commit.
 - With `idle-pause`, each machine parks its own CPUs: a second machine in the same process (the GUI, parallel
   tests) no longer wakes them or shares their `idle status` counters and `idle on|off` switch, and the boot
   warm-up restarts with each machine. `idle status` prints its CPU masks in hex. All MIPS machines.
+- An R4400 Indy or Indigo2 runs little-endian when its CPU-config EEROM says so, from power-on or after a
+  `WR_ST` restart, and snapshots keep it. The EEROM is kept in `<nvram>.cpu-eerom`, created big-endian.
+  `jitv2` leaves a little-endian CPU to the interpreter. Indy and Indigo2.
 
 ### Storage
 

@@ -111,6 +111,8 @@ pub struct MemoryController {
     /// Actual SIMM sizes in MB for each bank (index 0..3). Used by parse_memcfg to
     /// derive addr_mask (for aliasing) and limit (for device_map range).
     ram_sizes: Arc<[u32; 4]>,
+    /// Invoked when CPUCTRL0 LITTLE changes, and at power-on, with its value.
+    gio_order_callback: Arc<OnceLock<Box<dyn Fn(bool) + Send + Sync>>>,
     /// Invoked on every MEMCFG write with each bank's placement.
     /// None = bank invalid/empty.
     memcfg_callback: Arc<OnceLock<Box<dyn Fn([Option<BankPlacement>; 4]) + Send + Sync>>>,
@@ -173,6 +175,7 @@ impl MemoryController {
             base_shift,
             ram_sizes: Arc::new(ram_sizes),
             memcfg_callback: Arc::new(OnceLock::new()),
+            gio_order_callback: Arc::new(OnceLock::new()),
             event_tx: Arc::new(OnceLock::new()),
             vdma_stage: Arc::new(Mutex::new(
                 vec![0u64; crate::dev::mc_vdma::VDMA_CHUNK_QWORDS].into_boxed_slice())),
@@ -302,6 +305,18 @@ impl MemoryController {
 
     pub fn set_memcfg_callback(&self, cb: Box<dyn Fn([Option<BankPlacement>; 4]) + Send + Sync>) {
         let _ = self.memcfg_callback.set(cb);
+    }
+
+    /// Wire the GIO steering and bring it in line with CPUCTRL0 LITTLE now.
+    pub fn set_gio_order_callback(&self, cb: Box<dyn Fn(bool) + Send + Sync>) {
+        let _ = self.gio_order_callback.set(cb);
+        self.apply_gio_order(&self.state.lock());
+    }
+
+    fn apply_gio_order(&self, state: &MemoryControllerState) {
+        if let Some(cb) = self.gio_order_callback.get() {
+            cb(state.regs[(REG_CPUCTRL0 / 4) as usize] & CPUCTRL0_LITTLE != 0);
+        }
     }
 
     pub fn set_event_sender(&self, tx: MachineEvents) {
@@ -835,10 +850,13 @@ impl BusDevice for MemoryController {
                 if val & (1 << 10) == 0 && state.regs[(REG_CPUCTRL0 / 4) as usize] & (1 << 10) != 0 {
                     dlog_dev!(LogModule::Mc, "MC: CPUCTRL0 graphics reset asserted; not modelled, no board is reset");
                 }
-                state.regs[(REG_CPUCTRL0 / 4) as usize] = val;
+                let was = std::mem::replace(&mut state.regs[(REG_CPUCTRL0 / 4) as usize], val);
                 // The R4000's mode bits follow the MC's in the EEROM stream, so the restart clocks LITTLE in too.
                 if val & CPUCTRL0_WR_ST != 0 {
                     Self::latch_little(&mut state);
+                }
+                if (was ^ state.regs[(REG_CPUCTRL0 / 4) as usize]) & CPUCTRL0_LITTLE != 0 {
+                    self.apply_gio_order(&state);
                 }
                 BUS_OK
             }
@@ -1324,6 +1342,7 @@ impl Resettable for MemoryController {
         let mut state = self.state.lock();
         state.regs = Self::init_registers(self.guinness);
         Self::latch_little(&mut state);
+        self.apply_gio_order(&state);
         state.sys_semaphore = false;
         state.user_semaphores = [false; 16];
         state.cpu_cycle_acc = 0;
@@ -1402,6 +1421,7 @@ impl Saveable for MemoryController {
             state.eeprom.lock().load_state_mut(e)?;
         }
 
+        self.apply_gio_order(&state);
         // Place the banks as a MEMCFG write does: a machine restored before
         // its PROM ran still has the reset decode.
         drop(dma);
@@ -1503,6 +1523,24 @@ mod tests {
 
         let reloaded = Arc::new(Mutex::new(Eeprom93c56::with_path(LogModule::Eeprom, file)));
         assert_ne!(ctrl0(&MemoryController::new(reloaded, true, [0; 4])) & CPUCTRL0_LITTLE, 0);
+    }
+
+    #[test]
+    fn the_gio_steering_follows_cpuctrl0_little() {
+        let mc = mc_with_word0(0x7FFF);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        mc.set_gio_order_callback(Box::new(move |little| log.lock().push(little)));
+        let ctrl0_addr = (MC_BASE + 4 + REG_CPUCTRL0) as u64;
+        mc.write32(ctrl0_addr, CPUCTRL0_LITTLE);
+        mc.write32(ctrl0_addr, CPUCTRL0_LITTLE | 1);
+        mc.write32(ctrl0_addr, 0);
+        assert_eq!(*seen.lock(), [false, true, false], "wired to the current state, then each change");
+
+        // A restore steers by the restored register.
+        let little = mc_with_word0(0xFBFF);
+        mc.load_state(&little.save_state()).unwrap();
+        assert_eq!(seen.lock().last(), Some(&true));
     }
 
     #[test]
