@@ -154,7 +154,8 @@ command stream; ordinary work neither accesses CPU framebuffer shadows nor
 falls back to CPU raster. Unsupported work and device loss stop the machine.
 
 `gpu_present = "direct"` is the default. It requires the standalone window
-to use `renderer = "wgpu"` on the same validated Vulkan or D3D12 device.
+to use `renderer = "wgpu"` on the same validated Vulkan, D3D12 or Metal
+device (the Mac, iPad, iPhone and Android apps draw their own view on it).
 Screenshots, CI and VNC map requested composed output, but ordinary
 presentation performs no readback. Explicit `gpu_present = "readback"` uses
 the ordinary compositor after an attributed 16 MiB two-plane observation and

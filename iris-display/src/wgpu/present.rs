@@ -408,7 +408,7 @@ impl Presenter {
     /// Draw `frame` letterboxed, `overlay` (0xAABBGGRR, stride `stride`)
     /// over it when given, and `status` (stride `stride`, `status_rows`
     /// rows) under it, and present. A frame the surface cannot take now
-    /// (minimised, being resized) is skipped.
+    /// (hidden, minimised, being resized) is kept for the next draw.
     pub fn present(&mut self, frame: Frame<'_>, overlay: Option<&[u32]>, status: &[u32], stride: usize) -> Result<(), String> {
         let (fw, fh) = match frame {
             Frame::Cpu { width, height, .. } | Frame::Gpu { width, height, .. } => (width.min(self.frame.width), height.min(self.frame.height)),
@@ -416,12 +416,12 @@ impl Presenter {
         if fw == 0 || fh == 0 {
             return Ok(());
         }
+        // With no window, or one that cannot take a frame now (hidden behind
+        // others, minimised, being resized), the frame is still taken in:
+        // the layers hold it, and `redraw` or the next frame shows it. A
+        // frame dropped here left a still screen black or a frame behind
+        // once its window was back, until the guest drew again.
         let target = self.acquire()?;
-        // No window at all: keep the frame for the next one. A window that
-        // cannot take a frame now skips it.
-        if target.is_none() && self.surface.is_some() {
-            return Ok(());
-        }
         let mut enc = self.gpu.encoder("present");
         match frame {
             Frame::Cpu { rgba, stride, .. } => self.upload(&self.frame, rgba, stride, fw, fh),

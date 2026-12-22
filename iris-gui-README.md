@@ -588,9 +588,11 @@ sideways to reach its last keys. The guest's screen is fitted
 to the phone, so pinch to zoom in to read it, and turn the phone sideways for
 a larger picture.
 
-The guest's screen is drawn by wgpu on Metal straight into the view. The
-boards themselves still rasterise on the CPU here: their GPU raster units are
-validated on Vulkan and Direct3D 12 only.
+The guest's screen is drawn by wgpu on Metal straight into the view. A
+machine whose `[graphics] raster = "wgpu"` (Newport, IMPACT, VPro) also
+rasterises on that GPU, and its frames then never leave it. That is checked
+on Apple-silicon Macs only: the iOS simulator's GPU cannot run the rasters
+(the machine refuses to start and says so), and no iPad or iPhone has tried.
 
 Not on the iPad or iPhone: the JITs, the camera test and the IndyCam (no camera
 backend yet), PCAP networking, host OpenGL, the Ultra64 board, the detached

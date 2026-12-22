@@ -3,7 +3,8 @@
 //!
 //! A board joins a backend only once it has passed that backend's
 //! completion, teardown and device-loss tests. Newport, IMPACT and VPro have
-//! passed them on Vulkan and D3D12; Metal and GL have no evidence yet. The
+//! passed them on Vulkan, D3D12 and (2026-12-22, Apple silicon) Metal; GL
+//! has no evidence yet. The
 //! gate runs twice: on the configured name when the configuration is
 //! validated, and on the backend the device actually opened on, which
 //! `auto` and wgpu's own `WGPU_BACKEND` decide.
@@ -32,12 +33,17 @@ impl RasterBoard {
     /// The backends this board's GPU raster has passed its gate on.
     pub fn allowed(self) -> &'static [wgpu::Backend] {
         match self {
-            Self::Newport | Self::Impact | Self::Vpro => &[wgpu::Backend::Vulkan, wgpu::Backend::Dx12],
+            Self::Newport | Self::Impact | Self::Vpro => &[wgpu::Backend::Vulkan, wgpu::Backend::Dx12, wgpu::Backend::Metal],
         }
     }
 
     fn allowed_names(self) -> String {
-        self.allowed().iter().map(|b| backend_label(*b)).collect::<Vec<_>>().join(" and ")
+        // "Vulkan, D3D12 and Metal".
+        let names: Vec<_> = self.allowed().iter().map(|b| backend_label(*b)).collect();
+        match names.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => names.concat(),
+        }
     }
 }
 
@@ -99,7 +105,7 @@ pub fn open_raster_gpu(board: RasterBoard, opts: &GpuOptions) -> Result<Arc<Gpu>
     // The device opens on an adapter below wgpu's default limits (a window
     // needs little); the raster kernels are written against them.
     if let Some(short) = &gpu.caps.below_default {
-        return Err(format!("{} GPU raster needs wgpu's default limits; {} has {short}", board.name(), gpu.caps.adapter));
+        return Err(format!("{} GPU raster cannot run on {}: {short}; use graphics.raster = \"cpu\"", board.name(), gpu.caps.adapter));
     }
     gpu.check().map_err(|e| format!("initialize {} GPU raster device: {e}", board.name()))?;
     Ok(gpu)
@@ -110,14 +116,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_gpu_board_refuses_metal_and_gl_by_name() {
+    fn every_gpu_board_refuses_gl_by_name() {
         for board in [RasterBoard::Newport, RasterBoard::Impact, RasterBoard::Vpro] {
-            for name in ["metal", "gl"] {
-                let error = check_backend_name(board, name).unwrap_err();
-                assert!(error.contains("only validated Vulkan and D3D12"), "{error}");
-                assert!(error.starts_with(board.name()), "{error}");
-            }
-            for name in ["auto", "vulkan", "dx12"] {
+            let error = check_backend_name(board, "gl").unwrap_err();
+            assert!(error.contains("only validated Vulkan, D3D12 and Metal"), "{error}");
+            assert!(error.starts_with(board.name()), "{error}");
+            for name in ["auto", "vulkan", "dx12", "metal"] {
                 assert!(check_backend_name(board, name).is_ok(), "{board:?} {name}");
             }
         }

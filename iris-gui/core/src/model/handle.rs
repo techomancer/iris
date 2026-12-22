@@ -643,9 +643,11 @@ fn worker_loop(
                 #[cfg(feature = "wgpu")]
                 let gpu_backend = cfg_owned.graphics.gpu_backend.clone();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // A machine that cannot be built panics here, so the
-                    // catch_unwind below reports why.
-                    let mut m = iris::workstation::build(cfg_owned).unwrap_or_else(|e| panic!("{e}"));
+                    // A machine that cannot be built is an `Err`, reported
+                    // below as a failed start. Not a panic: release builds
+                    // abort on one, and a config the GPU cannot serve (a
+                    // raster it refuses) would take the whole app down.
+                    let mut m = iris::workstation::build(cfg_owned)?;
                     // The capture renderer reads every frame back. A GPU
                     // raster gets that only when `gpu_present = "readback"`
                     // asks, or the shell's window is drawn on the board's
@@ -653,10 +655,9 @@ fn worker_loop(
                     // The machine has not started: nothing to stop or flush.
                     let mut heads = (0..if dual { 2 } else { 1 }).filter_map(|n| m.display(n));
                     if !direct && heads.any(|d| iris::gfx_display::needs_board_presenter(&*d, gpu_present)) {
-                        panic!(
-                            "iris-gui cannot present a GPU raster directly; set [graphics] \
-                             gpu_present = \"readback\" to read every frame back"
-                        );
+                        return Err("iris-gui cannot present a GPU raster directly; set [graphics] \
+                                    gpu_present = \"readback\" to read every frame back"
+                            .to_string());
                     }
                     m.register_system_controller();
                     // Install the capture renderer before the CPU starts
@@ -668,8 +669,7 @@ fn worker_loop(
                         let mut gpu = None;
                         for (n, sink) in [(0, &sink_for_machine), (1, &sink_for_head1)] {
                             let Some(display) = (n == 0 || dual).then(|| m.display(n)).flatten() else { continue };
-                            let r = crate::model::direct::DirectRenderer::new(sink, display.gpu().or(gpu), &gpu_backend)
-                                .unwrap_or_else(|e| panic!("{e}"));
+                            let r = crate::model::direct::DirectRenderer::new(sink, display.gpu().or(gpu), &gpu_backend)?;
                             gpu = Some(r.device());
                             *display.renderer_slot().lock() = Some(Box::new(r));
                         }
@@ -687,10 +687,13 @@ fn worker_loop(
                         }
                     }
                     m.start();
-                    m
+                    Ok::<_, String>(m)
                 }));
                 match result {
-                    Ok(m) => {
+                    Ok(Err(e)) => {
+                        let _ = evt_tx.send(Evt::StartFailed(t!("emu-start-failed", error = e)));
+                    }
+                    Ok(Ok(m)) => {
                         // Tell the NAT the host's own networks so it won't adopt a
                         // guest subnet that overlaps the host's real LAN/VPN/Docker.
                         m.set_host_nets(

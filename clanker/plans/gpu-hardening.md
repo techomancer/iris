@@ -1,5 +1,12 @@
 # GPU raster: hardening across the boards
 
+Status update, 2026-12-22 (branch `apple-wgpu-display`): Metal is admitted
+for Newport, IMPACT and VPro after an Apple M1 run of every suite and a PROM
+screen per board; the Mac, iPad and iPhone shells present directly through
+`DirectHead`. What that run did not cover (an IRIX workload, performance,
+iOS devices) is in `clanker/wgpu/metal-is-admitted-for-the-raster-units.md`.
+The Metal lines below describe the state before it.
+
 Status, 2026-12-15: rebased onto upstream main `3ec0f7dd` (after
 v2026.12.12). Phase 0 done. Phase 1 done except Newport's own fault latch
 (see "Phase 1 results"). Phase 2: the IMPACT transfer-read bug fixed,

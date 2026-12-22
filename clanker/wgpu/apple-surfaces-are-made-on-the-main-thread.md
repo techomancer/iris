@@ -85,5 +85,19 @@ touched); `IRIS_APPKIT_SCRIPT="select:NAME;toolbar.power-on;menu.view-fit;at:X,Y
 drives it, and `screencapture -x -o -l <window id>` pictures only its window
 (the id from `CGWindowListCopyWindowInfo`, owner `iris-appkit`).
 
-This is display only. The GPU raster units still refuse Metal
-(`gate.rs`), so every board draws on the CPU and the frame is uploaded once.
+**A frame that comes while the window is hidden is kept.** wgpu's
+`Occluded` covers a window behind others, not only a minimised one, and
+`Presenter::present` used to return before taking such a frame in. With a
+still guest screen the window then came back black (a GPU frame is unpacked
+only in `present`) or a frame behind. `present` now uploads or unpacks
+whatever the surface says, and `DirectHead::redraw` shows the layers again;
+the AppKit shell calls it from its occlusion change (`DisplayView::reshow`).
+A test window started from a background shell is usually occluded:
+`screencapture -l` of it shows the stale layer, which looks exactly like a
+rendering bug.
+
+`State::check` also prints to stderr: the shells install no logger, and
+`log::error!` alone said nothing.
+
+The raster units accept Metal since the same day:
+[metal-is-admitted-for-the-raster-units.md](metal-is-admitted-for-the-raster-units.md).

@@ -177,8 +177,11 @@ fn resident_plane_raw_pointer_faults_in_child_processes() {
                 #[cfg(unix)]
                 {
                     use std::os::unix::process::ExitStatusExt;
-                    assert_eq!(output.status.signal(), Some(libc::SIGSEGV),
-                        "{probe} did not cause SIGSEGV: {stdout}\n{stderr}");
+                    // A touch of protected memory is SIGSEGV on Linux and the
+                    // BSDs, and SIGBUS on macOS and iOS.
+                    let fault = if cfg!(target_vendor = "apple") { libc::SIGBUS } else { libc::SIGSEGV };
+                    assert_eq!(output.status.signal(), Some(fault),
+                        "{probe} did not cause a protection fault: {stdout}\n{stderr}");
                 }
                 eprintln!("resident plane {probe}: protected raw pointer faulted as expected ({})", output.status);
             }
