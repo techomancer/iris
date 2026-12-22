@@ -63,15 +63,47 @@ pub(crate) struct Shared {
     pub capture_res: Option<(u32, u32)>,
     /// Why the backend gave up, when it says: the source then stays black.
     pub error:       Option<String>,
+    pub fit: Fit,
     /// The camera's Y'CbCr is BT.709, as HD video is; the fields we hand out
     /// are BT.601. The backend sets it if the host says so.
     pub bt709: bool,
+}
+
+/// How a camera's picture goes into the 4:3 frame of a broadcast standard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fit {
+    /// Over the whole frame, squeezed if the camera is wider.
+    #[default]
+    Stretch,
+    /// In its own shape, with black bars.
+    Letterbox,
+}
+
+impl Fit {
+    /// The part of a `w`x`h` frame, as (x, y, width, height), that a
+    /// `sw`x`sh` picture of square pixels covers. All are even, so chroma
+    /// pairs and fields stay whole.
+    fn area(self, sw: u32, sh: u32, w: u32, h: u32) -> (u32, u32, u32, u32) {
+        let (wide, tall) = (sw as u64 * 3, sh as u64 * 4);
+        if self == Fit::Stretch || wide == tall || wide == 0 || tall == 0 {
+            (0, 0, w, h)
+        } else if wide > tall {
+            let used = ((h as u64 * tall / wide) as u32 & !1).max(2);
+            (0, (h - used) / 2 & !1, w, used)
+        } else {
+            let used = ((w as u64 * wide / tall) as u32 & !1).max(2);
+            ((w - used) / 2 & !1, 0, used, h)
+        }
+    }
 }
 
 // ─── CameraSource ────────────────────────────────────────────────────────────
 
 pub struct CameraSource {
     standard: VideoStandard,
+    /// The size of a field.
+    size:     (u32, u32),
     shared:   Arc<Mutex<Shared>>,
     /// Cleared on drop to stop the capture loop so the host camera is released
     /// (its indicator light turns off) rather than the worker running until the
@@ -86,7 +118,11 @@ impl CameraSource {
     }
 
     pub fn new_with_index(standard: VideoStandard, camera_index: u32) -> Result<Self, String> {
-        let (field_w, field_h) = standard.field_size();
+        Self::with_field_size(standard, camera_index, standard.field_size(), Fit::Stretch)
+    }
+
+    pub fn with_field_size(standard: VideoStandard, camera_index: u32, size: (u32, u32), fit: Fit) -> Result<Self, String> {
+        let (field_w, field_h) = size;
         let frame_w = field_w;
         let frame_h = field_h * 2;
 
@@ -98,6 +134,7 @@ impl CameraSource {
             frame_count: 0,
             capture_res: None,
             error:       None,
+            fit,
             bt709: false,
         }));
         let s2 = shared.clone();
@@ -109,7 +146,7 @@ impl CameraSource {
             .spawn(move || backend::capture_loop(s2, frame_w, frame_h, camera_index, r2))
             .map_err(|e| format!("camera worker spawn failed: {}", e))?;
 
-        Ok(Self { standard, shared, running, worker: Some(worker) })
+        Ok(Self { standard, size, shared, running, worker: Some(worker) })
     }
 }
 
@@ -136,20 +173,22 @@ impl Drop for CameraSource {
 impl VideoSource for CameraSource {
     fn standard(&self) -> VideoStandard { self.standard }
 
+    fn ready(&self) -> bool { self.shared.lock().frame_count > 0 }
+
     fn status(&self) -> String {
         let s = self.shared.lock();
         let res = match s.capture_res {
             Some((w, h)) => format!("{}×{}", w, h),
             None         => "pending".to_string(),
         };
-        let (fw, fh) = self.standard.field_size();
+        let (fw, fh) = self.size;
         format!("frames={} capture={} output={}×{} standard={:?}",
             s.frame_count, res, fw, fh * 2, self.standard)
     }
 
     fn next_field(&self) -> Field {
         let period     = self.standard.field_period();
-        let (w, h)     = self.standard.field_size();
+        let (w, h)     = self.size;
 
         let (parity, pixels, due) = {
             let mut s = self.shared.lock();
@@ -300,12 +339,23 @@ impl FrameReporter {
 /// publish them.
 pub(crate) fn publish_frame(shared: &Mutex<Shared>, f: &format::YuyvFrame,
                             frame_w: u32, frame_h: u32) -> u64 {
-    let bt709 = shared.lock().bt709;
-    let mut frame = downscale_yuyv_to_uyvy(&f.data, f.width, f.height, frame_w, frame_h);
+    let (fit, bt709) = { let s = shared.lock(); (s.fit, s.bt709) };
+    let (x, y, w, h) = fit.area(f.width, f.height, frame_w, frame_h);
+    let mut picture = downscale_yuyv_to_uyvy(&f.data, f.width, f.height, w, h);
     // JPEG was decoded to RGB and is BT.601 already.
     if bt709 && !f.was_jpeg {
-        bt709_to_bt601(&mut frame);
+        bt709_to_bt601(&mut picture);
     }
+    let frame = if (w, h) == (frame_w, frame_h) {
+        picture
+    } else {
+        let mut frame = black_field(frame_w, frame_h).to_vec();
+        for (row, line) in picture.chunks_exact(w as usize * 2).enumerate() {
+            let at = ((y as usize + row) * frame_w as usize + x as usize) * 2;
+            frame[at..at + line.len()].copy_from_slice(line);
+        }
+        frame
+    };
     let (even, odd) = split_fields(&frame, frame_w, frame_h);
     let mut s = shared.lock();
     s.even = Some(Arc::from(even));
@@ -365,6 +415,17 @@ mod tests {
     fn black_field_is_neutral_uyvy() {
         let b = black_field(2, 1);
         assert_eq!(&b[..], &[128, 16, 128, 16]);
+    }
+
+    /// 16:9 in a 4:3 frame takes three quarters of its lines, whatever the
+    /// frame's own pixels are, and a narrow picture part of its width.
+    #[test]
+    fn a_letterboxed_picture_keeps_its_shape() {
+        assert_eq!(Fit::Letterbox.area(3840, 2160, 720, 486), (0, 60, 720, 364));
+        assert_eq!(Fit::Letterbox.area(1920, 1080, 768, 576), (0, 72, 768, 432));
+        assert_eq!(Fit::Letterbox.area(1024, 768, 720, 486), (0, 0, 720, 486));
+        assert_eq!(Fit::Letterbox.area(720, 1080, 640, 480), (160, 0, 320, 480));
+        assert_eq!(Fit::Stretch.area(3840, 2160, 720, 486), (0, 0, 720, 486));
     }
 
     #[test]
@@ -440,7 +501,7 @@ mod tests {
         for (bt709, luma) in [(false, 63), (true, 81)] {
             let shared = Mutex::new(Shared {
                 even: None, odd: None, next_due: Instant::now(), next_parity: FieldParity::Even,
-                frame_count: 0, capture_res: None, error: None, bt709,
+                frame_count: 0, capture_res: None, error: None, fit: Fit::Stretch, bt709,
             });
             let red = [63, 102, 63, 240].repeat(2);
             let f = format::to_yuyv(format::PixelFormat::Yuyv, 2, 2, None, &red).unwrap();

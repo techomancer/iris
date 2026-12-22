@@ -172,7 +172,7 @@ pub const DEVICE_TYPES: &[DeviceTypeSpec] = &[
         slots: None,
     },
     DeviceTypeSpec { name: "net", family: DeviceFamily::Net, keys: &["backend", "mac"], parse: |_, o| options(o).and_then(|n: NetDevice| n.check().map(|_| DeviceModel::Net(n))), slots: None },
-    DeviceTypeSpec { name: "camera", family: DeviceFamily::Video, keys: &["backend", "standard"], parse: |_, o| options(o).and_then(|c: CameraDevice| c.end().map(|_| DeviceModel::Camera(c))), slots: None },
+    DeviceTypeSpec { name: "camera", family: DeviceFamily::Video, keys: &["backend", "standard", "fit"], parse: |_, o| options(o).and_then(|c: CameraDevice| c.end().map(|_| DeviceModel::Camera(c))), slots: None },
     DeviceTypeSpec { name: "audio", family: DeviceFamily::Audio, keys: &["backend", "prebuf_ms", "latency_ms", "channels"], parse: |_, o| options(o).and_then(|a: AudioDevice| a.config().map(|_| DeviceModel::Audio(a))), slots: None },
     DeviceTypeSpec { name: "serial", family: DeviceFamily::Serial, keys: &["backend"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "hostserial", family: DeviceFamily::Serial, keys: &["path"], parse: serial_device, slots: None },

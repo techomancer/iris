@@ -562,12 +562,15 @@ pub struct CameraDevice {
     /// Field rate (60 or 50 Hz) and field size.
     #[serde(default)]
     pub standard: VinoStandard,
+    /// How a picture that is not 4:3 fits the frame: `stretch` or `letterbox`.
+    #[serde(default)]
+    pub fit: crate::dev::camera::Fit,
 }
 
 fn webcam() -> String { "webcam:0".into() }
 
 impl Default for CameraDevice {
-    fn default() -> Self { CameraDevice { backend: webcam(), standard: VinoStandard::default() } }
+    fn default() -> Self { CameraDevice { backend: webcam(), standard: VinoStandard::default(), fit: Default::default() } }
 }
 
 impl CameraDevice {
@@ -1956,6 +1959,7 @@ pub struct VinoConfig {
     pub standard: VinoStandard,
     /// The host camera to open, for `VinoSource::Camera`.
     pub camera_index: u32,
+    pub fit: crate::dev::camera::Fit,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3668,7 +3672,7 @@ impl MachineConfig {
         match self.port_device("video") {
             Some(DeviceModel::Camera(c)) => {
                 let (source, camera_index) = c.end().expect("camera: parse and set_vino build a valid backend");
-                VinoConfig { source, standard: c.standard, camera_index }
+                VinoConfig { source, standard: c.standard, camera_index, fit: c.fit }
             }
             _ => VinoConfig::default(),
         }
@@ -3682,7 +3686,7 @@ impl MachineConfig {
             VinoSource::Black => "black".into(),
             VinoSource::Off => return self.set_port_device("video", None),
         };
-        self.set_port_device("video", Some(DeviceModel::Camera(CameraDevice { backend, standard: vino.standard, ..Default::default() })));
+        self.set_port_device("video", Some(DeviceModel::Camera(CameraDevice { backend, standard: vino.standard, fit: vino.fit })));
     }
 
     /// The sound port the machine's host output is set at: its sound chip's `audio`, else its first ICE1724 card's.

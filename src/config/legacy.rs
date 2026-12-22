@@ -951,7 +951,7 @@ mod tests {
     #[test]
     fn the_older_vino_table_makes_the_camera_entry() {
         let old = MachineConfig::from_toml_str("[vino]\nsource = \"camera\"\nstandard = \"pal\"\ncamera_index = 1\n").unwrap();
-        assert_eq!(old.vino(), VinoConfig { source: VinoSource::Camera, standard: VinoStandard::Pal, camera_index: 1 });
+        assert_eq!(old.vino(), VinoConfig { source: VinoSource::Camera, standard: VinoStandard::Pal, camera_index: 1, ..Default::default() });
         assert_eq!(old.old_keys, ["vino"]);
         assert!(MachineConfig::from_toml_str("[vino]\nsource = \"off\"\n").unwrap().devices.iter().all(|d| d.device.spec().name != "camera"));
         assert!(!toml::to_string_pretty(&old.for_writing()).unwrap().contains("[vino]"), "saved in the new form");

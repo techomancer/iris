@@ -673,7 +673,7 @@ impl Machine {
             crate::config::VinoSource::Camera => {
                 {
                     let idx = vino.camera_index;
-                    match crate::dev::camera::CameraSource::new_with_index(standard, idx) {
+                    match crate::dev::camera::CameraSource::with_field_size(standard, idx, standard.field_size(), vino.fit) {
                         Ok(c)  => Some(Arc::new(c)),
                         Err(e) => {
                             eprintln!("VINO: camera {} unavailable ({}); using black source", idx, e);
