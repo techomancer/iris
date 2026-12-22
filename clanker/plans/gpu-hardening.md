@@ -34,8 +34,9 @@ Facts behind the gaps:
   (Vulkan, D3D12). The VPro common layer was first checked on an RX 6600 XT;
   there is no repeat.
 - Metal and GL are refused on all three GPU boards (phase 1). The new iPad
-  app (`iris-gui/frontends/uikit`, upstream `7453c95c`) is Metal-only and
-  builds `iris` without `wgpu`, so no GPU raster reaches it. Until phase 4
+  app (`iris-gui/frontends/uikit`, upstream `7453c95c`) is Metal-only, so
+  no GPU raster reaches it. (2026-12-22, branch `apple-wgpu-display`: its
+  display is wgpu on Metal through `DirectHead`; rasters are still refused.) Until phase 4
   admits Metal, the iPad (and the Mac) draw every board on the CPU.
 - `iris-display/src/wgpu/device.rs` requests the adapter's own buffer limits. Lower
   limits on integrated or software adapters are untested against full

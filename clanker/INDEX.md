@@ -602,6 +602,7 @@ The host-GPU raster path (`iris-display/src/wgpu`, `src/dev/<board>/wgpu`): what
 
 | Note | Kind | Title |
 |---|---|---|
+| [apple-surfaces-are-made-on-the-main-thread.md](wgpu/apple-surfaces-are-made-on-the-main-thread.md) | rule | wgpu makes a Metal surface only on the main thread: `DirectRenderer` leaves the window alone on Apple targets and the shell calls `DirectHead::attach`; the Mac shell's child view per head, and how to test it on a scratch library; `auto` is Metal on iOS too, and default limits are lowered to the adapter's (the simulator has 15 inter-stage variables) |
 | [gl-backend-presents-only-on-the-windows-display.md](wgpu/gl-backend-presents-only-on-the-windows-display.md) | rule | wgpu's GL backend presents only from an instance opened on the window's display; without it, surfaceless EGL and a readback per frame through the GL renderer. Headless/CI/iris-gui stay displayless; keep PreferEgl when the GL renderer shares a thread with a board device |
 | [gpu-floats-are-not-the-hosts.md](wgpu/gpu-floats-are-not-the-hosts.md) | rule | GPU float division is not correctly rounded and products get fused: use `div_exact` and a bit-observable f32 barrier before comparing with the CPU model (measured on RADV and D3D12) |
 | [vram-accesses-are-atomic.md](wgpu/vram-accesses-are-atomic.md) | design | Board memory on the GPU is accessed with atomics, because two pixels can share a word; texel reads use a second plain binding (1%); what relaxed atomics compile to; never mix atomic and plain on one word |

@@ -1,6 +1,8 @@
-//! The guest's screen: a `CAMetalLayer`-backed view fed by the frame sink's
-//! damaged bands, drawn as one textured quad fitted to the view, and the
-//! view's input.
+//! One head of the guest's screen: a `CAMetalLayer`-backed view whose layer
+//! wgpu draws into on the board's own device ([`DirectHead`]), so a frame a
+//! board made on the GPU never leaves it, and the view's input. The core's
+//! [`Layout`] says where the picture goes, for the drawing and for touches
+//! alike.
 //!
 //! The pointer works as Follow mode does on the Mac: wherever a finger, the
 //! trackpad or a mouse is, the guest's pointer is steered there. A finger
@@ -19,79 +21,52 @@
 //! keys. [`KeyInputView`] is the on-screen keyboard's way in.
 
 use std::cell::{Cell, RefCell};
-use std::ptr::NonNull;
+use std::sync::Arc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol, ProtocolObject};
+use raw_window_handle as rwh;
 use objc2_ui_kit::{UIPointerInteraction, UIPointerInteractionDelegate, UIPointerRegion, UIPointerStyle};
 use objc2::{define_class, msg_send, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSSet, NSString};
-use objc2_metal::{
-    MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice,
-    MTLDrawable, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
-    MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerState, MTLSize, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
-};
-use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+use objc2_quartz_core::CAMetalLayer;
 use objc2_ui_kit::{
     UIColor, UIEvent, UIEventButtonMask, UIGestureRecognizer, UIGestureRecognizerDelegate, UIGestureRecognizerState, UIHoverGestureRecognizer,
     UIKeyInput, UIPress, UIPressesEvent, UIResponder, UITapGestureRecognizer, UITextAutocapitalizationType,
     UITextAutocorrectionType, UITextInputTraits, UITextSpellCheckingType, UITouch, UITouchType, UIView,
 };
-use iris_gui_core::controller::display::{DisplayAction, FrameSink, GuestKey, Sizing};
+use iris_gui_core::controller::display::{DirectHead, DisplayAction, DisplayFilter, GuestKey, HostWindow, Layout, Sizing};
 
 use crate::keys;
-
-const SHADER: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-struct V { float4 pos [[position]]; float2 uv; };
-vertex V vs(uint id [[vertex_id]]) {
-    float2 p = float2((id & 1) ? 1.0 : -1.0, (id & 2) ? -1.0 : 1.0);
-    V v; v.pos = float4(p, 0.0, 1.0); v.uv = float2((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5); return v;
-}
-fragment float4 fs(V v [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {
-    return float4(t.sample(s, v.uv).rgb, 1.0);
-}
-"#;
 
 /// Guest mouse buttons, as `DisplayAction::PointerAt` takes them.
 const LEFT: u8 = 0x01;
 const RIGHT: u8 = 0x02;
 const MIDDLE: u8 = 0x04;
 
-/// The Metal objects the view draws with.
-struct Gpu {
-    device: Retained<ProtocolObject<dyn MTLDevice>>,
-    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
-    pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    nearest: Retained<ProtocolObject<dyn MTLSamplerState>>,
-    linear: Retained<ProtocolObject<dyn MTLSamplerState>>,
+/// The view as wgpu takes a window: it makes its surface on the view's own
+/// layer.
+struct Handle(std::ptr::NonNull<std::ffi::c_void>);
+
+// SAFETY: the pointer is only handed to wgpu, which reads the view's layer
+// from it on the main thread (`DirectHead::attach`, `set_window`); the view
+// lives as long as the shell's window, which outlives every machine.
+unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
+
+impl rwh::HasWindowHandle for Handle {
+    fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
+        let h = rwh::UiKitWindowHandle::new(self.0);
+        // SAFETY: the view outlives the handle (see above).
+        Ok(unsafe { rwh::WindowHandle::borrow_raw(rwh::RawWindowHandle::UiKit(h)) })
+    }
 }
 
-fn gpu() -> Option<Gpu> {
-    let device = MTLCreateSystemDefaultDevice()?;
-    let queue = device.newCommandQueue()?;
-    let lib = device.newLibraryWithSource_options_error(&NSString::from_str(SHADER), None).ok()?;
-    let vs = lib.newFunctionWithName(&NSString::from_str("vs"))?;
-    let fs = lib.newFunctionWithName(&NSString::from_str("fs"))?;
-    let desc = MTLRenderPipelineDescriptor::new();
-    desc.setVertexFunction(Some(&vs));
-    desc.setFragmentFunction(Some(&fs));
-    // SAFETY: index 0 always exists on a pipeline descriptor.
-    unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) }.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-    let pipeline = device.newRenderPipelineStateWithDescriptor_error(&desc).ok()?;
-    let sampler = |f: MTLSamplerMinMagFilter| {
-        let d = MTLSamplerDescriptor::new();
-        d.setMinFilter(f);
-        d.setMagFilter(f);
-        device.newSamplerStateWithDescriptor(&d)
-    };
-    let nearest = sampler(MTLSamplerMinMagFilter::Nearest)?;
-    let linear = sampler(MTLSamplerMinMagFilter::Linear)?;
-    Some(Gpu { device, queue, pipeline, nearest, linear })
+impl rwh::HasDisplayHandle for Handle {
+    fn display_handle(&self) -> Result<rwh::DisplayHandle<'_>, rwh::HandleError> {
+        Ok(rwh::DisplayHandle::uikit())
+    }
 }
 
 /// What one finger, or one press of a trackpad or mouse, is doing.
@@ -103,36 +78,18 @@ struct Touch {
     pressed: bool,
 }
 
-type Texture = (Retained<ProtocolObject<dyn MTLTexture>>, usize, usize);
-
-/// The gap between two heads, in points.
-const HEAD_GAP: f32 = 8.0;
-
 /// How far a pinch zooms in: this many points to a guest pixel.
 const ZOOM_POINTS_PER_PIXEL: f32 = 2.0;
 
-/// Where a picture of length `len` starting at `start`, zoomed by `z` and
-/// moved by `o`, may sit along a view of length `view`: centred when it is
-/// shorter than the view, and otherwise covering it from end to end.
-/// Returns the `o` that puts it there.
-fn clamp_axis(o: f32, z: f32, start: f32, len: f32, view: f32) -> f32 {
-    let shown = z * len;
-    if shown <= view {
-        (view - shown) / 2.0 - z * start
-    } else {
-        o.clamp(view - z * (start + len), -z * start)
-    }
-}
-
 pub struct State {
-    gpu: Option<Gpu>,
-    /// Each head's picture: head 0, and head 1 with a second Newport.
-    textures: [RefCell<Option<Texture>>; 2],
-    /// How many heads to draw, side by side.
-    heads: Cell<usize>,
-    /// How the picture is sized, and a forced filter (`None`: sharp at whole
-    /// multiples, smooth between).
-    sizing: Cell<(Sizing, Option<bool>)>,
+    /// Which head this is. Head 0 takes the pointer and the keys.
+    head: usize,
+    /// Where wgpu draws this head.
+    direct: Arc<DirectHead>,
+    /// Where the picture goes in the view.
+    layout: Cell<Layout>,
+    /// The layer's size in pixels, once laid out and given to `direct`.
+    size: Cell<Option<(u32, u32)>>,
     /// Text shown while there is no picture (powered off, starting).
     overlay: RefCell<Option<Retained<objc2_ui_kit::UILabel>>>,
     /// The pointer interaction's delegate, which it holds weakly.
@@ -140,14 +97,14 @@ pub struct State {
     /// The guest pixel the pointer was last put on, for the wheel.
     at: Cell<(i32, i32)>,
     touch: Cell<Option<Touch>>,
-    /// The pinch zoom (1.0: as `picture_rect` lays it out) and, when zoomed
-    /// in, how far the zoomed layout is moved, in points: a layout point `p`
-    /// is drawn at `zoom * p + pan`.
-    zoom: Cell<f32>,
-    pan: Cell<(f32, f32)>,
-    /// Frames taken, and the lit (not black) pixels in the last band, for
-    /// the test script's `log`.
-    frames: Cell<(u64, usize)>,
+    /// The pinch, to keep its fingers' drift from turning the guest's wheel.
+    pinch: RefCell<Option<Retained<objc2_ui_kit::UIPinchGestureRecognizer>>>,
+    /// The picture's size when last looked at (`attach`): a new one starts
+    /// from the whole picture.
+    picture: Cell<Option<(u32, u32)>>,
+    /// Black over the layer from a start until its first frame: the layer
+    /// keeps the last run's final frame, which would show under "starting".
+    cover: Retained<UIView>,
 }
 
 define_class!(
@@ -184,13 +141,50 @@ define_class!(
                 self.setContentScaleFactor(screen);
             }
             let scale = self.contentScaleFactor();
+            self.metal().setContentsScale(scale);
+            let mut l = self.ivars().layout.get();
+            if l.ppp != scale as f32 {
+                l.ppp = scale as f32;
+                self.set(l);
+            }
+            // The layer's pixels: wgpu sizes its drawable to them.
             let b = self.bounds().size;
-            let layer = self.metal();
-            layer.setContentsScale(scale);
-            layer.setDrawableSize(CGSize::new((b.width * scale).max(1.0), (b.height * scale).max(1.0)));
-            // A turned or resized view: keep the zoomed picture inside it.
-            self.set_zoom(self.ivars().zoom.get(), self.ivars().pan.get());
-            self.draw();
+            let size = (((b.width * scale).round() as u32).max(1), ((b.height * scale).round() as u32).max(1));
+            let st = self.ivars();
+            // Only while the view is in a window: see `didMoveToWindow`.
+            if self.window().is_none() {
+                return;
+            }
+            match st.size.replace(Some(size)) {
+                None => st.direct.set_window(Some((Arc::new(Handle(std::ptr::NonNull::from(self).cast())) as HostWindow, size.0, size.1))),
+                Some(old) if old != size => st.direct.resize(size.0, size.1),
+                _ => {}
+            }
+            // A turned or resized view may allow less zoom than it has.
+            let max = self.max_zoom();
+            let mut l = st.layout.get();
+            if l.zoom > max {
+                l.zoom = max;
+                self.set(l);
+            }
+        }
+
+        /// Out of its window (on an iPhone, back at the library while the
+        /// machine runs) the view gives its window up: frames presented to a
+        /// layer nobody shows may never get a drawable, and the machine's
+        /// display thread would wait on one. Back in a window, the next
+        /// layout gives it again, and the last frame is shown at once.
+        #[unsafe(method(didMoveToWindow))]
+        fn did_move_to_window(&self) {
+            // SAFETY: UIView's own method.
+            let _: () = unsafe { msg_send![super(self), didMoveToWindow] };
+            if self.window().is_none() {
+                if self.ivars().size.take().is_some() {
+                    self.ivars().direct.set_window(None);
+                }
+            } else {
+                self.setNeedsLayout();
+            }
         }
 
         #[unsafe(method(touchesBegan:withEvent:))]
@@ -284,11 +278,19 @@ define_class!(
             }
             let t = g.translationInView(Some(self));
             g.setTranslation_inView(CGPoint::new(0.0, 0.0), Some(self));
-            let zoom = self.ivars().zoom.get();
-            if zoom > 1.0 {
-                let (ox, oy) = self.ivars().pan.get();
-                self.set_zoom(zoom, (ox + t.x as f32, oy + t.y as f32));
-                self.draw();
+            if let Some((px, win)) = self.sizes() {
+                let mut l = self.ivars().layout.get();
+                let ppp = l.ppp;
+                if l.pan(px, win, (t.x as f32 * ppp, t.y as f32 * ppp)) {
+                    self.set(l);
+                    return;
+                }
+            }
+            // Fingers pinching also drift: that is no turn of the wheel.
+            let pinching = self.ivars().pinch.borrow().as_ref().is_some_and(|p| {
+                matches!(p.state(), UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed)
+            });
+            if pinching {
                 return;
             }
             let (x, y) = self.ivars().at.get();
@@ -304,13 +306,11 @@ define_class!(
             let by = g.scale() as f32;
             g.setScale(1.0);
             let c = g.locationInView(Some(self));
-            let old = self.ivars().zoom.get();
-            let new = (old * by).clamp(1.0, self.max_zoom());
+            let Some((px, win)) = self.sizes() else { return };
+            let mut l = self.ivars().layout.get();
             // What was under the fingers stays under them.
-            let (ox, oy) = self.ivars().pan.get();
-            let k = new / old;
-            self.set_zoom(new, (c.x as f32 - (c.x as f32 - ox) * k, c.y as f32 - (c.y as f32 - oy) * k));
-            self.draw();
+            l.zoom_at(px, win, (c.x as f32 * l.ppp, c.y as f32 * l.ppp), by, self.max_zoom());
+            self.set(l);
         }
 
         /// A trackpad or mouse moving with no button held.
@@ -349,32 +349,39 @@ fn send_key(key: GuestKey, down: bool) {
 }
 
 impl DisplayView {
-    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+    /// The view for head `head`, drawn through `direct`.
+    pub fn new(mtm: MainThreadMarker, head: usize, direct: Arc<DirectHead>) -> Retained<Self> {
+        let layout = Layout { sizing: Sizing::Fit { integer_only: false }, filter: DisplayFilter::Auto, ppp: 1.0, zoom: 1.0, centre: (0.5, 0.5) };
+        direct.set_placer(layout.placer());
+        // Whatever view had this head before (a scene that reconnected) is
+        // gone or going: nothing may draw into it from here on.
+        direct.set_window(None);
+        let cover = UIView::new(mtm);
+        cover.setBackgroundColor(Some(&UIColor::blackColor()));
+        cover.setUserInteractionEnabled(false);
         let state = State {
-            gpu: gpu(),
-            textures: [RefCell::new(None), RefCell::new(None)],
-            heads: Cell::new(1),
-            sizing: Cell::new((Sizing::Fit { integer_only: false }, None)),
+            head,
+            direct,
+            layout: Cell::new(layout),
+            size: Cell::new(None),
             overlay: RefCell::new(None),
             at: Cell::new((0, 0)),
             hider: RefCell::new(None),
             touch: Cell::new(None),
-            zoom: Cell::new(1.0),
-            pan: Cell::new((0.0, 0.0)),
-            frames: Cell::new((0, 0)),
+            pinch: RefCell::new(None),
+            picture: Cell::new(None),
+            cover: cover.clone(),
         };
         let this = mtm.alloc::<DisplayView>().set_ivars(state);
         let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(640.0, 512.0));
         // SAFETY: UIView's designated initialiser.
         let v: Retained<DisplayView> = unsafe { msg_send![super(this), initWithFrame: frame] };
-        let layer = v.metal();
-        if let Some(g) = &v.ivars().gpu {
-            layer.setDevice(Some(&g.device));
-        }
-        layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-        layer.setFramebufferOnly(true);
         v.setBackgroundColor(Some(&UIColor::blackColor()));
         v.setMultipleTouchEnabled(false);
+        // The cover fills the view, under the overlay's text (added later).
+        cover.setFrame(v.bounds());
+        cover.setAutoresizingMask(objc2_ui_kit::UIViewAutoresizing::FlexibleWidth | objc2_ui_kit::UIViewAutoresizing::FlexibleHeight);
+        v.addSubview(&cover);
         // SAFETY: each recognizer reports to the view, which outlives it.
         unsafe {
             for (fingers, action) in [(2, objc2::sel!(rightClick:)), (3, objc2::sel!(middleClick:))] {
@@ -395,6 +402,7 @@ impl DisplayView {
             let pinch = objc2_ui_kit::UIPinchGestureRecognizer::initWithTarget_action(mtm.alloc(), Some(&v), Some(objc2::sel!(pinch:)));
             pinch.setDelegate(Some(ProtocolObject::from_ref(&*v)));
             v.addGestureRecognizer(&pinch);
+            *v.ivars().pinch.borrow_mut() = Some(pinch);
             let hider: Retained<PointerHider> = msg_send![super(mtm.alloc::<PointerHider>().set_ivars(())), init];
             let interaction = objc2_ui_kit::UIPointerInteraction::initWithDelegate(mtm.alloc(), Some(ProtocolObject::from_ref(&*hider)));
             v.addInteraction(ProtocolObject::from_ref(&*interaction));
@@ -437,139 +445,77 @@ impl DisplayView {
         self.to_guest(t.locationInView(Some(self)))
     }
 
-    /// The guest pixel under `p` (in the view's points), clamped to head
-    /// 0's picture, which takes the pointer.
+    /// The picture's and the view's sizes in pixels, once there is a picture.
+    fn sizes(&self) -> Option<((f32, f32), (f32, f32))> {
+        let (pw, ph) = self.ivars().direct.size()?;
+        let (w, h) = self.ivars().size.get()?;
+        Some(((pw as f32, ph as f32), (w as f32, h as f32)))
+    }
+
+    /// The guest pixel under `p` (in the view's points), the nearest one
+    /// when that is beside the picture. Head 0 takes the pointer.
     fn to_guest(&self, p: CGPoint) -> Option<(i32, i32)> {
-        let tex = self.ivars().textures[0].borrow();
-        let (_, w, h) = tex.as_ref()?;
-        let ((x, y), (dw, dh), _) = self.shown_rect(0, *w as f32, *h as f32);
-        if dw <= 0.0 || dh <= 0.0 {
+        if self.ivars().head != 0 {
             return None;
         }
-        let gx = ((p.x as f32 - x) / dw * *w as f32).clamp(0.0, *w as f32 - 1.0);
-        let gy = ((p.y as f32 - y) / dh * *h as f32).clamp(0.0, *h as f32 - 1.0);
-        let at = (gx as i32, gy as i32);
+        let (px, win) = self.sizes()?;
+        let l = self.ivars().layout.get();
+        let at = l.guest_at(px, win, (p.x as f32 * l.ppp, p.y as f32 * l.ppp))?;
         self.ivars().at.set(at);
         Some(at)
     }
 
-    /// Where each head is drawn, as (origin, size) from the top left: one
-    /// head fills the view; two sit side by side in equal columns.
-    fn head_areas(&self) -> Vec<((f32, f32), (f32, f32))> {
-        let b = self.bounds().size;
-        let avail = (b.width as f32, b.height as f32);
-        if self.ivars().heads.get() < 2 {
-            return vec![((0.0, 0.0), avail)];
+    /// Lay the picture out as `l` from now on.
+    fn set(&self, l: Layout) {
+        if self.ivars().layout.replace(l) != l {
+            self.ivars().direct.set_placer(l.placer());
         }
-        let w = ((avail.0 - HEAD_GAP) / 2.0).max(0.0);
-        vec![((0.0, 0.0), (w, avail.1)), ((w + HEAD_GAP, 0.0), (w, avail.1))]
-    }
-
-    /// Head `head`'s `w` x `h` picture in the view: its origin and size,
-    /// centred in its area, and whether it is a whole multiple (drawn
-    /// sharp).
-    ///
-    /// Actual Size is one guest pixel to a point, as on the Mac, when that
-    /// fits. An Indy's 1280 x 1024 never does on an iPad, whose window is
-    /// smaller than that in points either way round, and an iPad window has
-    /// no scroll bars to reach the rest; it is then one guest pixel to one
-    /// screen pixel (640 x 512 points on a 2x screen), which is exact and
-    /// sharp. Anything still too big is fitted.
-    fn picture_rect(&self, head: usize, w: f32, h: f32) -> ((f32, f32), (f32, f32), bool) {
-        use iris_gui_core::controller::display::picture_size;
-        let areas = self.head_areas();
-        let ((ax, ay), (aw, ah)) = areas.get(head).copied().unwrap_or(areas[0]);
-        let scale = self.contentScaleFactor() as f32;
-        let (sizing, _) = self.ivars().sizing.get();
-        let fits = |(dw, dh): (f32, f32)| dw <= aw + 0.5 && dh <= ah + 0.5;
-        let ((mut dw, mut dh), mut integer) = picture_size(sizing, (aw, ah), (w, h), scale);
-        if !fits((dw, dh)) && sizing == Sizing::Actual && fits((w / scale, h / scale)) {
-            ((dw, dh), integer) = ((w / scale, h / scale), true);
-        }
-        if !fits((dw, dh)) {
-            ((dw, dh), integer) = picture_size(Sizing::Fit { integer_only: false }, (aw, ah), (w, h), scale);
-        }
-        ((ax + (aw - dw) / 2.0, ay + (ah - dh) / 2.0), (dw, dh), integer)
-    }
-
-    /// `picture_rect` as it is drawn: zoomed and moved by the pinch. A
-    /// zoomed picture is never at a whole multiple.
-    fn shown_rect(&self, head: usize, w: f32, h: f32) -> ((f32, f32), (f32, f32), bool) {
-        let ((x, y), (dw, dh), integer) = self.picture_rect(head, w, h);
-        let z = self.ivars().zoom.get();
-        if z <= 1.0 {
-            return ((x, y), (dw, dh), integer);
-        }
-        let (ox, oy) = self.ivars().pan.get();
-        ((z * x + ox, z * y + oy), (z * dw, z * dh), false)
-    }
-
-    /// The pictures' bounding box as laid out without zoom, and head 0's
-    /// points per guest pixel there. `None` with no picture yet.
-    fn layout_box(&self) -> Option<((f32, f32), (f32, f32), f32)> {
-        let mut found: Option<((f32, f32), (f32, f32), f32)> = None;
-        for head in 0..self.ivars().heads.get() {
-            let Some((w, h)) = self.ivars().textures[head].borrow().as_ref().map(|(_, w, h)| (*w as f32, *h as f32)) else { continue };
-            let ((x, y), (dw, dh), _) = self.picture_rect(head, w, h);
-            found = Some(match found {
-                None => ((x, y), (dw, dh), dw / w),
-                Some(((fx, fy), (fw, fh), per)) => {
-                    let (x0, y0) = (fx.min(x), fy.min(y));
-                    ((x0, y0), ((fx + fw).max(x + dw) - x0, (fy + fh).max(y + dh) - y0), per)
-                }
-            });
-        }
-        found
     }
 
     /// The most a pinch zooms in: to `ZOOM_POINTS_PER_PIXEL`, and not at
     /// all where the picture is already drawn that large.
     fn max_zoom(&self) -> f32 {
-        match self.layout_box() {
-            Some((_, _, per)) if per > 0.0 => (ZOOM_POINTS_PER_PIXEL / per).max(1.0),
-            _ => 1.0,
-        }
-    }
-
-    /// Set the zoom and where the zoomed picture sits, kept inside the view:
-    /// no edge of the picture is pulled away from the view's edge.
-    fn set_zoom(&self, zoom: f32, pan: (f32, f32)) {
-        let st = self.ivars();
-        let zoom = zoom.clamp(1.0, self.max_zoom());
-        let Some(((x, y), (w, h), _)) = self.layout_box().filter(|_| zoom > 1.0) else {
-            st.zoom.set(1.0);
-            st.pan.set((0.0, 0.0));
-            return;
-        };
-        let b = self.bounds().size;
-        st.zoom.set(zoom);
-        st.pan.set((clamp_axis(pan.0, zoom, x, w, b.width as f32), clamp_axis(pan.1, zoom, y, h, b.height as f32)));
+        let Some((px, win)) = self.sizes() else { return 1.0 };
+        let mut l = self.ivars().layout.get();
+        l.zoom = 1.0;
+        let ([x0, _, x1, _], _) = l.place(px, win);
+        let points_per_pixel = (x1 - x0) / px.0 / l.ppp;
+        if points_per_pixel > 0.0 { (ZOOM_POINTS_PER_PIXEL / points_per_pixel).max(1.0) } else { 1.0 }
     }
 
     /// The zoom, for the test script's `zoom` step: about the view's middle.
     pub fn zoom_to(&self, zoom: f32) {
-        let b = self.bounds().size;
-        let (cx, cy) = (b.width as f32 / 2.0, b.height as f32 / 2.0);
-        self.set_zoom(zoom, (cx - cx * zoom, cy - cy * zoom));
-        self.draw();
+        let Some((px, win)) = self.sizes() else { return };
+        let mut l = self.ivars().layout.get();
+        (l.zoom, l.centre) = (1.0, (0.5, 0.5));
+        l.zoom_at(px, win, (win.0 / 2.0, win.1 / 2.0), zoom, self.max_zoom());
+        self.set(l);
     }
 
-    /// How many heads to draw, side by side.
-    pub fn set_heads(&self, n: usize) {
-        let n = n.clamp(1, 2);
-        if self.ivars().heads.replace(n) != n {
-            if n == 1 {
-                *self.ivars().textures[1].borrow_mut() = None;
-            }
-            self.set_zoom(1.0, (0.0, 0.0));
-            self.draw();
-        }
+    /// Follow the display preferences. The zoom stays.
+    pub fn set_sizing(&self, sizing: Sizing, filter: DisplayFilter) {
+        let mut l = self.ivars().layout.get();
+        (l.sizing, l.filter) = (sizing, filter);
+        self.set(l);
     }
 
-    pub fn set_sizing(&self, sizing: Sizing, nearest: Option<bool>) {
-        if self.ivars().sizing.replace((sizing, nearest)) != (sizing, nearest) {
-            self.draw();
+    /// Follow the running machine, on every tick: give one that has started
+    /// this view to draw into (a surface is the main thread's to make), and
+    /// take up its picture's size. An error is the surface that could not be
+    /// made, to tell the user: the view stays black.
+    pub fn attach(&self) -> Result<(), String> {
+        let st = self.ivars();
+        let r = st.direct.attach();
+        let picture = st.direct.size();
+        if st.picture.replace(picture) != picture {
+            // The first frame of a run, or another resolution: the whole
+            // picture, and nothing over it.
+            let mut l = st.layout.get();
+            (l.zoom, l.centre) = (1.0, (0.5, 0.5));
+            self.set(l);
+            st.cover.setHidden(picture.is_some());
         }
+        r
     }
 
     /// Show `text` over the screen, or take it away.
@@ -596,126 +542,28 @@ impl DisplayView {
         }
     }
 
-    /// Take the newest frame of head `head` from `sink` and upload its
-    /// damaged band. Returns whether there was one.
-    pub fn take_head(&self, head: usize, sink: &FrameSink) -> bool {
-        let Some(frame) = sink.take() else { return false };
-        let st = self.ivars();
-        let (w, h) = (frame.width, frame.height);
-        let Some(g) = st.gpu.as_ref().filter(|_| w > 0 && h > 0) else {
-            sink.recycle(frame);
-            return false;
-        };
-        let mut tex = st.textures[head.min(1)].borrow_mut();
-        let full = tex.as_ref().is_none_or(|(_, tw, th)| (*tw, *th) != (w, h));
-        if full {
-            // SAFETY: plain texture descriptor values.
-            let d = unsafe {
-                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(MTLPixelFormat::RGBA8Unorm, w, h, false)
-            };
-            d.setUsage(MTLTextureUsage::ShaderRead);
-            match g.device.newTextureWithDescriptor(&d) {
-                Some(t) => {
-                    *tex = Some((t, w, h));
-                    // Another resolution: the zoom was for the old one.
-                    st.zoom.set(1.0);
-                    st.pan.set((0.0, 0.0));
-                }
-                None => {
-                    sink.recycle(frame);
-                    return false;
-                }
-            }
-        }
-        let (y, rows) = if full || frame.dirty_h == 0 || frame.dirty_h as usize >= h {
-            (0usize, h)
-        } else {
-            (frame.dirty_y as usize, frame.dirty_h as usize)
-        };
-        if let Some((t, _, _)) = tex.as_ref() {
-            let region = MTLRegion { origin: MTLOrigin { x: 0, y, z: 0 }, size: MTLSize { width: w, height: rows, depth: 1 } };
-            let start = y * w * 4;
-            if let Some(bytes) = frame.rgba.get(start..start + rows * w * 4) {
-                let lit = bytes.chunks_exact(4).filter(|p| p[..3] != [0, 0, 0]).count();
-                st.frames.set((st.frames.get().0 + 1, lit));
-                // SAFETY: `bytes` holds `rows` rows of `w` RGBA pixels, as the region says.
-                unsafe {
-                    t.replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, NonNull::new(bytes.as_ptr() as *mut _).unwrap(), w * 4)
-                };
-            }
-        }
-        drop(tex);
-        sink.recycle(frame);
-        true
-    }
-
-    /// What the view has been given, for the test script's `log`.
+    /// What the view shows, for the test script's `log`.
     pub fn describe(&self) -> String {
-        let (frames, lit) = self.ivars().frames.get();
-        let size = self.ivars().textures[0].borrow().as_ref().map(|(_, w, h)| (*w, *h));
         let b = self.bounds().size;
         format!(
-            "display {:.0}x{:.0} pt: {frames} frames, picture {size:?}, zoom {:.2} of {:.2}, last band {lit} lit pixels",
+            "display {:.0}x{:.0} pt: picture {:?}, zoom {:.2} of {:.2}, {}",
             b.width,
             b.height,
-            self.ivars().zoom.get(),
-            self.max_zoom()
+            self.ivars().direct.size(),
+            self.ivars().layout.get().zoom,
+            self.max_zoom(),
+            self.ivars().direct.describe().unwrap_or_else(|| "nothing drawing".into())
         )
     }
 
-    /// Forget the picture (a new run starts black).
+    /// A new run: the whole picture again, and black until its first frame.
     pub fn clear(&self) {
-        for t in &self.ivars().textures {
-            *t.borrow_mut() = None;
-        }
-        self.set_zoom(1.0, (0.0, 0.0));
-        self.draw();
-    }
-
-    /// Draw the picture into the layer's next drawable.
-    pub fn draw(&self) {
         let st = self.ivars();
-        let Some(g) = &st.gpu else { return };
-        if self.window().is_none() {
-            return;
-        }
-        let layer = self.metal();
-        let Some(drawable) = layer.nextDrawable() else { return };
-        let pass = MTLRenderPassDescriptor::new();
-        // SAFETY: index 0 always exists on a render pass descriptor.
-        let ca = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
-        ca.setTexture(Some(&drawable.texture()));
-        ca.setLoadAction(MTLLoadAction::Clear);
-        ca.setStoreAction(MTLStoreAction::Store);
-        ca.setClearColor(MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 });
-        let Some(cmd) = g.queue.commandBuffer() else { return };
-        let Some(enc) = cmd.renderCommandEncoderWithDescriptor(&pass) else { return };
-        for head in 0..st.heads.get() {
-            let slot = st.textures[head].borrow();
-            let Some((tex, w, h)) = slot.as_ref() else { continue };
-            let scale = self.contentScaleFactor();
-            let ((x, y), (dw, dh), integer) = self.shown_rect(head, *w as f32, *h as f32);
-            let nearest = st.sizing.get().1.unwrap_or(integer);
-            enc.setViewport(MTLViewport {
-                originX: (x as f64 * scale).round(),
-                originY: (y as f64 * scale).round(),
-                width: (dw as f64 * scale).round(),
-                height: (dh as f64 * scale).round(),
-                znear: 0.0,
-                zfar: 1.0,
-            });
-            enc.setRenderPipelineState(&g.pipeline);
-            // SAFETY: slot 0 is what the fragment shader reads.
-            unsafe {
-                enc.setFragmentTexture_atIndex(Some(tex), 0);
-                enc.setFragmentSamplerState_atIndex(Some(if nearest { &g.nearest } else { &g.linear }), 0);
-                enc.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::TriangleStrip, 0, 4);
-            }
-        }
-        enc.endEncoding();
-        let d: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
-        cmd.presentDrawable(d);
-        cmd.commit();
+        let mut l = st.layout.get();
+        (l.zoom, l.centre) = (1.0, (0.5, 0.5));
+        self.set(l);
+        st.picture.set(None);
+        st.cover.setHidden(false);
     }
 }
 

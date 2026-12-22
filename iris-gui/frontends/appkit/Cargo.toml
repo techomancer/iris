@@ -32,7 +32,10 @@ idle-pause = ["iris/idle-pause"]
 hostgl = ["iris/hostgl", "iris/hostcall"]
 
 [dependencies]
-iris-gui-core = { path = "../../core" }
+# `wgpu`: the guest's screen is drawn by wgpu (on Metal) straight into the
+# display's views, on the board's own device when it has one.
+iris-gui-core = { path = "../../core", features = ["wgpu"] }
+raw-window-handle = "0.6"
 # Only so the features above reach the emulator. The shell's code never
 # names it (iris-gui/scripts/check-boundaries.sh).
 iris = { path = "../../..", features = ["gpujit"] }
@@ -41,8 +44,8 @@ iris = { path = "../../..", features = ["gpujit"] }
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-app-kit = "0.3"
-objc2-quartz-core = { version = "0.3", features = ["objc2-metal"] }
-objc2-metal = "0.3"
+# The layer each head's picture is drawn on (display.rs).
+objc2-quartz-core = "0.3"
 dispatch2 = "0.3"
 # Draws the shared machine pictures (iris-gui/assets/icons/machine-*.svg);
 # line art only, so no text, fonts or embedded images.

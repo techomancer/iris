@@ -27,7 +27,10 @@ iris = { path = "../../..", features = ["gpujit"] }
 # The App Store's sandbox rules hold on iPadOS too: files outside the app's
 # folder through bookmarks, CHD diffs in the machine's folder. Only for iOS,
 # so a workspace build on a Mac does not turn them on for the Mac apps too.
-iris-gui-core = { path = "../../core", features = ["appstore"] }
+# `wgpu`: the guest's screen is drawn by wgpu (on Metal) straight into the
+# display view's layer, on the board's own device when it has one.
+iris-gui-core = { path = "../../core", features = ["appstore", "wgpu"] }
+raw-window-handle = "0.6"
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-core-foundation = "0.3"

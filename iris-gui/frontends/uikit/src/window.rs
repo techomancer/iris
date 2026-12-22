@@ -101,14 +101,15 @@ define_class!(
         }
     }
 
-    /// Its own delegate, to say which page is in front as one column (an
-    /// iPhone, a narrow Split View): the library, unless a machine runs.
-    /// UIKit would put the machine's there, and an iPhone would open on a
-    /// machine nobody picked.
+    /// Its own delegate, to say which page is in front the first time it is
+    /// one column (an iPhone at launch): the library, unless a machine
+    /// runs. UIKit would put the machine's there, and an iPhone would open
+    /// on a machine nobody picked. After that UIKit's choice stands, so an
+    /// iPad window narrowed over a machine's page stays on it.
     unsafe impl UISplitViewControllerDelegate for SplitController {
         #[unsafe(method(splitViewController:topColumnForCollapsingToProposedTopColumn:))]
         fn top_column(&self, _s: &UISplitViewController, proposed: UISplitViewControllerColumn) -> UISplitViewControllerColumn {
-            if RUNNING.get() {
+            if OPENED.replace(true) || RUNNING.get() {
                 proposed
             } else {
                 UISplitViewControllerColumn::Primary
@@ -120,6 +121,8 @@ define_class!(
 thread_local! {
     /// Whether a machine runs, for the split view's delegate.
     static RUNNING: Cell<bool> = const { Cell::new(false) };
+    /// Whether the split view has been one column before.
+    static OPENED: Cell<bool> = const { Cell::new(false) };
 }
 
 impl MachineController {
@@ -159,6 +162,9 @@ pub struct MainWindow {
     machine_nav: Retained<UINavigationController>,
     library: Library,
     pub display: Retained<DisplayView>,
+    /// Head 1, beside it while a second board is fitted.
+    pub display1: Retained<DisplayView>,
+    screens: Retained<UIStackView>,
     pub keyboard: Retained<KeyInputView>,
     summary: Retained<UIScrollView>,
     summary_page: RefCell<Option<Retained<UIStackView>>>,
@@ -204,7 +210,8 @@ fn pin_edges(v: &UIView, to: &UIView) {
 }
 
 impl MainWindow {
-    pub fn new(mtm: MainThreadMarker, scene: &UIWindowScene) -> Self {
+    /// `heads`: where each head's frames are drawn (`FrameSink::present_directly`).
+    pub fn new(mtm: MainThreadMarker, scene: &UIWindowScene, heads: [std::sync::Arc<iris_gui_core::controller::display::DirectHead>; 2]) -> Self {
         let window = UIWindow::initWithWindowScene(mtm.alloc(), scene);
 
         // The library, in the sidebar, with New Machine and New Folder.
@@ -316,17 +323,24 @@ impl MainWindow {
         keys_bar.bottomAnchor().constraintEqualToAnchor(&status.topAnchor()).setActive(true);
         keys_bar.heightAnchor().constraintEqualToConstant(40.0).setActive(true);
 
-        // The guest's screen, between the top and the keys bar.
-        let display = DisplayView::new(mtm);
-        root.addSubview(&display);
-        pin_edges(&display, &root);
-        let below_bar = display.topAnchor().constraintEqualToAnchor(&safe.topAnchor());
+        // The guest's screens, between the top and the keys bar: head 0,
+        // and head 1 beside it while a second board is fitted.
+        let [head0, head1] = heads;
+        let display = DisplayView::new(mtm, 0, head0);
+        let display1 = DisplayView::new(mtm, 1, head1);
+        display1.setHidden(true);
+        let screens = ui::stack(&[view(&display), view(&display1)], false, 8.0);
+        screens.setDistribution(objc2_ui_kit::UIStackViewDistribution::FillEqually);
+        screens.setAlignment(objc2_ui_kit::UIStackViewAlignment::Fill);
+        root.addSubview(&screens);
+        pin_edges(&screens, &root);
+        let below_bar = screens.topAnchor().constraintEqualToAnchor(&safe.topAnchor());
         below_bar.setActive(true);
-        let to_top = display.topAnchor().constraintEqualToAnchor(&root.topAnchor());
+        let to_top = screens.topAnchor().constraintEqualToAnchor(&root.topAnchor());
         // Above the keys bar, or to the very bottom in full screen.
-        let above_keys = display.bottomAnchor().constraintEqualToAnchor(&keys_bar.topAnchor());
+        let above_keys = screens.bottomAnchor().constraintEqualToAnchor(&keys_bar.topAnchor());
         above_keys.setActive(true);
-        let to_bottom = display.bottomAnchor().constraintEqualToAnchor(&root.bottomAnchor());
+        let to_bottom = screens.bottomAnchor().constraintEqualToAnchor(&root.bottomAnchor());
         let keyboard = KeyInputView::new(mtm);
         keyboard.setAlpha(0.0);
         root.addSubview(&keyboard);
@@ -392,6 +406,8 @@ impl MainWindow {
             machine_nav,
             library,
             display,
+            display1,
+            screens,
             keyboard,
             summary,
             summary_page: RefCell::new(None),
@@ -476,7 +492,7 @@ impl MainWindow {
 
         // Stopped: the summary page; running: the screen and its bars.
         self.summary.setHidden(running);
-        self.display.setHidden(!running);
+        self.screens.setHidden(!running);
         self.keys_bar.setHidden(!running || full);
         self.status.setHidden(full);
         if !running {
@@ -502,14 +518,9 @@ impl MainWindow {
             }
         }
         self.display.set_overlay(app.display_overlay().as_deref());
-        self.display.set_sizing(
-            iris_gui_core::controller::display::sizing(app.prefs()),
-            match app.prefs().display_filter {
-                iris_gui_core::controller::display::DisplayFilter::Auto => None,
-                iris_gui_core::controller::display::DisplayFilter::Nearest => Some(true),
-                iris_gui_core::controller::display::DisplayFilter::Linear => Some(false),
-            },
-        );
+        for d in [&self.display, &self.display1] {
+            d.set_sizing(iris_gui_core::controller::display::sizing(app.prefs()), app.prefs().display_filter);
+        }
         // Capture: the button shows whether the guest has the pointer, and
         // is there to use only with a mouse or trackpad attached.
         let captured = running && app.display().captured();
@@ -519,7 +530,9 @@ impl MainWindow {
         self.capture.setSelected(captured);
         self.capture.setEnabled(captured || crate::capture::mouse_present());
         let dual = running && app.session().dual_head();
-        self.display.set_heads(if dual { 2 } else { 1 });
+        if self.display1.isHidden() == dual {
+            self.display1.setHidden(!dual);
+        }
 
         // Full screen: no bars at all, and a way back in the corner.
         if self.machine.ivars().full.replace(full) != full {

@@ -11,7 +11,13 @@
 //! a [`DirectHead`] that outlasts machines, and the machine's renderer draws
 //! into whichever window is there. Everything goes through the head's lock:
 //! once [`DirectHead::set_window`] returns, nothing draws into the old window.
+//!
+//! On Apple systems a surface can only be made on the main thread (wgpu
+//! reads the view's layer), and a machine starts on its own. So there the
+//! renderer leaves a window it finds alone, and the shell calls
+//! [`DirectHead::attach`] from its main thread once the machine runs.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use iris::dev::ng1::rex3::Renderer;
@@ -24,7 +30,16 @@ use crate::model::framebuffer::FrameSink;
 /// One head's window and what draws into it.
 #[derive(Default)]
 pub struct DirectHead {
+    /// Held by the machine's display thread for the whole of a frame's
+    /// drawing, which with vertical sync is up to a screen refresh: what a
+    /// shell asks every tick ([`attach`](Self::attach), [`size`](Self::size))
+    /// goes by the two fields below and does not wait on it.
     state: Mutex<State>,
+    /// A machine has started and waits for the shell to give it the window
+    /// ([`attach`](Self::attach)).
+    pending: AtomicBool,
+    /// The size of the frame shown last, width above height; 0 for none.
+    shown: AtomicU64,
 }
 
 #[derive(Default)]
@@ -55,9 +70,27 @@ impl DirectHead {
         let mut s = self.state.lock();
         s.window = window.clone();
         if let Some(p) = &mut s.presenter {
+            self.pending.store(false, Ordering::Release);
             let r = p.set_window(window);
             s.check(r);
         }
+    }
+
+    /// Give a machine that started since the window it was left without
+    /// (see the module's notes). For the shell's main thread, as often as it
+    /// likes: it costs one flag read unless a machine waits. An error is the
+    /// surface that could not be made, for the shell to show: nothing is
+    /// drawn then.
+    pub fn attach(&self) -> Result<(), String> {
+        if !self.pending.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let mut s = self.state.lock();
+        let window = s.window.clone();
+        let Some(p) = &mut s.presenter else { return Ok(()) };
+        let r = p.set_window(window);
+        s.check(r.clone());
+        r
     }
 
     /// The window has a new size.
@@ -86,7 +119,10 @@ impl DirectHead {
 
     /// The guest screen's size, once it has shown a frame.
     pub fn size(&self) -> Option<(u32, u32)> {
-        self.state.lock().presenter.as_ref()?.frame_size()
+        match self.shown.load(Ordering::Acquire) {
+            0 => None,
+            s => Some(((s >> 32) as u32, s as u32)),
+        }
     }
 
     /// The device drawing and the frames drawn, for a log or a report.
@@ -112,6 +148,8 @@ impl DirectHead {
     pub(crate) fn close(&self) {
         let mut s = self.state.lock();
         s.presenter = None;
+        self.pending.store(false, Ordering::Release);
+        self.shown.store(0, Ordering::Release);
         s.error = None;
     }
 }
@@ -138,7 +176,13 @@ impl DirectRenderer {
             // No status bar: a shell shows its own.
             let mut p = Presenter::windowless(&gpu, (FB_STRIDE as u32, FB_MAX_H as u32), (1, 0))?;
             p.set_placer(s.placer.clone());
-            p.set_window(s.window.clone())?;
+            // Not on this thread where the window's surface is the main
+            // thread's to make: `attach`.
+            if cfg!(target_vendor = "apple") {
+                head.pending.store(true, Ordering::Release);
+            } else {
+                p.set_window(s.window.clone())?;
+            }
             log::info!("drawing the display on {}", gpu.caps);
             s.presenter = Some(p);
         }
@@ -154,6 +198,9 @@ impl DirectRenderer {
             let mut s = self.head.state.lock();
             let Some(p) = &mut s.presenter else { return };
             let r = p.present(frame, overlay, &[], FB_STRIDE);
+            if let Some((w, h)) = p.frame_size() {
+                self.head.shown.store((w as u64) << 32 | h as u64, Ordering::Release);
+            }
             s.check(r);
         }
         let news = std::mem::replace(&mut self.size, size) != size;
