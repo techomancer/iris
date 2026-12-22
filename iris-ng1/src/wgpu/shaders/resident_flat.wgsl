@@ -20,6 +20,12 @@ struct RexStateSlot {
     words: array<u32, REX_STATE_WORDS>,
 }
 
+// A function that needs a command's state takes the slot's index (`state`)
+// and reads the words it wants in place, `states[state].words[..]`. Taking
+// the slot by value copies all 256 bytes of it at every call, for every
+// lane: on an Apple M1 that was two thirds of the raster pass on a screen of
+// scrolling text (clanker/wgpu/pass-the-state-slots-index-not-the-slot.md).
+
 @group(1) @binding(0) var<storage, read> commands: array<RexCommand>;
 @group(1) @binding(1) var<storage, read> states: array<RexStateSlot>;
 @group(2) @binding(0) var<storage, read_write> rgb: array<u32>;
@@ -76,16 +82,16 @@ fn inside_rect(x: i32, y: i32, sx: u32, sy: u32) -> bool {
         && y >= high_i16(sy) && y <= low_i16(sy);
 }
 
-fn plane(state: RexStateSlot) -> u32 {
-    return state.words[REX_STATE_DRAW_MODE1] & 0x7u;
+fn plane(state: u32) -> u32 {
+    return states[state].words[REX_STATE_DRAW_MODE1] & 0x7u;
 }
 
-fn draw_depth(state: RexStateSlot) -> u32 {
-    return (state.words[REX_STATE_DRAW_MODE1] >> 3u) & 0x3u;
+fn draw_depth(state: u32) -> u32 {
+    return (states[state].words[REX_STATE_DRAW_MODE1] >> 3u) & 0x3u;
 }
 
-fn read_plane(state: RexStateSlot, value: u32) -> u32 {
-    let mode = state.words[REX_STATE_DRAW_MODE1];
+fn read_plane(state: u32, value: u32) -> u32 {
+    let mode = states[state].words[REX_STATE_DRAW_MODE1];
     let selected_plane = mode & 0x7u;
     let depth = (mode >> 3u) & 0x3u;
     let double_source = ((mode >> 5u) & 1u) != 0u;
@@ -131,11 +137,11 @@ fn dither_channel(value: u32, shift: u32, maximum: u32, threshold: u32) -> u32 {
     return result;
 }
 
-fn walker_position(state: RexStateSlot, px: i32, py: i32) -> vec2<i32> {
-    let xywin = state.words[REX_STATE_XYWIN];
-    let xymove = state.words[REX_STATE_XYMOVE];
-    let xy_offset = ((state.words[REX_STATE_DRAW_MODE0] >> 20u) & 1u) != 0u;
-    let y_flip = ((state.words[REX_STATE_DRAW_MODE1] >> 6u) & 1u) != 0u;
+fn walker_position(state: u32, px: i32, py: i32) -> vec2<i32> {
+    let xywin = states[state].words[REX_STATE_XYWIN];
+    let xymove = states[state].words[REX_STATE_XYMOVE];
+    let xy_offset = ((states[state].words[REX_STATE_DRAW_MODE0] >> 20u) & 1u) != 0u;
+    let y_flip = ((states[state].words[REX_STATE_DRAW_MODE1] >> 6u) & 1u) != 0u;
     let absolute_y = select(py + REX_COORD_BIAS, REX_YFLIP_BASE - py, y_flip);
     return vec2<i32>(
         px + REX_COORD_BIAS - high_i16(xywin) - select(0, high_i16(xymove), xy_offset),
@@ -144,11 +150,11 @@ fn walker_position(state: RexStateSlot, px: i32, py: i32) -> vec2<i32> {
 }
 
 fn compress_source_at(
-    state: RexStateSlot,
+    state: u32,
     source: u32,
     walker: vec2<i32>,
 ) -> u32 {
-    let mode = state.words[REX_STATE_DRAW_MODE1];
+    let mode = states[state].words[REX_STATE_DRAW_MODE1];
     if ((mode >> 15u) & 1u) == 0u {
         return source;
     }
@@ -193,7 +199,7 @@ fn compress_source_at(
 }
 
 fn compress_source(
-    state: RexStateSlot,
+    state: u32,
     source: u32,
     px: i32,
     py: i32,
@@ -201,7 +207,7 @@ fn compress_source(
     return compress_source_at(state, source, walker_position(state, px, py));
 }
 
-fn amplify(state: RexStateSlot, value: u32) -> u32 {
+fn amplify(state: u32, value: u32) -> u32 {
     switch plane(state) {
         case REX_PLANES_RGB, REX_PLANES_RGBA: {
             switch draw_depth(state) {
@@ -234,8 +240,8 @@ fn amplify(state: RexStateSlot, value: u32) -> u32 {
     }
 }
 
-fn expand_destination(state: RexStateSlot, value: u32) -> u32 {
-    let mode = state.words[REX_STATE_DRAW_MODE1];
+fn expand_destination(state: u32, value: u32) -> u32 {
+    let mode = states[state].words[REX_STATE_DRAW_MODE1];
     if ((mode >> 15u) & 1u) == 0u {
         return value;
     }
@@ -299,8 +305,8 @@ fn blend_factor(selector: u32, other: u32, source_alpha: u32) -> u32 {
     }
 }
 
-fn blend_colors(state: RexStateSlot, source: u32, destination: u32) -> u32 {
-    let mode = state.words[REX_STATE_DRAW_MODE1];
+fn blend_colors(state: u32, source: u32, destination: u32) -> u32 {
+    let mode = states[state].words[REX_STATE_DRAW_MODE1];
     let source_factor = (mode >> 19u) & 0x7u;
     let destination_factor = (mode >> 22u) & 0x7u;
     let source_alpha = (source >> 24u) & 0xffu;
@@ -322,10 +328,10 @@ fn blend_colors(state: RexStateSlot, source: u32, destination: u32) -> u32 {
     return result;
 }
 
-fn alpha_allows(state: RexStateSlot, source: u32) -> bool {
+fn alpha_allows(state: u32, source: u32) -> bool {
     let source_alpha = (source >> 24u) & 0xffu;
-    let reference = state.words[REX_STATE_ALPHA_REF] & 0xffu;
-    switch (state.words[REX_STATE_DRAW_MODE1] >> 12u) & 0x7u {
+    let reference = states[state].words[REX_STATE_ALPHA_REF] & 0xffu;
+    switch (states[state].words[REX_STATE_DRAW_MODE1] >> 12u) & 0x7u {
         case 0u: {
             return false;
         }
@@ -353,8 +359,8 @@ fn alpha_allows(state: RexStateSlot, source: u32) -> bool {
     }
 }
 
-fn logic_operation(state: RexStateSlot, source: u32, destination: u32) -> u32 {
-    switch (state.words[REX_STATE_DRAW_MODE1] >> 28u) & 0xfu {
+fn logic_operation(state: u32, source: u32, destination: u32) -> u32 {
+    switch (states[state].words[REX_STATE_DRAW_MODE1] >> 28u) & 0xfu {
         case 0x0u: {
             return 0u;
         }
@@ -407,17 +413,17 @@ fn logic_operation(state: RexStateSlot, source: u32, destination: u32) -> u32 {
 }
 
 fn pixel_result(
-    state: RexStateSlot,
+    state: u32,
     source: u32,
     destination_word: u32,
     px: i32,
     py: i32,
 ) -> u32 {
-    let mode = state.words[REX_STATE_DRAW_MODE1];
+    let mode = states[state].words[REX_STATE_DRAW_MODE1];
     if ((mode >> 18u) & 1u) != 0u {
         var destination = expand_destination(state, read_plane(state, destination_word));
         if ((mode >> 25u) & 1u) != 0u {
-            destination = state.words[REX_STATE_COLOR_BACK];
+            destination = states[state].words[REX_STATE_COLOR_BACK];
         }
         return amplify(
             state,
@@ -443,13 +449,13 @@ struct FillPosition {
 }
 
 fn fill_position(
-    state: RexStateSlot,
+    state: u32,
     command: RexCommand,
     px: i32,
     py: i32,
 ) -> FillPosition {
-    let mode = state.words[REX_STATE_DRAW_MODE0];
-    let octant = (state.words[34] >> 24u) & 7u;
+    let mode = states[state].words[REX_STATE_DRAW_MODE0];
+    let octant = (states[state].words[34] >> 24u) & 7u;
     let block = (command.flags & REX_FLAG_FILL_BLOCK) != 0u;
     let x_decreasing = block && (octant & REX_OCTANT_XDEC) != 0u;
     let y_decreasing = block && (octant & REX_OCTANT_YDEC) != 0u;
@@ -537,20 +543,20 @@ fn clamp_shade(value: u32) -> u32 {
     return value;
 }
 
-fn advance_shade(state: RexStateSlot, value: ShadeDda) -> ShadeDda {
+fn advance_shade(state: u32, value: ShadeDda) -> ShadeDda {
     var next = ShadeDda(
-        value.red + state.words[REX_STATE_SLOPE_RED],
-        value.alpha + state.words[REX_STATE_SLOPE_ALPHA],
-        value.green + state.words[REX_STATE_SLOPE_GREEN],
-        value.blue + state.words[REX_STATE_SLOPE_BLUE],
+        value.red + states[state].words[REX_STATE_SLOPE_RED],
+        value.alpha + states[state].words[REX_STATE_SLOPE_ALPHA],
+        value.green + states[state].words[REX_STATE_SLOPE_GREEN],
+        value.blue + states[state].words[REX_STATE_SLOPE_BLUE],
     );
-    let mode = state.words[REX_STATE_DRAW_MODE1];
+    let mode = states[state].words[REX_STATE_DRAW_MODE1];
     if ((mode >> 15u) & 1u) != 0u {
         next.red = clamp_shade(next.red);
         next.alpha = clamp_shade(next.alpha);
         next.green = clamp_shade(next.green);
         next.blue = clamp_shade(next.blue);
-    } else if ((state.words[REX_STATE_DRAW_MODE0] >> 21u) & 1u) != 0u {
+    } else if ((states[state].words[REX_STATE_DRAW_MODE0] >> 21u) & 1u) != 0u {
         switch (mode >> 3u) & 3u {
             case REX_DRAWDEPTH_8: {
                 if (next.red & (1u << 19u)) != 0u {
@@ -592,18 +598,18 @@ fn linear_clamped(start: u32, slope_bits: u32, steps: u32) -> u32 {
     return (start & 0xfff00000u) | u32(value);
 }
 
-fn linear_shade(state: RexStateSlot, steps: u32, rgb: bool) -> ShadeDda {
+fn linear_shade(state: u32, steps: u32, rgb: bool) -> ShadeDda {
     let start = vec4<u32>(
-        state.words[REX_STATE_COLOR_RED],
-        state.words[REX_STATE_COLOR_ALPHA],
-        state.words[REX_STATE_COLOR_GREEN],
-        state.words[REX_STATE_COLOR_BLUE],
+        states[state].words[REX_STATE_COLOR_RED],
+        states[state].words[REX_STATE_COLOR_ALPHA],
+        states[state].words[REX_STATE_COLOR_GREEN],
+        states[state].words[REX_STATE_COLOR_BLUE],
     );
     let slope = vec4<u32>(
-        state.words[REX_STATE_SLOPE_RED],
-        state.words[REX_STATE_SLOPE_ALPHA],
-        state.words[REX_STATE_SLOPE_GREEN],
-        state.words[REX_STATE_SLOPE_BLUE],
+        states[state].words[REX_STATE_SLOPE_RED],
+        states[state].words[REX_STATE_SLOPE_ALPHA],
+        states[state].words[REX_STATE_SLOPE_GREEN],
+        states[state].words[REX_STATE_SLOPE_BLUE],
     );
     if !rgb {
         // Colour index without a CI clamp only wraps.
@@ -627,7 +633,7 @@ fn shade_component(value: u32) -> u32 {
 }
 
 fn shade_source(
-    state: RexStateSlot,
+    state: u32,
     command: RexCommand,
     line: bool,
     px: i32,
@@ -642,7 +648,7 @@ fn shade_source(
     } else {
         index = fill_position(state, command, px, py).index;
     }
-    let mode = state.words[REX_STATE_DRAW_MODE1];
+    let mode = states[state].words[REX_STATE_DRAW_MODE1];
     var value: ShadeDda;
     if (command.flags & REX_FLAG_SHADE_LINEAR) != 0u {
         value = linear_shade(state, index, ((mode >> 15u) & 1u) != 0u);
@@ -676,11 +682,11 @@ fn shade_source(
 }
 
 fn fill_pattern(
-    state: RexStateSlot,
+    state: u32,
     command: RexCommand,
     position: FillPosition,
 ) -> PatternResult {
-    let mode = state.words[REX_STATE_DRAW_MODE0];
+    let mode = states[state].words[REX_STATE_DRAW_MODE0];
     let z_enabled = ((mode >> 12u) & 1u) != 0u;
     let line_enabled = ((mode >> 13u) & 1u) != 0u;
     if !z_enabled && !line_enabled {
@@ -692,10 +698,10 @@ fn fill_pattern(
     var background = false;
 
     if z_enabled {
-        let initial_bit = (state.words[REX_STATE_PATTERN_BITS] >> 8u) & 0xffu;
+        let initial_bit = (states[state].words[REX_STATE_PATTERN_BITS] >> 8u) & 0xffu;
         let row_bit = select(31u, initial_bit, row == 0u);
         let bit = (row_bit + 32u - (column & 31u)) & 31u;
-        if ((state.words[REX_STATE_Z_PATTERN] >> bit) & 1u) == 0u {
+        if ((states[state].words[REX_STATE_Z_PATTERN] >> bit) & 1u) == 0u {
             if ((mode >> 16u) & 1u) != 0u {
                 background = true;
             } else {
@@ -705,7 +711,7 @@ fn fill_pattern(
     }
 
     if line_enabled {
-        let line_mode = state.words[REX_STATE_LINE_MODE];
+        let line_mode = states[state].words[REX_STATE_LINE_MODE];
         let initial_count = line_mode & 0xffu;
         let repeat = max((line_mode >> 8u) & 0xffu, 1u);
         let length = ((line_mode >> 24u) & 0xffu) + 17u;
@@ -721,7 +727,7 @@ fn fill_pattern(
             row_advances_mod,
             row_advances_capped,
         );
-        let initial_bit = state.words[REX_STATE_PATTERN_BITS] & 0xffu;
+        let initial_bit = states[state].words[REX_STATE_PATTERN_BITS] & 0xffu;
         let row_bit = select(31u, initial_bit, row == 0u);
         let column_state = line_pattern_state_after(
             row_state.x,
@@ -731,7 +737,7 @@ fn fill_pattern(
             column % cycle,
             min(column, 256u),
         );
-        if ((state.words[REX_STATE_LINE_PATTERN] >> column_state.y) & 1u) == 0u {
+        if ((states[state].words[REX_STATE_LINE_PATTERN] >> column_state.y) & 1u) == 0u {
             if ((mode >> 17u) & 1u) != 0u {
                 background = true;
             } else {
@@ -743,11 +749,11 @@ fn fill_pattern(
     return PatternResult(true, background);
 }
 
-fn clip_allows(state: RexStateSlot, px: i32, py: i32) -> bool {
-    let clipmode = state.words[REX_STATE_CLIP_MODE];
+fn clip_allows(state: u32, px: i32, py: i32) -> bool {
+    let clipmode = states[state].words[REX_STATE_CLIP_MODE];
     let enabled = clipmode & 0x1fu;
-    let xywin = state.words[REX_STATE_XYWIN];
-    let y_flip = ((state.words[REX_STATE_DRAW_MODE1] >> 6u) & 1u) != 0u;
+    let xywin = states[state].words[REX_STATE_XYWIN];
+    let y_flip = ((states[state].words[REX_STATE_DRAW_MODE1] >> 6u) & 1u) != 0u;
     let x_abs = px + REX_COORD_BIAS;
     let y_abs = select(py + REX_COORD_BIAS, REX_YFLIP_BASE - py, y_flip);
     let x_curr = x_abs - high_i16(xywin);
@@ -756,8 +762,8 @@ fn clip_allows(state: RexStateSlot, px: i32, py: i32) -> bool {
         && !inside_rect(
             x_curr,
             y_curr,
-            state.words[REX_STATE_SMASK0X],
-            state.words[REX_STATE_SMASK0Y],
+            states[state].words[REX_STATE_SMASK0X],
+            states[state].words[REX_STATE_SMASK0Y],
         ) {
         return false;
     }
@@ -770,8 +776,8 @@ fn clip_allows(state: RexStateSlot, px: i32, py: i32) -> bool {
                 inside_any = inside_any || inside_rect(
                     x_abs,
                     y_abs,
-                    state.words[offset],
-                    state.words[offset + 1u],
+                    states[state].words[offset],
+                    states[state].words[offset + 1u],
                 );
             }
         }
@@ -902,11 +908,11 @@ fn host_shift_stream(stream: HostStream, amount: u32) -> HostStream {
 }
 
 fn host_fetch(
-    state: RexStateSlot,
+    state: u32,
     command: RexCommand,
     input: HostStream,
 ) -> HostFetch {
-    let mode = state.words[REX_STATE_DRAW_MODE1];
+    let mode = states[state].words[REX_STATE_DRAW_MODE1];
     var stream = input;
     if stream.count == 0u {
         let last = select(0u, stream.length - 1u, stream.length > 0u);
@@ -944,7 +950,7 @@ fn host_fetch(
         default: {}
     }
     var pixel = host_expand(depth, ((mode >> 15u) & 1u) != 0u, packed);
-    let draw_mode = state.words[REX_STATE_DRAW_MODE0];
+    let draw_mode = states[state].words[REX_STATE_DRAW_MODE0];
     let alpha_host = ((draw_mode >> 7u) & 1u) != 0u;
     let color_host = ((draw_mode >> 6u) & 1u) != 0u;
     if alpha_host && !color_host && (depth == 0u || depth == 1u) {
@@ -956,14 +962,14 @@ fn host_fetch(
     return HostFetch(pixel, stream);
 }
 
-fn host_physical(state: RexStateSlot, walker: vec2<i32>) -> vec2<i32> {
-    let draw_mode = state.words[REX_STATE_DRAW_MODE0];
+fn host_physical(state: u32, walker: vec2<i32>) -> vec2<i32> {
+    let draw_mode = states[state].words[REX_STATE_DRAW_MODE0];
     let xy_offset = ((draw_mode >> 20u) & 1u) != 0u;
-    let xywin = state.words[REX_STATE_XYWIN];
-    let xymove = state.words[REX_STATE_XYMOVE];
+    let xywin = states[state].words[REX_STATE_XYWIN];
+    let xymove = states[state].words[REX_STATE_XYMOVE];
     let x = walker.x + select(0, high_i16(xymove), xy_offset) + high_i16(xywin);
     let y = walker.y + select(0, low_i16(xymove), xy_offset) + low_i16(xywin);
-    let y_flip = ((state.words[REX_STATE_DRAW_MODE1] >> 6u) & 1u) != 0u;
+    let y_flip = ((states[state].words[REX_STATE_DRAW_MODE1] >> 6u) & 1u) != 0u;
     return vec2<i32>(
         x - REX_COORD_BIAS,
         select(y - REX_COORD_BIAS, REX_YFLIP_BASE - y, y_flip),
@@ -971,7 +977,7 @@ fn host_physical(state: RexStateSlot, walker: vec2<i32>) -> vec2<i32> {
 }
 
 fn host_write_pixel(
-    state: RexStateSlot,
+    state: u32,
     command: RexCommand,
     walker: vec2<i32>,
     source: u32,
@@ -986,7 +992,7 @@ fn host_write_pixel(
     let destination_address =
         u32(destination.y) * PLANE_STRIDE + u32(destination.x);
     let destination_aux = aux[destination_address];
-    let cid_mask = (state.words[REX_STATE_CLIP_MODE] >> 9u) & 0xfu;
+    let cid_mask = (states[state].words[REX_STATE_CLIP_MODE] >> 9u) & 0xfu;
     if (command.flags & REX_FLAG_READ_AUX) != 0u
         && (cid_mask & (1u << (destination_aux & 3u))) == 0u {
         return;
@@ -996,7 +1002,7 @@ fn host_write_pixel(
         return;
     }
 
-    let mask = state.words[REX_STATE_WRITE_MASK];
+    let mask = states[state].words[REX_STATE_WRITE_MASK];
     if (command.flags & REX_FLAG_WRITE_RGB) != 0u {
         let old = rgb[destination_address];
         var result = source;
@@ -1028,14 +1034,14 @@ fn host_write_pixel(
 }
 
 fn host_pattern_bits(
-    state: RexStateSlot,
+    state: u32,
     pat_bit: u32,
     zpat_bit: u32,
 ) -> PatternResult {
-    let mode = state.words[REX_STATE_DRAW_MODE0];
+    let mode = states[state].words[REX_STATE_DRAW_MODE0];
     var background = false;
     if ((mode >> 12u) & 1u) != 0u
-        && ((state.words[REX_STATE_Z_PATTERN] >> zpat_bit) & 1u) == 0u {
+        && ((states[state].words[REX_STATE_Z_PATTERN] >> zpat_bit) & 1u) == 0u {
         if ((mode >> 16u) & 1u) != 0u {
             background = true;
         } else {
@@ -1043,7 +1049,7 @@ fn host_pattern_bits(
         }
     }
     if ((mode >> 13u) & 1u) != 0u
-        && ((state.words[REX_STATE_LINE_PATTERN] >> pat_bit) & 1u) == 0u {
+        && ((states[state].words[REX_STATE_LINE_PATTERN] >> pat_bit) & 1u) == 0u {
         if ((mode >> 17u) & 1u) != 0u {
             background = true;
         } else {
@@ -1053,12 +1059,12 @@ fn host_pattern_bits(
     return PatternResult(true, background);
 }
 
-fn host_pattern(state: RexStateSlot, walk: HostWalk) -> PatternResult {
+fn host_pattern(state: u32, walk: HostWalk) -> PatternResult {
     return host_pattern_bits(state, walk.pat_bit, walk.zpat_bit);
 }
 
-fn host_shade_source(state: RexStateSlot, shade: ShadeDda) -> u32 {
-    let mode = state.words[REX_STATE_DRAW_MODE1];
+fn host_shade_source(state: u32, shade: ShadeDda) -> u32 {
+    let mode = states[state].words[REX_STATE_DRAW_MODE1];
     var color = shade.red >> 11u;
     if ((mode >> 15u) & 1u) != 0u {
         color = (shade_component(shade.blue) << 16u)
@@ -1068,8 +1074,8 @@ fn host_shade_source(state: RexStateSlot, shade: ShadeDda) -> u32 {
     return (color & 0x00ffffffu) | (shade_component(shade.alpha) << 24u);
 }
 
-fn host_advance(state: RexStateSlot, input: HostWalk) -> HostWalk {
-    let mode = state.words[REX_STATE_DRAW_MODE0];
+fn host_advance(state: u32, input: HostWalk) -> HostWalk {
+    let mode = states[state].words[REX_STATE_DRAW_MODE0];
     var walk = input;
     if ((mode >> 18u) & 1u) != 0u {
         walk.shade = advance_shade(state, walk.shade);
@@ -1078,7 +1084,7 @@ fn host_advance(state: RexStateSlot, input: HostWalk) -> HostWalk {
         walk.zpat_bit = (walk.zpat_bit + 31u) & 31u;
     }
     if ((mode >> 13u) & 1u) != 0u {
-        let line_mode = state.words[REX_STATE_LINE_MODE];
+        let line_mode = states[state].words[REX_STATE_LINE_MODE];
         let repeat = max((line_mode >> 8u) & 0xffu, 1u);
         if walk.lsrcount == 0u {
             walk.lsrcount = repeat - 1u;
@@ -1096,18 +1102,18 @@ fn host_advance(state: RexStateSlot, input: HostWalk) -> HostWalk {
 }
 
 fn host_invocation(
-    state: RexStateSlot,
+    state: u32,
     command: RexCommand,
     block: bool,
     input: HostWalk,
 ) -> HostWalk {
-    let draw_mode = state.words[REX_STATE_DRAW_MODE0];
+    let draw_mode = states[state].words[REX_STATE_DRAW_MODE0];
     let color_host = ((draw_mode >> 6u) & 1u) != 0u;
     let alpha_host = ((draw_mode >> 7u) & 1u) != 0u;
     let stop_on_y = ((draw_mode >> 9u) & 1u) != 0u;
     let stop_on_word = color_host && (!block || !stop_on_y);
     let stop_on_x = ((draw_mode >> 8u) & 1u) != 0u || stop_on_word;
-    let octant = (state.words[34] >> 24u) & 7u;
+    let octant = (states[state].words[34] >> 24u) & 7u;
     let x_decreasing = block && (octant & REX_OCTANT_XDEC) != 0u;
     let y_decreasing = block && (octant & REX_OCTANT_YDEC) != 0u;
     if !block
@@ -1120,9 +1126,9 @@ fn host_invocation(
     if block && ((draw_mode >> 23u) & 1u) != 0u {
         y_step *= 2;
     }
-    let xend = bitcast<i32>(state.words[REX_STATE_HOST_XEND]);
-    let yend = bitcast<i32>(state.words[REX_STATE_HOST_YEND]);
-    let xsave = bitcast<i32>(state.words[REX_STATE_HOST_XSAVE]);
+    let xend = bitcast<i32>(states[state].words[REX_STATE_HOST_XEND]);
+    let yend = bitcast<i32>(states[state].words[REX_STATE_HOST_YEND]);
+    let xsave = bitcast<i32>(states[state].words[REX_STATE_HOST_XSAVE]);
     let skip_first = ((draw_mode >> 10u) & 1u) != 0u;
     let skip_last = ((draw_mode >> 11u) & 1u) != 0u;
     let lr_skip = block
@@ -1160,12 +1166,12 @@ fn host_invocation(
                 pattern = host_pattern(state, walk);
             }
             if pattern.draws {
-                var source = state.words[REX_STATE_SOURCE_COLOR];
+                var source = states[state].words[REX_STATE_SOURCE_COLOR];
                 if !fast_clear && ((draw_mode >> 18u) & 1u) != 0u {
                     source = host_shade_source(state, walk.shade);
                 }
                 if pattern.background {
-                    source = state.words[REX_STATE_COLOR_BACK];
+                    source = states[state].words[REX_STATE_COLOR_BACK];
                 } else {
                     let fetched = host_fetch(state, command, walk.stream);
                     walk.stream = fetched.stream;
@@ -1237,26 +1243,26 @@ fn host_invocation(
     return walk;
 }
 
-fn host_fill(state: RexStateSlot, command: RexCommand) {
+fn host_fill(state: u32, command: RexCommand) {
     var walk = HostWalk(
-        bitcast<i32>(state.words[REX_STATE_HOST_XSTART]),
-        bitcast<i32>(state.words[REX_STATE_HOST_YSTART]),
-        (state.words[REX_STATE_PATTERN_BITS] & (1u << 16u)) != 0u,
+        bitcast<i32>(states[state].words[REX_STATE_HOST_XSTART]),
+        bitcast<i32>(states[state].words[REX_STATE_HOST_YSTART]),
+        (states[state].words[REX_STATE_PATTERN_BITS] & (1u << 16u)) != 0u,
         HostStream(
-            state.words[46],
-            state.words[45],
-            state.words[44],
-            state.words[REX_STATE_HOST_CURSOR],
-            state.words[REX_STATE_HOST_LENGTH],
+            states[state].words[46],
+            states[state].words[45],
+            states[state].words[44],
+            states[state].words[REX_STATE_HOST_CURSOR],
+            states[state].words[REX_STATE_HOST_LENGTH],
         ),
-        state.words[REX_STATE_PATTERN_BITS] & 0xffu,
-        (state.words[REX_STATE_PATTERN_BITS] >> 8u) & 0xffu,
-        state.words[REX_STATE_LINE_MODE] & 0xffu,
+        states[state].words[REX_STATE_PATTERN_BITS] & 0xffu,
+        (states[state].words[REX_STATE_PATTERN_BITS] >> 8u) & 0xffu,
+        states[state].words[REX_STATE_LINE_MODE] & 0xffu,
         ShadeDda(
-            state.words[REX_STATE_COLOR_RED],
-            state.words[REX_STATE_COLOR_ALPHA],
-            state.words[REX_STATE_COLOR_GREEN],
-            state.words[REX_STATE_COLOR_BLUE],
+            states[state].words[REX_STATE_COLOR_RED],
+            states[state].words[REX_STATE_COLOR_ALPHA],
+            states[state].words[REX_STATE_COLOR_GREEN],
+            states[state].words[REX_STATE_COLOR_BLUE],
         ),
     );
     let block = command.kind == REX_COMMAND_HOST_BLOCK;
@@ -1312,27 +1318,27 @@ fn host_line_empty_weight(weights: u32, x_fraction: u32, y_fraction: u32) -> boo
 }
 
 fn host_line_endpoint_skips(
-    state: RexStateSlot,
+    state: u32,
     antialiased: bool,
     first_invocation: bool,
 ) -> vec2<bool> {
-    let mode = state.words[REX_STATE_DRAW_MODE0];
+    let mode = states[state].words[REX_STATE_DRAW_MODE0];
     if !antialiased || ((mode >> 22u) & 1u) == 0u {
         return vec2<bool>(false, false);
     }
-    let xstart = bitcast<i32>(state.words[REX_STATE_HOST_XSTART]);
-    let ystart = bitcast<i32>(state.words[REX_STATE_HOST_YSTART]);
-    let xend = bitcast<i32>(state.words[REX_STATE_HOST_XEND]);
-    let yend = bitcast<i32>(state.words[REX_STATE_HOST_YEND]);
+    let xstart = bitcast<i32>(states[state].words[REX_STATE_HOST_XSTART]);
+    let ystart = bitcast<i32>(states[state].words[REX_STATE_HOST_YSTART]);
+    let xend = bitcast<i32>(states[state].words[REX_STATE_HOST_XEND]);
+    let yend = bitcast<i32>(states[state].words[REX_STATE_HOST_YEND]);
     return vec2<bool>(
         first_invocation
             && host_line_empty_weight(
-                state.words[38],
+                states[state].words[38],
                 u32((xstart >> 7) & 0xf),
                 u32((ystart >> 7) & 0xf),
             ),
         host_line_empty_weight(
-            state.words[39],
+            states[state].words[39],
             u32((xend >> 7) & 0xf),
             u32((yend >> 7) & 0xf),
         ),
@@ -1340,16 +1346,16 @@ fn host_line_endpoint_skips(
 }
 
 fn host_line_advance_pattern(
-    state: RexStateSlot,
+    state: u32,
     input: HostLineWalk,
 ) -> HostLineWalk {
-    let mode = state.words[REX_STATE_DRAW_MODE0];
+    let mode = states[state].words[REX_STATE_DRAW_MODE0];
     var walk = input;
     if ((mode >> 12u) & 1u) != 0u {
         walk.zpat_bit = (walk.zpat_bit + 31u) & 31u;
     }
     if ((mode >> 13u) & 1u) != 0u {
-        let line_mode = state.words[REX_STATE_LINE_MODE];
+        let line_mode = states[state].words[REX_STATE_LINE_MODE];
         let repeat = max((line_mode >> 8u) & 0xffu, 1u);
         if walk.lsrcount == 0u {
             walk.lsrcount = repeat - 1u;
@@ -1367,22 +1373,22 @@ fn host_line_advance_pattern(
 }
 
 fn host_line_invocation(
-    state: RexStateSlot,
+    state: u32,
     command: RexCommand,
     input: HostLineWalk,
     first_invocation: bool,
 ) -> HostLineWalk {
-    let draw_mode = state.words[REX_STATE_DRAW_MODE0];
+    let draw_mode = states[state].words[REX_STATE_DRAW_MODE0];
     let color_host = ((draw_mode >> 6u) & 1u) != 0u;
     let alpha_host = ((draw_mode >> 7u) & 1u) != 0u;
     let shaded = ((draw_mode >> 18u) & 1u) != 0u;
     let antialiased = command.kind == REX_COMMAND_HOST_A_LINE;
     let fractional = command.kind != REX_COMMAND_HOST_I_LINE;
-    let octant = (state.words[34] >> 24u) & 7u;
+    let octant = (states[state].words[34] >> 24u) & 7u;
     let steps = host_line_steps(octant);
     let y_major = octant < 4u;
-    let xend = bitcast<i32>(state.words[REX_STATE_HOST_XEND]) >> 11;
-    let yend = bitcast<i32>(state.words[REX_STATE_HOST_YEND]) >> 11;
+    let xend = bitcast<i32>(states[state].words[REX_STATE_HOST_XEND]) >> 11;
+    let yend = bitcast<i32>(states[state].words[REX_STATE_HOST_YEND]) >> 11;
     let adx = abs(xend - input.x);
     let ady = abs(yend - input.y);
     var major = max(adx, ady);
@@ -1407,9 +1413,9 @@ fn host_line_invocation(
         && (((draw_mode >> 10u) & 1u) != 0u || endpoint_skips.x);
     let skip_last = !single_step
         && (((draw_mode >> 11u) & 1u) != 0u || endpoint_skips.y);
-    let incr1 = i32(state.words[34] & 0x000fffffu);
-    let incr2 = bitcast<i32>((state.words[35] & 0x001fffffu) << 11u) >> 11u;
-    let round = (state.words[35] >> 24u) & 0xffu;
+    let incr1 = i32(states[state].words[34] & 0x000fffffu);
+    let incr2 = bitcast<i32>((states[state].words[35] & 0x001fffffu) << 11u) >> 11u;
+    let round = (states[state].words[35] >> 24u) & 0xffu;
     let straight_on_zero =
         ((round >> host_line_round_bit(octant)) & 1u) == 0u;
     let fast_clear = (command.flags & REX_FLAG_FAST_CLEAR) != 0u;
@@ -1424,7 +1430,7 @@ fn host_line_invocation(
                 pattern = host_pattern_bits(state, walk.pat_bit, walk.zpat_bit);
             }
             if pattern.draws {
-                var source = state.words[REX_STATE_SOURCE_COLOR];
+                var source = states[state].words[REX_STATE_SOURCE_COLOR];
                 if !fast_clear && shaded {
                     source = host_shade_source(state, walk.shade);
                 }
@@ -1432,7 +1438,7 @@ fn host_line_invocation(
                     source = (source & 0x00ffffffu) | 0xff000000u;
                 }
                 if pattern.background {
-                    source = state.words[REX_STATE_COLOR_BACK];
+                    source = states[state].words[REX_STATE_COLOR_BACK];
                 } else {
                     let fetched = host_fetch(state, command, walk.stream);
                     walk.stream = fetched.stream;
@@ -1480,26 +1486,26 @@ fn host_line_invocation(
     return walk;
 }
 
-fn host_line(state: RexStateSlot, command: RexCommand) {
+fn host_line(state: u32, command: RexCommand) {
     var walk = HostLineWalk(
-        bitcast<i32>(state.words[REX_STATE_HOST_XSTART]) >> 11,
-        bitcast<i32>(state.words[REX_STATE_HOST_YSTART]) >> 11,
-        bitcast<i32>((state.words[32] & 0x07ffffffu) << 5u) >> 5u,
+        bitcast<i32>(states[state].words[REX_STATE_HOST_XSTART]) >> 11,
+        bitcast<i32>(states[state].words[REX_STATE_HOST_YSTART]) >> 11,
+        bitcast<i32>((states[state].words[32] & 0x07ffffffu) << 5u) >> 5u,
         HostStream(
-            state.words[46],
-            state.words[45],
-            state.words[44],
-            state.words[REX_STATE_HOST_CURSOR],
-            state.words[REX_STATE_HOST_LENGTH],
+            states[state].words[46],
+            states[state].words[45],
+            states[state].words[44],
+            states[state].words[REX_STATE_HOST_CURSOR],
+            states[state].words[REX_STATE_HOST_LENGTH],
         ),
-        state.words[REX_STATE_PATTERN_BITS] & 0xffu,
-        (state.words[REX_STATE_PATTERN_BITS] >> 8u) & 0xffu,
-        state.words[REX_STATE_LINE_MODE] & 0xffu,
+        states[state].words[REX_STATE_PATTERN_BITS] & 0xffu,
+        (states[state].words[REX_STATE_PATTERN_BITS] >> 8u) & 0xffu,
+        states[state].words[REX_STATE_LINE_MODE] & 0xffu,
         ShadeDda(
-            state.words[REX_STATE_COLOR_RED],
-            state.words[REX_STATE_COLOR_ALPHA],
-            state.words[REX_STATE_COLOR_GREEN],
-            state.words[REX_STATE_COLOR_BLUE],
+            states[state].words[REX_STATE_COLOR_RED],
+            states[state].words[REX_STATE_COLOR_ALPHA],
+            states[state].words[REX_STATE_COLOR_GREEN],
+            states[state].words[REX_STATE_COLOR_BLUE],
         ),
     );
     walk = host_line_invocation(state, command, walk, true);
@@ -1517,27 +1523,27 @@ fn host_line(state: RexStateSlot, command: RexCommand) {
 }
 
 fn copy_physical(
-    state: RexStateSlot,
+    state: u32,
     walker: vec2<i32>,
     moved: bool,
 ) -> vec2<i32> {
-    let xywin = state.words[REX_STATE_XYWIN];
-    let xymove = state.words[REX_STATE_XYMOVE];
+    let xywin = states[state].words[REX_STATE_XYWIN];
+    let xymove = states[state].words[REX_STATE_XYMOVE];
     let move_x = select(0, high_i16(xymove), moved);
     let move_y = select(0, low_i16(xymove), moved);
     let absolute_x = walker.x + high_i16(xywin) + move_x;
     let absolute_y = walker.y + low_i16(xywin) + move_y;
-    let y_flip = ((state.words[REX_STATE_DRAW_MODE1] >> 6u) & 1u) != 0u;
+    let y_flip = ((states[state].words[REX_STATE_DRAW_MODE1] >> 6u) & 1u) != 0u;
     return vec2<i32>(
         absolute_x - REX_COORD_BIAS,
         select(absolute_y - REX_COORD_BIAS, REX_YFLIP_BASE - absolute_y, y_flip),
     );
 }
 
-fn copy_walker_position(state: RexStateSlot, px: i32, py: i32) -> vec2<i32> {
-    let xywin = state.words[REX_STATE_XYWIN];
-    let xymove = state.words[REX_STATE_XYMOVE];
-    let y_flip = ((state.words[REX_STATE_DRAW_MODE1] >> 6u) & 1u) != 0u;
+fn copy_walker_position(state: u32, px: i32, py: i32) -> vec2<i32> {
+    let xywin = states[state].words[REX_STATE_XYWIN];
+    let xymove = states[state].words[REX_STATE_XYMOVE];
+    let y_flip = ((states[state].words[REX_STATE_DRAW_MODE1] >> 6u) & 1u) != 0u;
     let absolute_y = select(py + REX_COORD_BIAS, REX_YFLIP_BASE - py, y_flip);
     return vec2<i32>(
         px + REX_COORD_BIAS - high_i16(xywin) - high_i16(xymove),
@@ -1546,17 +1552,17 @@ fn copy_walker_position(state: RexStateSlot, px: i32, py: i32) -> vec2<i32> {
 }
 
 fn copy_pixel_result(
-    state: RexStateSlot,
+    state: u32,
     source_word: u32,
     destination_word: u32,
     walker: vec2<i32>,
 ) -> u32 {
-    let mode = state.words[REX_STATE_DRAW_MODE1];
+    let mode = states[state].words[REX_STATE_DRAW_MODE1];
     let source = expand_destination(state, read_plane(state, source_word));
     if ((mode >> 18u) & 1u) != 0u {
         var destination = expand_destination(state, read_plane(state, destination_word));
         if ((mode >> 25u) & 1u) != 0u {
-            destination = state.words[REX_STATE_COLOR_BACK];
+            destination = states[state].words[REX_STATE_COLOR_BACK];
         }
         return compress_source_at(state, blend_colors(state, source, destination), walker);
     }
@@ -1565,7 +1571,7 @@ fn copy_pixel_result(
     return logic_operation(state, compressed_source, destination);
 }
 
-fn copy_pixel(state: RexStateSlot, command: RexCommand, walker: vec2<i32>) {
+fn copy_pixel(state: u32, command: RexCommand, walker: vec2<i32>) {
     let destination = copy_physical(state, walker, true);
     if destination.x < 0 || destination.y < 0
         || u32(destination.x) >= WRITE_WIDTH
@@ -1576,7 +1582,7 @@ fn copy_pixel(state: RexStateSlot, command: RexCommand, walker: vec2<i32>) {
     let destination_address =
         u32(destination.y) * PLANE_STRIDE + u32(destination.x);
     let destination_aux = aux[destination_address];
-    let cid_mask = (state.words[REX_STATE_CLIP_MODE] >> 9u) & 0xfu;
+    let cid_mask = (states[state].words[REX_STATE_CLIP_MODE] >> 9u) & 0xfu;
     if cid_mask != 0xfu
         && (cid_mask & (1u << (destination_aux & 3u))) == 0u {
         return;
@@ -1595,7 +1601,7 @@ fn copy_pixel(state: RexStateSlot, command: RexCommand, walker: vec2<i32>) {
         );
     }
 
-    let mask = state.words[REX_STATE_WRITE_MASK];
+    let mask = states[state].words[REX_STATE_WRITE_MASK];
     if (command.flags & REX_FLAG_WRITE_RGB) != 0u {
         let old = rgb[destination_address];
         let result = copy_pixel_result(state, source_word, old, walker);
@@ -1608,9 +1614,9 @@ fn copy_pixel(state: RexStateSlot, command: RexCommand, walker: vec2<i32>) {
     }
 }
 
-fn copy_fill(state: RexStateSlot, command: RexCommand) {
-    let mode = state.words[REX_STATE_DRAW_MODE0];
-    let octant = (state.words[34] >> 24u) & 7u;
+fn copy_fill(state: u32, command: RexCommand) {
+    let mode = states[state].words[REX_STATE_DRAW_MODE0];
+    let octant = (states[state].words[34] >> 24u) & 7u;
     let block = command.kind == REX_COMMAND_COPY_BLOCK;
     let x_step = select(1, -1, block && (octant & REX_OCTANT_XDEC) != 0u);
     var y_step = select(1, -1, block && (octant & REX_OCTANT_YDEC) != 0u);
@@ -1656,14 +1662,14 @@ fn copy_fill(state: RexStateSlot, command: RexCommand) {
 // result the walk would give there (copy_fill and copy_pixel). The source
 // is read in place, or from the snapshot when it overlaps the destination
 // (copy_mode on the CPU guarantees the walk would read it unwritten).
-fn copy_fill_lane(state: RexStateSlot, command: RexCommand, px: i32, py: i32) {
+fn copy_fill_lane(state: u32, command: RexCommand, px: i32, py: i32) {
     let walker = copy_walker_position(state, px, py);
     let back = copy_physical(state, walker, true);
     if back.x != px || back.y != py {
         return;
     }
-    let mode = state.words[REX_STATE_DRAW_MODE0];
-    let octant = (state.words[34] >> 24u) & 7u;
+    let mode = states[state].words[REX_STATE_DRAW_MODE0];
+    let octant = (states[state].words[34] >> 24u) & 7u;
     let block = command.kind == REX_COMMAND_COPY_BLOCK;
     let x_step = select(1, -1, block && (octant & REX_OCTANT_XDEC) != 0u);
     var y_step = select(1, -1, block && (octant & REX_OCTANT_YDEC) != 0u);
@@ -1703,7 +1709,7 @@ fn copy_fill_lane(state: RexStateSlot, command: RexCommand, px: i32, py: i32) {
     if suppressed || !in_bounds || !clip_allows(state, px, py) {
         return;
     }
-    let cid_mask = (state.words[REX_STATE_CLIP_MODE] >> 9u) & 0xfu;
+    let cid_mask = (states[state].words[REX_STATE_CLIP_MODE] >> 9u) & 0xfu;
     if cid_mask != 0xfu && (cid_mask & (1u << (aux_value & 3u))) == 0u {
         return;
     }
@@ -1720,7 +1726,7 @@ fn copy_fill_lane(state: RexStateSlot, command: RexCommand, px: i32, py: i32) {
             source_word = select(aux[source_address], rgb[source_address], rgb_source);
         }
     }
-    let mask = state.words[REX_STATE_WRITE_MASK];
+    let mask = states[state].words[REX_STATE_WRITE_MASK];
     if (command.flags & REX_FLAG_WRITE_RGB) != 0u {
         let result = copy_pixel_result(state, source_word, rgb_value, walker);
         rgb_value = (rgb_value & ~mask) | (result & mask);
@@ -1733,7 +1739,7 @@ fn copy_fill_lane(state: RexStateSlot, command: RexCommand, px: i32, py: i32) {
     }
 }
 
-fn copy_line(state: RexStateSlot, command: RexCommand) {
+fn copy_line(state: u32, command: RexCommand) {
     let y_major = (command.flags & REX_FLAG_LINE_Y_MAJOR) != 0u;
     let decreasing = (command.flags & REX_FLAG_LINE_MAJOR_DECREASING) != 0u;
     for (var index = 0u; index < command.payload_words; index++) {
@@ -1776,7 +1782,7 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
         || command.kind == REX_COMMAND_HOST_A_LINE;
     if host_command {
         if lane == 0u {
-            let state = states[command.state_slot];
+            let state = command.state_slot;
             if command.kind == REX_COMMAND_HOST_BLOCK
                 || command.kind == REX_COMMAND_HOST_SPAN {
                 host_fill(state, command);
@@ -1792,12 +1798,12 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
         || command.kind == REX_COMMAND_COPY_F_LINE
         || command.kind == REX_COMMAND_COPY_A_LINE;
     if copy_fill_command && (command.flags & REX_FLAG_COPY_PARALLEL) != 0u {
-        copy_fill_lane(states[command.state_slot], command, px, py);
+        copy_fill_lane(command.state_slot, command, px, py);
         return;
     }
     if copy_fill_command || copy_line_command {
         if lane == 0u {
-            let state = states[command.state_slot];
+            let state = command.state_slot;
             if copy_fill_command {
                 copy_fill(state, command);
             } else {
@@ -1814,7 +1820,7 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
         || command.kind == REX_COMMAND_A_LINE;
     var covered = false;
     var use_background = false;
-    let state = states[command.state_slot];
+    let state = command.state_slot;
     if fill {
         let position = fill_position(state, command, px, py);
         covered = position.covered;
@@ -1842,20 +1848,20 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
     if covered && in_bounds
         && px >= command.dst_x0 && px <= command.dst_x1
         && py >= command.dst_y0 && py <= command.dst_y1 {
-        let cid_mask = (state.words[REX_STATE_CLIP_MODE] >> 9u) & 0xfu;
+        let cid_mask = (states[state].words[REX_STATE_CLIP_MODE] >> 9u) & 0xfu;
         let cid_allows = (command.flags & REX_FLAG_READ_AUX) == 0u
             || (cid_mask & (1u << (aux_value & 3u))) != 0u;
         if !clip_allows(state, px, py) || !cid_allows {
             return;
         }
-        let mask = state.words[REX_STATE_WRITE_MASK];
-        var foreground_source = state.words[REX_STATE_SOURCE_COLOR];
+        let mask = states[state].words[REX_STATE_WRITE_MASK];
+        var foreground_source = states[state].words[REX_STATE_SOURCE_COLOR];
         if (command.flags & REX_FLAG_SHADED) != 0u {
             foreground_source = shade_source(state, command, line, px, py);
         }
         let raw_source = select(
             foreground_source,
-            state.words[REX_STATE_COLOR_BACK],
+            states[state].words[REX_STATE_COLOR_BACK],
             use_background,
         );
         if (command.flags & REX_FLAG_WRITE_RGB) != 0u {
