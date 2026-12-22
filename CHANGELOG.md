@@ -35,8 +35,10 @@ hashes are given where a change is easiest to understand by reading the commit.
 - `[graphics] raster = "wgpu"` works on macOS: Newport, IMPACT and VPro accept Metal (checked on Apple silicon: each
   board's GPU tests and its PROM's screen, identical to the CPU raster's; on Newport also an IRIX 6.5 desktop). In the Mac app such a machine's frames stay
   on the GPU up to the window. A GPU that cannot run the rasters, such as the iOS simulator's, is refused at start.
-- Newport's GPU raster draws floods of small primitives (scrolling text) about three times faster: a recorded xterm
-  scroll replays in 1.9 s on an Apple M1 where it took 6.0 s (the CPU raster takes 1.3 s).
+- Newport's GPU raster draws floods of small primitives (scrolling text) about four times faster: a recorded xterm
+  scroll replays in 1.5 s on an Apple M1 where it took 6.0 s (the CPU raster takes 1.3 s). The binning step all three
+  GPU rasters share costs a third to a quarter of what it did.
+- VPro's GPU raster on Metal no longer draws a pixel one colour step off in rare blended or stippled triangles.
 - A machine with only its second Newport listed (what the dual-head switch writes) has its main board again; since
   late November it started with none and showed nothing.
 - A window hidden behind others no longer comes back black or a frame behind when the guest's screen is still.
