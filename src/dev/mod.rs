@@ -53,6 +53,7 @@ pub mod sflash;
 pub mod xbow;
 pub mod bridge;
 pub mod xio_pci;
+pub mod evo;
 pub use iris_base::w1;
 
 pub mod camera;
