@@ -27,6 +27,10 @@ hashes are given where a change is easiest to understand by reading the commit.
   touch, trackpad, mouse and keyboard input with a keys bar, and mouse capture with the iPad pointer locked; disk images picked from the Files app; a running machine
   is suspended when the app goes to the background and offered for resume. Interpreter only. Built and run in the
   iOS simulator; not yet run on an iPad.
+- The iPad app also runs on iPhones: the library and the machine are two pages, the navigation bar keeps two buttons
+  and leaves the rest to More, and the keys bar scrolls sideways. Run in the iOS simulator only so far.
+- On iPad and iPhone, pinching the guest's screen zooms in (two fingers then move the picture), and the screen and
+  bars move up above the on-screen keyboard.
 - The App Store workflow builds the iPad app too (`platform`: macos, ipad or both) and uploads it to TestFlight, as
   the same App Store app as the Mac one.
 - An Android app (`iris-gui/frontends/android`) for tablets, foldables and Chromebooks, with the iPad app's features,

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build iris-uikit and wrap it in "IRIS.app" for an iPad, or for the iOS
-# simulator, and optionally install it.
+# Build iris-uikit and wrap it in "IRIS.app" for an iPad or iPhone, or for
+# the iOS simulator, and optionally install it.
 #
 #   iris-gui/frontends/uikit/scripts/bundle.sh [options]
 #
@@ -13,11 +13,12 @@
 #   --sign IDENTITY         codesign identity for a device ("Apple Development: ...")
 #   --provisioning-profile F   the .mobileprovision to embed (device builds)
 #   --install [DEVICE]      install it: on the booted simulator (or the one named),
-#                           or with devicectl on the iPad named (see
+#                           or with devicectl on the iPad or iPhone named (see
 #                           `xcrun devicectl list devices`)
 #   --out DIR               where IRIS.app goes (default: dist/ios or dist/ios-sim)
-#   --iphone                also run on iPhones (the layout is the iPad's; for the
-#                           phone-shaped simulators some Xcode installs bring)
+#   --ipad-only             leave iPhones out (UIDeviceFamily 2 alone). App Store
+#                           Connect does not let a later build drop a device
+#                           family an approved one had
 #   --ipa                   also make IRIS.ipa beside it, for App Store Connect
 #                           (sign with an Apple Distribution identity and an App
 #                           Store profile; upload with Transporter or
@@ -42,7 +43,7 @@ INSTALL=0
 DEVICE=""
 OUT=""
 FEATURES=lightning
-IPHONE=0
+IPHONE=1
 IPA=0
 VERSION="0.1.0"
 BUILD=""
@@ -58,7 +59,8 @@ while [ $# -gt 0 ]; do
             INSTALL=1; shift
             if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then DEVICE="$1"; shift; fi ;;
         --out) OUT="$2"; shift 2 ;;
-        --iphone) IPHONE=1; shift ;;
+        --ipad-only) IPHONE=0; shift ;;
+        --iphone) shift ;;  # the default now; still taken
         --ipa) IPA=1; shift ;;
         --version) VERSION="$2"; shift 2 ;;
         --build-version) BUILD="$2"; shift 2 ;;
@@ -142,6 +144,12 @@ cat > "$APP/Info.plist" <<PLIST
     <key>UIApplicationSupportsIndirectInputEvents</key><true/>
     <key>UIFileSharingEnabled</key><true/>
     <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
     <key>UISupportedInterfaceOrientations~ipad</key>
     <array>
         <string>UIInterfaceOrientationLandscapeLeft</string>
@@ -226,7 +234,7 @@ if [ "$INSTALL" = 1 ]; then
     if [ "$SIM" = 1 ]; then
         xcrun simctl install "${DEVICE:-booted}" "$APP"
     else
-        [ -n "$DEVICE" ] || { echo "bundle.sh: --install needs the iPad's name or id" >&2; exit 2; }
+        [ -n "$DEVICE" ] || { echo "bundle.sh: --install needs the device's name or id" >&2; exit 2; }
         xcrun devicectl device install app --device "$DEVICE" "$APP"
     fi
 fi

@@ -9,6 +9,11 @@
 //! three-finger taps (right and middle button) do not press the left one
 //! first. A trackpad or mouse click presses its own button at once.
 //!
+//! Two fingers pinching zoom the picture in, up to two points a guest pixel,
+//! which is what makes an Indy's 1280 x 1024 readable on an iPhone. While it
+//! is zoomed in, two fingers dragged (or a trackpad's scrolling) move it
+//! about and do not turn the guest's wheel; pinching back out fits it again.
+//!
 //! The view is the first responder while the screen shows, so a hardware
 //! keyboard's keys arrive here as presses and go to the guest as physical
 //! keys. [`KeyInputView`] is the on-screen keyboard's way in.
@@ -31,7 +36,7 @@ use objc2_metal::{
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use objc2_ui_kit::{
-    UIColor, UIEvent, UIEventButtonMask, UIGestureRecognizer, UIGestureRecognizerState, UIHoverGestureRecognizer,
+    UIColor, UIEvent, UIEventButtonMask, UIGestureRecognizer, UIGestureRecognizerDelegate, UIGestureRecognizerState, UIHoverGestureRecognizer,
     UIKeyInput, UIPress, UIPressesEvent, UIResponder, UITapGestureRecognizer, UITextAutocapitalizationType,
     UITextAutocorrectionType, UITextInputTraits, UITextSpellCheckingType, UITouch, UITouchType, UIView,
 };
@@ -103,6 +108,22 @@ type Texture = (Retained<ProtocolObject<dyn MTLTexture>>, usize, usize);
 /// The gap between two heads, in points.
 const HEAD_GAP: f32 = 8.0;
 
+/// How far a pinch zooms in: this many points to a guest pixel.
+const ZOOM_POINTS_PER_PIXEL: f32 = 2.0;
+
+/// Where a picture of length `len` starting at `start`, zoomed by `z` and
+/// moved by `o`, may sit along a view of length `view`: centred when it is
+/// shorter than the view, and otherwise covering it from end to end.
+/// Returns the `o` that puts it there.
+fn clamp_axis(o: f32, z: f32, start: f32, len: f32, view: f32) -> f32 {
+    let shown = z * len;
+    if shown <= view {
+        (view - shown) / 2.0 - z * start
+    } else {
+        o.clamp(view - z * (start + len), -z * start)
+    }
+}
+
 pub struct State {
     gpu: Option<Gpu>,
     /// Each head's picture: head 0, and head 1 with a second Newport.
@@ -119,6 +140,11 @@ pub struct State {
     /// The guest pixel the pointer was last put on, for the wheel.
     at: Cell<(i32, i32)>,
     touch: Cell<Option<Touch>>,
+    /// The pinch zoom (1.0: as `picture_rect` lays it out) and, when zoomed
+    /// in, how far the zoomed layout is moved, in points: a layout point `p`
+    /// is drawn at `zoom * p + pan`.
+    zoom: Cell<f32>,
+    pan: Cell<(f32, f32)>,
     /// Frames taken, and the lit (not black) pixels in the last band, for
     /// the test script's `log`.
     frames: Cell<(u64, usize)>,
@@ -162,6 +188,8 @@ define_class!(
             let layer = self.metal();
             layer.setContentsScale(scale);
             layer.setDrawableSize(CGSize::new((b.width * scale).max(1.0), (b.height * scale).max(1.0)));
+            // A turned or resized view: keep the zoomed picture inside it.
+            self.set_zoom(self.ivars().zoom.get(), self.ivars().pan.get());
             self.draw();
         }
 
@@ -247,7 +275,8 @@ define_class!(
             self.click(g, MIDDLE);
         }
 
-        /// Scrolling: the guest's wheel, where its pointer is.
+        /// Scrolling: the guest's wheel, where its pointer is; or, zoomed
+        /// in, moving the picture about.
         #[unsafe(method(scroll:))]
         fn scroll(&self, g: &objc2_ui_kit::UIPanGestureRecognizer) {
             if !matches!(g.state(), UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed) {
@@ -255,8 +284,33 @@ define_class!(
             }
             let t = g.translationInView(Some(self));
             g.setTranslation_inView(CGPoint::new(0.0, 0.0), Some(self));
+            let zoom = self.ivars().zoom.get();
+            if zoom > 1.0 {
+                let (ox, oy) = self.ivars().pan.get();
+                self.set_zoom(zoom, (ox + t.x as f32, oy + t.y as f32));
+                self.draw();
+                return;
+            }
             let (x, y) = self.ivars().at.get();
             crate::app::display(DisplayAction::PointerAt { x, y, buttons: 0, wheel_lines: 0.0, wheel_points: -t.y as f32 });
+        }
+
+        /// Two fingers pinching: zoom about the point between them.
+        #[unsafe(method(pinch:))]
+        fn pinch(&self, g: &objc2_ui_kit::UIPinchGestureRecognizer) {
+            if !matches!(g.state(), UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed) {
+                return;
+            }
+            let by = g.scale() as f32;
+            g.setScale(1.0);
+            let c = g.locationInView(Some(self));
+            let old = self.ivars().zoom.get();
+            let new = (old * by).clamp(1.0, self.max_zoom());
+            // What was under the fingers stays under them.
+            let (ox, oy) = self.ivars().pan.get();
+            let k = new / old;
+            self.set_zoom(new, (c.x as f32 - (c.x as f32 - ox) * k, c.y as f32 - (c.y as f32 - oy) * k));
+            self.draw();
         }
 
         /// A trackpad or mouse moving with no button held.
@@ -267,6 +321,19 @@ define_class!(
                     send_at(x, y, 0);
                 }
             }
+        }
+    }
+
+    /// The pinch and the two-finger drag work together: fingers that zoom
+    /// also move the picture.
+    unsafe impl UIGestureRecognizerDelegate for DisplayView {
+        #[unsafe(method(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:))]
+        fn simultaneously(&self, a: &UIGestureRecognizer, b: &UIGestureRecognizer) -> bool {
+            let two_finger = |g: &UIGestureRecognizer| {
+                g.downcast_ref::<objc2_ui_kit::UIPinchGestureRecognizer>().is_some()
+                    || g.downcast_ref::<objc2_ui_kit::UIPanGestureRecognizer>().is_some()
+            };
+            two_finger(a) && two_finger(b)
         }
     }
 );
@@ -292,6 +359,8 @@ impl DisplayView {
             at: Cell::new((0, 0)),
             hider: RefCell::new(None),
             touch: Cell::new(None),
+            zoom: Cell::new(1.0),
+            pan: Cell::new((0.0, 0.0)),
             frames: Cell::new((0, 0)),
         };
         let this = mtm.alloc::<DisplayView>().set_ivars(state);
@@ -321,7 +390,11 @@ impl DisplayView {
             pan.setAllowedScrollTypesMask(objc2_ui_kit::UIScrollTypeMask::All);
             pan.setMinimumNumberOfTouches(2);
             pan.setMaximumNumberOfTouches(2);
+            pan.setDelegate(Some(ProtocolObject::from_ref(&*v)));
             v.addGestureRecognizer(&pan);
+            let pinch = objc2_ui_kit::UIPinchGestureRecognizer::initWithTarget_action(mtm.alloc(), Some(&v), Some(objc2::sel!(pinch:)));
+            pinch.setDelegate(Some(ProtocolObject::from_ref(&*v)));
+            v.addGestureRecognizer(&pinch);
             let hider: Retained<PointerHider> = msg_send![super(mtm.alloc::<PointerHider>().set_ivars(())), init];
             let interaction = objc2_ui_kit::UIPointerInteraction::initWithDelegate(mtm.alloc(), Some(ProtocolObject::from_ref(&*hider)));
             v.addInteraction(ProtocolObject::from_ref(&*interaction));
@@ -369,7 +442,7 @@ impl DisplayView {
     fn to_guest(&self, p: CGPoint) -> Option<(i32, i32)> {
         let tex = self.ivars().textures[0].borrow();
         let (_, w, h) = tex.as_ref()?;
-        let ((x, y), (dw, dh), _) = self.picture_rect(0, *w as f32, *h as f32);
+        let ((x, y), (dw, dh), _) = self.shown_rect(0, *w as f32, *h as f32);
         if dw <= 0.0 || dh <= 0.0 {
             return None;
         }
@@ -419,6 +492,68 @@ impl DisplayView {
         ((ax + (aw - dw) / 2.0, ay + (ah - dh) / 2.0), (dw, dh), integer)
     }
 
+    /// `picture_rect` as it is drawn: zoomed and moved by the pinch. A
+    /// zoomed picture is never at a whole multiple.
+    fn shown_rect(&self, head: usize, w: f32, h: f32) -> ((f32, f32), (f32, f32), bool) {
+        let ((x, y), (dw, dh), integer) = self.picture_rect(head, w, h);
+        let z = self.ivars().zoom.get();
+        if z <= 1.0 {
+            return ((x, y), (dw, dh), integer);
+        }
+        let (ox, oy) = self.ivars().pan.get();
+        ((z * x + ox, z * y + oy), (z * dw, z * dh), false)
+    }
+
+    /// The pictures' bounding box as laid out without zoom, and head 0's
+    /// points per guest pixel there. `None` with no picture yet.
+    fn layout_box(&self) -> Option<((f32, f32), (f32, f32), f32)> {
+        let mut found: Option<((f32, f32), (f32, f32), f32)> = None;
+        for head in 0..self.ivars().heads.get() {
+            let Some((w, h)) = self.ivars().textures[head].borrow().as_ref().map(|(_, w, h)| (*w as f32, *h as f32)) else { continue };
+            let ((x, y), (dw, dh), _) = self.picture_rect(head, w, h);
+            found = Some(match found {
+                None => ((x, y), (dw, dh), dw / w),
+                Some(((fx, fy), (fw, fh), per)) => {
+                    let (x0, y0) = (fx.min(x), fy.min(y));
+                    ((x0, y0), ((fx + fw).max(x + dw) - x0, (fy + fh).max(y + dh) - y0), per)
+                }
+            });
+        }
+        found
+    }
+
+    /// The most a pinch zooms in: to `ZOOM_POINTS_PER_PIXEL`, and not at
+    /// all where the picture is already drawn that large.
+    fn max_zoom(&self) -> f32 {
+        match self.layout_box() {
+            Some((_, _, per)) if per > 0.0 => (ZOOM_POINTS_PER_PIXEL / per).max(1.0),
+            _ => 1.0,
+        }
+    }
+
+    /// Set the zoom and where the zoomed picture sits, kept inside the view:
+    /// no edge of the picture is pulled away from the view's edge.
+    fn set_zoom(&self, zoom: f32, pan: (f32, f32)) {
+        let st = self.ivars();
+        let zoom = zoom.clamp(1.0, self.max_zoom());
+        let Some(((x, y), (w, h), _)) = self.layout_box().filter(|_| zoom > 1.0) else {
+            st.zoom.set(1.0);
+            st.pan.set((0.0, 0.0));
+            return;
+        };
+        let b = self.bounds().size;
+        st.zoom.set(zoom);
+        st.pan.set((clamp_axis(pan.0, zoom, x, w, b.width as f32), clamp_axis(pan.1, zoom, y, h, b.height as f32)));
+    }
+
+    /// The zoom, for the test script's `zoom` step: about the view's middle.
+    pub fn zoom_to(&self, zoom: f32) {
+        let b = self.bounds().size;
+        let (cx, cy) = (b.width as f32 / 2.0, b.height as f32 / 2.0);
+        self.set_zoom(zoom, (cx - cx * zoom, cy - cy * zoom));
+        self.draw();
+    }
+
     /// How many heads to draw, side by side.
     pub fn set_heads(&self, n: usize) {
         let n = n.clamp(1, 2);
@@ -426,6 +561,7 @@ impl DisplayView {
             if n == 1 {
                 *self.ivars().textures[1].borrow_mut() = None;
             }
+            self.set_zoom(1.0, (0.0, 0.0));
             self.draw();
         }
     }
@@ -479,7 +615,12 @@ impl DisplayView {
             };
             d.setUsage(MTLTextureUsage::ShaderRead);
             match g.device.newTextureWithDescriptor(&d) {
-                Some(t) => *tex = Some((t, w, h)),
+                Some(t) => {
+                    *tex = Some((t, w, h));
+                    // Another resolution: the zoom was for the old one.
+                    st.zoom.set(1.0);
+                    st.pan.set((0.0, 0.0));
+                }
                 None => {
                     sink.recycle(frame);
                     return false;
@@ -513,7 +654,13 @@ impl DisplayView {
         let (frames, lit) = self.ivars().frames.get();
         let size = self.ivars().textures[0].borrow().as_ref().map(|(_, w, h)| (*w, *h));
         let b = self.bounds().size;
-        format!("display {:.0}x{:.0} pt: {frames} frames, picture {size:?}, last band {lit} lit pixels", b.width, b.height)
+        format!(
+            "display {:.0}x{:.0} pt: {frames} frames, picture {size:?}, zoom {:.2} of {:.2}, last band {lit} lit pixels",
+            b.width,
+            b.height,
+            self.ivars().zoom.get(),
+            self.max_zoom()
+        )
     }
 
     /// Forget the picture (a new run starts black).
@@ -521,6 +668,7 @@ impl DisplayView {
         for t in &self.ivars().textures {
             *t.borrow_mut() = None;
         }
+        self.set_zoom(1.0, (0.0, 0.0));
         self.draw();
     }
 
@@ -546,7 +694,7 @@ impl DisplayView {
             let slot = st.textures[head].borrow();
             let Some((tex, w, h)) = slot.as_ref() else { continue };
             let scale = self.contentScaleFactor();
-            let ((x, y), (dw, dh), integer) = self.picture_rect(head, *w as f32, *h as f32);
+            let ((x, y), (dw, dh), integer) = self.shown_rect(head, *w as f32, *h as f32);
             let nearest = st.sizing.get().1.unwrap_or(integer);
             enc.setViewport(MTLViewport {
                 originX: (x as f64 * scale).round(),

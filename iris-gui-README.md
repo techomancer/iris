@@ -512,12 +512,13 @@ Build and run it from a checkout with `cargo run -p iris-gui-appkit`, or
 make the app with `iris-gui/frontends/appkit/scripts/bundle.sh` (see the
 script's `--help`).
 
-### The iPad app
+### The iPad and iPhone app
 
-The iPad app (`iris-gui/frontends/uikit`, UIKit over the same controllers as
-the Mac app) needs iPadOS 17 or later, on any iPad: an A-series chip is
-enough, since the CPU always runs interpreted (iPadOS allows no JIT). It has
-what the Mac app has, laid out for an iPad:
+The iPad and iPhone app (`iris-gui/frontends/uikit`, UIKit over the same
+controllers as the Mac app) needs iOS or iPadOS 17 or later, on any iPad or
+iPhone: an A-series chip is enough, since the CPU always runs interpreted
+(iOS allows no JIT). It has what the Mac app has, laid out for an iPad; what
+differs on an iPhone follows the list.
 
 - **The library** is the sidebar: folders and families, a long press for a
   machine's commands, **New Machine** and **New Folder** at its top. In a
@@ -550,6 +551,10 @@ what the Mac app has, laid out for an iPad:
   dragged scroll. A trackpad or mouse moves the pointer, clicks with its
   own buttons and scrolls; the iPad's own pointer hides over the guest's
   screen, so only the guest's is seen.
+- **Zoom.** Pinch the guest's screen to zoom in, up to two points for each
+  guest pixel. While it is zoomed in, two fingers dragged (or a trackpad's
+  scrolling) move the picture about and do not scroll the guest; pinch back
+  out to fit it again.
 - **Capture.** With a mouse or trackpad connected, the capture button in the
   keys bar (or Capture in the More menu) locks the iPad's pointer and sends
   the mouse's own movement to the guest, as a captured mouse does on the
@@ -560,7 +565,8 @@ what the Mac app has, laid out for an iPad:
 - **Keyboard.** A hardware keyboard's keys go to the guest by position. The
   keys bar above the status bar has Esc, Ctrl, Alt, Shift and the Windows/
   Command key as latches (tap to hold, tap again to let go), Ctrl+Alt+Del,
-  F1 to F12, and the on-screen keyboard, which types US keys.
+  F1 to F12, and the on-screen keyboard, which types US keys. The screen
+  and the bars move up above the on-screen keyboard while it shows.
 - **Files.** Machines and disks live in the app's Documents folder, which the
   Files app shows as *On My iPad › IRIS* and Finder shows under the iPad's
   Files tab: copy a machine's folder from a Mac into `machines/`. Disk
@@ -573,21 +579,31 @@ what the Mac app has, laid out for an iPad:
   the disks agree. Back in IRIS (or after iPadOS ended it), it offers to
   resume the machine from that state.
 
-Not on the iPad: the JITs, the camera test and the IndyCam (no camera
+**On an iPhone** (and in an iPad's narrowest Split View) the library and the
+machine are two pages: the app opens on the library, picking a machine goes
+to its page, and the back button returns. The navigation bar keeps Settings
+and Power On for a stopped machine, the disc menu and Shut Down for a running
+one; the other toolbar buttons are in **More**, and the keys bar scrolls
+sideways to reach its last keys. The guest's screen is fitted
+to the phone, so pinch to zoom in to read it, and turn the phone sideways for
+a larger picture.
+
+Not on the iPad or iPhone: the JITs, the camera test and the IndyCam (no camera
 backend yet), PCAP networking, host OpenGL, the Ultra64 board, the detached
 display window, and Show in Finder.
 
 Build and install with `iris-gui/frontends/uikit/scripts/bundle.sh` (it needs
 `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`). `--sim
---install` puts it on the booted simulator. For an iPad, sign in to Xcode
+--install` puts it on the booted simulator. The app runs on both iPads and
+iPhones; `--ipad-only` leaves iPhones out. For a device, sign in to Xcode
 with your Apple ID, let Xcode make a development provisioning profile for
 the bundle id (`io.github.danifunker.iris`, the App Store app's, which only
 its team can sign; anyone else passes their own with `--bundle-id`),
-turn on Developer Mode on the iPad, and run
+turn on Developer Mode on the device, and run
 
 ```sh
 iris-gui/frontends/uikit/scripts/bundle.sh --sign "Apple Development: ..." \
-    --provisioning-profile PROFILE.mobileprovision --install "iPad name"
+    --provisioning-profile PROFILE.mobileprovision --install "device name"
 ```
 
 For App Store Connect, sign with an Apple Distribution identity and an App
