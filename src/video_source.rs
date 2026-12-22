@@ -58,6 +58,8 @@ pub struct Field {
 pub trait VideoSource: Send + Sync {
     fn standard(&self) -> VideoStandard;
     fn next_field(&self) -> Field;
+    /// It has a picture: a camera takes a moment to give its first.
+    fn ready(&self) -> bool { true }
     /// One-line status string for the monitor `vino status` command.
     fn status(&self) -> String { "no status available".to_string() }
 }
@@ -104,6 +106,8 @@ impl VideoSource for CdmcAdjustedSource {
 
 pub struct BlackSource {
     standard: VideoStandard,
+    /// The size of a field.
+    size:     (u32, u32),
     state:    Mutex<BlackState>,
 }
 
@@ -114,8 +118,13 @@ struct BlackState {
 
 impl BlackSource {
     pub fn new(standard: VideoStandard) -> Self {
+        Self::with_field_size(standard, standard.field_size())
+    }
+
+    pub fn with_field_size(standard: VideoStandard, size: (u32, u32)) -> Self {
         Self {
             standard,
+            size,
             state: Mutex::new(BlackState {
                 next_due: Instant::now(),
                 parity:   FieldParity::Even,
@@ -129,7 +138,7 @@ impl VideoSource for BlackSource {
 
     fn next_field(&self) -> Field {
         let period = self.standard.field_period();
-        let (w, h) = self.standard.field_size();
+        let (w, h) = self.size;
 
         let (parity, due) = {
             let mut s  = self.state.lock();
@@ -163,6 +172,8 @@ impl VideoSource for BlackSource {
 
 pub struct TestPatternSource {
     standard: VideoStandard,
+    /// The size of a field.
+    size:     (u32, u32),
     state:    Mutex<TestState>,
 }
 
@@ -174,8 +185,13 @@ struct TestState {
 
 impl TestPatternSource {
     pub fn new(standard: VideoStandard) -> Self {
+        Self::with_field_size(standard, standard.field_size())
+    }
+
+    pub fn with_field_size(standard: VideoStandard, size: (u32, u32)) -> Self {
         Self {
             standard,
+            size,
             state: Mutex::new(TestState {
                 next_due: Instant::now(),
                 counter:  0,
@@ -190,7 +206,7 @@ impl VideoSource for TestPatternSource {
 
     fn next_field(&self) -> Field {
         let period = self.standard.field_period();
-        let (w, h) = self.standard.field_size();
+        let (w, h) = self.size;
 
         let (counter, parity, due) = {
             let mut s = self.state.lock();
