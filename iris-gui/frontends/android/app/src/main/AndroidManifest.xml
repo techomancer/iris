@@ -31,10 +31,40 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|touchscreen|layoutDirection|colorMode"
             android:exported="true"
             android:launchMode="singleTask"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="adjustResize|stateUnchanged">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- A disk image shared by another app. Android knows most of them
+                 only as unknown data; IRIS checks the name. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/x-iso9660-image" />
+                <data android:mimeType="application/x-cd-image" />
+                <data android:mimeType="application/x-raw-disk-image" />
+                <data android:mimeType="application/vnd.efi.iso" />
+                <data android:mimeType="application/vnd.efi.img" />
+            </intent-filter>
+            <!-- Opened: only what is known to be an image, so that IRIS is not
+                 offered for every unknown file. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/x-iso9660-image" />
+                <data android:mimeType="application/x-cd-image" />
+                <data android:mimeType="application/x-raw-disk-image" />
+                <data android:mimeType="application/vnd.efi.iso" />
+                <data android:mimeType="application/vnd.efi.img" />
+            </intent-filter>
+            <!-- A CHD has no type of its own; some file apps give its name. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:host="*" android:mimeType="application/octet-stream" android:pathPattern=".*\\.chd" />
             </intent-filter>
             <layout android:defaultWidth="1200dp" android:defaultHeight="800dp" android:minWidth="360dp" android:minHeight="320dp" />
         </activity>

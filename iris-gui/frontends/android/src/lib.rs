@@ -13,6 +13,7 @@
 #[macro_use]
 extern crate iris_gui_core;
 
+pub mod incoming;
 pub mod json;
 pub mod keys;
 pub mod shell;

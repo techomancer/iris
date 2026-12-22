@@ -30,7 +30,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 - The App Store workflow builds the iPad app too (`platform`: macos, ipad or both) and uploads it to TestFlight, as
   the same App Store app as the Mac one.
 - An Android app (`iris-gui/frontends/android`) for tablets, foldables and Chromebooks, with the iPad app's features,
-  the JITs, and pinch to zoom; wgpu draws the guest straight into the window. Run in an emulator, not yet on a device.
+  the JITs, and pinch to zoom; wgpu draws the guest straight into the window. A disk image shared from another app goes
+  to a new machine or one you have. Run in an emulator and on one phone; not yet on a tablet or a Chromebook.
 - A Google Play workflow (`play.yml`, manual) builds the signed Android bundle and puts it on a testing track.
 - Environment variables are renamed to `IRIS_<AREA>_<WHAT>`, with no old names kept; switches that were `IRIS_NO_…`
   are now on by default and turned off with `0` (`IRIS_IDLE=0`, `IRIS_GFX_JIT=0`). `iris --env` prints the ones set,

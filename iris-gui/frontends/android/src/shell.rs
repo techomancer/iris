@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use iris::config::ScsiKind;
 use iris_gui_core::controller::app::{AppAction, AppController, GroupKey, RowDot};
 use iris_gui_core::controller::bench::{BenchAction, BenchController, ResultRow};
 use iris_gui_core::controller::commands::{self, menu as m, MenuEntry, ShellCommand};
@@ -29,10 +30,12 @@ use iris_gui_core::controller::new_machine::{self, field as wizard, NewMachineSp
 use iris_gui_core::controller::preferences;
 use iris_gui_core::controller::serial::SerialAction;
 use iris_gui_core::controller::session::{LightState, LightTarget, Picture, RunState, SessionAction};
-use iris_gui_core::controller::settings::{self, control_id, field as fid, part, Field, FieldKind, ForwardRow, Section, Value};
+use iris_gui_core::controller::settings::{self, control_id, field as fid, part, DiskEdit, Field, FieldKind, ForwardRow, Section, SettingsAction, Value};
 use iris_gui_core::controller::{Answer, ChoiceSpec, Controller, Effect, Enabled, Notify, PickSpec, TextSpec};
+use iris_gui_core::model::settings::GuiSettings;
 use serde_json::{json, Map, Value as J};
 
+use crate::incoming::{self, Medium, Offer};
 use crate::json::{self, entry, field, fields, icon, machine_icon, rule, severity, submenu, with_enabled};
 
 /// Ids of the panels' controls, reported like any setting.
@@ -56,6 +59,8 @@ pub const SUSPENDED: &str = "suspended";
 /// The resume question's purpose, and the Diagnostics alert's.
 const RESUME: &str = "shell.resume";
 const DIAGNOSTICS: &str = "shell.diagnostics";
+const OFFER_MEDIUM: &str = "shell.offer-medium";
+const OFFER_MACHINE: &str = "shell.offer-machine";
 
 /// The folders in the library's own where files that come from or go to the
 /// rest of the device are kept: Android gives an app no paths outside it.
@@ -107,6 +112,8 @@ pub struct Shell {
     /// A mouse or trackpad is attached: there is something to capture.
     mouse: bool,
     asking_resume: bool,
+    /// An image another app gave, while its questions are asked.
+    offer: Option<Offer>,
 }
 
 fn enabled(app: &AppController, id: &str, label: String) -> J {
@@ -162,6 +169,7 @@ impl Shell {
             foreground: false,
             mouse: false,
             asking_resume: false,
+            offer: None,
         };
         s.follow();
         s
@@ -229,6 +237,8 @@ impl Shell {
                 }
             }
             "copy-failed" => self.toast(t!("android-copy-failed", error = arg)),
+            "offer-image" => self.offer_image(arg),
+            "not-an-image" => self.toast(t!("android-not-an-image", file = arg)),
             "background" => self.background(),
             "foreground" => self.foreground = true,
             "toast" => self.events.push(json!({ "do": "toast", "text": arg })),
@@ -508,6 +518,161 @@ impl Shell {
         }
     }
 
+    // ---- An image from another app ----------------------------------------------
+
+    fn offer_image(&mut self, arg: &str) {
+        let Ok(v) = serde_json::from_str::<J>(arg) else { return };
+        let Some(path) = v["path"].as_str().map(PathBuf::from) else { return };
+        // The latest one shared is the one meant.
+        self.questions.retain(|(_, e)| !matches!(e, Effect::Choose(c) if c.purpose == OFFER_MEDIUM || c.purpose == OFFER_MACHINE));
+        self.decline_offer();
+        let offer = Offer { medium: incoming::medium(&path), path, fresh: v["fresh"] == json!(true), machines: Vec::new(), new_first: false };
+        let (known, name) = (offer.medium.is_some(), offer.name());
+        self.offer = Some(offer);
+        if known {
+            return self.offer_machines();
+        }
+        self.ask(Effect::Choose(ChoiceSpec {
+            purpose: OFFER_MEDIUM,
+            title: name,
+            message: t!("android-image-medium"),
+            choices: vec![t!("android-image-hard-disk"), t!("android-image-disc"), t!("common-cancel")],
+            dismiss: 2,
+            default: None,
+            destructive: Vec::new(),
+        }));
+    }
+
+    /// Ask which machine gets it. While one runs only its CD-ROM drive can
+    /// take anything; an image that has nowhere to go now is kept for later.
+    fn offer_machines(&mut self) {
+        let idle = self.app.can_change_machine().is_yes();
+        let drive = self.app.session().is_running() && self.first_cdrom().is_some();
+        let Some(o) = &mut self.offer else { return };
+        o.machines = if idle {
+            self.app.prefs().machines.keys().cloned().collect()
+        } else if drive && o.medium == Some(Medium::Disc) {
+            self.app.selected().map(str::to_string).into_iter().collect()
+        } else {
+            let name = o.name();
+            self.offer = None;
+            return self.toast(t!("android-image-kept", file = name));
+        };
+        let mut choices = o.machines.clone();
+        if idle {
+            choices.insert(0, t!("tb-new-machine"));
+            o.new_first = true;
+        }
+        choices.push(t!("common-cancel"));
+        let spec = ChoiceSpec {
+            purpose: OFFER_MACHINE,
+            title: o.name(),
+            message: if o.medium == Some(Medium::Disc) { t!("android-image-which-disc") } else { t!("android-image-which-disk") },
+            dismiss: choices.len() - 1,
+            choices,
+            default: None,
+            destructive: Vec::new(),
+        };
+        self.ask(Effect::Choose(spec));
+    }
+
+    /// A machine may have been started, or stopped, since the question was put.
+    fn offer_answered(&mut self, purpose: &str, index: usize) {
+        if purpose == OFFER_MEDIUM {
+            let Some(o) = &mut self.offer else { return };
+            o.medium = match index {
+                0 => Some(Medium::HardDisk),
+                1 => Some(Medium::Disc),
+                _ => return self.decline_offer(),
+            };
+            return self.offer_machines();
+        }
+        let Some(o) = &self.offer else { return };
+        let machine = if o.new_first { index.checked_sub(1) } else { Some(index) };
+        let new = o.new_first && index == 0;
+        let name = machine.and_then(|i| o.machines.get(i)).cloned();
+        if !new && name.is_none() {
+            return self.decline_offer();
+        }
+        let Some(o) = self.offer.take() else { return };
+        let running_here = self.app.session().is_running() && self.app.selected() == name.as_deref() && o.medium == Some(Medium::Disc);
+        if !running_here && !self.app.can_change_machine().is_yes() {
+            return self.toast(t!("android-image-kept", file = o.name()));
+        }
+        match name {
+            None => self.offer_to_wizard(&o),
+            Some(name) => self.offer_to_machine(&o, name),
+        }
+    }
+
+    fn offer_to_wizard(&mut self, o: &Offer) {
+        let path = Value::Text(o.path.to_string_lossy().into_owned());
+        let w = self.wizard.get_or_insert_with(Wizard::default);
+        if o.medium == Some(Medium::Disc) {
+            w.spec.apply(wizard::ATTACH_CDROM, Value::Bool(true));
+            w.spec.apply(wizard::CDROM, path);
+        } else {
+            w.spec.apply(wizard::DISK, path);
+        }
+    }
+
+    fn offer_to_machine(&mut self, o: &Offer, name: String) {
+        if self.app.selected() != Some(name.as_str()) {
+            self.dispatch(AppAction::Select(name.clone()));
+            if self.app.selected() != Some(name.as_str()) {
+                return;
+            }
+        }
+        let path = o.path.to_string_lossy().into_owned();
+        let disc = o.medium == Some(Medium::Disc);
+        if let Some(key) = self.first_cdrom().filter(|_| disc) {
+            self.dispatch(AppAction::Session(SessionAction::LoadDisc { key, path }));
+            return self.toast(t!("android-image-added", file = o.name(), name = name));
+        }
+        let key = match self.unwritten_disk().filter(|_| !disc) {
+            Some(key) => key,
+            None => {
+                let before = self.disk_keys();
+                let kind = if disc { ScsiKind::Cdrom } else { ScsiKind::Disk };
+                self.dispatch(AppAction::Settings(SettingsAction::Disk(DiskEdit::Add(kind))));
+                // No free place: the controller has said so.
+                let Some(key) = self.disk_keys().into_iter().find(|k| !before.contains(k)) else { return };
+                key
+            }
+        };
+        self.dispatch(AppAction::Settings(SettingsAction::Disk(DiskEdit::SetPath { key, path })));
+        self.toast(t!("android-image-added", file = o.name(), name = name));
+        self.open_settings(Some(pages::DISKS));
+    }
+
+    fn disk_keys(&self) -> Vec<u8> {
+        self.app.config().disks().into_iter().map(|(key, _)| key).collect()
+    }
+
+    fn first_cdrom(&self) -> Option<u8> {
+        let cfg = self.app.config();
+        self.disk_keys().into_iter().filter(|k| cfg.disk(*k).is_some_and(|d| d.is_cdrom())).min()
+    }
+
+    /// The blank disk a machine was made with, while nothing is on it: an
+    /// image takes its place, so that it is what boots. Its file stays.
+    fn unwritten_disk(&self) -> Option<u8> {
+        let (cfg, dir) = (self.app.config(), self.app.machine_dir()?);
+        let key = self.disk_keys().into_iter().min()?;
+        let d = cfg.disk(key)?;
+        let given = d.kind() == ScsiKind::Disk && !d.scratch && d.path == GuiSettings::default_disk_path(key);
+        let file = dir.join(&d.path);
+        let overlay = dir.join(format!("{}.overlay", d.path));
+        (given && !overlay.exists() && incoming::blank(&file)).then_some(key)
+    }
+
+    /// Forget the image, and the copy made of it.
+    fn decline_offer(&mut self) {
+        if let Some(o) = self.offer.take().filter(|o| o.fresh && o.path.starts_with(self.data.join(IMAGES))) {
+            let _ = std::fs::remove_file(o.path);
+        }
+    }
+
     // ---- Effects and questions -------------------------------------------------
 
     fn toast(&mut self, text: String) {
@@ -661,6 +826,10 @@ impl Shell {
         let purpose = a.purpose();
         if purpose == RESUME {
             self.resume_answered(matches!(a, Answer::Chose { index: 0, .. }));
+        } else if purpose == OFFER_MEDIUM || purpose == OFFER_MACHINE {
+            if let Answer::Chose { index, .. } = a {
+                self.offer_answered(purpose, index);
+            }
         } else if purpose == DIAGNOSTICS {
             if let Answer::Chose { index: 1, .. } = a {
                 self.run(vec![Effect::CopyToClipboard(iris_gui_core::controller::debug::diagnostics_text())]);
@@ -1408,6 +1577,68 @@ mod tests {
         let v = sections(&mut s);
         assert_eq!(v["question"], J::Null);
         assert_eq!(v["main"]["title"], json!("Renamed"));
+
+        // An image from another app: asked about, then put where the user says.
+        let images = dir.join(IMAGES);
+        std::fs::create_dir_all(&images).unwrap();
+        let give = |s: &mut Shell, name: &str| {
+            let p = images.join(name);
+            std::fs::write(&p, "x").unwrap();
+            s.act("offer-image", &json!({ "path": p, "fresh": true }).to_string());
+            p.to_string_lossy().into_owned()
+        };
+        let reply = |s: &mut Shell, given: Option<&str>| {
+            let n = question(&sections(s));
+            s.answer(n, given);
+        };
+        let paths = |s: &Shell| -> Vec<(bool, String)> {
+            let cfg = s.app.config();
+            cfg.disks().iter().filter_map(|(k, _)| cfg.disk(*k)).map(|d| (d.is_cdrom(), d.path.clone())).collect()
+        };
+        // Declined, at either question: the copy goes.
+        let p = give(&mut s, "no.img");
+        let v = sections(&mut s);
+        assert_eq!(v["question"]["choices"].as_array().map(Vec::len), Some(3), "{v}");
+        s.answer(question(&v), None);
+        assert!(!Path::new(&p).exists());
+        let p = give(&mut s, "no.iso");
+        let v = sections(&mut s);
+        assert_eq!(v["question"]["choices"], json!([t!("tb-new-machine"), "Renamed", t!("common-cancel")]));
+        s.answer(question(&v), Some("2"));
+        assert!(!Path::new(&p).exists());
+        // One that was in the app's folder already is not ours to delete.
+        let own = images.join("own.iso");
+        std::fs::write(&own, "x").unwrap();
+        s.act("offer-image", &json!({ "path": own, "fresh": false }).to_string());
+        reply(&mut s, None);
+        assert!(own.exists());
+        // The first hard disk takes the place of the blank one, the next is
+        // added, and a disc gets a drive, then goes in the one there is.
+        if let Some(key) = s.first_cdrom() {
+            s.dispatch(AppAction::Settings(SettingsAction::Disk(DiskEdit::Remove(key))));
+        }
+        let before = paths(&s).len();
+        for (name, medium, more) in [("one.img", Some("0"), 0), ("two.hda", None, 1), ("three.iso", None, 2), ("four.img", Some("1"), 2)] {
+            let p = give(&mut s, name);
+            if let Some(m) = medium {
+                reply(&mut s, Some(m));
+            }
+            reply(&mut s, Some("1"));
+            let now = paths(&s);
+            let disc = name == "three.iso" || name == "four.img";
+            assert!(now.contains(&(disc, p)), "{name}: {now:?}");
+            assert_eq!(now.len(), before + more, "{name}: {now:?}");
+        }
+        assert_eq!(sections(&mut s)["settings"]["page"], json!(pages::DISKS));
+        s.act("close", "settings");
+        // A second one shared before the first is answered replaces it.
+        let first = give(&mut s, "first.iso");
+        let second = give(&mut s, "second.iso");
+        assert!(!Path::new(&first).exists());
+        reply(&mut s, Some("0"));
+        assert_eq!(s.wizard.as_ref().map(|w| (w.spec.attach_cdrom, w.spec.cdrom_path.clone())), Some((true, second)));
+        s.act("close", "new-machine");
+        assert_eq!(sections(&mut s)["question"], J::Null);
 
         // Menus list commands the controller knows.
         let more: J = serde_json::from_str(&s.menu("more")).unwrap();
