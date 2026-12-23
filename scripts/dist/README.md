@@ -69,7 +69,7 @@ scripts/dist/package-linux.sh --version 1.2.3
   same until the next release, so only the first TestFlight build of each
   version waits for Beta App Review. The version must stay above
   `20261129`, the date-style version Apple approved last, so it is the
-  date the release started (`20261222`); the release's name, `2.0` in
+  date the release started (`20261222`); the release's name, `2.1` in
   `scripts/dist/appstore-name`, is what About and App Store Connect show. Its
   build number is `20261129.<run>`, the workflow's run number after a fixed
   first part that keeps it above the dated builds uploaded before.

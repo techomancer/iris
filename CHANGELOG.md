@@ -34,6 +34,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 - In a machine's settings on an iPhone, a disk image's name has a line of its own above its buttons, and so has the
   guest clock's date and time: both were cut to a few letters.
 - App Store uploads of the iPad build are for iPhones too: one build, both device families.
+- The App Store workflow uploads the Mac app and the iPad/iPhone app in one run by default (`platform`: both). The
+  next Mac release is named 2.1.
 - On an iPad or iPhone the guest's screen is fitted to the space by default (it was Actual Size, a small picture in
   the middle of an open iPhone Duo or an iPad). An installed app keeps the size it has; More > View changes it.
 - `[graphics] raster = "wgpu"` works on macOS: Newport, IMPACT and VPro accept Metal (checked on Apple silicon: each

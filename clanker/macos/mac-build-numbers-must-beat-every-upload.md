@@ -22,8 +22,9 @@ Rule:
   2026-12 as release 2.0; `20261222` for the next, and `APPSTORE_APPROVED`
   in `version.sh` is now `20261129`).
   `version.sh appstore` refuses anything not above it before the builds run.
-- The release's name (`2.0`, `scripts/dist/appstore-name`) is what About
-  shows, with the build (`2.0 (20261129.5)`), and what App Store Connect's
+- The release's name (`2.1`, `scripts/dist/appstore-name`; `2.0` was the
+  release approved in 2026-12) is what About shows, with the build
+  (`2.1 (20261129.5)`), and what App Store Connect's
   version field says. The binary's version does not have to match that
   field: the approved `20260824.1231` build shipped under another name.
 - The build number (`CFBundleVersion`) is `20261129.<run number>`. On macOS,

@@ -10,7 +10,7 @@
 #                                     the one in scripts/dist/appstore-ipad-version
 #   version.sh appstore-build RUN     the App Store build number for
 #                                     pipeline run RUN: 20261129.RUN (both apps)
-#   version.sh appstore-name          the release's name (2.0), from
+#   version.sh appstore-name          the release's name (2.1), from
 #                                     scripts/dist/appstore-name
 #   version.sh play [V]               the Google Play version: V, or the one in
 #                                     scripts/dist/play-version
