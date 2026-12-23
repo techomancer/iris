@@ -225,7 +225,7 @@ impl O2Machine {
         );
         // The first UART is the console unless `machine.console` names the second.
         let ci_serial = cfg.ci.then(|| Arc::new(crate::dev::serial_host::CiSerialBackend::new()));
-        let serial = |board, n| crate::dev::serial_dev::connect(cfg, "O2", board, n, ci_serial.as_ref(), None);
+        let serial = |board, n| crate::dev::serial_dev::connect(cfg, "O2", board, n, ci_serial.as_ref(), None, None);
         bus.mace.com0.set_backend(serial("MACE UART 0", 1)?);
         bus.mace.com1.set_backend(serial("MACE UART 1", 2)?);
         // The Ethernet on the NAT gateway `[network]` describes (`mode =

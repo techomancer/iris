@@ -26,7 +26,7 @@ pub(crate) const EV_6DOF: u32 = crate::devlog::event(EVENTS, "6dof");
 use serde::{Deserialize, Serialize};
 
 use crate::config::MachineConfig;
-use crate::dev::serial_host::{ends, null_serial_backend, End, open_line, open_log, CiSerialBackend, Console, SerialBackend, TeeBackend};
+use crate::dev::serial_host::{ends, null_serial_backend, End, open_line, open_log, CiSerialBackend, Console, ConsoleKeys, SerialBackend, TeeBackend, TypedBackend};
 use crate::dev::serial_log::SerialLog;
 use crate::devices::DeviceModel;
 use crate::topology::DevicePlacement;
@@ -218,8 +218,8 @@ pub fn console_port(cfg: &MachineConfig) -> Option<u16> {
 }
 
 /// The host end of serial port `n` of machine `tag`, `board` being the chip's name for it: the entry placed there, or
-/// the default listener. The console also takes `ci` and `log` (`serial_log`, opened here if the caller has none).
-pub fn connect(cfg: &MachineConfig, tag: &str, board: &str, n: u8, ci: Option<&Arc<CiSerialBackend>>, log: Option<&Arc<SerialLog>>) -> Result<Arc<dyn SerialBackend>, String> {
+/// the default listener. The console also takes `ci`, `log` (`serial_log`, opened here if the caller has none) and `keys`.
+pub fn connect(cfg: &MachineConfig, tag: &str, board: &str, n: u8, ci: Option<&Arc<CiSerialBackend>>, log: Option<&Arc<SerialLog>>, keys: Option<&Arc<ConsoleKeys>>) -> Result<Arc<dyn SerialBackend>, String> {
     let label = format!("{tag} serial{n}");
     let console = (console(cfg)? == Some(n)).then(|| Console { ci: ci.filter(|_| cfg.ci), log: log.cloned().or_else(|| open_log(cfg, &label)) });
     let is_console = console.is_some();
@@ -240,23 +240,32 @@ pub fn connect(cfg: &MachineConfig, tag: &str, board: &str, n: u8, ci: Option<&A
         }
         None => null_serial_backend(),
     };
+    let backend = match keys.filter(|_| is_console) {
+        Some(keys) => Arc::new(TypedBackend::new(backend, keys.clone())),
+        None => backend,
+    };
     Ok(crate::dev::serial_map::mapped(board, Some(n), is_console, cfg, backend))
 }
 
 /// Wire a board with an L1 console: the L1 (TCP on 8882 unless `l1` sets one, and its log) into `set[0]`, the I/O chip's
-/// two ports into the others. Returns the CI console under `--ci`.
-pub fn connect_l1_board(cfg: &MachineConfig, tag: &str, chip: [&str; 2], l1: (Option<u16>, Option<&str>), set: [&dyn Fn(Arc<dyn SerialBackend>); 3]) -> Result<Option<Arc<CiSerialBackend>>, String> {
+/// two ports into the others. Returns the CI console under `--ci`, and what types on the console.
+pub fn connect_l1_board(cfg: &MachineConfig, tag: &str, chip: [&str; 2], l1: (Option<u16>, Option<&str>), set: [&dyn Fn(Arc<dyn SerialBackend>); 3]) -> Result<(Option<Arc<CiSerialBackend>>, Arc<ConsoleKeys>), String> {
     let ci = cfg.ci.then(|| Arc::new(CiSerialBackend::new()));
+    let keys = Arc::new(ConsoleKeys::default());
     let label = format!("{tag} L1");
     let console = console(cfg)?.is_none().then(|| Console { ci: ci.as_ref(), log: open_log(cfg, &label) });
     let mut ends = vec![End::Tcp(l1.0.unwrap_or(8882))];
     ends.extend(l1.1.filter(|_| console.is_none()).map(|log| End::Log(log.into())));
     let is_console = console.is_some();
-    set[0](crate::dev::serial_map::mapped("L1", None, is_console, cfg, open_line(cfg, &label, &ends, l1.0.is_none(), console)));
-    for ((n, _), (board, set)) in ports(cfg.machine.profile).iter().zip(chip.into_iter().zip(&set[1..])) {
-        set(connect(cfg, tag, board, *n, ci.as_ref(), None)?);
+    let mut line = open_line(cfg, &label, &ends, l1.0.is_none(), console);
+    if is_console {
+        line = Arc::new(TypedBackend::new(line, keys.clone()));
     }
-    Ok(ci)
+    set[0](crate::dev::serial_map::mapped("L1", None, is_console, cfg, line));
+    for ((n, _), (board, set)) in ports(cfg.machine.profile).iter().zip(chip.into_iter().zip(&set[1..])) {
+        set(connect(cfg, tag, board, *n, ci.as_ref(), None, Some(&keys))?);
+    }
+    Ok((ci, keys))
 }
 
 /// The device `d` on serial port `n`. An error means its host end could not be opened.
@@ -305,6 +314,26 @@ pub fn ports(profile: crate::config::MachineProfile) -> &'static [(u8, Option<u1
 mod tests {
     use super::*;
     use crate::config::MachineProfile;
+
+    /// What the front end types arrives on the console port of a machine without `--ci`, and on no other port.
+    #[test]
+    fn typed_keys_arrive_on_the_console_port_only() {
+        for (console, on) in [(None, 1), (Some("serial2"), 2)] {
+            let mut cfg = MachineConfig::default();
+            cfg.machine.profile = MachineProfile::OctaneIp30;
+            cfg.machine.console = console.map(str::to_string);
+            for at in ["serial1", "serial2"] {
+                cfg.devices.push(crate::devices::ConfiguredDevice::from_arg(&format!("serial@{at},backend=tcp:0")).unwrap());
+            }
+            let keys = Arc::new(ConsoleKeys::default());
+            let ends: Vec<_> = [1, 2].map(|n| connect(&cfg, "test", "UART", n, None, None, Some(&keys)).unwrap()).into();
+            keys.type_in(b"hi");
+            let (console, other) = (&ends[on - 1], &ends[2 - on]);
+            assert!(other.recv_byte().is_err(), "serial{}", 3 - on);
+            assert_eq!([console.recv_byte().unwrap(), console.recv_byte().unwrap()], *b"hi");
+            assert!(console.recv_byte().is_err());
+        }
+    }
 
     fn cfg(profile: MachineProfile, devices: &str) -> Result<MachineConfig, String> {
         let mut c: MachineConfig = toml::from_str(devices).map_err(|e| e.to_string())?;
