@@ -31,6 +31,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   and leaves the rest to More, and the keys bar scrolls sideways. Run in the iOS simulator only so far.
 - On iPad and iPhone, pinching the guest's screen zooms in (two fingers then move the picture), and the screen and
   bars move up above the on-screen keyboard (the keyboard part not yet run).
+- In a machine's settings on an iPhone, a disk image's name has a line of its own above its buttons, and so has the
+  guest clock's date and time: both were cut to a few letters.
 - App Store uploads of the iPad build are for iPhones too: one build, both device families.
 - On an iPad or iPhone the guest's screen is fitted to the space by default (it was Actual Size, a small picture in
   the middle of an open iPhone Duo or an iPad). An installed app keeps the size it has; More > View changes it.

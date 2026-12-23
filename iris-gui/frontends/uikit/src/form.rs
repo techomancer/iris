@@ -486,7 +486,10 @@ fn date_time(id: &str, value: i64, min: i64, max: i64) -> Retained<UIView> {
         open.set(false);
         send(c);
     });
-    line(&[view(&d), view(&ui::secondary(&t!("config-rtc-utc")))])
+    // The date and the time need most of an iPhone's width: neither the
+    // zone nor the free room may squeeze them.
+    d.setContentCompressionResistancePriority_forAxis(760.0, H);
+    line(&[view(&d), view(&ui::secondary(&t!("config-rtc-utc"))), spacer()])
 }
 
 /// A note: an icon for its severity and the text beside it.
@@ -589,7 +592,7 @@ pub fn field_view(f: &Field, toml: &mut Option<Retained<UITextView>>) -> Retaine
             }
             (line(&parts), Place::Beside)
         }
-        FieldKind::DateTime { value, min, max } => (date_time(id, *value, *min, *max), Place::Beside),
+        FieldKind::DateTime { value, min, max } => (date_time(id, *value, *min, *max), Place::Above),
         FieldKind::Action => (line(&[view(&push(id, &f.label)), spacer()]), Place::Alone),
         FieldKind::Memory { mb, stops, .. } => (memory(id, *mb, stops), Place::Above),
         FieldKind::Path { value, .. } => {
@@ -705,12 +708,15 @@ fn disk_table(id: &'static str, rows: &[DiskRow]) -> Retained<UIView> {
             lines.push(line(&[caption(&t!("config-scsi-mac"), 90.0), view(&mac)]));
             lines.push(line(&[caption(&t!("config-scsi-subnet"), 90.0), view(&subnet)]));
         } else {
-            let mut second = path_field(&at(part::PATH), &d.path, true);
-            second.push(view(&push(&at(part::PICK), &t!("settings-choose"))));
+            // The image's name has a line to itself: beside the buttons an
+            // iPhone leaves it room for a few letters.
+            lines.push(line(&path_field(&at(part::PATH), &d.path, true)));
+            let mut buttons = vec![view(&push(&at(part::PICK), &t!("settings-choose")))];
             if d.is_disk() {
-                second.push(view(&push(&at(part::NEW_DISK), &t!("scsi-create-blank"))));
+                buttons.push(view(&push(&at(part::NEW_DISK), &t!("scsi-create-blank"))));
             }
-            lines.push(line(&second));
+            buttons.push(spacer());
+            lines.push(line(&buttons));
         }
         // Copy-on-write only for what IRIX writes to an image: not a CD-ROM,
         // not a DaynaPort.
@@ -739,8 +745,8 @@ fn disk_table(id: &'static str, rows: &[DiskRow]) -> Retained<UIView> {
                 hint(&drop, &t!("config-scsi-disc-remove-tip"));
                 let mut parts = vec![caption(&t!("config-scsi-changer-slot", n = n + 1), 70.0)];
                 parts.extend(path_field(&at(&slot), disc, false));
-                parts.extend([view(&pick), view(&drop)]);
                 lines.push(line(&parts));
+                lines.push(line(&[view(&pick), view(&drop), spacer()]));
             }
             let add = push(&at(part::ADD_DISC), &t!("config-scsi-add-disc"));
             hint(&add, &t!("config-scsi-changer"));
