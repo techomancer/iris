@@ -53,7 +53,7 @@ use crate::mips_cache_v2::{
     CACH_SD, CACH_SI,
 };
 use crate::ppmem::PpMemSpace;
-use crate::traits::{BusDevice, BusRead64, BUS_OK};
+use crate::traits::{BusDevice, BusRead64, SecondaryInvalidate, BUS_OK};
 use crate::devlog::{devlog_on, LogModule};
 
 /// Shadow tag and data arrays for one cache.
@@ -1177,6 +1177,17 @@ impl<
             Some(pa) if Self::R10K && sel == CACH_SD => pa,
             _ => virt_addr,
         };
+        if Self::R10K && sel == CACH_SD {
+            match op {
+                C_IWBINV => {
+                    let way_size = L2_SIZE as u64 / WAYS as u64;
+                    let index = virt_addr & (way_size - 1) & !(L2_LINE as u64 - 1);
+                    self.downstream.secondary_invalidated(SecondaryInvalidate::Index { index, way: (virt_addr & 1) as u8, way_size });
+                }
+                C_HINV | C_HWBINV => self.downstream.secondary_invalidated(SecondaryInvalidate::Hit(virt_addr & 0xff_ffff_ffff)),
+                _ => {}
+            }
+        }
 
         match op {
             // Index_Store_Tag / Index_Load_Tag. Stored and returned verbatim

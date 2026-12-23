@@ -34,7 +34,7 @@ use parking_lot::Mutex;
 use crate::dev::heart_mem::HeartRam;
 use crate::physical::Physical;
 use crate::ppmem::devmap::{entry_eq, SLOT_SHIFT};
-use crate::traits::{BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, BUS_ERR, BUS_OK};
+use crate::traits::{BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, SecondaryInvalidate, BUS_ERR, BUS_OK};
 
 /// Widget numbers on the Octane's Crossbow.
 pub const WIDGET_XBOW: u8 = 0x0;
@@ -343,7 +343,11 @@ const CACHE_LINE: u64 = 128;
 /// memory, so the dirty lines live here instead. The first cached store to a
 /// flash line copies the line in; from then on cached loads and stores of it
 /// use the copy, which is never written back or evicted. Uncached accesses
-/// always reach the flash. Reset empties it. What the hardware does if such
+/// always reach the flash. Reset empties it, and so does the secondary
+/// cache's invalidation: the PROM flushes all of it when it starts over after
+/// a failed boot, and counts on its one-time flags being clear again. Which
+/// way of its set a line is in is not known, so an indexed operation ends a
+/// line once it has been done on both. What the hardware does if such
 /// a line is ever written back is not modelled. Outside the flash window
 /// every access, the fast paths included, goes straight to the bus.
 ///
@@ -356,12 +360,16 @@ const CACHE_LINE: u64 = 128;
 pub struct CachedFlashLines {
     bus: Arc<dyn BusDevice>,
     lines: Mutex<std::collections::HashMap<u64, [u8; CACHE_LINE as usize]>>,
+    /// The held lines whose set has had one way invalidated by index (which
+    /// ways, a bit each), since the line was last stored to. Not in a
+    /// snapshot: the flush is a loop over both.
+    half_gone: Mutex<std::collections::HashMap<u64, u8>>,
     hold_reads: bool,
 }
 
 impl CachedFlashLines {
     pub fn new(bus: Arc<dyn BusDevice>) -> Self {
-        Self { bus, lines: Mutex::new(std::collections::HashMap::new()), hold_reads: false }
+        Self { bus, lines: Mutex::new(std::collections::HashMap::new()), half_gone: Default::default(), hold_reads: false }
     }
 
     /// One CPU of several: see the type's doc.
@@ -386,6 +394,7 @@ impl CachedFlashLines {
     /// Forget every line, as a reset loses the cache's contents.
     pub fn clear(&self) {
         self.lines.lock().clear();
+        self.half_gone.lock().clear();
     }
 
     /// The lines held, for a snapshot: the PROM's data as this CPU last
@@ -407,6 +416,7 @@ impl CachedFlashLines {
             lines.insert(base, crate::snapshot::field_u8s::<{ CACHE_LINE as usize }>(line, "bytes")?);
         }
         *self.lines.lock() = lines;
+        self.half_gone.lock().clear();
         Ok(())
     }
 
@@ -447,6 +457,7 @@ impl CachedFlashLines {
         };
         let at = (addr & (CACHE_LINE - 1)) as usize;
         line[at..at + n].copy_from_slice(&val.to_be_bytes()[8 - n..]);
+        self.half_gone.lock().remove(&base);
         Some(BUS_OK)
     }
 
@@ -478,6 +489,35 @@ impl BusDevice for CachedFlashLines {
 
     fn describe_fault(&self, addr: u64, size: usize) -> Option<String> {
         self.bus.describe_fault(addr, size)
+    }
+
+    fn secondary_invalidated(&self, what: SecondaryInvalidate) {
+        if matches!(what, SecondaryInvalidate::Hit(pa) if !BOOT_FLASH.contains(&pa)) {
+            return;
+        }
+        let mut lines = self.lines.lock();
+        let mut half = self.half_gone.lock();
+        match what {
+            SecondaryInvalidate::Hit(pa) => {
+                let base = pa & !(CACHE_LINE - 1);
+                lines.remove(&base);
+                half.remove(&base);
+            }
+            SecondaryInvalidate::Index { index, way, way_size } => {
+                lines.retain(|base, _| {
+                    if base & (way_size - 1) != index {
+                        return true;
+                    }
+                    let gone = half.entry(*base).or_default();
+                    *gone |= 1 << (way & 1);
+                    let kept = *gone != 3;
+                    if !kept {
+                        half.remove(base);
+                    }
+                    kept
+                });
+            }
+        }
     }
 
     fn mem_ptr(&self, addr: u64) -> Option<*const u64> {

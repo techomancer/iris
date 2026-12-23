@@ -170,6 +170,17 @@ impl Default for CodeBank {
     }
 }
 
+/// What a CACHE instruction made a two-way secondary cache let go of; see
+/// [`BusDevice::secondary_invalidated`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecondaryInvalidate {
+    /// The line holding this physical address, if it is held.
+    Hit(u64),
+    /// Whatever `way` (0 or 1) holds at `index`, a byte offset into a way of
+    /// `way_size` bytes.
+    Index { index: u64, way: u8, way_size: u64 },
+}
+
 /// Unified bus device interface supporting 8/16/32/64-bit accesses.
 ///
 /// Read methods return `BusRead{N}` with `status == BUS_OK` on success.
@@ -269,6 +280,11 @@ pub trait BusDevice: Send + Sync {
         }
         BUS_OK
     }
+
+    /// The CPU's secondary cache in front of this bus invalidated a line. For
+    /// a bus that holds cached lines itself, since the cache models keep no
+    /// data that differs from the bus; nothing to do for any other.
+    fn secondary_invalidated(&self, _what: SecondaryInvalidate) {}
 
     /// Return a pointer directly into the device's backing store at `addr`.
     /// `addr` must be 8-byte aligned. The pointer is valid for the lifetime of `&self`.
@@ -403,6 +419,7 @@ impl<T: BusDevice + ?Sized> BusDevice for std::sync::Arc<T> {
     #[inline(always)] fn cas64(&self, addr: u64, old: u64, new: u64) -> Option<bool> { (**self).cas64(addr, old, new) }
     #[inline(always)] fn write64_masked(&self, addr: u64, val: u64, mask: u64) -> u32 { (**self).write64_masked(addr, val, mask) }
     #[inline(always)] fn write_narrow_from(&self, addr: u64, size: usize, gpr: u64) -> u32 { (**self).write_narrow_from(addr, size, gpr) }
+    #[inline(always)] fn secondary_invalidated(&self, what: SecondaryInvalidate) { (**self).secondary_invalidated(what) }
     #[cfg(feature = "jitv2")]
     #[inline(always)] fn gen_ptr(&self, addr: u64) -> *const std::sync::atomic::AtomicU64 { (**self).gen_ptr(addr) }
     #[cfg(feature = "jitv2")]

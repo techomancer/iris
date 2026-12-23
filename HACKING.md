@@ -155,6 +155,7 @@ pub trait BusDevice: Send + Sync {
     fn write_narrow_from(&self, addr, size, gpr) -> u32 // uncached SB/SH with the whole register
     fn cas32 / cas64                                   // SC on memory the ppmem window does not reach
     fn describe_fault(&self, addr, size) -> Option<String> // why a failed access failed, for the log
+    fn secondary_invalidated(&self, what)              // the CPU's L2 let a line go; for a bus that holds cached lines (IP30's flash)
     fn mem_ptr(&self, addr: u64) -> Option<*const u64>; // direct backing store, for RAM
     fn gen_ptr(&self, addr: u64) -> *const AtomicU64;  // jitv2 page generation counter
     fn code_page(&self, addr: u64) -> Option<CodePage>; // jitv2: which bank's page this is (see section 8)

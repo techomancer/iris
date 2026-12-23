@@ -126,6 +126,26 @@ fn cached_stores_to_the_flash_stay_in_the_cache() {
 
     lines.clear();
     assert_eq!(cache.read::<4>(va, pa).data, 0, "reset forgets the line");
+
+    // Flushing the secondary by index, as the PROM does all through it when
+    // it starts over, ends the line once both ways of its set are done.
+    use crate::cpu::mips_cache_v2::{CACH_PD, CACH_SD, C_HWBINV, C_IWBINV};
+    let flush = |op: u32, pa: u64| {
+        cache.set_cache_op_pa(pa);
+        cache.cache_op(op, 0xa800_0000_0000_0000 | pa, pa);
+    };
+    let index = 0x2000_0000 | (pa & 0x7_ff80);
+    assert_eq!(cache.write::<4>(va, pa, 1), BUS_OK);
+    flush(C_IWBINV | CACH_SD, index);
+    assert_eq!(cache.read::<4>(va, pa).data, 1, "it may be in the other way");
+    flush(C_IWBINV | CACH_SD, (index + 0x80) | 1);
+    flush(C_IWBINV | CACH_PD, index | 1);
+    assert_eq!(cache.read::<4>(va, pa).data, 1, "another set, and a primary cache, leave it");
+    flush(C_IWBINV | CACH_SD, index | 1);
+    assert_eq!(cache.read::<4>(va, pa).data, 0, "both ways: gone, and the flash's own value is read");
+    assert_eq!(cache.write::<4>(va, pa, 1), BUS_OK);
+    flush(C_HWBINV | CACH_SD, pa);
+    assert_eq!(cache.read::<4>(va, pa).data, 0, "by address");
 }
 
 #[test]
