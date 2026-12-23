@@ -399,7 +399,8 @@ impl SessionController {
     /// machine it is running with decides, not the config being edited.
     pub fn dual_head(&self) -> bool {
         match &self.started {
-            Some(cfg) => cfg.has_device("newport"),
+            // Not any board entry: the first is the machine's own.
+            Some(cfg) => cfg.has_second_head(),
             // Not running: the second sink only ever holds the last run's
             // picture, so one head is all a shell can show.
             None => false,
@@ -943,6 +944,22 @@ pub(crate) fn disc_pick(dir: Option<PathBuf>) -> Effect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The board a machine was made or set up with is a device entry too.
+    #[test]
+    fn a_chosen_board_is_not_a_second_head() {
+        use iris::config::{GraphicsBoard, MachineProfile};
+        let mut s = SessionController::spawn(std::sync::Arc::new(crate::controller::NoWake));
+        assert!(!s.dual_head(), "not running");
+        let mut cfg = MachineConfig::default();
+        cfg.machine.profile = MachineProfile::IndyIp24;
+        cfg.set_graphics(Some(iris::devices::BoardConfig::new(GraphicsBoard::Newport)));
+        s.started = Some(cfg.clone());
+        assert!(!s.dual_head());
+        cfg.set_dual_head(true);
+        s.started = Some(cfg);
+        assert!(s.dual_head());
+    }
 
     #[test]
     fn saved_states_are_listed_newest_first() {
