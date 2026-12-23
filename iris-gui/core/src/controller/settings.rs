@@ -12,15 +12,22 @@ use std::path::PathBuf;
 use iris::net::nfsudp::NfsVersion;
 use iris::config::{
     ForwardBind, ForwardProto, GraphicsBoard, MachineConfig, MachineProfile, NetMode, PortForwardConfig,
-    ScsiDeviceConfig, ScsiKind, VinoSource, VinoStandard, VALID_BANK_SIZES,
+    ScsiDeviceConfig, VinoSource, VinoStandard, VALID_BANK_SIZES,
 };
 use iris::devices::BoardConfig;
+pub use iris::config::ScsiKind;
 use iris::dev::ng1::vc2_timings::NewportResolution;
 
 use super::icons::Icon;
 use super::profile::traits;
 use super::{Answer, Effect, Enabled, PickSpec, Severity};
 use crate::model::hardware;
+
+/// Whether the disk `d` at `key` still has the blank image a new machine gets,
+/// and not one the user chose. (Nothing says here that it is still empty.)
+pub fn is_blank_disk(key: u8, d: &ScsiDeviceConfig) -> bool {
+    d.kind() == ScsiKind::Disk && !d.scratch && d.path == crate::model::settings::GuiSettings::default_disk_path(key)
+}
 
 /// Field ids (stable; also accessibility identifiers).
 pub mod field {

@@ -675,7 +675,16 @@ iPad, the JITs are on. It has what the iPad app has, with these differences:
   copy-on-write `.raw` or `.img` images. A state does not hold any other disk,
   so going back to it would damage the disk.
 
-Not on Android: the IndyCam, PCAP networking, host OpenGL and the Ultra64
+- **The camera.** Set an Indy's Video In source to **camera**: camera 0 is the
+  front camera, 1 the back one, and others come after them. The picture is
+  kept upright as the device turns, and the middle 4:3 of it is used. IRIS
+  asks for permission when a machine or **Camera Test…** (More > Tools, while
+  a machine runs) first wants a camera, and says so if it is refused; allow it
+  then in Android's settings for IRIS. The camera is let go of while IRIS is
+  off the screen. While Camera Test is open it has the camera, and the
+  machine has it back afterwards.
+
+Not on Android: PCAP networking, host OpenGL and the Ultra64
 board.
 
 `scripts/dist/package-android.sh --debug` builds an APK to install with

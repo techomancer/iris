@@ -1,20 +1,25 @@
 package io.github.danifunker.iris
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.hardware.input.InputManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.view.InputDevice
+import android.view.OrientationEventListener
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -38,6 +43,8 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
                 val running = main?.optBoolean("running") == true
                 LaunchedEffect(full) { showBars(!full) }
                 LaunchedEffect(running) { keepOn(running) }
+                val camera = main?.optBoolean("camera") == true
+                LaunchedEffect(camera) { followTurn(camera) }
                 IrisApp()
             }
         }
@@ -52,6 +59,7 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
     }
 
     override fun onDestroy() {
+        turns.disable()
         getSystemService(InputManager::class.java).unregisterInputDeviceListener(this)
         super.onDestroy()
     }
@@ -60,6 +68,9 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
         super.onStart()
         Iris.cancel(leave)
         Iris.onEvent = ::event
+        // Allowed in Settings meanwhile, perhaps.
+        if (mayUseCamera()) Native.act("camera-allowed", "true")
+        Native.act("visible", "true")
         Iris.act("foreground")
     }
 
@@ -71,6 +82,7 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
         super.onStop()
         Iris.onEvent = null
         if (isChangingConfigurations) return
+        Native.act("visible", "false")
         if (Iris.picking) Iris.later(PICKER_PATIENCE, leave) else leave.run()
     }
 
@@ -102,6 +114,7 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
         when (e.getString("do")) {
             "toast" -> Toast.makeText(this, text, Toast.LENGTH_LONG).show()
             "copy" -> getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("IRIS", text))
+            "camera" -> askForCamera()
             "url" -> view(Uri.parse(text), null)
             "open" -> view(IrisDocuments.uri(this, File(text)), "text/plain")
             "reveal" -> {
@@ -119,6 +132,49 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, Iris.word("android-no-app"), Toast.LENGTH_LONG).show()
         }
+    }
+
+    // ---- The camera ------------------------------------------------------------
+
+    private val cameraAnswer = registerForActivityResult(ActivityResultContracts.RequestPermission()) { yes ->
+        Iris.askingCamera = false
+        Iris.act("camera-allowed", yes.toString())
+    }
+
+    private fun mayUseCamera() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun askForCamera() {
+        if (mayUseCamera()) return Iris.act("camera-allowed", "true")
+        // One question at a time; its answer is for everyone who asked.
+        if (Iris.askingCamera) return
+        Iris.askingCamera = true
+        cameraAnswer.launch(Manifest.permission.CAMERA)
+    }
+
+    /**
+     * How the device is held, while a camera is used, so that its picture can
+     * be kept upright. The sensor tells it with the screen's rotation locked
+     * too; a device without one is as its display is.
+     */
+    private val turns by lazy {
+        object : OrientationEventListener(this) {
+            override fun onOrientationChanged(degrees: Int) {
+                if (degrees != ORIENTATION_UNKNOWN) Native.act("turned", degrees.toString())
+            }
+        }
+    }
+
+    private fun followTurn(on: Boolean) {
+        if (!on) return turns.disable()
+        turnedAsDisplay()
+        if (turns.canDetectOrientation()) turns.enable()
+    }
+
+    private fun turnedAsDisplay() = Native.act("turned", ((360 - display.rotation * 90) % 360).toString())
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!turns.canDetectOrientation()) turnedAsDisplay()
     }
 
     // ---- A mouse or trackpad coming and going ----------------------------------

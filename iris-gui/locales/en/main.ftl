@@ -334,7 +334,7 @@ help-camera-body = IRIS emulates the IndyCam video input. When you choose a host
 help-camera-usage =
     • Help > Test camera shows a live preview while a machine is running.
     • To use it in IRIX, set the video input source to Camera on the Video input tab, boot IRIX, and run an IndyCam program such as vino or cam.
-    • macOS asks for camera permission the first time. Closing the preview releases the camera.
+    • macOS, iOS and Android ask for camera permission the first time. Closing the preview releases the camera.
 help-camera-privacy = Camera frames only feed the emulated video input. IRIS never records, stores or sends them anywhere.
 help-network-heading = 🌐 Networking
 help-network-body = The emulated machine reaches the internet through a built-in NAT, like a home router. IRIS doesn't change your system's network settings or need administrator rights. To reach services running in IRIX, add port forwards on the Network tab.

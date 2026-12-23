@@ -12,7 +12,7 @@ use iris_gui_core::controller::app::AppController;
 use iris_gui_core::controller::display::DisplayAction;
 use iris_gui_core::controller::Notify;
 use jni::objects::{JClass, JIntArray, JObject, JString};
-use jni::sys::{jboolean, jfloat, jint, jlong, jstring};
+use jni::sys::{jboolean, jfloat, jint, jintArray, jlong, jstring};
 use jni::{jni_sig, jni_str, Env, EnvUnowned, JavaVM};
 use ndk::native_window::NativeWindow;
 
@@ -75,6 +75,15 @@ fn give(env: &mut Env<'_>, s: &str) -> jni::errors::Result<Text> {
 struct Text(jstring);
 
 impl Default for Text {
+    fn default() -> Self {
+        Self(std::ptr::null_mut())
+    }
+}
+
+/// An array on its way to Kotlin, or null.
+struct Ints(jintArray);
+
+impl Default for Ints {
     fn default() -> Self {
         Self(std::ptr::null_mut())
     }
@@ -310,6 +319,19 @@ pub extern "system" fn Java_io_github_danifunker_iris_Native_key<'l>(
         with(|a| a.shell.key(k, down as u8 != 0, repeat as u8 != 0));
         Ok(true)
     }) as jboolean
+}
+
+/// The camera test's next picture: its width, its height, then its pixels as
+/// Android's colours; null when there is no new one.
+#[no_mangle]
+pub extern "system" fn Java_io_github_danifunker_iris_Native_camera<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) -> jintArray {
+    call(&mut env, |env| {
+        let Some(Some(pixels)) = with(|a| a.shell.camera_picture()) else { return Ok(Ints::default()) };
+        let out = env.new_int_array(pixels.len())?;
+        out.set_region(env, 0, &pixels)?;
+        Ok(Ints(out.into_raw()))
+    })
+    .0
 }
 
 /// Draw the icon `name` into `pixels`, `size` a side, black on nothing: only

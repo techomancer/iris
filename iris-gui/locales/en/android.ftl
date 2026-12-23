@@ -12,6 +12,8 @@ android-file-name-bad = A file name can not be empty or contain “/”.
 # A save finished being placed; the folder is one of IRIS's own in the Files app.
 android-saves-to = Goes to the “{ $folder }” folder of IRIS in the Files app.
 android-copy-failed = Could not copy the file: { $error }
+# The user refused the camera when Android asked, or had before.
+android-camera-refused = IRIS is not allowed to use the camera. Allow it in Android’s Settings, under Apps > IRIS > Permissions.
 android-no-app = No app on this device can open that.
 android-bench-run = Benchmark This Device
 android-resume-title = Resume the Machine?

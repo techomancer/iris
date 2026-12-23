@@ -50,6 +50,9 @@ object Iris {
     /** A system screen of ours is up (the file picker): not gone, only covered. */
     var picking = false
 
+    /** Android is asking the user for the camera. */
+    var askingCamera = false
+
     /** What was typed and not reported yet, by the control's id. */
     private val edits = LinkedHashMap<String, () -> Unit>()
 

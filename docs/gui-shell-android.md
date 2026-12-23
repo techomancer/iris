@@ -63,6 +63,7 @@ may come from any thread and only posts a `tick`.
 | `Picking.kt`, `IrisDocuments.kt` | files in, and IRIS's folder in the Files app |
 | `Incoming.kt`, `src/incoming.rs` | a disk image shared from or opened in another app |
 | `SuspendService.kt` | time to suspend a machine |
+| `src/dev/camera_ndk.rs`, `src/dev/camera_handheld.rs` (in the emulator) | the camera; see below |
 
 ## The guest's screen stays on the GPU
 
@@ -88,7 +89,35 @@ when `surfaceDestroyed` returns nothing draws there any more.
   buttons. Capture (in the keys bar, when one is connected) sends the
   movement itself through Android's pointer capture; Ctrl+Alt gives it back.
 - **Keyboard.** Keys go to the guest by position. The keys bar has the ones an
-  on-screen keyboard lacks.
+  on-screen keyboard lacks. They scroll where there is no room for all, and the
+  buttons for the keyboard and for Capture stay in view beside them.
+
+## The camera
+
+The emulator opens the camera itself, in Rust, with Camera2's C interface
+from the NDK (`src/dev/camera_ndk.rs`), as it does on every other system. The
+frames never pass through Kotlin, and one thread owns the camera from opening
+to closing.
+
+Three things only the app can know, so Kotlin reports them
+(`controller::camera::host`):
+
+- **The permission.** A camera that is wanted raises a flag; the next tick
+  sends Kotlin a `camera` event, Kotlin asks the user, and the answer goes
+  back as `camera-allowed`. A refusal shows a message, and the next time a
+  camera is wanted the user is asked again (Android itself stops asking after
+  the second refusal).
+- **Whether IRIS is on screen** (`visible`). The camera is closed while it is
+  not, and opened again afterwards.
+- **How the device is held** (`turned`), from its orientation sensor, and only
+  while a camera is in use. It works with the screen's rotation locked too.
+
+A device gives an app one camera at a time, so the source that asked last has
+it: Camera Test takes it from the running machine and gives it back when it
+closes.
+
+**Camera Test**'s picture is the one thing that does cross the bridge
+(`Native.camera()`), some thirty times a second while the sheet is open.
 
 ## Files
 

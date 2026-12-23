@@ -7,6 +7,16 @@
     <!-- Time to suspend a running machine when IRIS leaves the screen. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
+    <!-- The picture an Indy's IndyCam gives. Asked for when a machine or
+         Camera Test first wants it. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- None is needed: the permission alone would keep IRIS from devices
+         without one. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.front" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
     <!-- Tablets, foldables and Chromebooks, with or without a touch screen.
          Phones are kept out in the Play Console's device catalog, not here: a
          screen size declared here would also shut out foldables, which Play
