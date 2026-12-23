@@ -16,7 +16,8 @@
 #                           or with devicectl on the iPad or iPhone named (see
 #                           `xcrun devicectl list devices`)
 #   --out DIR               where IRIS.app goes (default: dist/ios or dist/ios-sim)
-#   --ipad-only             leave iPhones out (UIDeviceFamily 2 alone). App Store
+#   --ipad-only             leave iPhones out (UIDeviceFamily 2 alone). Not for
+#                           App Store uploads, which carry both: App Store
 #                           Connect does not let a later build drop a device
 #                           family an approved one had
 #   --ipa                   also make IRIS.ipa beside it, for App Store Connect

@@ -30,8 +30,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 - The iPad app also runs on iPhones: the library and the machine are two pages, the navigation bar keeps two buttons
   and leaves the rest to More, and the keys bar scrolls sideways. Run in the iOS simulator only so far.
 - On iPad and iPhone, pinching the guest's screen zooms in (two fingers then move the picture), and the screen and
-  bars move up above the on-screen keyboard.
-- App Store uploads of the iPad build carry iPhone support only when the workflow's `iphone` input is ticked.
+  bars move up above the on-screen keyboard (the keyboard part not yet run).
+- App Store uploads of the iPad build are for iPhones too: one build, both device families.
 - `[graphics] raster = "wgpu"` works on macOS: Newport, IMPACT and VPro accept Metal (checked on Apple silicon: each
   board's GPU tests and its PROM's screen, identical to the CPU raster's; on Newport also an IRIX 6.5 desktop). In the Mac app such a machine's frames stay
   on the GPU up to the window. A GPU that cannot run the rasters, such as the iOS simulator's, is refused at start.
