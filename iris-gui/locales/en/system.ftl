@@ -46,6 +46,7 @@ settings-schema-invalid = These preferences name the format as { $value }, which
 
 emu-already-running = The machine is already running.
 emu-raster-on-cpu = This GPU cannot draw for the graphics board, so it draws on the CPU.
+emu-raster-gpu-failed = The GPU failed while drawing for the graphics board. Power the machine on again and it draws on the CPU.
 emu-not-running = The machine isn't running.
 # $error is the reason the machine failed to start.
 emu-start-failed = Couldn't start the machine: { $error }

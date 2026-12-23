@@ -189,14 +189,16 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
     let Some(media) = (unsafe { AVMediaTypeVideo }) else { return };
     match allowed(media, &running) {
         Some(true) => {}
-        Some(false) => return fail(&shared, "no permission to use the camera".into()),
+        Some(false) => {
+            return fail(&shared, "IRIS is not allowed to use the camera (Settings > Privacy & Security > Camera)".into())
+        }
         None => return,
     }
     let list = cameras(media);
     let Some(device) = list.get(camera_index as usize) else {
         return fail(&shared, match list.len() {
             0 => "this device has no camera".to_string(),
-            n => format!("no camera {camera_index}: this device has cameras 0 to {}", n - 1),
+            n => format!("no camera {camera_index}: this device has cameras 0 to {} (0 is the front one)", n - 1),
         });
     };
     let name = unsafe { device.localizedName() };
@@ -246,6 +248,9 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
     // What this loop last said of the session, so that it takes back only
     // its own report and not one a frame made.
     let mut said: Option<&str> = None;
+    // An error a frame reported before this loop spoke over it, put back
+    // when the loop has nothing more to say.
+    let mut kept: Option<String> = None;
     let mut restart = 0u32;
     while running.load(Ordering::Relaxed) {
         if let Some(c) = &connection {
@@ -274,11 +279,15 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
             match state {
                 Some(why) => {
                     eprintln!("camera: {why}: the picture holds its last frame");
-                    shared.lock().error = Some(why.to_string());
+                    let mut s = shared.lock();
+                    if said.is_none() {
+                        kept = s.error.take();
+                    }
+                    s.error = Some(why.to_string());
                 }
                 None => {
                     eprintln!("camera: capturing again");
-                    shared.lock().error = None;
+                    shared.lock().error = kept.take();
                 }
             }
             said = state;

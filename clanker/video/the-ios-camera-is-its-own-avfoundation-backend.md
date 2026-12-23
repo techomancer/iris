@@ -29,7 +29,8 @@ not matter.
 session and the system resumes it; a session that is neither running nor
 interrupted (a capture error) is started again once a second. Both are
 polled (`isInterrupted`, `isRunning`), not observed, and reported through
-`Shared::error` until frames can come again.
+`Shared::error` until frames can come again. An error a frame reported
+first (a wrong pixel format) is kept aside meanwhile and put back after.
 
 **Rotation.** A phone's sensor is landscape and the phone is held any way
 up. `AVCaptureDeviceRotationCoordinator` (iOS 17, the app's minimum) gives
