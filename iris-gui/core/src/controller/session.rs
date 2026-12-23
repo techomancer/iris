@@ -861,6 +861,12 @@ fn dir_size(dir: &Path) -> u64 {
         .sum()
 }
 
+/// Whether `name` is the suspended machine's state. In any case: on a Mac and
+/// on Windows `Suspended` is the same folder.
+pub(crate) fn is_reserved_state(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case(crate::model::state_disks::SUSPENDED)
+}
+
 /// A saved-state name: a plain folder name.
 pub(crate) fn state_name_rule(spec: &TextSpec, text: &str) -> Result<(), String> {
     let t = text.trim();
@@ -870,7 +876,7 @@ pub(crate) fn state_name_rule(spec: &TextSpec, text: &str) -> Result<(), String>
     if t.contains(['/', '\\', ':']) || t.starts_with('.') {
         return Err(t!("session-state-name-invalid"));
     }
-    if spec.taken.iter().any(|n| n == t) {
+    if is_reserved_state(t) || spec.taken.iter().any(|n| n == t) {
         return Err(t!("session-state-name-taken"));
     }
     Ok(())
@@ -942,6 +948,7 @@ mod tests {
         };
         assert!(spec.validate("snap2").is_ok());
         assert!(spec.validate("snap1").is_err());
+        assert!(spec.validate("suspended").is_err() && spec.validate("Suspended ").is_err(), "IRIS's own");
         assert!(spec.validate("../x").is_err());
         assert_eq!(spec.validate(" "), Err(String::new()));
     }
