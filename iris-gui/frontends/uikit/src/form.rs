@@ -18,8 +18,9 @@ use objc2::rc::Retained;
 use objc2_foundation::{NSArray, NSDate, NSTimeZone};
 use objc2_ui_kit::{
     NSDirectionalEdgeInsets, NSLineBreakMode, NSTextAlignment, UIButton, UIButtonConfiguration, UIButtonConfigurationSize,
-    UIColor, UIControl, UIControlEvents, UIDatePicker, UIDatePickerMode, UIDatePickerStyle, UIFont, UIImageView,
-    UIKeyboardType, UILabel, UILayoutConstraintAxis, UIMenu, UIMenuElementAttributes, UIMenuOptions, UIScrollView,
+    UIColor, UIControl, UIControlContentHorizontalAlignment, UIControlEvents, UIDatePicker, UIDatePickerMode,
+    UIDatePickerStyle, UIFont, UIImageView, UIKeyboardType, UILabel, UILayoutConstraintAxis, UIMenu,
+    UIMenuElementAttributes, UIMenuOptions, UIScrollView,
     UISegmentedControl, UISlider, UIStackView, UIStackViewAlignment, UIStackViewDistribution, UIStepper, UISwitch,
     UITextAutocapitalizationType, UITextAutocorrectionType, UITextBorderStyle, UITextField, UITextInputTraits,
     UITextSmartDashesType, UITextSmartQuotesType, UITextSpellCheckingType, UITextView, UIView, UIViewContentMode, UIWindow,
@@ -489,6 +490,10 @@ fn date_time(id: &str, value: i64, min: i64, max: i64) -> Retained<UIView> {
     // The date and the time need most of an iPhone's width: neither the
     // zone nor the free room may squeeze them.
     d.setContentCompressionResistancePriority_forAxis(760.0, H);
+    // Nor may it take the free room of a wide sheet: it would draw its
+    // buttons at the far end, away from the label.
+    d.setContentHuggingPriority_forAxis(750.0, H);
+    d.setContentHorizontalAlignment(UIControlContentHorizontalAlignment::Leading);
     line(&[view(&d), view(&ui::secondary(&t!("config-rtc-utc"))), spacer()])
 }
 
@@ -713,7 +718,13 @@ fn disk_table(id: &'static str, rows: &[DiskRow]) -> Retained<UIView> {
             lines.push(line(&path_field(&at(part::PATH), &d.path, true)));
             let mut buttons = vec![view(&push(&at(part::PICK), &t!("settings-choose")))];
             if d.is_disk() {
-                buttons.push(view(&push(&at(part::NEW_DISK), &t!("scsi-create-blank"))));
+                let blank = push(&at(part::NEW_DISK), &t!("scsi-create-blank"));
+                // Left to itself the title wraps, though the line has room.
+                if let Some(config) = blank.configuration() {
+                    config.setTitleLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+                    blank.setConfiguration(Some(&config));
+                }
+                buttons.push(view(&blank));
             }
             buttons.push(spacer());
             lines.push(line(&buttons));
@@ -746,7 +757,8 @@ fn disk_table(id: &'static str, rows: &[DiskRow]) -> Retained<UIView> {
                 let mut parts = vec![caption(&t!("config-scsi-changer-slot", n = n + 1), 70.0)];
                 parts.extend(path_field(&at(&slot), disc, false));
                 lines.push(line(&parts));
-                lines.push(line(&[view(&pick), view(&drop), spacer()]));
+                // Under the slot's name, not its number: they are this slot's.
+                lines.push(line(&[caption("", 70.0), view(&pick), view(&drop), spacer()]));
             }
             let add = push(&at(part::ADD_DISC), &t!("config-scsi-add-disc"));
             hint(&add, &t!("config-scsi-changer"));
