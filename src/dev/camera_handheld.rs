@@ -197,7 +197,7 @@ pub(crate) fn turned_nv12(y: Plane, u: Plane, v: Plane, w: usize, h: usize, turn
     let mut out = vec![0u8; ow * oh * 3 / 2];
     let (luma, chroma) = out.split_at_mut(ow * oh);
     turn_plane(y, w, h, turn, luma, 1, |c| (16 + (c as u32 * 219 + 127) / 255) as u8)?;
-    let narrow = |c: u8| (128 + ((c as i32 - 128) * 224).div_euclid(255)).clamp(16, 240) as u8;
+    let narrow = |c: u8| (128 + ((c as i32 - 128) * 224 + 127).div_euclid(255)).clamp(16, 240) as u8;
     turn_plane(u, w / 2, h / 2, turn, chroma, 2, narrow)?;
     turn_plane(v, w / 2, h / 2, turn, &mut chroma[1..], 2, narrow)?;
     Some((out, ow as u32, oh as u32))
@@ -280,9 +280,14 @@ mod tests {
                 assert_eq!(*l, if i == corner { 235 } else { 16 }, "{t}: {d:?}");
             }
             for (i, c) in d[8..].chunks(2).enumerate() {
-                assert_eq!(c, if i == block { [103, 239] } else { [128, 128] }, "{t}: {d:?}");
+                assert_eq!(c, if i == block { [103, 240] } else { [128, 128] }, "{t}: {d:?}");
             }
         }
+        // Rounded to the nearest: a step either side of neutral stays one, or
+        // greys would lean to green.
+        let near = [127, 129, 128, 128];
+        let (nu, nv) = (Plane { data: &near[..3], ..pu }, Plane { data: &near[1..], ..pv });
+        assert_eq!(turned_nv12(py, nu, nv, 4, 2, 0).unwrap().0[8..], [127, 129, 128, 128]);
         // Planes that end early, or a size that is not even, are refused.
         assert!(turned_nv12(Plane { data: &y[..9], ..py }, pu, pv, 4, 2, 0).is_none());
         assert!(turned_nv12(py, pu, pv, 3, 2, 0).is_none());

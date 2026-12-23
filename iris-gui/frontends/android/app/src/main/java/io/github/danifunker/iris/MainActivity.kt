@@ -50,7 +50,10 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
         }
         getSystemService(InputManager::class.java).registerInputDeviceListener(this, null)
         lookForMouse()
-        if (savedInstanceState == null) Incoming.take(this, intent)
+        if (savedInstanceState == null) {
+            Iris.newWindow()
+            Incoming.take(this, intent)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -59,7 +62,6 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
     }
 
     override fun onDestroy() {
-        turns.disable()
         getSystemService(InputManager::class.java).unregisterInputDeviceListener(this)
         super.onDestroy()
     }
@@ -71,6 +73,8 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
         // Allowed in Settings meanwhile, perhaps.
         if (mayUseCamera()) Native.act("camera-allowed", "true")
         Native.act("visible", "true")
+        // Compose does not run while the window is hidden, so it is not left to it.
+        followTurn(Iris.section("main")?.optBoolean("camera") == true)
         Iris.act("foreground")
     }
 
@@ -80,6 +84,7 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
      */
     override fun onStop() {
         super.onStop()
+        turns.disable()
         Iris.onEvent = null
         if (isChangingConfigurations) return
         Native.act("visible", "false")
@@ -145,6 +150,8 @@ class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
 
     private fun askForCamera() {
         if (mayUseCamera()) return Iris.act("camera-allowed", "true")
+        // The machine that wanted it may have been suspended since.
+        if (Iris.section("main")?.optBoolean("camera") != true) return
         // One question at a time; its answer is for everyone who asked.
         if (Iris.askingCamera) return
         Iris.askingCamera = true

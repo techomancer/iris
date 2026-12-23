@@ -112,6 +112,9 @@ Three things only the app can know, so Kotlin reports them
 - **How the device is held** (`turned`), from its orientation sensor, and only
   while a camera is in use. It works with the screen's rotation locked too.
 
+When another app takes the camera, beside IRIS in split screen for instance,
+IRIS waits until Android says that it is free.
+
 A device gives an app one camera at a time, so the source that asked last has
 it: Camera Test takes it from the running machine and gives it back when it
 closes.

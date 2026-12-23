@@ -55,8 +55,9 @@ hashes are given where a change is easiest to understand by reading the commit.
 - In the Linux app, the items of a machine's right-click menu work; clicking one only loaded a machine (#988).
 - With no machine yet, the Linux, iPad and iPhone apps open New Machine when they start, as the Mac and Windows apps
   do; they and the Mac app have a New Machine button in the middle of the empty page.
-- Android: the first start with no machine opens New Machine, and the keys bar keeps the keyboard and Capture buttons
-  in view while its keys scroll. Its Win key is gone, as on iPad and iPhone.
+- Android: with no machine yet, New Machine opens when the app starts, as in the other apps.
+- Android: the keyboard and Capture buttons stay in view while the keys bar scrolls.
+- Android: the keys bar no longer has a Win key, as on iPad and iPhone.
 - App Store uploads of the iPad build are for iPhones too: one build, both device families.
 - The App Store workflow uploads the Mac app and the iPad/iPhone app in one run by default (`platform`: both). The
   next Mac release is named 2.1.

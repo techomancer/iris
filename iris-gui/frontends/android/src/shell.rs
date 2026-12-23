@@ -149,7 +149,7 @@ impl Shell {
     pub fn new(data: &Path, notify: Arc<dyn Notify>, version: (&str, &str)) -> Self {
         AppController::set_data_dir(data.to_path_buf());
         // A camera that is wanted, or no longer: the app asks the user for
-        // it and follows how the device is held (`main`, `camera_wanted`).
+        // it and follows how the device is held (`tick`, `main`).
         let wake = notify.clone();
         camera::set_waker(Arc::new(move || wake.wake()));
         let mut s = Self::over(AppController::launch(notify.clone()), data, notify, version);
@@ -257,6 +257,8 @@ impl Shell {
                 if let Ok(degrees) = arg.parse() {
                     camera::set_turn(degrees);
                 }
+                // Nothing on screen shows it, and it comes at every tilt.
+                return;
             }
             "camera-allowed" => {
                 camera::set_permission(arg == "true");

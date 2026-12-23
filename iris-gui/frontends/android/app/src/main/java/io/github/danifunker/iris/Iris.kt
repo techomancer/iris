@@ -149,6 +149,17 @@ object Iris {
         while (waiting.isNotEmpty()) (onEvent ?: break)(waiting.removeFirst())
     }
 
+    /**
+     * The window that was asking for the camera is gone for good, and the
+     * answer with it: ask again in the new one.
+     */
+    fun newWindow() {
+        if (!askingCamera) return
+        askingCamera = false
+        waiting += JSONObject().put("do", "camera").put("text", "")
+        wake()
+    }
+
     fun later(delay: Long, work: Runnable) {
         main.postDelayed(work, delay)
     }

@@ -136,8 +136,8 @@ get (`scripts/dist/lib.sh`'s `DEFAULT_GUI_FEATURES`, plus `bundled`).
 
 `scripts/dist/package-android.sh --debug` builds an APK; Gradle runs Cargo. The
 features are fixed in the crate: `lightning`, `jitv2`, `gpujit`, `idle-pause`
-and wgpu, which draws the guest's screen. There is no `pcap`, `hostgl` or
-camera. See [docs/gui-shell-android.md](docs/gui-shell-android.md).
+and wgpu, which draws the guest's screen. There is no `pcap` or
+`hostgl`. See [docs/gui-shell-android.md](docs/gui-shell-android.md).
 
 ### iris-audio
 
