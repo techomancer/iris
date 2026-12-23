@@ -145,7 +145,8 @@ disc menu, the serial console, Shut Down and Restart. Each item's icon and
 tooltip come from `commands::tip`; `glyphs.rs` turns the icon's meaning into
 an SF Symbol. Shut Down and Restart carry their forceful versions (Power Off,
 Reset) in a small menu, which the controller supplies through
-`commands::toolbar_menu`. The Display Size button is all menu: it has no action
+`commands::toolbar_menu`; Shut Down pressed and held asks for Power Off in place
+of showing it (`commands::held`). The Display Size button is all menu: it has no action
 of its own, so a click anywhere on it opens the list of sizes.
 
 Commands that only rearrange the window, such as showing the library or

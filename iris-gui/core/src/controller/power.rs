@@ -522,6 +522,11 @@ impl AppController {
                     self.session_mut().send(Cmd::HaltIrix);
                     fx.push(Effect::Toast(t!("toast-halt-sent")));
                 }
+                // Nothing at risk (it was only the button held): the ordinary
+                // stop, which synchronizes the disks.
+                2 if crate::model::safe_stop::evaluate(self.session().status(), self.config()).is_empty() => {
+                    self.session_mut().stop_now(fx);
+                }
                 2 => {
                     self.session_mut().mark_stopping();
                     fx.push(Effect::Toast(t!("toast-stopping")));
@@ -530,6 +535,7 @@ impl AppController {
                 // Cancelled: no stop, so no reset either.
                 _ => self.restart_after_stop = false,
             },
+            (Answer::Chose { purpose: session::STOP_HALTED, index: 1 }, _) => self.session_mut().stop_now(fx),
             (Answer::Chose { purpose: session::MISSING, index }, Pending::Missing(keys)) => match index {
                 1 => fx.push(Effect::OpenSettings(super::ids::settings::DISKS)),
                 2 => {

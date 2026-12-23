@@ -39,9 +39,10 @@ pub struct CameraTest {
 
 impl CameraTest {
     /// Start capturing from host camera `index` using `standard`'s field size.
-    /// `previous` is let go of first, on the worker: a camera must be released
-    /// before it is opened again, and that can take a second.
-    pub fn start(standard: VideoStandard, index: u32, previous: Option<CameraTest>) -> Self {
+    /// The worker runs `release` first, which lets go of the last test: a
+    /// camera must be released before it is opened again, and that can take a
+    /// second.
+    pub fn start(standard: VideoStandard, index: u32, release: impl FnOnce() + Send + 'static) -> Self {
         let shared = Arc::new(Mutex::new(Shared {
             status: t!("camera-opening"),
             ..Shared::default()
@@ -53,7 +54,7 @@ impl CameraTest {
         let worker = std::thread::Builder::new()
             .name("iris-gui-camtest".into())
             .spawn(move || {
-                drop(previous);
+                release();
                 let cam = match CameraSource::new_with_index(standard, index) {
                     Ok(c) => c,
                     Err(e) => {
@@ -79,6 +80,11 @@ impl CameraTest {
             .expect("spawn camera-test worker");
 
         Self { shared, running, worker: Some(worker) }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn nothing() -> Self {
+        Self { shared: Default::default(), running: Default::default(), worker: None }
     }
 
     pub fn status(&self) -> String {

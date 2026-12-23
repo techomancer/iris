@@ -26,7 +26,8 @@ The layout is the one every shell has, in Windows' own terms:
   doing: a stopped machine offers Duplicate, Delete, Browse Files, Settings
   and Power On; a running one offers Save State, Screenshot, the disc menu,
   the serial console, Shut Down and Restart. Shut Down and Restart each have
-  a small arrow beside them for the forced version (Power Off, Reset).
+  a small arrow beside them for the forced version (Power Off, Reset); Shut
+  Down pressed and held asks for Power Off too.
 - The **library** on the left, the **machine** on the right: its page while
   it is stopped, the guest's screen while it runs.
 - A **status bar** with a light for each device. A disk's or CD-ROM's light

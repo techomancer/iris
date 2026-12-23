@@ -2,6 +2,8 @@
 //! use and shows its picture, so the camera (and its permission prompt) can be
 //! checked without booting IRIX.
 
+use std::thread::JoinHandle;
+
 use iris::config::{MachineConfig, VinoStandard};
 use iris::video_source::VideoStandard;
 
@@ -23,6 +25,10 @@ pub struct CameraTestController {
     test: Option<CameraTest>,
     /// The camera the preview shows.
     index: u32,
+    /// Opened while a machine ran: the app closes it with the machine.
+    pub(crate) beside_machine: bool,
+    /// The last preview letting go of its camera.
+    closing: Option<JoinHandle<()>>,
 }
 
 impl CameraTestController {
@@ -49,6 +55,12 @@ impl CameraTestController {
         self.test.as_ref()?.take_new_frame(last_seq)
     }
 
+    /// A preview of no camera, for a test.
+    #[cfg(test)]
+    pub(crate) fn open_nothing(&mut self) {
+        self.test = Some(CameraTest::nothing());
+    }
+
     pub(crate) fn apply(&mut self, action: CameraAction, cfg: &MachineConfig) {
         let vino = cfg.vino();
         let previous = self.test.take();
@@ -59,17 +71,21 @@ impl CameraTestController {
             // second: not on the shell's thread.
             _ => {
                 if let Some(t) = previous {
-                    let _ = std::thread::Builder::new().name("iris-gui-camclose".into()).spawn(move || drop(t));
+                    self.closing = std::thread::Builder::new().name("iris-gui-camclose".into()).spawn(move || drop(t)).ok();
                 }
                 return;
             }
         };
-        {
-            let standard = match vino.standard {
-                VinoStandard::Ntsc => VideoStandard::Ntsc,
-                VinoStandard::Pal => VideoStandard::Pal,
-            };
-            self.test = Some(CameraTest::start(standard, self.index, previous));
-        }
+        let standard = match vino.standard {
+            VinoStandard::Ntsc => VideoStandard::Ntsc,
+            VinoStandard::Pal => VideoStandard::Pal,
+        };
+        let closing = self.closing.take();
+        self.test = Some(CameraTest::start(standard, self.index, move || {
+            drop(previous);
+            if let Some(c) = closing {
+                let _ = c.join();
+            }
+        }));
     }
 }

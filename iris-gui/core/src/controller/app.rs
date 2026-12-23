@@ -1090,7 +1090,12 @@ impl Controller for AppController {
                 }
                 self.session_apply(a, &mut fx)
             }
-            AppAction::Camera(a) => self.camera.apply(a, &self.cfg),
+            AppAction::Camera(a) => {
+                if a == super::camera::CameraAction::Open {
+                    self.camera.beside_machine = self.session.is_running();
+                }
+                self.camera.apply(a, &self.cfg)
+            }
             AppAction::Network(a) => self.network_apply(a, &mut fx),
             AppAction::Serial(a) => self.serial.apply(a, &self.cfg, self.notify.clone()),
             AppAction::Settings(a) => {
@@ -1212,9 +1217,9 @@ impl Controller for AppController {
         // A browser reading through the machine has nothing to read once it
         // stops: close it as soon as a stop or a disk sync begins.
         let machine_going = !self.session.is_running() || self.session.stopping() || self.session.syncing().is_some();
-        // The camera test belongs to the running machine (it is only offered
-        // then): it goes with it.
-        if machine_going && self.camera.is_open() {
+        // A camera test opened beside a running machine goes with it; one
+        // opened with no machine running stays.
+        if machine_going && self.camera.beside_machine && self.camera.is_open() {
             self.camera.apply(super::camera::CameraAction::Close, &self.cfg);
         }
         if machine_going && self.browser.as_ref().is_some_and(|b| b.live()) {
@@ -1730,6 +1735,22 @@ mod tests {
         let mut app = app_in(&root, &["alpha"]);
         let fx = app.apply(AppAction::RequestQuit);
         assert_eq!(fx.last(), Some(&Effect::Quit));
+        app.shutdown();
+    }
+
+    /// The camera can be tested with no machine running; a test opened beside
+    /// a machine is closed with it.
+    #[test]
+    fn a_camera_test_closes_only_with_the_machine_it_was_opened_beside() {
+        let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
+        let root = TempRoot::new("camera");
+        let mut app = app_in(&root, &["alpha"]);
+        app.camera.open_nothing();
+        app.tick();
+        assert!(app.camera.is_open());
+        app.camera.beside_machine = true;
+        app.tick();
+        assert!(!app.camera.is_open());
         app.shutdown();
     }
 

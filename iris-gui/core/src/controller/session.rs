@@ -271,6 +271,8 @@ pub(crate) enum GrantChoice {
 }
 
 pub(crate) const STOP: &str = "session.stop";
+/// As [`STOP`], of a machine that is halted: Cancel or Power Off.
+pub(crate) const STOP_HALTED: &str = "session.stop-halted";
 pub(crate) const MISSING: &str = "session.missing";
 pub(crate) const GRANT: &str = "session.grant";
 pub(crate) const GRANT_FOLDER: &str = "session.grant-folder";
@@ -775,6 +777,19 @@ impl SessionController {
     /// stop now could damage.
     pub(crate) fn ask_stop(&self, cfg: &MachineConfig, fx: &mut Vec<Effect>) {
         let reasons = crate::model::safe_stop::evaluate(&self.emu.status, cfg);
+        if self.emu.status.cpu_halted {
+            // Nothing left to shut down or to lose.
+            fx.push(Effect::Choose(ChoiceSpec {
+                purpose: STOP_HALTED,
+                title: t!("modal-stop-title"),
+                message: t!("status-halted"),
+                choices: vec![t!("common-cancel"), t!("tb-power-off")],
+                dismiss: 0,
+                default: Some(1),
+                destructive: Vec::new(),
+            }));
+            return;
+        }
         let mut message = if reasons.is_empty() { t!("tb-power-off-tip") } else { t!("modal-stop-body") };
         for line in crate::model::safe_stop::reason_lines(&reasons) {
             message.push('\n');
