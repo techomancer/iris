@@ -73,6 +73,19 @@ fn preview(o: &Overview) -> Retained<UIView> {
     holder.addSubview(&play);
     play.centerXAnchor().constraintEqualToAnchor(&holder.centerXAnchor()).setActive(true);
     play.centerYAnchor().constraintEqualToAnchor(&holder.centerYAnchor()).setActive(true);
+    // A suspended machine carries on rather than starts: in words, under the
+    // button, on a ground of its own over whatever the last screen was.
+    if o.resumes {
+        let word = ui::command_button(&start, None, tb::POWER_ON);
+        // SAFETY: plain setters with system colours.
+        unsafe { word.setTintColor(Some(&UIColor::whiteColor())) };
+        word.setBackgroundColor(Some(&UIColor::colorWithWhite_alpha(0.0, 0.6)));
+        word.layer().setCornerRadius(12.0);
+        word.setTranslatesAutoresizingMaskIntoConstraints(false);
+        holder.addSubview(&word);
+        word.centerXAnchor().constraintEqualToAnchor(&holder.centerXAnchor()).setActive(true);
+        word.topAnchor().constraintEqualToAnchor(&play.bottomAnchor()).setActive(true);
+    }
     holder
 }
 

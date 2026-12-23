@@ -76,7 +76,7 @@ impl NewMachineSpec {
         self.cpu = p.cpus()[0];
         self.graphics = if p.ip28() { Some(GraphicsBoard::SolidImpact) } else { p.default_board() }.map(BoardConfig::new);
         self.use_embedded_prom = true;
-        self.ram_total_mb = ram::ram_presets(p)[0];
+        self.ram_total_mb = ram::default_total(p);
         self.ram_banks = distribute_ram(self.ram_total_mb, p);
         self.resolution = NewportResolution::Guest;
     }
@@ -125,6 +125,9 @@ impl NewMachineSpec {
         cfg.machine.profile = p;
         cfg.set_cpu(self.cpu);
         cfg.banks_set = true;
+        // Only what the user asked for: no default targets. First, since the
+        // board below is one of the devices.
+        cfg.devices.clear();
         // The app chooses where the board draws: see `RasterUnit::Auto`.
         cfg.graphics.raster = iris::config::RasterUnit::Auto;
         if !p.graphics_boards().is_empty() {
@@ -155,8 +158,6 @@ impl NewMachineSpec {
         if p == MachineProfile::OctaneIp30 {
             cfg.octane.flash = Some("flash-ip30.bin".into());
         }
-        // Only what the user asked for: no default targets.
-        cfg.devices.clear();
         if p.is_ip35_bricks() {
             if !self.disk_path.is_empty() {
                 // On the I-brick's loop, at loop ID 1.
@@ -467,6 +468,23 @@ mod tests {
         assert_eq!(seen, all);
         assert_eq!(s.steps().len(), 4);
         assert!(!s.summary().is_empty());
+    }
+
+    #[test]
+    fn the_new_machine_has_the_board_that_was_chosen() {
+        use crate::model::hardware::{board_choices, board_label};
+        for p in MachineProfile::ALL {
+            for (i, want) in board_choices(p).iter().enumerate() {
+                let mut s = NewMachineSpec::default();
+                s.set_profile(p);
+                s.apply(field::GRAPHICS, Value::Index(i));
+                let cfg = s.build();
+                assert_eq!(board_label(&cfg.graphics_entry()), board_label(want), "{p:?}");
+                // What the switch in the settings and the start go by.
+                let gpu = want.as_ref().is_some_and(|b| b.model.is_impact() || b.model.is_vpro());
+                assert_eq!(cfg.auto_raster_prefers_gpu(), gpu, "{p:?} {}", board_label(want));
+            }
+        }
     }
 
     #[test]

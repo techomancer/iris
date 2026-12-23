@@ -252,6 +252,10 @@ pub fn tick() {
                     w.toast(&e);
                 }
             }
+        } else {
+            // Nothing of one machine's screen is left for the next to start under.
+            w.display.clear();
+            w.display1.clear();
         }
         fx
     });
@@ -576,7 +580,7 @@ fn open_settings(page: Option<&'static str>) {
             // it again rather than leave Settings dead until a relaunch.
             return (!crate::ui::shown_or_pending(&w.vc)).then(|| w.vc.clone());
         }
-        let w = crate::settings::SettingsSheet::new(m, page.unwrap_or(iris_gui_core::controller::ids::settings::GENERAL));
+        let w = crate::settings::SettingsSheet::new(m, page);
         let vc = w.vc.clone();
         s.settings = Some(w);
         Some(vc)

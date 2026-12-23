@@ -144,14 +144,11 @@ const SMALL_BAR: f64 = 600.0;
 /// the rest goes to the top of the More menu.
 const SMALL_BAR_KEEPS: [&str; 4] = [tb::MACHINE_SETTINGS, tb::POWER_ON, tb::DISC, tb::SHUT_DOWN_GUEST];
 
-/// The modifiers the keys bar latches, by their keycap symbols: held down
-/// in the guest from one tap to the next.
-const LATCHES: [(&str, &str, GuestKey); 4] = [
-    ("Ctrl", "control", GuestKey::ControlLeft),
-    ("Alt", "option", GuestKey::AltLeft),
-    ("Shift", "shift", GuestKey::ShiftLeft),
-    ("Win", "command", GuestKey::SuperLeft),
-];
+/// The modifiers the keys bar latches: held down in the guest from one tap
+/// to the next. As an SGI keyboard has them on its caps, which has no
+/// Command or Windows key.
+const LATCHES: [(&str, GuestKey); 3] =
+    [("Ctrl", GuestKey::ControlLeft), ("Alt", GuestKey::AltLeft), ("Shift", GuestKey::ShiftLeft)];
 
 pub struct MainWindow {
     /// Held for the shell's life: the scene keeps only a weak hold on it.
@@ -176,7 +173,7 @@ pub struct MainWindow {
     was_running: Cell<bool>,
     /// The window was narrow at the last refresh (`fit_library`).
     narrow: Cell<Option<bool>>,
-    keys_bar: Retained<UIScrollView>,
+    keys_bar: Retained<UIView>,
     latches: Vec<(GuestKey, Retained<UIButton>)>,
     status: Retained<UIStackView>,
     status_label: Retained<UILabel>,
@@ -264,59 +261,66 @@ impl MainWindow {
         // The keys bar, above it while the machine runs.
         let mut latches = Vec::new();
         let mut keys: Vec<Retained<UIView>> = Vec::new();
-        let esc = ui::command_button("", ui::symbol("escape"), m::SEND_ESC);
-        esc.setAccessibilityLabel(Some(&ns("Esc")), mtm);
-        keys.push(view(&esc));
-        for (title, symbol, key) in LATCHES {
-            let b = ui::plain_button("", ui::symbol(symbol), move || crate::app::toggle_latch(key));
-            b.setAccessibilityLabel(Some(&ns(title)), mtm);
+        keys.push(view(&ui::command_button("Esc", None, m::SEND_ESC)));
+        for (title, key) in LATCHES {
+            let b = ui::plain_button(title, None, move || crate::app::toggle_latch(key));
             ui::set_id(&b, &format!("keys.latch:{title}"));
             keys.push(view(&b));
             latches.push((key, b));
         }
-        keys.push(view(&ui::command_button("Del", ui::symbol("exclamationmark.octagon"), m::SEND_CAD)));
-        let fkeys = ui::plain_button("Fn", None, || {});
-        fkeys.setAccessibilityLabel(Some(&ns("F1\u{2013}F12")), mtm);
+        keys.push(view(&ui::command_button("Ctrl+Alt+Del", None, m::SEND_CAD)));
+        let fkeys = ui::plain_button("F1\u{2013}F12", None, || {});
         let items: Vec<Retained<UIMenuElement>> = (1..=12)
             .map(|n| ui::element(ui::action(&format!("F{n}"), None, move || crate::app::tap_key(function_key(n)))))
             .collect();
         fkeys.setMenu(Some(&ui::menu("", None, items)));
         fkeys.setShowsMenuAsPrimaryAction(true);
         keys.push(view(&fkeys));
-        let spacer = UIView::new(mtm);
-        spacer.setContentHuggingPriority_forAxis(1.0, objc2_ui_kit::UILayoutConstraintAxis::Horizontal);
-        keys.push(spacer);
+        // Capture and the keyboard stay in sight at the far end; the keys
+        // scroll beside them.
+        let mut ends: Vec<Retained<UIView>> = Vec::new();
         // Capture: the trackpad or mouse to the guest outright (capture.rs).
         let capture = ui::plain_button("", ui::symbol("cursorarrow.rays"), crate::app::toggle_capture);
         capture.setAccessibilityLabel(Some(&ns(&t!("tb-capture"))), mtm);
         ui::set_id(&capture, "keys.capture");
-        keys.push(view(&capture));
+        ends.push(view(&capture));
         let kb = ui::plain_button("", ui::symbol("keyboard"), crate::app::toggle_keyboard);
         kb.setAccessibilityLabel(Some(&ns(&t!("ipad-keyboard"))), mtm);
-        keys.push(view(&kb));
+        ends.push(view(&kb));
         let keys_row = ui::stack(&keys, false, 2.0);
         keys_row.setLayoutMarginsRelativeArrangement(true);
         keys_row.setDirectionalLayoutMargins(objc2_ui_kit::NSDirectionalEdgeInsets { top: 2.0, leading: 8.0, bottom: 2.0, trailing: 8.0 });
-        // The row scrolls sideways where the bar is narrower than its keys
-        // (an iPhone held upright); with room to spare it fills the bar, and
-        // the spacer keeps capture and the keyboard at the far end.
-        let keys_bar = UIScrollView::new(mtm);
-        keys_bar.setShowsHorizontalScrollIndicator(false);
-        keys_bar.setBackgroundColor(Some(&UIColor::secondarySystemBackgroundColor()));
+        // The row scrolls sideways where there is less room than keys (an
+        // iPhone held upright).
+        let scroll = UIScrollView::new(mtm);
+        scroll.setShowsHorizontalScrollIndicator(false);
+        scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
         keys_row.setTranslatesAutoresizingMaskIntoConstraints(false);
-        keys_bar.addSubview(&keys_row);
+        scroll.addSubview(&keys_row);
         {
-            let (content, frame) = (keys_bar.contentLayoutGuide(), keys_bar.frameLayoutGuide());
+            let (content, frame) = (scroll.contentLayoutGuide(), scroll.frameLayoutGuide());
             keys_row.leadingAnchor().constraintEqualToAnchor(&content.leadingAnchor()).setActive(true);
             keys_row.trailingAnchor().constraintEqualToAnchor(&content.trailingAnchor()).setActive(true);
             keys_row.topAnchor().constraintEqualToAnchor(&content.topAnchor()).setActive(true);
             keys_row.bottomAnchor().constraintEqualToAnchor(&content.bottomAnchor()).setActive(true);
             keys_row.heightAnchor().constraintEqualToAnchor(&frame.heightAnchor()).setActive(true);
-            keys_row.widthAnchor().constraintGreaterThanOrEqualToAnchor(&frame.widthAnchor()).setActive(true);
         }
-        for k in keys.iter().filter(|k| k.downcast_ref::<UIButton>().is_some()) {
+        for k in keys.iter().chain(&ends) {
             k.setContentCompressionResistancePriority_forAxis(1000.0, objc2_ui_kit::UILayoutConstraintAxis::Horizontal);
         }
+        let ends = ui::stack(&ends, false, 2.0);
+        ends.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let keys_bar = UIView::new(mtm);
+        keys_bar.setBackgroundColor(Some(&UIColor::secondarySystemBackgroundColor()));
+        keys_bar.addSubview(&scroll);
+        keys_bar.addSubview(&ends);
+        for v in [view(&scroll), view(&ends)] {
+            v.topAnchor().constraintEqualToAnchor(&keys_bar.topAnchor()).setActive(true);
+            v.bottomAnchor().constraintEqualToAnchor(&keys_bar.bottomAnchor()).setActive(true);
+        }
+        scroll.leadingAnchor().constraintEqualToAnchor(&keys_bar.leadingAnchor()).setActive(true);
+        scroll.trailingAnchor().constraintEqualToAnchor(&ends.leadingAnchor()).setActive(true);
+        ends.trailingAnchor().constraintEqualToAnchor_constant(&keys_bar.trailingAnchor(), -8.0).setActive(true);
         root.addSubview(&keys_bar);
         pin_edges(&keys_bar, &root);
         keys_bar.bottomAnchor().constraintEqualToAnchor(&status.topAnchor()).setActive(true);
@@ -497,7 +501,11 @@ impl MainWindow {
             *self.layout.borrow_mut() = layout;
         }
         for (id, b) in self.bar_items.borrow().iter() {
-            b.setEnabled(app.command_enabled(id) == Enabled::Yes);
+            let on = app.command_enabled(id) == Enabled::Yes;
+            b.setEnabled(on);
+            if let Some(control) = b.customView().and_then(|v| v.downcast::<objc2_ui_kit::UIControl>().ok()) {
+                control.setEnabled(on);
+            }
             if *id == tb::POWER_ON {
                 b.setAccessibilityLabel(Some(&ns(&app.power_on_label())), mtm);
             }
@@ -683,10 +691,15 @@ impl MainWindow {
                 }
                 _ => {
                     let extra = commands::toolbar_menu(id);
-                    if extra.is_empty() {
+                    if let Some(held) = commands::held(id) {
+                        let button = ui::held_button(mtm, ui::icon(tip.icon), &tip.tooltip, id, held);
+                        let b = UIBarButtonItem::initWithCustomView(mtm.alloc(), &button);
+                        b.setTitle(Some(&ns(&tip.tooltip)));
+                        b
+                    } else if extra.is_empty() {
                         UIBarButtonItem::initWithPrimaryAction(mtm.alloc(), Some(&primary))
                     } else {
-                        // A long press shows the forced version (Power Off, Reset).
+                        // A long press shows the forced version (Reset).
                         let menu = ui::menu("", None, vec![ui::deferred(move || enabled_entries(&extra))]);
                         UIBarButtonItem::initWithPrimaryAction_menu(mtm.alloc(), Some(&primary), Some(&menu))
                     }

@@ -7,3 +7,4 @@ ipad-resume-body = { $name } was suspended when IRIS went to the background. Res
 ipad-resume = Resume
 ipad-resume-later = Not Now
 ipad-clear-file = Take out { $name }
+ipad-no-machine = No machine yet.

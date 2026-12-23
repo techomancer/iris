@@ -299,6 +299,7 @@ toast-disc-loaded = SCSI { $id }: loaded { $name }.
 window-camera-title = Test camera
 window-camera-error = Camera unavailable: { $error }
 window-camera-error-detail = Check that a camera is connected and that IRIS is allowed to use it. On macOS, that's in System Settings > Privacy & Security > Camera.
+window-camera-flip = Flip Camera
 window-camera-starting = Starting the camera…
 window-camera-starting-subtitle =
 

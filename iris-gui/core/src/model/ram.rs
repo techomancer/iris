@@ -26,6 +26,13 @@ pub fn ram_presets(profile: iris::config::MachineProfile) -> &'static [u32] {
     }
 }
 
+/// The memory a new machine starts with: 256 MB where that is on offer, as
+/// on the Indy, since the least a machine holds is little for IRIX 6.5.
+pub fn default_total(profile: iris::config::MachineProfile) -> u32 {
+    let presets = ram_presets(profile);
+    if presets.contains(&256) { 256 } else { presets[0] }
+}
+
 /// Tooltip for a bank size `profile` cannot take.
 pub fn bank_size_tip(profile: iris::config::MachineProfile) -> String {
     use iris::config::MachineProfile as P;

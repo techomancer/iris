@@ -422,7 +422,8 @@ the power buttons as VMware has them: **Shut Down** with **Power Off** in its
 menu, **Restart** with **Reset** in its menu. Shut Down and Restart type
 IRIX's `shutdown` on the serial console, so a shell must be logged in there.
 Power Off stops the machine at once and Reset stops it and starts it again;
-both ask first while IRIX is busy. When IRIX powers off, the machine stops by
+both ask first while IRIX is busy. Pressing and holding Shut Down, in any of
+the native apps, is Power Off too, and always asks. When IRIX powers off, the machine stops by
 itself a moment later.
 
 The menu shortcuts follow the Mac's own: **Ctrl+Cmd+S** shows or hides the
@@ -564,9 +565,10 @@ differs on an iPhone follows the list.
   grants the lock only to a full-screen app in front, not in Split View or
   Slide Over; there the pointer keeps following.
 - **Keyboard.** A hardware keyboard's keys go to the guest by position. The
-  keys bar above the status bar has Esc, Ctrl, Alt, Shift and the Windows/
-  Command key as latches (tap to hold, tap again to let go), Ctrl+Alt+Del,
-  F1 to F12, and the on-screen keyboard, which types US keys. The screen
+  keys bar above the status bar has Esc, and Ctrl, Alt and Shift as latches
+  (tap to hold, tap again to let go), Ctrl+Alt+Del and F1 to F12; the
+  buttons for capture and the on-screen keyboard, which types US keys, stay
+  at its end while the rest scrolls. The screen
   and the bars move up above the on-screen keyboard while it shows.
 - **Files.** Machines and disks live in the app's Documents folder, which the
   Files app shows as *On My iPad › IRIS* and Finder shows under the iPad's
@@ -587,7 +589,8 @@ differs on an iPhone follows the list.
 machine are two pages: the app opens on the library, picking a machine goes
 to its page, and the back button returns. The navigation bar keeps Settings
 and Power On for a stopped machine, the disc menu and Shut Down for a running
-one; the other toolbar buttons are in **More**, and the keys bar scrolls
+one (press and hold it to switch the machine off at once, after a question);
+the other toolbar buttons are in **More**, and the keys bar scrolls
 sideways to reach its last keys. The guest's screen is fitted
 to the phone, so pinch to zoom in to read it, and turn the phone sideways for
 a larger picture.
@@ -598,19 +601,23 @@ layout, the whole toolbar and the guest's screen fitted to the inner screen;
 a running machine carries on through opening and closing. Seen in the
 simulator only.
 
+The app has been run on an iPhone (a 17 Pro Max); not yet on an iPad.
+
 The guest's screen is drawn by wgpu on Metal straight into the view. A
 machine whose `[graphics] raster = "wgpu"` (Newport, IMPACT, VPro) also
 rasterises on that GPU, and its frames then never leave it. That is checked
 on Apple-silicon Macs only: the iOS simulator's GPU cannot run the rasters
-(the machine refuses to start and says so), and no iPad or iPhone has tried.
+(the machine refuses to start and says so). On an iPhone 17 Pro Max an
+IMPACT machine drew its PROM's screens that way; nothing past them was tried.
 
 The IndyCam can show the device's camera: set the machine's Video In source
 to **camera**. Camera 0 is the front camera, 1 the back one, and an external
 camera on an iPad comes after them. The picture is kept level as the device
 turns, and the middle 4:3 of it is used. **Camera Test…** in the More menu's
 Tools shows what the running machine's camera setting gives, and is where
-iOS asks for permission the first time. The iOS simulator has no camera, and
-no iPad or iPhone has tried this yet.
+iOS asks for permission the first time; **Flip Camera** there shows the other
+camera, without changing the setting. The iOS simulator has no camera. On an
+iPhone the front camera has been seen in Camera Test, not yet in IRIX.
 
 Not on the iPad or iPhone: the JITs, PCAP networking, host OpenGL, the Ultra64 board, the detached
 display window, and Show in Finder.
