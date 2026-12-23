@@ -3,8 +3,10 @@ package io.github.danifunker.iris
 import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,8 +77,18 @@ fun Questions() {
     if (copying != null) {
         AlertDialog(
             onDismissRequest = {},
-            title = { Text(copying.first) },
-            text = { LinearProgressIndicator({ copying.second }, Modifier.fillMaxWidth()) },
+            title = { Text(Iris.word("android-copying")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FileName(copying.name)
+                    val far = Modifier.fillMaxWidth()
+                    if (copying.size > 0) LinearProgressIndicator({ (copying.done.toFloat() / copying.size).coerceAtMost(1f) }, far)
+                    else LinearProgressIndicator(far)
+                    val context = LocalContext.current
+                    val amounts = listOf(copying.done, copying.size).filter { it > 0 }.map { Formatter.formatFileSize(context, it) }
+                    Text(amounts.joinToString(" / "), style = MaterialTheme.typography.bodySmall)
+                }
+            },
             confirmButton = { TextButton({ copy?.cancel() }) { Text(Iris.word("common-cancel")) } },
         )
     }

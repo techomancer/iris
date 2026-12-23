@@ -323,9 +323,9 @@ private fun Overview() {
                     }
                 }
             }
-            Text(Iris.word("ov-saved-states"), style = type.titleMedium)
             val states = o.getJSONArray("states").objects()
-            if (states.isEmpty()) Text(Iris.word("ov-no-states"), color = quiet)
+            if (o.optBoolean("showStates")) Text(Iris.word("ov-saved-states"), style = type.titleMedium)
+            if (states.isEmpty() && o.optBoolean("showStates")) Text(Iris.word("ov-no-states"), color = quiet)
             for (s in states) {
                 OutlinedCard(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
@@ -337,10 +337,8 @@ private fun Overview() {
                             }
                             Text(saved + s.getString("size"), color = quiet, style = type.bodySmall)
                             FlowRow {
-                                for (b in listOf("restore", "rename", "delete")) {
-                                    val command = JSONObject().put("id", s.getString(b)).put("label", Iris.word("ov-$b"))
-                                    CommandButton(command, danger = b == "delete")
-                                }
+                                val buttons = s.getJSONArray("buttons").objects()
+                                for (b in buttons) CommandButton(b, danger = b === buttons.last())
                             }
                         }
                     }

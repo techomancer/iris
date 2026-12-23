@@ -76,6 +76,10 @@ impl Toolbar {
             }
             self.layout = layout;
         }
+        // Starting a suspended machine resumes it, and says so.
+        if let (Some(w), Some(tip)) = (self.item_widget(tb::POWER_ON), app.tip(tb::POWER_ON, &KeyMap::default())) {
+            w.set_tooltip_text(Some(&tip.hover_text()));
+        }
     }
 
     /// The machine's front view beside the title, as the Mac app has it.

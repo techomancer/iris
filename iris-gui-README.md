@@ -578,7 +578,10 @@ differs on an iPhone follows the list.
   leaves the screen with a machine running, it saves the machine's state as
   `suspended` and stops it, the guest kept still in between so the state and
   the disks agree. Back in IRIS (or after iPadOS ended it), it offers to
-  resume the machine from that state.
+  resume the machine from that state. Until it is resumed, Power On says
+  Resume and does the same; to start it cold, delete the suspended state
+  under Saved States first. Save State is there only for a machine whose
+  disks a state holds (raw images with copy-on-write).
 
 **On an iPhone** (and in an iPad's narrowest Split View) the library and the
 machine are two pages: the app opens on the library, picking a machine goes
@@ -658,7 +661,12 @@ iPad, the JITs are on. It has what the iPad app has, with these differences:
   app deletes this folder and every disk in it**; copy out what you want to
   keep first.
 - **Leaving the screen** with a machine running suspends it, and IRIS offers
-  to resume it when you return. Beside another app in split screen it runs on.
+  to resume it when you return. Until then its button says **Resume**; to
+  start it cold, discard the suspended state under Saved States first. Beside
+  another app in split screen it runs on.
+- **Saved states** can be made only for a machine whose hard disks are all
+  copy-on-write `.raw` or `.img` images. A state does not hold any other disk,
+  so going back to it would damage the disk.
 
 Not on Android: the IndyCam, PCAP networking, host OpenGL and the Ultra64
 board.
@@ -1011,11 +1019,11 @@ explains the design and links to a page for each shell.
 ```
 enum Cmd { Start(Box<MachineConfig>), Stop, HaltIrix,
            SetNatSubnet(String), SetPortForwards(Vec<..>), SetPcapInterface(Option<String>),
-           SaveState(name), RestoreState(name), Screenshot(path),
+           SaveState(name), Suspend(name, cfg), RestoreState(name), Resume(name), Screenshot(path),
            SyncDisks, CowCommit { base, chd }, CowReset { base, chd },
            LoadDisc { id, path, remount }, EjectCdrom { id }, RemountCdrom { id },
            Quit }
-enum Evt { Started, Stopped, PowerOff, StateSaved(name), StateRestored(name),
+enum Evt { Started, Stopped, PowerOff, StateSaved(name), StateRestored(name), ResumeFailed { name, error },
            Screenshot(path), Error(msg), Status(Status),
            SyncProgress { disk, total, fraction }, SyncDone(n), CowDone { committed } }
 ```

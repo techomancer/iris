@@ -11,6 +11,7 @@ use super::app::AppController;
 use super::session::{self, GrantChoice, Pending, SessionAction, SessionController, SessionEvent};
 use super::{Answer, ChoiceSpec, Effect, Enabled, PickSpec, TextSpec};
 use crate::model::handle::Cmd;
+use crate::model::state_disks::SUSPENDED;
 use crate::model::{hardware, machines, macos_sandbox, settings};
 
 /// The prompt's rule: anything `iris::config::parse_mac` takes.
@@ -32,6 +33,13 @@ impl AppController {
         // discard on it meanwhile.
         if self.conversion.is_some() && matches!(action, SessionAction::ApplyChanges { .. } | SessionAction::RollBack { .. }) {
             return Enabled::No(t!("convert-busy"));
+        }
+        // The guest's memory holds what it knows of its disks.
+        if matches!(action, SessionAction::ApplyChanges { .. } | SessionAction::RollBack { .. }) && self.suspended() {
+            return Enabled::No(t!("session-suspended-disks"));
+        }
+        if matches!(action, SessionAction::RenameState(n) if n == SUSPENDED) {
+            return Enabled::No(t!("session-suspended-name"));
         }
         self.session().enabled(action, self.config())
     }
@@ -56,6 +64,7 @@ impl AppController {
             }
         }
         match action {
+            SessionAction::PowerOn if self.suspended() => self.restore_checked(SUSPENDED.into(), fx),
             SessionAction::PowerOn => {
                 self.restore_at_start = None;
                 self.power_on(false, fx);
@@ -104,28 +113,13 @@ impl AppController {
             },
             SessionAction::Suspend(name) => match plain_state_name(&name) {
                 Some(name) => {
-                    self.session_mut().send(Cmd::Suspend(name));
+                    let Some(cfg) = self.session().started_config().cloned() else { return };
+                    self.session_mut().send(Cmd::Suspend(name, Box::new(cfg)));
                     self.session_mut().mark_stopping();
                 }
                 None => fx.push(Effect::Toast(t!("session-state-name-invalid"))),
             },
-            SessionAction::RestoreState(name) => {
-                if self.session().is_running() {
-                    self.session_mut().send(Cmd::RestoreState(name));
-                } else {
-                    // `power_on` arms it once the start is really sent: here,
-                    // or after the answer to a question the start stopped for.
-                    // A start that fails its checks drops it, so it cannot
-                    // wait for some later Power On.
-                    let machine = self.selected().map(str::to_string);
-                    self.restore_at_start = machine.map(|m| (m, name));
-                    self.power_on(false, fx);
-                    let asking = self.pending_convert.is_some() || !matches!(self.session().pending, Pending::None);
-                    if !self.session().is_starting() && !asking {
-                        self.restore_at_start = None;
-                    }
-                }
-            }
+            SessionAction::RestoreState(name) => self.restore_checked(name, fx),
             SessionAction::RenameState(name) => {
                 let taken: Vec<String> = self.saved_states().into_iter().map(|s| s.name).collect();
                 fx.push(Effect::AskText(TextSpec {
@@ -139,6 +133,10 @@ impl AppController {
                     validator: session::state_name_rule,
                 }));
                 self.session_mut().pending = Pending::RenameState(name);
+            }
+            SessionAction::DeleteState(name) if name == SUSPENDED => {
+                fx.push(super::suspend::delete_question());
+                self.session_mut().pending = Pending::DeleteState(name);
             }
             SessionAction::DeleteState(name) => {
                 fx.push(Effect::Confirm(super::ConfirmSpec {
@@ -231,6 +229,24 @@ impl AppController {
                 }));
             }
             SessionAction::Answer(a) => self.session_answer(a, fx),
+        }
+    }
+
+    /// Restore the state `name`, starting the machine if it is stopped.
+    pub(crate) fn restore(&mut self, name: String, fx: &mut Vec<Effect>) {
+        if self.session().is_running() {
+            self.session_mut().send(Cmd::RestoreState(name));
+            return;
+        }
+        // `power_on` arms it once the start is really sent: here, or after
+        // the answer to a question the start stopped for. A start that fails
+        // its checks drops it, so it cannot wait for some later Power On.
+        let machine = self.selected().map(str::to_string);
+        self.restore_at_start = machine.map(|m| (m, name));
+        self.power_on(false, fx);
+        let asking = self.pending_convert.is_some() || !matches!(self.session().pending, Pending::None);
+        if !self.session().is_starting() && !asking {
+            self.restore_at_start = None;
         }
     }
 
@@ -585,6 +601,10 @@ impl AppController {
                     }
                 }
             }
+            (Answer::Chose { purpose: super::suspend::DISCARD, index: 1 }, Pending::Discard) => self.discard_and_start(fx),
+            (Answer::Chose { purpose: super::suspend::RESTORE_CHANGED, index: 1 }, Pending::RestoreChanged(name)) => {
+                self.restore(name, fx)
+            }
             (Answer::Confirmed { purpose: session::ROLL_BACK, yes: true }, Pending::RollBack(key)) => {
                 if let Some((base, chd)) = self.overlay(key) {
                     self.session_mut().send(Cmd::CowReset { base, chd });
@@ -619,6 +639,9 @@ impl AppController {
     /// Route the session's events: a finished sync may end a quit.
     pub(crate) fn route_session_events(&mut self, fx: &mut Vec<Effect>) -> Vec<SessionEvent> {
         let events = self.session_mut().take_events();
+        if let Some((name, error)) = self.session_mut().resume_failed.take() {
+            self.resume_failed(&name, &error, fx);
+        }
         if events.contains(&SessionEvent::SyncDone) {
             fx.extend(self.sync_finished());
         }
@@ -692,7 +715,8 @@ fn save_name_rule(spec: &TextSpec, text: &str) -> Result<(), String> {
         return Err(String::new());
     }
     let mut s = spec.clone();
-    s.taken.clear();
+    // But not over the suspended machine's.
+    s.taken = vec![SUSPENDED.into()];
     s.initial.clear();
     session::state_name_rule(&s, t)
 }

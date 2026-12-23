@@ -980,6 +980,14 @@ fn collect_live_chunks() -> std::io::Result<std::collections::HashSet<crate::chu
     Ok(live)
 }
 
+/// Remove the chunks no snapshot under `saves/` refers to; how many went, and
+/// their bytes.
+pub fn collect_garbage() -> std::io::Result<(usize, u64)> {
+    let live = collect_live_chunks()?;
+    let (n, bytes) = crate::chunk_store::ChunkStore::new("saves").gc(&live)?;
+    Ok((n as usize, bytes as u64))
+}
+
 fn cmd_gc() -> Response {
     let live = match collect_live_chunks() {
         Ok(l) => l,

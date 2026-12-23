@@ -74,6 +74,16 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Front ends
 
+- A machine suspended when the iPad or Android app left the screen now resumes at Power On (the button says
+  Resume); it used to start cold, with its disks as after a power cut. The guest is kept still from the save to the stop:
+  it could run on for a moment and write to a disk the saved state then no longer matched. A resumed state is deleted,
+  and memory left from older ones is cleared.
+- The Windows, Mac and Linux apps say Resume too for such a machine, as when its folder comes from an iPad, and list its
+  state as Suspended, only to be discarded. They do not suspend a machine themselves.
+- Restoring a saved state asks first if a disk it does not hold (a CHD, or an image without copy-on-write) has been
+  written to since, which could ruin the disk's filesystem. All machines, every app.
+- Android and iPad apps show a disk image picked elsewhere by its name, not its path; Android also
+  while copying.
 - Mac app: a Display Size button in the toolbar offers Windowed Actual Size, Scale to Fit, Stretch and Full Screen. The
   window now snaps to the display and keeps its shape while resized instead of leaving black bars, shows scroll bars when a display at actual size
   doesn't fit, and full screen always scales the display to the screen.

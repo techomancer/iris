@@ -18,6 +18,11 @@ android-resume-title = Resume the Machine?
 android-resume-body = { $name } was suspended when IRIS left the screen. Resume it where it was?
 android-resume = Resume
 android-resume-later = Not Now
+# The suspended machine in the list of saved states.
+# The window over a disk image on its way into IRIS's folder; the file's name is under it.
+android-copying = Copying into IRIS
+# Spoken for the cross beside a chosen disk image.
+android-remove-disk = Remove Disk Image
 android-suspending = Suspending the machine
 android-browser-choose-partition = Choose Partition
 android-actual-size = Whole Screen

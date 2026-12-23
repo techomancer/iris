@@ -9,6 +9,7 @@ use iris_gui_core::controller::icons::Icon;
 use iris_gui_core::controller::ids::{self, item, toolbar as tb};
 use iris_gui_core::controller::keys::KeyMap;
 use iris_gui_core::controller::overview::{HardwareRow, Overview};
+use iris_gui_core::controller::suspend::{state_title, SUSPENDED};
 use iris_gui_core::controller::session::{LightState, LightTarget, Picture as StatePicture, RunState, SavedState};
 use iris_gui_core::controller::{Enabled, Severity};
 
@@ -43,7 +44,7 @@ pub fn toolbar(app: &AppController, library_shown: bool) -> Node {
                 items.push(ui::icon_button(id, Art::Ui(Icon::ShowLibrary), hover).w(40.0).h(36.0));
             }
             _ => {
-                let Some(tip) = commands::tip(id, &keys) else { continue };
+                let Some(tip) = app.tip(id, &keys) else { continue };
                 let enabled = app.command_enabled(id);
                 let mut b = if id == tb::POWER_ON {
                     // The one thing to do with a stopped machine.
@@ -184,7 +185,7 @@ fn screen(app: &AppController, o: &Overview) -> Node {
     // Start button over the first and under the second.
     let start = o.state.is_none().then(|| {
         let enabled = app.command_enabled(tb::POWER_ON);
-        ui::art_button(tb::POWER_ON, Art::Ui(Icon::PowerOn), t!("tb-power-on")).look(Look::Accent).h(40.0).enabled(&enabled)
+        ui::art_button(tb::POWER_ON, Art::Ui(Icon::PowerOn), app.power_on_label()).look(Look::Accent).h(40.0).enabled(&enabled)
     });
     let caption = o.state.as_ref().map(|state| ui::text(Font::Strong, Tone::White, state.clone()));
     let layers = match &o.preview {
@@ -273,13 +274,17 @@ fn state_row(app: &AppController, s: &SavedState) -> Node {
     let when = s.saved.map(format_time).unwrap_or_default();
     let mut kids = vec![
         thumb(s.picture.as_ref(), Art::Ui(Icon::SavedStates)),
-        ui::col(vec![ui::label(s.name.clone()), ui::dim(format!("{} · {}", t!("ov-saved-at", when = when.as_str()), human(s.bytes)))]).grow(),
+        ui::col(vec![ui::label(state_title(&s.name)), ui::dim(format!("{} · {}", t!("ov-saved-at", when = when.as_str()), human(s.bytes)))]).grow(),
     ];
     for (prefix, icon, tip) in [
         (item::RESTORE_STATE, Icon::Restore, t!("ov-restore")),
         (item::RENAME_STATE, Icon::Rename, t!("ov-rename")),
         (item::DELETE_STATE, Icon::Delete, t!("ov-delete")),
     ] {
+        // The start button resumes a suspended machine; here it is discarded.
+        if s.name == SUSPENDED && prefix != item::DELETE_STATE {
+            continue;
+        }
         let id = item::id(prefix, &s.name);
         let on = app.command_enabled(&id);
         kids.push(ui::icon_button(id, Art::Ui(icon), tip).enabled(&on));

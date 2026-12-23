@@ -39,3 +39,23 @@ session-set-mac-ok = Set
 session-set-mac-invalid = That is not an Ethernet address; use 08:00:69:xx:xx:xx.
 # $mac is the address written.
 session-set-mac-done = Ethernet address set to { $mac }.
+
+## A suspended machine, and states whose disks have changed
+
+# Why a suspended machine's disk can't be edited, converted or rolled back.
+session-suspended-disks = This machine is suspended and will resume with its disks as they are. Resume it and shut it down first.
+session-suspended-name = The suspended state keeps its name.
+session-resume-changed-title = Can't Resume Safely
+session-resume-changed-body = Written to since the machine was suspended: { $disks }. Resuming could damage the disk, because IRIX would carry on from what it remembers of it.
+session-resume-failed-title = Couldn't Resume the Machine
+session-resume-failed-body = { $error }
+
+    The suspended state is still there, and the disks were not touched.
+session-suspended = Suspended
+session-discard-title = Discard the suspended state?
+session-discard-body = Discarding it loses whatever was open. IRIX then starts as after a power cut and checks its disks.
+session-discard-start = Discard and Power On
+session-discard-ok = Discard
+session-restore-changed-title = Restore { $name }?
+session-restore-changed-body = Not saved in this state, and written to since: { $disks }. IRIX would carry on from what it remembers of the disk, which can ruin the filesystem. Copy-on-write disks (.raw or .img) are saved with a state.
+session-restore-anyway = Restore Anyway

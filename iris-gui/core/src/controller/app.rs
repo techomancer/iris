@@ -471,7 +471,9 @@ impl AppController {
         } else {
             None
         };
-        self.browser = Some(super::disk_browser::DiskBrowserController::open(target, live, self.notify.clone()));
+        // A suspended guest remembers what is on its disks.
+        let keep = self.suspended().then(|| t!("session-suspended-disks"));
+        self.browser = Some(super::disk_browser::DiskBrowserController::open_as(target, live, self.notify.clone(), keep));
     }
 
     /// Close the browser; `false` (with a toast) while it is writing.
@@ -1761,6 +1763,93 @@ mod tests {
         let fx = app.apply(AppAction::Session(super::super::session::SessionAction::PowerOff));
         assert!(!fx.iter().any(|e| matches!(e, Effect::Choose(_))), "no disks, no question: {fx:?}");
         wait(&mut app, "stopped", &|a| !a.session().is_running() && a.session().is_idle());
+        app.shutdown();
+    }
+
+    /// A machine suspended while it ran resumes at the next Power On, from a
+    /// state that is then used up; one whose disk was written to meanwhile
+    /// is asked about, and so is one whose state can not be loaded.
+    #[test]
+    fn a_suspended_machine_resumes_at_power_on() {
+        use super::super::session::SessionAction as S;
+        use super::super::suspend::DISCARD;
+        use crate::model::state_disks::SUSPENDED;
+        let _g = CWD.lock().unwrap_or_else(|e| e.into_inner());
+        iris::env_vars::EXIT_ON_POWEROFF.set(false);
+        let root = TempRoot::new("suspend");
+        let mut prefs = GuiSettings::load_in(root.0.clone(), &root.0);
+        let mut cfg = MachineConfig::default();
+        cfg.banks = iris::config::banks_from4([8, 8, 0, 0]);
+        crate::model::hardware::clear_disks(&mut cfg);
+        cfg.set_disk(1, iris::config::ScsiDeviceConfig { path: "a.raw".into(), ..Default::default() });
+        cfg.set_graphics(None);
+        cfg.monitor_port = Some(0);
+        prefs.save_machine("indy", &mut cfg).unwrap();
+        let dir = prefs.machine_dir("indy").unwrap();
+        let disk = dir.join("a.raw");
+        std::fs::write(&disk, vec![0u8; 1 << 20]).unwrap();
+        prefs.active_machine = Some("indy".into());
+        prefs.save().unwrap();
+        let mut app = AppController::new(GuiSettings::load_in(root.0.clone(), &root.0), Arc::new(NoWake));
+        let wait = |app: &mut AppController, what: &str, done: &dyn Fn(&AppController) -> bool| -> Vec<Effect> {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut fx = Vec::new();
+            while !done(app) && Instant::now() < deadline {
+                fx.extend(app.tick());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(done(app), "{what}: {fx:?}");
+            fx.extend(app.tick());
+            fx
+        };
+        let up = |a: &AppController| a.session().is_running();
+        let down = |a: &AppController| !a.session().is_running() && a.session().is_idle() && !a.session().stopping();
+        let state = dir.join("saves").join(SUSPENDED);
+        let resumed = |_: &AppController| !state.exists();
+        let asked = |fx: &[Effect]| fx.iter().any(|e| matches!(e, Effect::Choose(c) if c.purpose == DISCARD));
+        let suspend = |app: &mut AppController| {
+            // The PROM runs from the processor's cache at first, and can not be saved then.
+            std::thread::sleep(Duration::from_secs(2));
+            app.apply(AppAction::Session(S::Suspend(SUSPENDED.into())));
+            let fx = wait(app, "suspended", &down);
+            assert!(app.suspended(), "{fx:?}");
+            assert_eq!(app.power_on_label(), t!("tb-resume"));
+        };
+
+        assert_eq!(app.power_on_label(), t!("tb-power-on"));
+        app.apply(AppAction::Session(S::PowerOn));
+        wait(&mut app, "started", &up);
+        suspend(&mut app);
+        // Nothing changes the disks of a suspended machine.
+        assert!(!app.session_enabled(&S::RollBack { key: 1 }).is_yes());
+        assert!(!app.convert_enabled().is_yes());
+
+        // Power On resumes, and the state is gone.
+        let fx = app.apply(AppAction::Session(S::PowerOn));
+        assert!(!asked(&fx), "{fx:?}");
+        wait(&mut app, "resumed", &resumed);
+        assert!(up(&app) && !app.suspended());
+
+        // The disk was written to since: asked, and Cancel leaves it all.
+        suspend(&mut app);
+        std::fs::write(&disk, vec![1u8; 1 << 20]).unwrap();
+        assert!(asked(&app.apply(AppAction::Session(S::PowerOn))));
+        app.apply(AppAction::Answer(Answer::Chose { purpose: DISCARD, index: 0 }));
+        assert!(!app.session().is_starting() && app.suspended());
+        // Discarded, it starts as any machine does.
+        app.apply(AppAction::Session(S::PowerOn));
+        app.apply(AppAction::Answer(Answer::Chose { purpose: DISCARD, index: 1 }));
+        wait(&mut app, "started again", &up);
+        assert!(!state.exists());
+
+        // A state that does not load stops the machine, not boots it.
+        suspend(&mut app);
+        std::fs::remove_file(state.join("snapshot.toml")).unwrap();
+        assert!(!asked(&app.apply(AppAction::Session(S::PowerOn))));
+        wait(&mut app, "started to resume", &up);
+        let fx = wait(&mut app, "stopped again", &down);
+        assert!(asked(&fx), "{fx:?}");
+        assert!(app.suspended(), "the state is kept");
         app.shutdown();
     }
 

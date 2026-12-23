@@ -94,7 +94,8 @@ when `surfaceDestroyed` returns nothing draws there any more.
 
 An app has no file paths outside its own folder, and the emulator needs a
 path. So a disk image picked elsewhere is copied into IRIS's folder, with
-progress; one that is already in that folder is used where it is.
+progress; one that is already in that folder is used where it is. The app
+shows such a file by its name, never its path (`summary::picked_name`).
 `IrisDocuments` shows the folder in the Files app as **IRIS**, which is the way
 to put a large image there without a second copy, and to take exports out.
 
@@ -117,8 +118,18 @@ takes everything.
 Android may end an app that is not on the screen, which a running guest would
 take as a power cut. When the window stops being visible, the shell saves the
 machine's state as `suspended` and stops it, and offers to resume it on
-return. `SuspendService` is a short foreground service that keeps the app
+return. Not Now keeps it: the machine's button says **Resume** instead of
+Power On until it is resumed or the state is discarded, because a cold start
+would find the disks as a power cut leaves them (`controller::suspend`, for
+every front end). A resumed state is deleted. `SuspendService` is a short foreground service that keeps the app
 alive meanwhile. A window that is visible beside another one keeps running.
+
+A state holds the guest's memory, and of its disks only the copy-on-write
+overlays of raw images. Put back over a CHD, or an image written in place,
+that has been written to since, it ruins the filesystem. So each state has a
+note of its disk files (`model::state_disks`), IRIS asks before it uses one
+whose disks have changed, and this app offers Save State only for a machine
+whose states hold all its disks.
 
 ## Window sizes
 

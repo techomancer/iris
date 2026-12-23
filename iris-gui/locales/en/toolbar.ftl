@@ -6,6 +6,8 @@ tb-switch-machine = Switch Machine
 # The machine capsule's name where the toolbar lists its items.
 tb-machine = Machine
 tb-power-on = Power On
+# In place of Power On for a machine that was suspended.
+tb-resume = Resume
 tb-shut-down = Shut Down
 tb-power-off = Power Off
 tb-power-off-tip = Switch the machine off at once. IRIX does not shut down first, so unsaved work in it is lost.

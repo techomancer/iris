@@ -1,5 +1,6 @@
 use crate::model::framebuffer::{new_capture_renderer, FrameSink};
 use crate::model::job::Notify;
+use crate::model::state_disks;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use iris::block_node::BlockNode;
 use iris::config::{MachineConfig, PortForwardConfig};
@@ -34,9 +35,13 @@ pub enum Cmd {
     /// Save the state under this name and stop, without the guest running
     /// in between: the state then matches the disks exactly, so it can be
     /// restored however long the app is away (an iPad app sent to the
-    /// background may be ended at any time).
-    Suspend(String),
+    /// background may be ended at any time). The config names the disks.
+    Suspend(String, Box<MachineConfig>),
     RestoreState(String),
+    /// Restore this state into a machine that was only just started, and stop
+    /// it if that fails: it would go on to boot, and write to its disks. A
+    /// suspended state is used up: the disks are no longer its disks.
+    Resume(String),
     Screenshot(PathBuf),
     /// Stop the machine and fold any pending CHD `.diff.chd` sidecars back into
     /// their bases ("Synchronizing disks"), emitting `SyncProgress`/`SyncDone`.
@@ -79,6 +84,8 @@ pub enum Evt {
     StateRestored(String),
     Screenshot(PathBuf),
     Error(String),
+    /// A [`Cmd::Resume`] failed and the machine was stopped; the state is kept.
+    ResumeFailed { name: String, error: String },
     /// A Start failed: no machine came up (the session stops "starting").
     StartFailed(String),
     /// A CD-ROM's disc changed: `path` is the new disc, `None` an empty tray.
@@ -957,10 +964,10 @@ fn worker_loop(
                     Err(e) => { let _ = evt_tx.send(Evt::Error(t!("emu-rollback-failed", error = e.to_string()))); }
                 }
             }
-            Ok(cmd @ (Cmd::SaveState(_) | Cmd::Suspend(_))) => {
+            Ok(cmd @ (Cmd::SaveState(_) | Cmd::Suspend(..))) => {
                 let (name, suspend) = match cmd {
-                    Cmd::Suspend(n) => (n, true),
-                    Cmd::SaveState(n) => (n, false),
+                    Cmd::Suspend(n, cfg) => (n, Some(cfg)),
+                    Cmd::SaveState(n) => (n, None),
                     _ => unreachable!(),
                 };
                 let Some(m) = machine.as_mut() else {
@@ -974,16 +981,24 @@ fn worker_loop(
                 // The screen as it is now, before saving stops the machine.
                 let shot = std::env::temp_dir().join(format!("iris-state-{}.png", std::process::id()));
                 let have_shot = save_picture(&frame_sink, &shot);
+                let here = std::path::Path::new("");
+                state_disks::forget(here, &name);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let was_running = m.cpu_is_running();
+                    // A save lets a running guest run on, which would write to
+                    // the disks after the state was taken: stop it first.
+                    if suspend.is_some() {
+                        m.stop();
+                    }
                     let r = m.save_snapshot(&name);
-                    if was_running && !suspend {
+                    if was_running && suspend.is_none() {
                         if let Err(e) = m.start_guest() {
                             eprintln!("iris-gui: resume after save: {e}");
                         }
                     }
                     r
                 }));
+                let saved = matches!(result, Ok(Ok(())));
                 match result {
                     Ok(Ok(())) => {
                         if have_shot {
@@ -992,7 +1007,7 @@ fn worker_loop(
                                 log::warn!("could not keep the saved state's picture at {}", to.display());
                             }
                         }
-                        let _ = evt_tx.send(Evt::StateSaved(name));
+                        let _ = evt_tx.send(Evt::StateSaved(name.clone()));
                     }
                     Ok(Err(e)) => { let _ = evt_tx.send(Evt::Error(t!("emu-save-failed", name = &name, error = e.to_string()))); }
                     Err(p) => { let _ = evt_tx.send(Evt::Error(t!("emu-save-crashed", error = panic_msg(&p)))); }
@@ -1001,19 +1016,70 @@ fn worker_loop(
                 let _ = std::fs::remove_file(&shot);
                 // Suspending: stop as a Stop does, with the guest still
                 // stopped from the save.
-                if suspend {
+                if let Some(cfg) = suspend {
                     if let Some(m) = machine.take() {
                         save_picture(&frame_sink, std::path::Path::new(LAST_SCREEN));
                         *ps2_slot.lock() = None;
                         *host_slot.lock() = None;
                         meter = None;
                         drop(vnc_server.take());
-                        if let Err(msg) = stop_machine_timed(m, &abandoned_machine) {
-                            let _ = evt_tx.send(Evt::Error(msg));
+                        match stop_machine_timed(m, &abandoned_machine) {
+                            Err(msg) => {
+                                let _ = evt_tx.send(Evt::Error(msg));
+                            }
+                            // The disk files are closed: this is how the state needs them.
+                            Ok(()) if saved => {
+                                if let Err(e) = state_disks::note(here, &name, &cfg, true) {
+                                    let _ = evt_tx.send(Evt::Error(t!("emu-save-failed", name = &name, error = e.to_string())));
+                                }
+                            }
+                            Ok(()) => {}
                         }
                         let _ = evt_tx.send(Evt::Stopped);
                     }
                 }
+            }
+            Ok(Cmd::Resume(name)) => {
+                let Some(m) = machine.as_mut() else {
+                    let _ = evt_tx.send(Evt::Error(t!("emu-not-running")));
+                    continue;
+                };
+                // The state can take seconds to read, and the PROM would boot
+                // from the disk meanwhile. A plain load, which keeps no second
+                // copy of the guest's memory as the monitor's restore does.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    m.stop();
+                    m.load_snapshot(&name)
+                }));
+                let error = match result {
+                    Ok(Ok(())) => {
+                        if name == state_disks::SUSPENDED {
+                            // What only older states used goes now. This one's
+                            // memory stays, for the next to share.
+                            if let Err(e) = iris::ci::collect_garbage() {
+                                log::warn!("clearing old saved states: {e}");
+                            }
+                            let here = std::path::Path::new("");
+                            state_disks::forget(here, &name);
+                            let _ = std::fs::remove_dir_all(here.join("saves").join(&name));
+                        }
+                        let _ = evt_tx.send(Evt::StateRestored(name));
+                        continue;
+                    }
+                    Ok(Err(e)) => e.to_string(),
+                    Err(p) => panic_msg(&p),
+                };
+                if let Some(m) = machine.take() {
+                    *ps2_slot.lock() = None;
+                    *host_slot.lock() = None;
+                    meter = None;
+                    drop(vnc_server.take());
+                    if let Err(msg) = stop_machine_timed(m, &abandoned_machine) {
+                        let _ = evt_tx.send(Evt::Error(msg));
+                    }
+                }
+                let _ = evt_tx.send(Evt::Stopped);
+                let _ = evt_tx.send(Evt::ResumeFailed { name, error });
             }
             Ok(Cmd::RestoreState(name)) => {
                 let Some(m) = machine.as_mut() else {

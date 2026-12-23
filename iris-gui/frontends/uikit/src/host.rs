@@ -5,10 +5,11 @@
 //! later, with no further word. A machine left running then would be lost
 //! as a power cut loses it, disks half written. So when IRIS goes to the
 //! background with a machine running it suspends it: the state is saved
-//! under [`SUSPENDED`] and the machine stops, with the guest kept still in
+//! under `SUSPENDED` and the machine stops, with the guest kept still in
 //! between, so the state and the disks agree. A note in the app's folder
 //! says which machine; when IRIS comes back (or starts again after iPadOS
-//! ended it) it offers to resume that machine from the state.
+//! ended it) it offers to resume that machine from the state. Not now is not
+//! never: the machine still resumes when it is started.
 
 use std::path::PathBuf;
 
@@ -16,10 +17,9 @@ use objc2_foundation::NSString;
 use objc2_ui_kit::{UIApplication, UIBackgroundTaskIdentifier, UIBackgroundTaskInvalid};
 use iris_gui_core::controller::app::AppAction;
 use iris_gui_core::controller::session::SessionAction;
+use iris_gui_core::controller::suspend::SUSPENDED;
 use iris_gui_core::controller::{Answer, ChoiceSpec, Effect};
 
-/// The state a suspended machine is saved under (saved over each time).
-pub const SUSPENDED: &str = "suspended";
 /// The resume question's purpose.
 pub const RESUME: &str = "shell.resume";
 
@@ -89,7 +89,15 @@ pub fn entering_foreground() {
     let Some(path) = note() else { return };
     let Ok(name) = std::fs::read_to_string(&path) else { return };
     let busy = crate::app::with_app(|app| app.session().is_running()).unwrap_or(true);
-    if busy || name.trim().is_empty() || ASKING.with(|a| a.replace(true)) {
+    if busy {
+        return;
+    }
+    // Not one whose state could not be saved, or was used or discarded since.
+    if !crate::app::with_app(|app| app.is_suspended(name.trim())).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+        return;
+    }
+    if ASKING.with(|a| a.replace(true)) {
         return;
     }
     crate::app::run_effects(vec![Effect::Choose(ChoiceSpec {
@@ -112,6 +120,6 @@ pub fn answered(a: &Answer) {
     if let Answer::Chose { index: 0, .. } = a {
         let name = name.trim().to_string();
         crate::app::dispatch(AppAction::Select(name));
-        crate::app::dispatch(AppAction::Session(SessionAction::RestoreState(SUSPENDED.to_string())));
+        crate::app::dispatch(AppAction::Session(SessionAction::PowerOn));
     }
 }

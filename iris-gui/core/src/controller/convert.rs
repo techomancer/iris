@@ -182,7 +182,8 @@ impl AppController {
     /// Before Power On: a slow CHD the user has not answered for is asked
     /// about first. `true` when it asked (the start waits for the answer).
     pub(crate) fn ask_before_start(&mut self, fx: &mut Vec<Effect>) -> bool {
-        if self.conversion.is_some() {
+        // Nor before a resume, which needs the disks as they are.
+        if self.conversion.is_some() || self.suspended() {
             return false;
         }
         let keys: Vec<u8> = self.config().disks().iter().map(|d| d.0).collect();
@@ -204,6 +205,9 @@ impl AppController {
         }
         if self.session().is_running() {
             return Enabled::No(t!("convert-needs-stopped"));
+        }
+        if self.suspended() {
+            return Enabled::No(t!("session-suspended-disks"));
         }
         self.can_change_machine()
     }

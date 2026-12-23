@@ -28,4 +28,5 @@ pub mod safe_stop;
 pub mod serial_console;
 pub mod settings;
 pub mod single_instance;
+pub mod state_disks;
 pub mod summary;
