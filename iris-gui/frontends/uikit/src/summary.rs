@@ -260,8 +260,8 @@ pub fn build(o: Option<&Overview>, tab: usize, width: Width) -> Retained<UIStack
     let Some(o) = o else {
         let empty = stack(
             &[
-                view(&secondary(&t!("ov-no-machine"))),
-                view(&ui::command_button(&t!("tb-new-machine"), ui::icon(Icon::NewMachine), m::NEW_MACHINE)),
+                view(&secondary(&t!("ipad-no-machine"))),
+                view(&ui::filled_button(&t!("tb-new-machine"), || crate::app::command(m::NEW_MACHINE))),
             ],
             true,
             12.0,
