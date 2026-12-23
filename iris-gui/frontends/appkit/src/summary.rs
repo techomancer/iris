@@ -307,7 +307,7 @@ pub fn build(mtm: MainThreadMarker, o: Option<&Overview>, tab: usize) -> (Retain
         let l = secondary(mtm, &t!("ov-no-machine"));
         let new = button(mtm, &t!("tb-new-machine"), iris_gui_core::controller::commands::menu::NEW_MACHINE);
         let page = stack(mtm, &[view(&l), view(&new)], true, 12.0);
-        page.setEdgeInsets(objc2_foundation::NSEdgeInsets { top: 24.0, left: 24.0, bottom: 24.0, right: 24.0 });
+        page.setAlignment(objc2_app_kit::NSLayoutAttribute::CenterX);
         return (view(&page), None);
     };
     let mut rows: Vec<Retained<NSView>> = Vec::new();

@@ -1089,11 +1089,18 @@ impl MainWindow {
             doc.topAnchor().constraintEqualToAnchor(&clip.topAnchor()).setActive(true);
             doc.leadingAnchor().constraintEqualToAnchor(&clip.leadingAnchor()).setActive(true);
             doc.widthAnchor().constraintEqualToAnchor(&clip.widthAnchor()).setActive(true);
-            page.topAnchor().constraintEqualToAnchor(&doc.topAnchor()).setActive(true);
-            page.leadingAnchor().constraintEqualToAnchor(&doc.leadingAnchor()).setActive(true);
-            // The page is as wide as the window's content; it lays itself out.
-            page.trailingAnchor().constraintEqualToAnchor(&doc.trailingAnchor()).setActive(true);
-            doc.heightAnchor().constraintEqualToAnchor(&page.heightAnchor()).setActive(true);
+            if o.is_some() {
+                page.topAnchor().constraintEqualToAnchor(&doc.topAnchor()).setActive(true);
+                page.leadingAnchor().constraintEqualToAnchor(&doc.leadingAnchor()).setActive(true);
+                // The page is as wide as the window's content; it lays itself out.
+                page.trailingAnchor().constraintEqualToAnchor(&doc.trailingAnchor()).setActive(true);
+                doc.heightAnchor().constraintEqualToAnchor(&page.heightAnchor()).setActive(true);
+            } else {
+                // No machine: its message and button, in the middle.
+                page.centerXAnchor().constraintEqualToAnchor(&doc.centerXAnchor()).setActive(true);
+                page.centerYAnchor().constraintEqualToAnchor(&doc.centerYAnchor()).setActive(true);
+                doc.heightAnchor().constraintEqualToAnchor(&clip.heightAnchor()).setActive(true);
+            }
             // The whole page fits the window: the preview shrinks (down to
             // its minimum) until nothing needs scrolling.
             if preview.is_some() {

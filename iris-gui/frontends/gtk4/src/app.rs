@@ -512,6 +512,10 @@ fn start(app: &adw::Application) {
     STARTED.with(|f| f.set(true));
     refresh();
     tick();
+    // The first run: offer to make a machine.
+    if with(|s| s.app.is_empty()) == Some(true) && std::env::var_os("IRIS_GTK_SCRIPT").is_none() {
+        later(open_new_machine);
+    }
     // A test script: steps separated by `;`, one every few seconds
     // (`IRIS_GTK_SCRIPT_DELAY`, default 3), so a session can drive the shell
     // and look at it unattended. Slice 1 knows `shot:PATH` and `quit`;

@@ -648,8 +648,14 @@ impl MainWindow {
         self.summary.addSubview(&page);
         let guide = self.summary.contentLayoutGuide();
         let frame = self.summary.frameLayoutGuide();
-        page.topAnchor().constraintEqualToAnchor_constant(&guide.topAnchor(), 24.0).setActive(true);
-        page.bottomAnchor().constraintEqualToAnchor_constant(&guide.bottomAnchor(), -24.0).setActive(true);
+        if o.is_some() {
+            page.topAnchor().constraintEqualToAnchor_constant(&guide.topAnchor(), 24.0).setActive(true);
+            page.bottomAnchor().constraintEqualToAnchor_constant(&guide.bottomAnchor(), -24.0).setActive(true);
+        } else {
+            // No machine: its message and button, in the middle.
+            guide.heightAnchor().constraintEqualToAnchor(&frame.heightAnchor()).setActive(true);
+            page.centerYAnchor().constraintEqualToAnchor(&frame.centerYAnchor()).setActive(true);
+        }
         page.centerXAnchor().constraintEqualToAnchor(&frame.centerXAnchor()).setActive(true);
         page.widthAnchor().constraintLessThanOrEqualToConstant(if wide { 1100.0 } else { 700.0 }).setActive(true);
         page.widthAnchor().constraintLessThanOrEqualToAnchor_constant(&frame.widthAnchor(), -48.0).setActive(true);
