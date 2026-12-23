@@ -854,6 +854,36 @@ mod tests {
         assert_eq!(logical_size(path), Some(logical), "the disk is the same size");
     }
 
+    /// The GUI tells by a file's size and time whether a disk was written
+    /// since a machine was suspended, and a failed resume opens the disk.
+    #[test]
+    fn opening_a_disk_and_closing_it_unwritten_leaves_its_files_alone() {
+        let dir = crate::test_temp::TempPath::dir("chd-untouched");
+        let base = dir.join("base.chd");
+        let opts = HdCreateOptions {
+            logical_size: 256 * 1024,
+            hunk_size: 4096,
+            unit_size: 512,
+            codecs: [CHD_CODEC_ZLIB, 0, 0, 0],
+            geometry: None,
+            ident: None,
+        };
+        create_from_reader(Cursor::new(vec![0xABu8; 256 * 1024]), &base, opts, &mut |_| {}, &|| false).unwrap();
+        let mut hd = ChdHd::open(base.to_str().unwrap(), false).unwrap();
+        hd.write_sectors(2, &[0x5Au8; 512]).unwrap();
+        drop(hd);
+        let stamps = || {
+            [base.clone(), diff_path_for(&base)].map(|p| {
+                let m = std::fs::metadata(&p).unwrap();
+                (m.len(), m.modified().unwrap())
+            })
+        };
+        let before = stamps();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(ChdHd::open(base.to_str().unwrap(), false).unwrap());
+        assert_eq!(stamps(), before);
+    }
+
     /// End-to-end: a compressed base gets a write via its diff, and flatten folds
     /// the write back into the (still-compressed) base, removing the diff.
     #[test]
