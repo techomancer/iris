@@ -370,6 +370,8 @@ impl MainWindow {
         toast.centerXAnchor().constraintEqualToAnchor(&root.centerXAnchor()).setActive(true);
         toast.topAnchor().constraintEqualToAnchor_constant(&safe.topAnchor(), 12.0).setActive(true);
         toast.widthAnchor().constraintLessThanOrEqualToConstant(520.0).setActive(true);
+        // Centred, so this keeps both ends on a phone's screen.
+        toast.leadingAnchor().constraintGreaterThanOrEqualToAnchor_constant(&safe.leadingAnchor(), 12.0).setActive(true);
         toast.heightAnchor().constraintGreaterThanOrEqualToConstant(36.0).setActive(true);
 
         // In full screen, a small button in the corner brings the bars back.
