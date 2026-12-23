@@ -131,6 +131,13 @@ pub fn toolbar_menu(id: &str) -> Vec<MenuEntry> {
     }
 }
 
+/// What pressing and holding the toolbar button `id` runs, as holding a
+/// machine's own power button does: on Shut Down, the forced Power Off, which
+/// always asks first.
+pub fn held(id: &str) -> Option<&'static str> {
+    (id == tb::SHUT_DOWN_GUEST).then_some(tb::POWER_OFF_HELD)
+}
+
 /// The command id a key-map command runs.
 pub fn id_of(cmd: Command) -> &'static str {
     match cmd {
@@ -158,6 +165,7 @@ fn session_of(id: &str) -> Option<SessionAction> {
         tb::POWER_ON => SessionAction::PowerOn,
         tb::SHUT_DOWN_GUEST => SessionAction::ShutDownGuest,
         tb::POWER_OFF => SessionAction::PowerOff,
+        tb::POWER_OFF_HELD => SessionAction::AskPowerOff,
         tb::RESTART => SessionAction::RebootGuest,
         tb::RESET => SessionAction::Restart,
         tb::SAVE_STATE => SessionAction::AskSaveState,

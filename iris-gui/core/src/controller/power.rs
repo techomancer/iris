@@ -81,6 +81,10 @@ impl AppController {
                 let cfg = self.config().clone();
                 self.session_mut().stop(&cfg, fx);
             }
+            SessionAction::AskPowerOff => {
+                let cfg = self.config().clone();
+                self.session_mut().ask_stop(&cfg, fx);
+            }
             // Reset: the normal stop (it asks first when IRIX is busy, and
             // synchronizes the disks), then Power On once it has stopped
             // (`AppController::tick`).

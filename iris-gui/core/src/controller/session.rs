@@ -72,6 +72,9 @@ pub enum SessionEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionAction {
     PowerOn,
+    /// Power Off that asks even when nothing would be lost: the power button
+    /// held down, which is easily done by accident.
+    AskPowerOff,
     /// Type `halt` at the IRIX console for a clean shutdown.
     ShutDownGuest,
     /// Ask IRIX to restart (graceful, over the serial console).
@@ -421,6 +424,7 @@ impl SessionController {
             SessionAction::ShutDownGuest
             | SessionAction::RebootGuest
             | SessionAction::PowerOff
+            | SessionAction::AskPowerOff
             | SessionAction::Restart
             | SessionAction::AskSaveState
             | SessionAction::SaveState(_)
@@ -760,25 +764,31 @@ impl SessionController {
     }
 
     pub(crate) fn stop(&mut self, cfg: &MachineConfig, fx: &mut Vec<Effect>) {
-        let reasons = crate::model::safe_stop::evaluate(&self.emu.status, cfg);
-        if !reasons.is_empty() {
-            let mut message = t!("modal-stop-body");
-            for line in crate::model::safe_stop::reason_lines(&reasons) {
-                message.push('\n');
-                message.push_str(&t!("modal-list-item", item = line));
-            }
-            fx.push(Effect::Choose(ChoiceSpec {
-                purpose: STOP,
-                title: t!("modal-stop-title"),
-                message,
-                choices: vec![t!("common-cancel"), t!("modal-stop-halt"), t!("modal-stop-force")],
-                dismiss: 0,
-                default: Some(1),
-                destructive: vec![2],
-            }));
-            return;
+        if crate::model::safe_stop::evaluate(&self.emu.status, cfg).is_empty() {
+            self.stop_now(fx);
+        } else {
+            self.ask_stop(cfg, fx);
         }
-        self.stop_now(fx);
+    }
+
+    /// Ask whether to shut IRIX down, stop at once or carry on, with what a
+    /// stop now could damage.
+    pub(crate) fn ask_stop(&self, cfg: &MachineConfig, fx: &mut Vec<Effect>) {
+        let reasons = crate::model::safe_stop::evaluate(&self.emu.status, cfg);
+        let mut message = if reasons.is_empty() { t!("tb-power-off-tip") } else { t!("modal-stop-body") };
+        for line in crate::model::safe_stop::reason_lines(&reasons) {
+            message.push('\n');
+            message.push_str(&t!("modal-list-item", item = line));
+        }
+        fx.push(Effect::Choose(ChoiceSpec {
+            purpose: STOP,
+            title: t!("modal-stop-title"),
+            message,
+            choices: vec![t!("common-cancel"), t!("modal-stop-halt"), t!("modal-stop-force")],
+            dismiss: 0,
+            default: Some(1),
+            destructive: vec![2],
+        }));
     }
 
     /// Stop without asking; folds pending CHD diffs first, and says which.

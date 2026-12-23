@@ -3,9 +3,9 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem};
-use objc2_foundation::{NSArray, NSCopying, NSString};
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSApplication, NSEventType, NSMenu, NSMenuDelegate, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem};
+use objc2_foundation::{NSArray, NSCopying, NSProcessInfo, NSString};
 use iris_gui_core::controller::commands;
 use iris_gui_core::controller::keys::KeyMap;
 use iris_gui_core::controller::ids::toolbar as tb;
@@ -178,6 +178,9 @@ fn make_item(mtm: MainThreadMarker, id: &NSString) -> Option<Retained<NSToolbarI
     } else {
         let m = objc2_app_kit::NSMenuToolbarItem::initWithItemIdentifier(mtm.alloc(), id);
         let menu = objc2_app_kit::NSMenu::new(mtm);
+        if let Some(held) = commands::held(&key) {
+            menu.setDelegate(Some(ProtocolObject::from_ref(&*hold_delegate(mtm, held))));
+        }
         for e in &forced {
             let it = crate::menu::command_item(mtm, &e.label, &e.id);
             if let Some(tip) = &e.tooltip {
@@ -208,6 +211,44 @@ fn make_item(mtm: MainThreadMarker, id: &NSString) -> Option<Retained<NSToolbarI
         }
     }
     Some(item)
+}
+
+define_class!(
+    /// AppKit opens a toolbar button's menu at once from its arrow, and when
+    /// the button itself is held down. Held down, it runs a command instead.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "IRISHoldDelegate"]
+    #[ivars = &'static str]
+    pub struct HoldDelegate;
+
+    unsafe impl NSObjectProtocol for HoldDelegate {}
+
+    unsafe impl NSMenuDelegate for HoldDelegate {
+        #[unsafe(method(menuWillOpen:))]
+        fn will_open(&self, menu: &NSMenu) {
+            let Some(event) = NSApplication::sharedApplication(self.mtm()).currentEvent() else { return };
+            let pressed = NSProcessInfo::processInfo().systemUptime() - event.timestamp();
+            if event.r#type() == NSEventType::LeftMouseDown && pressed > 0.2 {
+                menu.cancelTrackingWithoutAnimation();
+                let held = *self.ivars();
+                crate::app::later(Box::new(move || crate::app::command(held)));
+            }
+        }
+    }
+);
+
+/// The delegate of a held button's menu, kept: a menu does not retain its own.
+fn hold_delegate(mtm: MainThreadMarker, held: &'static str) -> Retained<HoldDelegate> {
+    thread_local!(static KEPT: std::cell::OnceCell<Retained<HoldDelegate>> = const { std::cell::OnceCell::new() });
+    KEPT.with(|k| {
+        k.get_or_init(|| {
+            let this = mtm.alloc::<HoldDelegate>().set_ivars(held);
+            // SAFETY: NSObject's plain init.
+            unsafe { msg_send![super(this), init] }
+        })
+        .clone()
+    })
 }
 
 define_class!(
