@@ -674,7 +674,7 @@ impl SettingsController {
         // On, or left to the app (`auto`), which then takes the GPU for the
         // boards it suits.
         let gpu_set = cfg.graphics.raster == iris::config::RasterUnit::Wgpu;
-        let gpu_on = gpu_set || (gpu_raster && cfg.auto_raster_prefers_gpu());
+        let gpu_on = gpu_set || (gpu_raster && cfg.auto_raster_prefers_gpu() && !crate::model::handle::gpu_raster_refused());
         if gpu_board && (gpu_raster || gpu_set) {
             f.push(Field {
                 id: field::GPU_RASTER,

@@ -96,6 +96,19 @@ pub enum Evt {
     CowDone { committed: bool },
 }
 
+/// This GPU refused a board's raster at a start, or failed under one, since
+/// the app opened. Machines that leave the choice to the app
+/// (`raster = "auto"`) then draw on the CPU without trying it again, and the
+/// settings show the switch off. Not kept between runs of the app: a driver
+/// or system update may have cured it.
+static GPU_RASTER_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether `raster = "auto"` has stopped choosing the GPU for this run of
+/// the app (see [`GPU_RASTER_REFUSED`]).
+pub fn gpu_raster_refused() -> bool {
+    GPU_RASTER_REFUSED.load(Ordering::Acquire)
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Status {
     pub running: bool,
@@ -564,6 +577,9 @@ fn worker_loop(
     // The last MIPS and Hz, carried between rate windows.
     let mut rates = (0.0f32, 0.0f32);
     let mut last_status: Option<Status> = None;
+    // The running machine took the GPU raster because its file leaves the
+    // choice to the app (`raster = "auto"`), and has not failed on it yet.
+    let mut on_auto_gpu = false;
     // Tick cadence for the status poll while idle on the command channel: fast
     // enough for a disk light to blink; the rates are measured over a longer
     // window (RATE_WINDOW). Reading the counters costs a few atomic loads.
@@ -575,6 +591,18 @@ fn worker_loop(
         match command {
             // Periodic tick (no command pending): refresh the MIPS estimate.
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                // A GPU that fails under a running board stops the machine
+                // for good (the board's state is on the GPU and gone). What
+                // can be done is not to choose that GPU again: the next
+                // power on of an `auto` machine draws on the CPU.
+                if on_auto_gpu {
+                    if let Some(fault) = machine.as_ref().and_then(|m| m.fatal_fault()) {
+                        on_auto_gpu = false;
+                        eprintln!("iris-gui: the GPU raster failed ({fault}); auto machines draw on the CPU from now on");
+                        GPU_RASTER_REFUSED.store(true, Ordering::Release);
+                        let _ = evt_tx.send(Evt::Notice(t!("emu-raster-gpu-failed")));
+                    }
+                }
                 let Some(m) = meter.as_mut() else { continue };
                 if let Some(r) = m.sample(std::time::Instant::now()) {
                     rates = r;
@@ -642,6 +670,7 @@ fn worker_loop(
                 let direct = false;
                 #[cfg(feature = "wgpu")]
                 let gpu_backend = cfg_owned.graphics.gpu_backend.clone();
+                let auto_gpu = std::cell::Cell::new(false);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     // A machine that cannot be built is an `Err`, reported
                     // below as a failed start. Not a panic: release builds
@@ -651,17 +680,22 @@ fn worker_loop(
                     // where the shell shows its frames itself. A GPU that
                     // cannot run the raster is no reason not to start: the
                     // CPU raster draws the same picture.
-                    let on_gpu = (cfg!(feature = "wgpu") && direct && cfg_owned.auto_raster_prefers_gpu()).then(|| {
+                    let on_gpu = (cfg!(feature = "wgpu") && direct && cfg_owned.auto_raster_prefers_gpu() && !gpu_raster_refused()).then(|| {
                         let mut gpu = cfg_owned.clone();
                         gpu.graphics.raster = iris::config::RasterUnit::Wgpu;
                         gpu.renderer = iris::config::UiRenderer::Wgpu;
                         gpu
                     });
                     let mut m = match on_gpu.map(iris::workstation::build) {
-                        Some(Ok(m)) => m,
+                        Some(Ok(m)) => {
+                            auto_gpu.set(true);
+                            m
+                        }
                         Some(Err(e)) => {
                             eprintln!("iris-gui: the board draws on the CPU: {e}");
                             let m = iris::workstation::build(cfg_owned)?;
+                            // Said once: later starts go to the CPU without trying.
+                            GPU_RASTER_REFUSED.store(true, Ordering::Release);
                             let _ = evt_tx.send(Evt::Notice(t!("emu-raster-on-cpu")));
                             m
                         }
@@ -713,6 +747,7 @@ fn worker_loop(
                         let _ = evt_tx.send(Evt::StartFailed(t!("emu-start-failed", error = e)));
                     }
                     Ok(Ok(m)) => {
+                        on_auto_gpu = auto_gpu.get();
                         // Tell the NAT the host's own networks so it won't adopt a
                         // guest subnet that overlaps the host's real LAN/VPN/Docker.
                         m.set_host_nets(

@@ -276,7 +276,6 @@ impl CameraSheet {
 
     pub fn refresh(&mut self, app: &AppController) {
         if let Some((text, error)) = app.camera().status() {
-            let text = if error { format!("{text}\n{}", t!("window-camera-error-detail-ios")) } else { text };
             if self.shown != text {
                 self.status.setText(Some(&ns(&text)));
                 let colour = if error { UIColor::systemRedColor() } else { UIColor::secondaryLabelColor() };

@@ -1135,8 +1135,9 @@ pub struct GraphicsSection {
     #[serde(default = "default_graphics_tile")]
     pub tile: u32,
     /// Where the raster unit runs: `cpu` (the threads above; IMPACT's raster
-    /// engine threads) or `wgpu` (the host GPU through wgpu compute; needs
-    /// the `wgpu` feature).
+    /// engine threads), `wgpu` (the host GPU through wgpu compute; needs
+    /// the `wgpu` feature) or `auto` (the front end chooses: see
+    /// `RasterUnit::Auto`).
     #[serde(default)]
     pub raster: RasterUnit,
     /// How a wgpu raster (Newport, IMPACT, VPro) reaches the window. Unset
@@ -3114,12 +3115,14 @@ impl MachineConfig {
     /// per-frame readback unless `gpu_present = "readback"` asks for it.
     pub(crate) fn validate_gpu_raster_gate(&self) -> Result<(), String> {
         let boards = self.gpu_raster_boards();
+        // With `auto` it says how the frames are shown where the front end
+        // takes the GPU, and is unused where it does not.
         if self.graphics.gpu_present.is_some()
-            && (boards.is_empty() || self.graphics.raster != RasterUnit::Wgpu)
+            && (boards.is_empty() || self.graphics.raster == RasterUnit::Cpu)
         {
             return Err(
                 "graphics.gpu_present applies only to a Newport, IMPACT or VPro board \
-                 with graphics.raster = \"wgpu\""
+                 with graphics.raster = \"wgpu\" or \"auto\""
                     .into(),
             );
         }
@@ -3935,7 +3938,7 @@ pub struct Cli {
     #[arg(long = "graphics", alias = "board", alias = "graphics-board", value_name = "BOARD", hide = true)]
     pub graphics: Option<String>,
 
-    /// Where the raster unit runs: `cpu` (default) or `wgpu` (the host GPU through wgpu compute; needs a build with the `wgpu` feature).
+    /// Where the raster unit runs: `cpu` (default), `wgpu` (the host GPU through wgpu compute; needs a build with the `wgpu` feature) or `auto` (the front end chooses; `cpu` here).
     #[arg(long = "raster", value_name = "UNIT")]
     pub raster: Option<RasterUnit>,
 
@@ -4422,6 +4425,10 @@ mod export_tests {
         cfg.graphics.gpu_present = Some(WgpuPresent::Readback);
         let error = cfg.validate().unwrap_err();
         assert!(error.contains("applies only"), "{error}");
+        // With the choice left to the front end it is kept for where the
+        // GPU is taken, and the machine still builds where it is not.
+        cfg.graphics.raster = RasterUnit::Auto;
+        cfg.validate_gpu_raster_gate().expect("auto takes gpu_present");
         // A board with no GPU raster.
         cfg.graphics.raster = RasterUnit::Wgpu;
         cfg.set_graphics(Some(crate::devices::BoardConfig::new(GraphicsBoard::Extreme)));
