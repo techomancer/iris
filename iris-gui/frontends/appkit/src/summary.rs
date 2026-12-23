@@ -306,7 +306,9 @@ pub fn build(mtm: MainThreadMarker, o: Option<&Overview>, tab: usize) -> (Retain
     let Some(o) = o else {
         let l = secondary(mtm, &t!("ov-no-machine"));
         let new = button(mtm, &t!("tb-new-machine"), iris_gui_core::controller::commands::menu::NEW_MACHINE);
-        return (view(&stack(mtm, &[view(&l), view(&new)], true, 12.0)), None);
+        let page = stack(mtm, &[view(&l), view(&new)], true, 12.0);
+        page.setEdgeInsets(objc2_foundation::NSEdgeInsets { top: 24.0, left: 24.0, bottom: 24.0, right: 24.0 });
+        return (view(&page), None);
     };
     let mut rows: Vec<Retained<NSView>> = Vec::new();
     // The name and model are the window's title and subtitle.

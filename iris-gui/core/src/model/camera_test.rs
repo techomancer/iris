@@ -82,6 +82,12 @@ impl CameraTest {
         Self { shared, running, worker: Some(worker) }
     }
 
+    /// Let the camera go. That joins its capture thread, which can take a
+    /// second, so on a thread of its own: join it before opening one again.
+    pub fn close(self) -> Option<JoinHandle<()>> {
+        std::thread::Builder::new().name("iris-gui-camclose".into()).spawn(move || drop(self)).ok()
+    }
+
     #[cfg(test)]
     pub(crate) fn nothing() -> Self {
         Self { shared: Default::default(), running: Default::default(), worker: None }

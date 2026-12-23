@@ -232,7 +232,8 @@ pub fn held_button(mtm: MainThreadMarker, image: Option<Retained<UIImage>>, labe
     let b: Retained<HeldButton> = unsafe { msg_send![super(this), initWithFrame: frame] };
     b.setImage_forState(image.as_deref(), UIControlState::Normal);
     // As the bar's own buttons are drawn.
-    b.setTintColor(Some(&UIColor::labelColor()));
+    // SAFETY: a plain setter, on the main thread.
+    unsafe { b.setTintColor(Some(&UIColor::labelColor())) };
     b.setAccessibilityLabel(Some(&ns(label)), mtm);
     b.setAccessibilityIdentifier(Some(&ns(id)));
     let id = id.to_string();
