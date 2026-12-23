@@ -8,10 +8,10 @@
 # not on every commit.
 #
 # Version: CFBundleShortVersionString is the release, from
-# scripts/dist/appstore-version (20261129), the same for every upload until
+# scripts/dist/appstore-version (20261222), the same for every upload until
 # the next release, so only the first TestFlight build of a version waits for
-# Beta App Review. It must be above 20260824.1231, the date-style version
-# Apple approved before, so it stays date-shaped (YYYYMMDD of the day the
+# Beta App Review. It must be above 20261129, the date-style version
+# Apple approved last, so it stays date-shaped (YYYYMMDD of the day the
 # release started). The `version` input overrides it. The release's name
 # (2.0, scripts/dist/appstore-name) is what About shows, with the build
 # number, and what App Store Connect's version field says.
@@ -48,7 +48,7 @@
 # is bought once for both ("universal purchase"), with iOS added as a second
 # platform. Each platform has its own versions, builds, TestFlight and review.
 #
-# Version: scripts/dist/appstore-ipad-version (1.0), or the `ipad_version`
+# Version: scripts/dist/appstore-ipad-version (1.1), or the `ipad_version`
 # input; it only has to grow from one iPad release to the next, and App Store
 # Connect's iOS version must match it when a build is submitted for review.
 # Build: the same 20261129.<run number> as the Mac's, which App Store Connect

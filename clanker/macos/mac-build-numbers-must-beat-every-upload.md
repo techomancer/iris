@@ -18,7 +18,9 @@ Rule:
   release. It must be above the last version Apple approved for the App
   Store, compared number by number: that was the date-style `20260824.1231`,
   so `2.0` was refused (ITMS-90062, run 4 on 2026-11-28) and the version
-  stays date-shaped, the day the release started (`20261129`).
+  stays date-shaped, the day the release started (`20261129`, approved
+  2026-12 as release 2.0; `20261222` for the next, and `APPSTORE_APPROVED`
+  in `version.sh` is now `20261129`).
   `version.sh appstore` refuses anything not above it before the builds run.
 - The release's name (`2.0`, `scripts/dist/appstore-name`) is what About
   shows, with the build (`2.0 (20261129.5)`), and what App Store Connect's
