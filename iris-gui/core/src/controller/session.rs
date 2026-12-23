@@ -218,6 +218,7 @@ pub struct SessionController {
     prev_stopped: bool,
     events: Vec<SessionEvent>,
     /// Restore this state once the machine is up.
+    #[cfg(test)]
     restore_after_start: Option<String>,
     /// A start from this state failed, and why; the app controller asks.
     pub(crate) resume_failed: Option<(String, String)>,
@@ -294,6 +295,7 @@ impl SessionController {
             prev_halted: true,
             prev_stopped: false,
             events: Vec::new(),
+            #[cfg(test)]
             restore_after_start: None,
             resume_failed: None,
             pending: Pending::None,
@@ -655,16 +657,12 @@ impl SessionController {
                     self.prev_stopped = true;
                     self.events.push(SessionEvent::Started);
                     fx.push(Effect::Toast(t!("toast-emulator-started")));
-                    if let Some(name) = self.restore_after_start.take() {
-                        self.emu.send(Cmd::Resume(name));
-                    }
                 }
                 Evt::Stopped => {
                     self.emu.status.clear_worker_fields();
                     self.starting = false;
                     self.stopping = false;
                     self.live_discs.clear();
-                    self.restore_after_start = None;
                     self.events.push(SessionEvent::Stopped);
                     fx.push(Effect::Toast(t!("toast-emulator-stopped")));
                 }
@@ -686,7 +684,6 @@ impl SessionController {
                 // up (a VNC port in use) leave the start going.
                 Evt::StartFailed(e) => {
                     self.starting = false;
-                    self.restore_after_start = None;
                     fx.push(Effect::Toast(t!("toast-error", error = e)));
                 }
                 Evt::Error(e) => fx.push(Effect::Toast(t!("toast-error", error = e))),
@@ -748,13 +745,18 @@ impl SessionController {
     // ---- actions that need only the session -----------------------------------
 
     /// Start a machine on `cfg` (already read, checked and normalised).
-    pub(crate) fn start(&mut self, cfg: MachineConfig) {
+    /// Start `cfg`, from the saved state `state` if there is one.
+    pub(crate) fn start(&mut self, cfg: MachineConfig, state: Option<String>) {
+        #[cfg(test)]
+        {
+            self.restore_after_start = state.clone();
+        }
         self.starting = true;
         self.prev_halted = true;
         self.prev_stopped = true;
         self.started_net = Some(crate::model::hardware::ethernet(&cfg));
         self.started = Some(cfg.clone());
-        self.emu.send(Cmd::Start(Box::new(cfg)));
+        self.emu.send(Cmd::Start(Box::new(cfg), state));
     }
 
     pub(crate) fn stop(&mut self, cfg: &MachineConfig, fx: &mut Vec<Effect>) {
@@ -823,10 +825,6 @@ impl SessionController {
     /// Power On was sent and the machine is not up yet.
     pub(crate) fn is_starting(&self) -> bool {
         self.starting
-    }
-
-    pub(crate) fn restore_when_started(&mut self, name: String) {
-        self.restore_after_start = Some(name);
     }
 
     #[cfg(test)]

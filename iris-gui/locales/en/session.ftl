@@ -47,10 +47,11 @@ session-suspended-disks = This machine is suspended and will resume with its dis
 session-suspended-name = The suspended state keeps its name.
 session-resume-changed-title = Can't Resume Safely
 session-resume-changed-body = Written to since the machine was suspended: { $disks }. Resuming could damage the disk, because IRIX would carry on from what it remembers of it.
+session-resume-cut-body = IRIS could not finish suspending this machine, so there is no saved state to resume from.
 session-resume-failed-title = Couldn't Resume the Machine
 session-resume-failed-body = { $error }
 
-    The suspended state is still there, and the disks were not touched.
+    The suspended state is still there.
 session-suspended = Suspended
 session-discard-title = Discard the suspended state?
 session-discard-body = Discarding it loses whatever was open. IRIX then starts as after a power cut and checks its disks.

@@ -15,7 +15,8 @@ use std::thread::JoinHandle;
 
 #[derive(Debug)]
 pub enum Cmd {
-    Start(Box<MachineConfig>),
+    /// Start this machine, from this saved state if one is named.
+    Start(Box<MachineConfig>, Option<String>),
     Stop,
     /// Type `halt\n` at the IRIX serial console in-process (no loopback socket)
     /// for a clean guest shutdown.
@@ -38,6 +39,7 @@ pub enum Cmd {
     /// background may be ended at any time). The config names the disks.
     Suspend(String, Box<MachineConfig>),
     RestoreState(String),
+    /// Not sent by the shell: `Start` puts it next when it is given a state.
     /// Restore this state into a machine that was only just started, and stop
     /// it if that fails: it would go on to boot, and write to its disks. A
     /// suspended state is used up: the disks are no longer its disks.
@@ -587,12 +589,17 @@ fn worker_loop(
     // The running machine took the GPU raster because its file leaves the
     // choice to the app (`raster = "auto"`), and has not failed on it yet.
     let mut on_auto_gpu = false;
+    // What the worker itself does next, before any command waiting.
+    let mut next: Option<Cmd> = None;
     // Tick cadence for the status poll while idle on the command channel: fast
     // enough for a disk light to blink; the rates are measured over a longer
     // window (RATE_WINDOW). Reading the counters costs a few atomic loads.
     const STATUS_TICK: std::time::Duration = std::time::Duration::from_millis(100);
     loop {
-        let command = cmd_rx.recv_timeout(STATUS_TICK);
+        let command = match next.take() {
+            Some(cmd) => Ok(cmd),
+            None => cmd_rx.recv_timeout(STATUS_TICK),
+        };
         // RAII covers all early continues and returns in command handlers.
         let _in_flight = command.as_ref().ok().map(|_| CommandInFlight(&pending_commands));
         match command {
@@ -642,7 +649,7 @@ fn worker_loop(
                 }
                 continue;
             }
-            Ok(Cmd::Start(cfg)) => {
+            Ok(Cmd::Start(cfg, state)) => {
                 if machine.is_some() {
                     let _ = evt_tx.send(Evt::StartFailed(t!("emu-already-running")));
                     continue;
@@ -747,6 +754,11 @@ fn worker_loop(
                         }
                     }
                     m.start();
+                    // Only to have it up: it must not get as far as its disks
+                    // before the state is in.
+                    if state.is_some() {
+                        m.stop();
+                    }
                     Ok::<_, String>(m)
                 }));
                 match result {
@@ -794,6 +806,11 @@ fn worker_loop(
                         }
                         machine = Some(m);
                         let _ = evt_tx.send(Evt::Started);
+                        if let Some(name) = state {
+                            // Counted as sent, so nothing takes the worker for idle.
+                            pending_commands.fetch_add(1, Ordering::AcqRel);
+                            next = Some(Cmd::Resume(name));
+                        }
                     }
                     Err(panic) => {
                         let msg = panic_msg(&panic);
@@ -982,7 +999,14 @@ fn worker_loop(
                 let shot = std::env::temp_dir().join(format!("iris-state-{}.png", std::process::id()));
                 let have_shot = save_picture(&frame_sink, &shot);
                 let here = std::path::Path::new("");
-                state_disks::forget(here, &name);
+                if suspend.is_some() {
+                    // Before the guest stops: from then on it is cut off.
+                    if let Err(e) = state_disks::begin(here) {
+                        log::warn!("no note that the machine is being suspended: {e}");
+                    }
+                } else {
+                    state_disks::forget(here, &name);
+                }
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let was_running = m.cpu_is_running();
                     // A save lets a running guest run on, which would write to

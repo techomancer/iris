@@ -1846,10 +1846,18 @@ mod tests {
         suspend(&mut app);
         std::fs::remove_file(state.join("snapshot.toml")).unwrap();
         assert!(!asked(&app.apply(AppAction::Session(S::PowerOn))));
-        wait(&mut app, "started to resume", &up);
         let fx = wait(&mut app, "stopped again", &down);
         assert!(asked(&fx), "{fx:?}");
         assert!(app.suspended(), "the state is kept");
+        app.apply(AppAction::Answer(Answer::Chose { purpose: DISCARD, index: 0 }));
+
+        // The app was ended before the machine was suspended: no state, but
+        // no silent cold start either.
+        crate::model::state_disks::begin(&dir).unwrap();
+        let fx = app.apply(AppAction::Session(S::PowerOn));
+        assert!(asked(&fx) && !app.session().is_starting(), "{fx:?}");
+        app.apply(AppAction::Answer(Answer::Chose { purpose: DISCARD, index: 0 }));
+        assert!(app.suspended());
         app.shutdown();
     }
 

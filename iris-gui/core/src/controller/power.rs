@@ -113,7 +113,7 @@ impl AppController {
             },
             SessionAction::Suspend(name) => match plain_state_name(&name) {
                 Some(name) => {
-                    let Some(cfg) = self.session().started_config().cloned() else { return };
+                    let cfg = self.session().started_config().unwrap_or(self.config()).clone();
                     self.session_mut().send(Cmd::Suspend(name, Box::new(cfg)));
                     self.session_mut().mark_stopping();
                 }
@@ -502,13 +502,9 @@ impl AppController {
                 }
             }
         }
-        self.session_mut().start(cfg);
         // A restore that waited for this start (see `restore_at_start`).
-        if let Some((machine, state)) = self.restore_at_start.take() {
-            if machine == name {
-                self.session_mut().restore_when_started(state);
-            }
-        }
+        let state = self.restore_at_start.take().filter(|(machine, _)| *machine == name).map(|(_, state)| state);
+        self.session_mut().start(cfg, state);
         if !notes.is_empty() {
             fx.push(Effect::Toast(notes.join("\n")));
         }

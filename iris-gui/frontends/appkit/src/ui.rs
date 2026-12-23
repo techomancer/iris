@@ -63,19 +63,21 @@ define_class!(
 
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
-            let Some(id) = item.identifier().map(|i| i.to_string()) else { return true };
-            if id == tb::POWER_ON {
-                item.setTitle(&ns(&crate::app::start_label()));
-            }
-            crate::app::enabled(&id)
+            item.identifier().map_or(true, |id| {
+                let id = id.to_string();
+                if id == tb::POWER_ON {
+                    item.setTitle(&ns(&crate::app::start_label()));
+                }
+                crate::app::enabled(&id)
+            })
         }
 
         #[unsafe(method(validateToolbarItem:))]
         fn validate_toolbar_item(&self, item: &NSToolbarItem) -> bool {
             let id = item.itemIdentifier().to_string();
             if id == tb::POWER_ON {
+                item.setLabel(&ns(&crate::app::start_label()));
                 if let Some(tip) = crate::app::tip(&id) {
-                    item.setLabel(&ns(&tip));
                     item.setToolTip(Some(&ns(&tip)));
                 }
             }

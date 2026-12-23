@@ -25,6 +25,10 @@ const NOTE: &str = "disks.txt";
 /// The note's first line: how the state was made.
 const STOPPED: &str = "stopped";
 const RAN_ON: &str = "ran-on";
+/// The machine was being suspended, and that did not finish: the app was
+/// ended, the save failed or the machine did not stop. There is nothing to
+/// resume, but its disks were cut off, so it may not simply start either.
+const CUT: &str = "cut";
 
 /// A file's size and when it was last written; `None` when it is not there.
 type Stamp = Option<(u64, u128)>;
@@ -83,7 +87,22 @@ pub fn note(dir: &Path, name: &str, cfg: &MachineConfig, stopped: bool) -> std::
             text.push_str(&format!("{len}\t{at}\t{path}\n"));
         }
     }
-    std::fs::write(dir.join("saves").join(name).join(NOTE), text)
+    put(dir, name, &text)
+}
+
+/// Note that the machine is about to be suspended. [`note`] replaces this
+/// once it has stopped; until then, or if that never comes, it is [`cut`].
+pub fn begin(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir.join("saves").join(SUSPENDED))?;
+    put(dir, SUSPENDED, &format!("{CUT}\n"))
+}
+
+/// Put the note in place whole: the app can be ended at any moment.
+fn put(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
+    let to = dir.join("saves").join(name).join(NOTE);
+    let part = to.with_extension("part");
+    std::fs::write(&part, text)?;
+    std::fs::rename(&part, &to)
 }
 
 /// Take the note away: what is in the folder is no whole state from now on.
@@ -91,10 +110,10 @@ pub fn forget(dir: &Path, name: &str) {
     let _ = std::fs::remove_file(dir.join("saves").join(name).join(NOTE));
 }
 
-fn read(dir: &Path, name: &str) -> Option<(bool, BTreeMap<String, Stamp>)> {
+fn read(dir: &Path, name: &str) -> Option<(String, BTreeMap<String, Stamp>)> {
     let text = std::fs::read_to_string(dir.join("saves").join(name).join(NOTE)).ok()?;
     let mut lines = text.lines();
-    let stopped = lines.next()? == STOPPED;
+    let made = lines.next().unwrap_or(CUT).to_string();
     let files = lines
         .filter_map(|l| {
             let mut f = l.splitn(3, '\t');
@@ -102,12 +121,18 @@ fn read(dir: &Path, name: &str) -> Option<(bool, BTreeMap<String, Stamp>)> {
             Some((path.to_string(), len.parse().ok().zip(at.parse().ok())))
         })
         .collect();
-    Some((stopped, files))
+    Some((made, files))
 }
 
-/// Whether the machine in `dir` was suspended and not started since.
+/// Whether the machine in `dir` was suspended and not started since. Also
+/// when that did not finish ([`cut`]): it may not start cold unasked.
 pub fn suspended(dir: &Path) -> bool {
-    read(dir, SUSPENDED).is_some_and(|(stopped, _)| stopped)
+    read(dir, SUSPENDED).is_some()
+}
+
+/// Whether the suspended machine in `dir` has no whole state to resume from.
+pub fn cut(dir: &Path) -> bool {
+    read(dir, SUSPENDED).is_some_and(|(made, _)| made != STOPPED)
 }
 
 /// The disks, by file name, that are not as the state `name` needs them.
@@ -116,7 +141,8 @@ pub fn changed(dir: &Path, name: &str, cfg: &MachineConfig) -> Vec<String> {
     if !dir.join("saves").join(name).is_dir() {
         return Vec::new();
     }
-    let (stopped, files) = read(dir, name).unwrap_or_default();
+    let (made, files) = read(dir, name).unwrap_or_default();
+    let stopped = made == STOPPED;
     disks(cfg)
         .iter()
         .filter(|d| {
@@ -164,6 +190,22 @@ mod tests {
             forget(dir, SUSPENDED);
             assert!(!suspended(dir));
         }
+    }
+
+    #[test]
+    fn a_suspend_that_did_not_finish_is_no_state_but_no_cold_start_either() {
+        let (root, cfg) = machine("cut", "a.raw", false);
+        let dir = &root.0;
+        std::fs::remove_dir_all(dir.join("saves")).unwrap();
+        begin(dir).unwrap();
+        assert!(suspended(dir) && cut(dir));
+        note(dir, SUSPENDED, &cfg, true).unwrap();
+        assert!(suspended(dir) && !cut(dir));
+        // A note that lost its text says the same.
+        std::fs::write(dir.join("saves").join(SUSPENDED).join(NOTE), "").unwrap();
+        assert!(suspended(dir) && cut(dir));
+        forget(dir, SUSPENDED);
+        assert!(!suspended(dir) && !cut(dir));
     }
 
     #[test]

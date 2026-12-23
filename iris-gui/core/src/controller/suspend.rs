@@ -52,6 +52,11 @@ impl AppController {
 
     /// Restore `name`, after asking if the disks are no longer the state's.
     pub(crate) fn restore_checked(&mut self, name: String, fx: &mut Vec<Effect>) {
+        if name == SUSPENDED && self.machine_dir().is_some_and(|d| state_disks::cut(&d)) {
+            fx.push(discard_question(t!("session-resume-changed-title"), t!("session-resume-cut-body")));
+            self.session_mut().pending = Pending::Discard;
+            return;
+        }
         let changed = self.machine_dir().map(|d| state_disks::changed(&d, &name, self.config())).unwrap_or_default();
         if changed.is_empty() {
             self.restore(name, fx);
