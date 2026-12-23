@@ -7,7 +7,7 @@
 //! (`commands::toolbar_menu`), which is what `AdwSplitButton` is.
 
 use adw::prelude::*;
-use gtk::gio;
+use gtk::{gio, glib};
 use gtk4 as gtk;
 use iris_gui_core::controller::app::AppController;
 use iris_gui_core::controller::commands::{self, menu as m};
@@ -156,7 +156,7 @@ impl Toolbar {
             if let Some(held) = commands::held(id) {
                 // Taken before the button's own click, which must not follow.
                 let hold = gtk::GestureLongPress::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
-                hold.connect_pressed(gtk::glib::clone!(
+                hold.connect_pressed(glib::clone!(
                     #[weak]
                     b,
                     move |g, x, y| {
