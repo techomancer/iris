@@ -55,6 +55,16 @@ pub fn action_for(app: &adw::Application, id: &str) -> String {
     name
 }
 
+/// Take `popover` out of its parent once it has closed. Not in the signal
+/// itself: GTK closes a menu before it runs the item that was clicked, and an
+/// item with no window above it has no action to run.
+pub fn drop_when_closed(popover: &gtk::PopoverMenu) {
+    popover.connect_closed(|p| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+}
+
 /// Grey out every registered command the controller will not take now.
 pub fn refresh_enabled(enabled: impl Fn(&str) -> bool) {
     ACTIONS.with(|a| {
