@@ -94,7 +94,7 @@ impl Library {
                 let Some(row) = me.list.row_at_y(y as i32) else { return };
                 let Some(name) = me.rows.borrow().get(row.index() as usize).cloned().flatten() else { return };
                 g.set_state(gtk::EventSequenceState::Claimed);
-                me.row_menu(&row, &name, x, y);
+                me.row_menu(&name, x, y);
             }
         ));
         list.add_controller(click);
@@ -102,7 +102,7 @@ impl Library {
     }
 
     /// The row's own menu, from `AppController::machine_menu`.
-    fn row_menu(&self, row: &gtk::ListBoxRow, name: &str, x: f64, y: f64) {
+    fn row_menu(&self, name: &str, x: f64, y: f64) {
         let Some(sections) = crate::app::machine_menu(name) else { return };
         let Some(app) = crate::app::application() else { return };
         let model = gio::Menu::new();
@@ -114,13 +114,15 @@ impl Library {
             model.append_section(None, &s);
         }
         let popover = gtk::PopoverMenu::from_model(Some(&model));
-        popover.set_parent(&self.list);
+        // Not the list's child: the list would take a click on an item as one
+        // on the row behind it, and select that machine.
+        popover.set_parent(&self.root);
         popover.set_has_arrow(false);
         popover.set_halign(gtk::Align::Start);
-        let _ = (row, x);
-        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        // The popover is the list's child until it closes.
-        popover.connect_closed(|p| p.unparent());
+        let at = self.list.compute_point(&self.root, &gtk::graphene::Point::new(x as f32, y as f32));
+        let (x, y) = at.map_or((x as i32, y as i32), |p| (p.x() as i32, p.y() as i32));
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x, y, 1, 1)));
+        crate::menu::drop_when_closed(&popover);
         popover.popup();
     }
 

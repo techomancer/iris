@@ -249,7 +249,7 @@ impl MainWindow {
         let popover = gtk::PopoverMenu::from_model(Some(menu));
         let anchor: gtk::Widget = self.toolbar.item_widget(id).unwrap_or_else(|| self.window.clone().upcast());
         popover.set_parent(&anchor);
-        popover.connect_closed(|p| p.unparent());
+        crate::menu::drop_when_closed(&popover);
         popover.popup();
     }
 

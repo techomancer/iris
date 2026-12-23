@@ -183,7 +183,7 @@ Non-graphics devices: MC/MEMCFG and RAM banks, HPC3, VDMA, EEPROMs and NVRAM, PS
 | [ip30-memory-past-4gb-takes-a-16gb-window.md](devices/ip30-memory-past-4gb-takes-a-16gb-window.md) | design | Octane past 4 GB: 16 GB window, 256 MB per bitmap bit, per-machine shift |
 | [ip30-module-name-must-match-active-cpus.md](devices/ip30-module-name-must-match-active-cpus.md) | rule | Octane: the module record must say PM10 for one CPU and PM20 for two, or the PROM fails its NIC diagnostic |
 | [ip30-low-memory-aliases-sdram.md](devices/ip30-low-memory-aliases-sdram.md) | rule | Octane: the 16 KiB at physical 0 is the first 16 KiB of SDRAM, which the processor reaches only there (0x2000_0000..+16 KiB bus-errors, as the stock IDE memory diagnostics expect); shares its JIT page generations; the guard holds on the table path only (the ppmem window maps whole units); DMA reach unknown |
-| [ip30-prom-stores-into-flash-stay-in-cache.md](devices/ip30-prom-stores-into-flash-stay-in-cache.md) | rule | Octane: the PROM's cached stores into its own flash never reach the Bridge; `CachedFlashLines` holds them (approximation: no write-back) |
+| [ip30-prom-stores-into-flash-stay-in-cache.md](devices/ip30-prom-stores-into-flash-stay-in-cache.md) | rule | Octane: the PROM's cached stores into its own flash never reach the Bridge; `CachedFlashLines` holds them, and drops them when the PROM flushes the secondary cache, or the VPro does not reopen after a failed boot (approximation: no write-back) |
 | [ip30-prom-disk-load-of-a-large-elf-overruns-a-dma-list.md](devices/ip30-prom-disk-load-of-a-large-elf-overruns-a-dma-list.md) | rule | Octane PROM 4.17 reads a volume-header ELF segment in one SCSI command; over ~720 KB it times out (8-entry ring), over ~1.1 MB its page list overruns the adapter array and it panics. `mkvh` splits segments to 512 KB |
 | [ip30-linux-7.3-guest.md](devices/ip30-linux-7.3-guest.md) | howto | Octane: mainline Linux 7.3 config, the PROM/Linux PCI window mismatch and the root-bus scan past device 7 (kernel patch), TFTP or volume-header boot, no power-off |
 | [machine-clock-and-timer.md](devices/machine-clock-and-timer.md) | design | The one machine `Clock` (stops with the machine, `restore`, `Clock::stepped` for tests, per-thread clamp over quanta host time) and `hptimer::Timer`, the deadline a device owns: how to build, arm, stop, resync in the callback, save and test one |
@@ -256,7 +256,7 @@ VINO video input and the IndyCam.
 | [camera-format-negotiation.md](video/camera-format-negotiation.md) | rule | Host camera frames are in the format negotiated, not YUYV; how modes are chosen and MJPEG decoded |
 | [raster-auto-is-the-apps-choice.md](wgpu/raster-auto-is-the-apps-choice.md) | design | `raster = "auto"`: GPU for IMPACT/VPro in direct-presenting shells with a CPU fallback; `cpu` everywhere else |
 | [iphone-duo-is-two-sizes-of-one-scene.md](macos/iphone-duo-is-two-sizes-of-one-scene.md) | howto | The Duo resizes the one scene between its screens; what was checked, and how to capture the inner screen |
-| [the-ios-camera-is-its-own-avfoundation-backend.md](video/the-ios-camera-is-its-own-avfoundation-backend.md) | howto | iOS captures through `camera_avf.rs`, not nokhwa; `--cfg iris_camera_avf` runs it on a Mac; untested on a device |
+| [the-ios-camera-is-its-own-avfoundation-backend.md](video/the-ios-camera-is-its-own-avfoundation-backend.md) | howto | iOS captures through `camera_avf.rs`, not nokhwa; `--cfg iris_camera_avf` runs it on a Mac; front camera seen on an iPhone |
 | [indycam-cdmc-register-map.md](video/indycam-cdmc-register-map.md) | design | IndyCam CDMC register map and power-on defaults |
 | [indycam-end-to-end-capture.md](video/indycam-end-to-end-capture.md) | history | IndyCam end-to-end capture on iris — campaign notes |
 | [vino-attach-via-sysid-bit4.md](video/vino-attach-via-sysid-bit4.md) | rule | IRIX vino driver attach gated on SYSID bit 4 — set it |
@@ -463,6 +463,7 @@ Host GL pass-through for guest GL programs (`iris-hostgl`).
 | [winit-window-calls-must-be-on-event-thread.md](gui/winit-window-calls-must-be-on-event-thread.md) | rule | Window methods must only be called on the event-loop thread (Windows crash) |
 | [wgpu-raster-needs-egl-not-glx.md](gui/wgpu-raster-needs-egl-not-glx.md) | rule | `--raster wgpu` panics in `eglMakeCurrent` (BadAccess) unless the window's GL is EGL, not GLX |
 | [rfd-linux-dlopens-libdbus-bundle-it-in-the-appimage.md](gui/rfd-linux-dlopens-libdbus-bundle-it-in-the-appimage.md) | rule | rfd on Linux dlopens libdbus: bundle it in the AppImage, and detect "no picker" from rfd's log |
+| [gtk-context-menus-unparent-after-the-action.md](gui/gtk-context-menus-unparent-after-the-action.md) | rule | GTK runs a menu item's action after `closed`: unparent the popover from an idle callback, and never parent it to a ListBox |
 
 ## vnc/
 
