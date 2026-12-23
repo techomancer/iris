@@ -305,7 +305,7 @@ fn nv12_to_yuyv(src: &[u8], w: usize, h: usize) -> Vec<u8> {
 /// buffer with its size. `y` and `uv` are the planes, each with its own row
 /// stride. A frame that is already 4:3 is only packed. `None` for a frame too
 /// small to cut or planes shorter than the size says.
-#[cfg_attr(not(any(target_os = "ios", iris_camera_avf, test)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "ios", target_os = "android", iris_camera_avf, test)), allow(dead_code))]
 pub(crate) fn nv12_middle_4x3(y: &[u8], y_stride: usize, uv: &[u8], uv_stride: usize,
                               w: usize, h: usize) -> Option<(Vec<u8>, u32, u32)> {
     let (w, h) = (w & !1, h & !1);
