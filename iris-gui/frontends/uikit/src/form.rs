@@ -487,14 +487,16 @@ fn date_time(id: &str, value: i64, min: i64, max: i64) -> Retained<UIView> {
         open.set(false);
         send(c);
     });
-    // The date and the time need most of an iPhone's width: neither the
-    // zone nor the free room may squeeze them.
+    // The date and the time need most of an iPhone's width: the zone may
+    // not squeeze them.
     d.setContentCompressionResistancePriority_forAxis(760.0, H);
-    // Nor may it take the free room of a wide sheet: it would draw its
-    // buttons at the far end, away from the label.
-    d.setContentHuggingPriority_forAxis(750.0, H);
+    // The picker's frame fills a wide sheet whatever its hugging priority,
+    // so its buttons go at the near end and the zone before them: after
+    // them it would sit at the far end of the line.
     d.setContentHorizontalAlignment(UIControlContentHorizontalAlignment::Leading);
-    line(&[view(&d), view(&ui::secondary(&t!("config-rtc-utc"))), spacer()])
+    let zone = ui::secondary(&t!("config-rtc-utc"));
+    zone.setContentHuggingPriority_forAxis(750.0, H);
+    line(&[view(&zone), view(&d)])
 }
 
 /// A note: an icon for its severity and the text beside it.
