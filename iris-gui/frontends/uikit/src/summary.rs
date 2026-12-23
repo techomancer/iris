@@ -100,7 +100,7 @@ fn icon_view(icon: Icon, tint: Retained<UIColor>) -> Option<Retained<UIView>> {
     Some(view(&iv))
 }
 
-fn details(o: &Overview) -> Vec<Retained<UIView>> {
+fn details(o: &Overview, slim: bool) -> Vec<Retained<UIView>> {
     let mut rows: Vec<Retained<UIView>> = Vec::new();
     for (sev, text) in &o.warnings {
         let (icon, tint) = match sev {
@@ -132,11 +132,10 @@ fn details(o: &Overview) -> Vec<Retained<UIView>> {
                 // Keeps its width: the path beside it gives way (it truncates
                 // in the middle), not the button's title, which would wrap
                 // inside a word.
-                // On a phone's width the picture alone: with its title there
-                // is room for three letters of the path.
-                let phone = objc2_ui_kit::UIScreen::mainScreen(ui::mtm()).bounds().size.width < 500.0;
+                // On a slim page the picture alone: with its title there is
+                // room for three letters of the path.
                 let title = t!("ov-browse");
-                let browse = ui::command_button(if phone { "" } else { &title }, ui::icon(Icon::BrowseFiles), &item::id(item::BROWSE_DISK, key));
+                let browse = ui::command_button(if slim { "" } else { &title }, ui::icon(Icon::BrowseFiles), &item::id(item::BROWSE_DISK, key));
                 {
                     use objc2_ui_kit::NSObjectUIAccessibility;
                     browse.setAccessibilityLabel(Some(&ui::ns(&title)), ui::mtm());
@@ -211,9 +210,35 @@ fn saved_states(o: &Overview) -> Vec<Retained<UIView>> {
 }
 
 /// The page for `o`, or the empty state; `tab` 0 is Details, 1 Saved States.
-/// `wide`: the last screen on the left and the tab beside it, rather than
-/// one column.
-pub fn build(o: Option<&Overview>, tab: usize, wide: bool) -> Retained<UIStackView> {
+/// How wide the page is, which decides its shape. The page's own width, not
+/// the screen's: it changes as the window is resized, the library is shown
+/// beside it, or a foldable phone opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Width {
+    /// A phone held upright: a button beside a path is its picture alone.
+    Slim,
+    #[default]
+    Medium,
+    /// The last screen on the left and the tab beside it, rather than one
+    /// column.
+    Wide,
+}
+
+impl Width {
+    /// The shape for a page `points` wide.
+    pub fn of(points: f64) -> Self {
+        if points >= 980.0 {
+            Width::Wide
+        } else if points < 500.0 {
+            Width::Slim
+        } else {
+            Width::Medium
+        }
+    }
+}
+
+pub fn build(o: Option<&Overview>, tab: usize, width: Width) -> Retained<UIStackView> {
+    let wide = width == Width::Wide;
     let Some(o) = o else {
         let empty = stack(
             &[
@@ -248,7 +273,7 @@ pub fn build(o: Option<&Overview>, tab: usize, wide: bool) -> Retained<UIStackVi
         }
     });
     let mut side: Vec<Retained<UIView>> = vec![view(&seg)];
-    side.extend(if tab == 1 { saved_states(o) } else { details(o) });
+    side.extend(if tab == 1 { saved_states(o) } else { details(o, width == Width::Slim) });
     if wide {
         // The picture takes what the tab column leaves.
         let column = stack(&side, true, 16.0);

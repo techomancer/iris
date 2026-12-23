@@ -539,12 +539,13 @@ differs on an iPhone follows the list.
 - **Sheets** take the place of the Mac's windows: machine settings, the New
   Machine wizard, blank disk images, the disk browser, Preferences, Check
   Networking, the serial console, the benchmark and the help pages.
-- **Display size** (More › View, or Preferences): **Actual Size** is one
+- **Display size** (More › View, or Preferences): **Fit**, the default
+  here, fills the space (sharp only at whole multiples, or always with
+  **Whole multiples only**). **Actual Size** is one
   guest pixel to a point when that fits, as on the Mac. An Indy's 1280 x 1024
   never does on an iPad, so it is then one guest pixel to one screen pixel:
-  640 x 512 points on a 2x screen, pixel-exact and sharp. **Fit** fills the
-  space (sharp only at whole multiples, or always with **Whole multiples
-  only**), **Stretch** fills it whatever the shape.
+  640 x 512 points on a 2x screen, pixel-exact and sharp. **Stretch** fills
+  the space whatever the shape.
 - **Pointer.** The guest's pointer follows the finger, as Follow mode does on
   the Mac. A tap clicks, a drag holds the left button, a two-finger tap is
   the right button and a three-finger tap the middle one; two fingers
@@ -587,6 +588,12 @@ one; the other toolbar buttons are in **More**, and the keys bar scrolls
 sideways to reach its last keys. The guest's screen is fitted
 to the phone, so pinch to zoom in to read it, and turn the phone sideways for
 a larger picture.
+
+On an iPhone Duo the closed screen is that phone layout, beside the strip
+the system keeps for the camera and the clock. Opening it gives the wide
+layout, the whole toolbar and the guest's screen fitted to the inner screen;
+a running machine carries on through opening and closing. Seen in the
+simulator only.
 
 The guest's screen is drawn by wgpu on Metal straight into the view. A
 machine whose `[graphics] raster = "wgpu"` (Newport, IMPACT, VPro) also

@@ -133,8 +133,6 @@ impl MachineController {
     }
 }
 
-/// The machine side's width from which the summary page has two columns.
-const WIDE: f64 = 980.0;
 /// The window's width from which the library comes back beside a machine
 /// that stopped (an iPad in landscape).
 const LIBRARY_BESIDE: f64 = 1000.0;
@@ -170,8 +168,8 @@ pub struct MainWindow {
     summary_page: RefCell<Option<Retained<UIStackView>>>,
     last_overview: RefCell<Option<Option<iris_gui_core::controller::overview::Overview>>>,
     summary_tab: Cell<usize>,
-    /// The summary page was built for a wide machine side (two columns).
-    summary_wide: Cell<bool>,
+    /// The width the summary page was built for.
+    summary_width: Cell<crate::summary::Width>,
     /// Whether the machine was running at the last refresh, to move the
     /// library aside when it starts and back when it stops.
     was_running: Cell<bool>,
@@ -413,7 +411,7 @@ impl MainWindow {
             summary_page: RefCell::new(None),
             last_overview: RefCell::new(None),
             summary_tab: Cell::new(0),
-            summary_wide: Cell::new(false),
+            summary_width: Cell::default(),
             was_running: Cell::new(false),
             narrow: Cell::new(None),
             keys_bar,
@@ -499,12 +497,13 @@ impl MainWindow {
         self.keys_bar.setHidden(!running || full);
         self.status.setHidden(full);
         if !running {
-            // Two columns once the machine side has room for them; the page
-            // is rebuilt when the window crosses that width.
-            let wide = self.summary.bounds().size.width >= WIDE;
+            // The page's shape follows its width (two columns once the
+            // machine side has room for them); it is rebuilt when the
+            // width crosses into another shape.
+            let width = crate::summary::Width::of(self.summary.bounds().size.width);
             let o = app.overview();
-            if self.last_overview.borrow().as_ref() != Some(&o) || self.summary_wide.get() != wide {
-                self.summary_wide.set(wide);
+            if self.last_overview.borrow().as_ref() != Some(&o) || self.summary_width.get() != width {
+                self.summary_width.set(width);
                 self.show_summary(o.as_ref());
                 *self.last_overview.borrow_mut() = Some(o);
             }
@@ -617,8 +616,8 @@ impl MainWindow {
         if let Some(old) = self.summary_page.borrow_mut().take() {
             old.removeFromSuperview();
         }
-        let wide = self.summary_wide.get();
-        let page = crate::summary::build(o, self.summary_tab.get(), wide);
+        let wide = self.summary_width.get() == crate::summary::Width::Wide;
+        let page = crate::summary::build(o, self.summary_tab.get(), self.summary_width.get());
         page.setTranslatesAutoresizingMaskIntoConstraints(false);
         self.summary.addSubview(&page);
         let guide = self.summary.contentLayoutGuide();
