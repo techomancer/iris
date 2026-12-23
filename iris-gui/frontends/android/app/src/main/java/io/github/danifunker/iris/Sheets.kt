@@ -1,5 +1,7 @@
 package io.github.danifunker.iris
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -51,6 +54,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
@@ -59,6 +65,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /** Every sheet that is open, in the order one opens from another. */
@@ -70,6 +77,7 @@ fun Sheets() {
     Iris.section("create-disk")?.let { CreateDisk(it) }
     Iris.section("net")?.let { Network(it) }
     Iris.section("serial")?.let { Serial(it) }
+    Iris.section("camera")?.let { Camera(it) }
     Iris.section("bench")?.let { Benchmark(it) }
     Iris.section("browser")?.let { Browser(it) }
     Iris.section("help")?.let { Help(it) }
@@ -274,6 +282,31 @@ private fun Serial(s: JSONObject) = Sheet("serial", s.getString("title"), 900.dp
         )
         TextButton({ Iris.press(s.getString("interrupt")) }) { Text("Ctrl+C") }
         TextButton({ Iris.press(s.getString("clear")) }) { Text(s.getString("clearLabel")) }
+    }
+}
+
+/** The camera the machine would use, live, and why it shows nothing. */
+@Composable
+private fun Camera(c: JSONObject) = Sheet("camera", c.getString("title")) {
+    var picture by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            // Width, height, then the pixels.
+            Native.camera()?.let { p -> picture = Bitmap.createBitmap(p, 2, p[0], p[0], p[1], Bitmap.Config.ARGB_8888).asImageBitmap() }
+            delay(33)
+        }
+    }
+    Scrolling {
+        // VINO's picture is 4:3.
+        Box(Modifier.fillMaxWidth().aspectRatio(4f / 3).background(Color.Black)) {
+            picture?.let { Image(it, c.getString("title"), Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
+        }
+        val colors = MaterialTheme.colorScheme
+        Text(c.getString("status"), color = if (c.getBoolean("error")) colors.error else colors.onSurfaceVariant)
+    }
+    Buttons {
+        val flip = c.getJSONObject("flip")
+        Button({ Iris.press(flip.getString("id")) }) { Text(flip.getString("label")) }
     }
 }
 

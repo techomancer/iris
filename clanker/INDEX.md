@@ -257,6 +257,7 @@ VINO video input and the IndyCam.
 | [raster-auto-is-the-apps-choice.md](wgpu/raster-auto-is-the-apps-choice.md) | design | `raster = "auto"`: GPU for IMPACT/VPro in direct-presenting shells with a CPU fallback; `cpu` everywhere else |
 | [iphone-duo-is-two-sizes-of-one-scene.md](macos/iphone-duo-is-two-sizes-of-one-scene.md) | howto | The Duo resizes the one scene between its screens; what was checked, and how to capture the inner screen |
 | [the-ios-camera-is-its-own-avfoundation-backend.md](video/the-ios-camera-is-its-own-avfoundation-backend.md) | howto | iOS captures through `camera_avf.rs`, not nokhwa; `--cfg iris_camera_avf` runs it on a Mac; front camera seen on an iPhone |
+| [the-android-camera-is-camera2-through-the-ndk.md](video/the-android-camera-is-camera2-through-the-ndk.md) | howto | Android captures through `camera_ndk.rs`; what Kotlin reports, who has the camera, rotation, levels; checked on an emulator only |
 | [indycam-cdmc-register-map.md](video/indycam-cdmc-register-map.md) | design | IndyCam CDMC register map and power-on defaults |
 | [indycam-end-to-end-capture.md](video/indycam-end-to-end-capture.md) | history | IndyCam end-to-end capture on iris — campaign notes |
 | [vino-attach-via-sysid-bit4.md](video/vino-attach-via-sysid-bit4.md) | rule | IRIX vino driver attach gated on SYSID bit 4 — set it |

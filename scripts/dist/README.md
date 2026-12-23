@@ -131,6 +131,12 @@ What the console asks, and what is true of this app:
   foldables, which Play judges by their outer screen.
 - **Data safety.** Nothing is collected or shared; `PRIVACY.md` is the policy
   to link.
+- **Camera.** The app asks for the `CAMERA` permission, for the picture of an
+  emulated Indy's IndyCam, when a machine or Camera Test first needs it. The
+  frames are used on the device, while IRIS is on the screen, and nothing is
+  sent to anyone, so under Data safety they are not "collected". Play wants a
+  privacy policy that names the camera; `PRIVACY.md` does. The camera is
+  marked as not required, so devices without one still get the app.
 - **Foreground service.** If asked: type `shortService`, to save the state of
   a running machine when the app leaves the screen.
 - **App access.** No sign-in. Reviewers have no IRIX disk, so say that a new

@@ -37,6 +37,8 @@ object Native {
     @JvmStatic external fun drag(head: Int, dx: Float, dy: Float)
     @JvmStatic external fun zoom(head: Int, x: Float, y: Float, factor: Float): Boolean
     @JvmStatic external fun key(scan: Int, code: Int, down: Boolean, repeat: Boolean): Boolean
+    /** The camera test's next picture: its width, its height, then its pixels as colours. Null when there is no new one. */
+    @JvmStatic external fun camera(): IntArray?
     @JvmStatic external fun icon(name: String, size: Int, pixels: IntArray): Boolean
 
     /** The controllers want a tick. Called from native code, on any thread. */

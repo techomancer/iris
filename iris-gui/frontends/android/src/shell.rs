@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use iris::config::ScsiKind;
 use iris_gui_core::controller::app::{AppAction, AppController, GroupKey, RowDot};
+use iris_gui_core::controller::camera::{host as camera, CameraAction};
 use iris_gui_core::controller::bench::{BenchAction, BenchController, ResultRow};
 use iris_gui_core::controller::commands::{self, menu as m, MenuEntry, ShellCommand};
 use iris_gui_core::controller::create_disk::{self, CreateDiskAction};
@@ -31,9 +31,8 @@ use iris_gui_core::controller::new_machine::{self, field as wizard, NewMachineSp
 use iris_gui_core::controller::preferences;
 use iris_gui_core::controller::serial::SerialAction;
 use iris_gui_core::controller::session::{LightState, LightTarget, Picture, RunState, SessionAction};
-use iris_gui_core::controller::settings::{self, control_id, field as fid, part, DiskEdit, Field, FieldKind, ForwardRow, Section, SettingsAction, Value};
+use iris_gui_core::controller::settings::{self, control_id, field as fid, is_blank_disk, part, DiskEdit, Field, FieldKind, ForwardRow, ScsiKind, Section, SettingsAction, Value};
 use iris_gui_core::controller::{Answer, ChoiceSpec, Controller, Effect, Enabled, Notify, PickSpec, TextSpec};
-use iris_gui_core::model::settings::GuiSettings;
 use serde_json::{json, Map, Value as J};
 
 use crate::incoming::{self, Medium, Offer};
@@ -51,6 +50,7 @@ mod id {
     pub const BENCH_SAVE: &str = "panel.bench-save";
     pub const CREATE_DISK_CREATE: &str = "panel.create-disk-create";
     pub const CREATE_DISK_CANCEL: &str = "panel.create-disk-cancel";
+    pub const CAMERA_FLIP: &str = "panel.camera-flip";
     pub const WIZARD_BACK: &str = "new-machine.back";
     pub const WIZARD_NEXT: &str = "new-machine.next";
 }
@@ -113,6 +113,8 @@ pub struct Shell {
     asking_resume: bool,
     /// An image another app gave, while its questions are asked.
     offer: Option<Offer>,
+    /// The camera test's picture last given to Compose.
+    camera_seq: u64,
 }
 
 fn enabled(app: &AppController, id: &str, label: String) -> J {
@@ -146,7 +148,16 @@ impl Shell {
     /// Start over the library in `data`. Call once.
     pub fn new(data: &Path, notify: Arc<dyn Notify>, version: (&str, &str)) -> Self {
         AppController::set_data_dir(data.to_path_buf());
-        Self::over(AppController::launch(notify.clone()), data, notify, version)
+        // A camera that is wanted, or no longer: the app asks the user for
+        // it and follows how the device is held (`main`, `camera_wanted`).
+        let wake = notify.clone();
+        camera::set_waker(Arc::new(move || wake.wake()));
+        let mut s = Self::over(AppController::launch(notify.clone()), data, notify, version);
+        // The first run: offer to make a machine.
+        if s.app.is_empty() {
+            s.wizard = Some(Wizard::default());
+        }
+        s
     }
 
     fn over(app: AppController, data: &Path, notify: Arc<dyn Notify>, version: (&str, &str)) -> Self {
@@ -169,6 +180,7 @@ impl Shell {
             mouse: false,
             asking_resume: false,
             offer: None,
+            camera_seq: 0,
         };
         s.follow();
         s
@@ -240,6 +252,18 @@ impl Shell {
             "not-an-image" => self.toast(t!("android-not-an-image", file = arg)),
             "background" => self.background(),
             "foreground" => self.foreground = true,
+            "visible" => camera::set_off_screen(arg != "true"),
+            "turned" => {
+                if let Ok(degrees) = arg.parse() {
+                    camera::set_turn(degrees);
+                }
+            }
+            "camera-allowed" => {
+                camera::set_permission(arg == "true");
+                if arg != "true" {
+                    self.toast(t!("android-camera-refused"));
+                }
+            }
             "toast" => self.events.push(json!({ "do": "toast", "text": arg })),
             _ => {}
         }
@@ -263,6 +287,7 @@ impl Shell {
             }
             "net" => self.dispatch(AppAction::Network(NetworkAction::CloseCheck)),
             "serial" => self.dispatch(AppAction::Serial(SerialAction::Close)),
+            "camera" => self.dispatch(AppAction::Camera(CameraAction::Close)),
             "create-disk" => self.dispatch(AppAction::CreateDisk(CreateDiskAction::Close)),
             "browser" => self.dispatch(AppAction::CloseBrowser),
             _ => {}
@@ -359,6 +384,7 @@ impl Shell {
                     self.dispatch(AppAction::Network(NetworkAction::AdoptSubnet(cidr)));
                 }
             }
+            (id::CAMERA_FLIP, _) => self.dispatch(AppAction::Camera(CameraAction::Flip)),
             (id::SERIAL_INPUT, Value::Text(line)) => self.dispatch(AppAction::Serial(SerialAction::SendLine(line))),
             (id::SERIAL_CLEAR, _) => self.dispatch(AppAction::Serial(SerialAction::Clear)),
             (id::SERIAL_CTRL_C, _) => self.dispatch(AppAction::Serial(SerialAction::SendBytes(vec![3]))),
@@ -662,7 +688,7 @@ impl Shell {
         let (cfg, dir) = (self.app.config(), self.app.machine_dir()?);
         let key = self.disk_keys().into_iter().min()?;
         let d = cfg.disk(key)?;
-        let given = d.kind() == ScsiKind::Disk && !d.scratch && d.path == GuiSettings::default_disk_path(key);
+        let given = is_blank_disk(key, d);
         let file = dir.join(&d.path);
         let overlay = dir.join(format!("{}.overlay", d.path));
         (given && !overlay.exists() && incoming::blank(&file)).then_some(key)
@@ -862,6 +888,9 @@ impl Shell {
             b.tick();
         }
         self.offer_resume();
+        if camera::take_permission_wanted() {
+            self.events.push(json!({ "do": "camera", "text": "" }));
+        }
 
         let mut out = Vec::new();
         self.send(&mut out, "strings", strings());
@@ -885,6 +914,8 @@ impl Shell {
         self.send(&mut out, "net", v);
         let v = self.serial_sheet();
         self.send(&mut out, "serial", v);
+        let v = self.camera_sheet();
+        self.send(&mut out, "camera", v);
         let v = self.bench_sheet();
         self.send(&mut out, "bench", v);
         let v = self.help.as_ref().map_or(J::Null, help_doc);
@@ -897,10 +928,20 @@ impl Shell {
             out.push(format!("\"events\":{}", J::from(std::mem::take(&mut self.events))));
         }
         let bench = self.bench.as_ref().is_some_and(|b| b.is_running()).then(|| Duration::from_secs(1));
-        if let Some(d) = [self.app.wake_due_in(), bench].into_iter().flatten().min() {
+        // The preview's status; its picture is asked for by the frame.
+        let camera = self.app.camera().is_open().then(|| Duration::from_millis(250));
+        if let Some(d) = [self.app.wake_due_in(), bench, camera].into_iter().flatten().min() {
             out.push(format!("\"due\":{}", d.as_millis() + 50));
         }
         format!("{{{}}}", out.join(","))
+    }
+
+    /// The camera test's next picture: its width, its height, then its pixels
+    /// as Android's colours. `None` when there is no new one.
+    pub fn camera_picture(&mut self) -> Option<Vec<i32>> {
+        let (w, h, rgba) = self.app.camera().take_new_frame(&mut self.camera_seq)?;
+        let pixels = rgba.chunks_exact(4).map(|p| i32::from_be_bytes([0xff, p[0], p[1], p[2]]));
+        Some([w as i32, h as i32].into_iter().chain(pixels).collect())
     }
 
     /// Send everything again: Compose was started afresh.
@@ -959,6 +1000,7 @@ impl Shell {
             "fullScreen": running && app.display().fullscreen(),
             "captured": running && app.display().captured(),
             "canCapture": self.mouse,
+            "camera": camera::in_use(),
             "dual": running && app.session().dual_head(),
             "overlay": app.display_overlay(),
             "latches": LATCHES.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
@@ -1124,6 +1166,14 @@ impl Shell {
             .map(|t| json!({ "title": t.title, "fields": fields(&t.fields) }))
             .collect();
         json!({ "title": t!("prefs-window-title"), "groups": groups })
+    }
+
+    fn camera_sheet(&self) -> J {
+        let Some((text, error)) = self.app.camera().status() else { return J::Null };
+        json!({
+            "title": t!("window-camera-title"), "status": text, "error": error,
+            "flip": { "id": id::CAMERA_FLIP, "label": t!("window-camera-flip"), "enabled": true },
+        })
     }
 
     fn create_disk_sheet(&self) -> J {
@@ -1310,6 +1360,7 @@ impl Shell {
             &t!("mb-tools"),
             vec![
                 e(m::CHECK_NETWORK, t!("mb-check-network")),
+                e(m::CAMERA_TEST, t!("mb-camera-test")),
                 e(m::BENCHMARK, t!("mb-benchmark")),
                 e(m::DIAGNOSTICS, t!("mb-diagnostics")),
                 rule(),
@@ -1336,11 +1387,10 @@ impl Shell {
 
 /// The modifiers the keys bar latches: held down in the guest from one tap
 /// to the next.
-const LATCHES: [(&str, GuestKey); 4] = [
+const LATCHES: [(&str, GuestKey); 3] = [
     ("Ctrl", GuestKey::ControlLeft),
     ("Alt", GuestKey::AltLeft),
     ("Shift", GuestKey::ShiftLeft),
-    ("Win", GuestKey::SuperLeft),
 ];
 
 /// The settings action a control's report means, given the forms it is on.
@@ -1542,8 +1592,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Shell::new(&dir, Arc::new(NoWake), ("1.0", "abc"));
 
-        // Everything at first, then nothing until something changes.
+        // Everything at first, the first run's wizard too, then nothing until
+        // something changes. A wizard closed does not come back when the
+        // window is made anew.
         let first = sections(&mut s);
+        assert_eq!(first["new-machine"]["step"], json!(0), "{first}");
+        s.act("close", "new-machine");
+        s.forget_sent();
+        assert_eq!(sections(&mut s)["new-machine"], J::Null);
         assert_eq!(first["main"]["running"], json!(false));
         assert!(first["strings"]["common-cancel"].is_string());
         let still = sections(&mut s);
@@ -1662,6 +1718,11 @@ mod tests {
         assert_eq!(s.wizard.as_ref().map(|w| (w.spec.attach_cdrom, w.spec.cdrom_path.clone())), Some((true, second)));
         s.act("close", "new-machine");
         assert_eq!(sections(&mut s)["question"], J::Null);
+
+        // The camera: the user is asked once per wish, and hears of a refusal.
+        assert_eq!(s.app.command_enabled(m::CAMERA_TEST).is_yes(), s.app.session().is_running());
+        s.act("camera-allowed", "false");
+        assert!(sections(&mut s)["events"].to_string().contains(&t!("android-camera-refused")));
 
         // Menus list commands the controller knows.
         let more: J = serde_json::from_str(&s.menu("more")).unwrap();

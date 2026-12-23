@@ -394,28 +394,28 @@ private fun Guest(main: JSONObject, full: Boolean, typing: Boolean) {
 private fun KeysBar(main: JSONObject, view: GuestView, full: Boolean, typing: Boolean, hide: () -> Unit) {
     var functions by remember { mutableStateOf(false) }
     Surface(tonalElevation = 3.dp) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-            Arrangement.spacedBy(6.dp),
-            Alignment.CenterVertically,
-        ) {
-            val latched = main.getJSONArray("latched").strings()
-            @Composable
-            fun chip(label: String, on: Boolean = false, act: () -> Unit) = FilterChip(on, act, { Text(label) })
-            chip(Iris.word("android-keyboard"), typing) { view.keyboard(!typing) }
-            chip("Esc") { Iris.command("menu.send-esc") }
-            for (l in main.getJSONArray("latches").strings()) chip(l, l in latched) { Iris.act("latch", l) }
-            chip("Ctrl+Alt+Del") { Iris.command("menu.send-ctrl-alt-del") }
-            chip("Fn", functions) { functions = !functions }
-            if (functions) for (n in 1..12) chip("F$n") { Iris.act("function-key", "$n") }
-            if (main.optBoolean("canCapture")) chip(Iris.word("tb-capture"), main.optBoolean("captured")) { Iris.act("capture") }
-            if (Iris.zoomed) {
-                chip(Iris.word("android-actual-size"), true) {
-                    Iris.zoomed = false
-                    Iris.act("whole-screen")
+        val latched = main.getJSONArray("latched").strings()
+        val apart = Arrangement.spacedBy(6.dp)
+        @Composable
+        fun chip(label: String, on: Boolean = false, act: () -> Unit) = FilterChip(on, act, { Text(label, maxLines = 1) })
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), apart, Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), apart, Alignment.CenterVertically) {
+                chip("Esc") { Iris.command("menu.send-esc") }
+                for (l in main.getJSONArray("latches").strings()) chip(l, l in latched) { Iris.act("latch", l) }
+                chip("Ctrl+Alt+Del") { Iris.command("menu.send-ctrl-alt-del") }
+                chip("F1\u2013F12", functions) { functions = !functions }
+                if (functions) for (n in 1..12) chip("F$n") { Iris.act("function-key", "$n") }
+                if (Iris.zoomed) {
+                    chip(Iris.word("android-actual-size"), true) {
+                        Iris.zoomed = false
+                        Iris.act("whole-screen")
+                    }
                 }
+                if (full) chip(Iris.word("android-exit-full-screen")) { Iris.act("full-screen", "false") }
             }
-            if (full) chip(Iris.word("android-exit-full-screen")) { Iris.act("full-screen", "false") }
+            // These stay in sight while the keys scroll beside them.
+            if (main.optBoolean("canCapture")) chip(Iris.word("tb-capture"), main.optBoolean("captured")) { Iris.act("capture") }
+            chip(Iris.word("android-keyboard"), typing) { view.keyboard(!typing) }
             SymbolButton("\u2304", Iris.word("common-close"), hide)
         }
     }
