@@ -7,6 +7,10 @@ use std::thread::JoinHandle;
 use iris::config::{MachineConfig, VinoStandard};
 use iris::video_source::VideoStandard;
 
+/// What an Android shell reports to the camera and is asked by it: the
+/// permission, whether the app is on screen, and how the device is held.
+pub use iris::dev::camera::handheld as host;
+
 use crate::model::camera_test::CameraTest;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

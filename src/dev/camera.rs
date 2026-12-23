@@ -5,6 +5,7 @@
 //!   macOS   — `camera_nokhwa` (AVFoundation via nokhwa)
 //!   Windows — `camera_nokhwa` (MediaFoundation via nokhwa)
 //!   iOS     — `camera_avf`    (AVFoundation via the objc2 bindings)
+//!   Android — `camera_ndk`    (Camera2 via the NDK)
 //!   others  — `camera_none` (no camera: the black field)
 //!
 //! A worker thread opens the camera in the mode `format::choose_mode` picks
@@ -30,6 +31,9 @@ use crate::video_source::{Field, FieldParity, VideoSource, VideoStandard};
 #[path = "camera_format.rs"]
 pub(crate) mod format;
 
+#[path = "camera_handheld.rs"]
+pub mod handheld;
+
 #[cfg(target_os = "linux")]
 #[path = "camera_v4l.rs"]
 mod backend;
@@ -39,7 +43,10 @@ mod backend;
 #[cfg(any(target_os = "ios", all(target_os = "macos", iris_camera_avf)))]
 #[path = "camera_avf.rs"]
 mod backend;
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows", target_os = "ios")))]
+#[cfg(target_os = "android")]
+#[path = "camera_ndk.rs"]
+mod backend;
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows", target_os = "ios", target_os = "android")))]
 #[path = "camera_none.rs"]
 mod backend;
 

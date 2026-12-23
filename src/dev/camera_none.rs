@@ -1,4 +1,4 @@
-//! The capture loop of a host we have no camera backend for (Android): it captures
+//! The capture loop of a host we have no camera backend for: it captures
 //! nothing, so the source goes on giving its black field.
 
 use std::sync::atomic::AtomicBool;
