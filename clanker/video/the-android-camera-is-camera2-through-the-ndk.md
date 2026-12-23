@@ -4,8 +4,12 @@ Status: written 2026-12-23. Run on an x86-64 API 37 tablet emulator only, no
 device: both cameras in Camera Test, upright at all four quarter turns with the
 display's rotation locked, right colours, permission refused and then given,
 the camera handed from a running Indy to Camera Test and back, released off
-screen. **Not run:** any real camera, a front sensor mounted at 270 degrees,
-external cameras, a foldable's hinge, losing the camera to another app.
+screen, and left to another app (the system's Camera in a freeform window
+over IRIS) until that closed. IRIX 5.3's `hinv` says "IndyCam connected" and
+VINO's DMA runs, but **no camera picture has been seen inside IRIX**: that
+disk's `capture` took the composite input (`CHA_SELECT_D1` clear), which is
+black. **Not run:** any real camera, a front sensor mounted at 270 degrees,
+external cameras, a foldable's hinge.
 
 **Why the NDK and not Kotlin.** `capture_loop` in every other backend is one
 thread that owns the camera until `running` clears. Camera2's C interface

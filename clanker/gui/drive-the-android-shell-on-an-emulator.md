@@ -26,6 +26,12 @@ arm64 device (it only builds), audible sound, mouse capture, two heads.**
   rotate` turns the device a quarter, sensors included, whatever
   `cmd window user-rotation lock 0` holds the display at. `dumpsys
   media.camera` says who has a camera open.
+- Typing into the guest: `input text` first brings up the on-screen keyboard,
+  and the window's resize holds that key down long enough for IRIX to repeat
+  it. Send a space, wait 3 s, then short pieces with 0.6 s between.
+- Another app over a visible IRIS: `am start --windowingMode 5 -a ACTION`.
+- The debug app's monitor: `adb forward tcp:18888 tcp:8888`, then
+  `IRIS_MON_PORT=18888 tools/mon.py "vino status"`.
 - A machine with a VPro says Starting for about 50 s the first time here, while
   the GPU's programs are made.
 - Do not measure or tap while a Cargo build runs: the emulator starves and
