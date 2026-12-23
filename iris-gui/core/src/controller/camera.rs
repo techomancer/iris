@@ -67,11 +67,9 @@ impl CameraTestController {
         self.index = match action {
             CameraAction::Open => vino.camera_index,
             CameraAction::Flip if previous.is_some() => u32::from(self.index == 0),
-            // Letting a camera go joins its capture thread, which can take a
-            // second: not on the shell's thread.
             _ => {
                 if let Some(t) = previous {
-                    self.closing = std::thread::Builder::new().name("iris-gui-camclose".into()).spawn(move || drop(t)).ok();
+                    self.closing = t.close();
                 }
                 return;
             }
