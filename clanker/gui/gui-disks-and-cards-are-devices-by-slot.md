@@ -26,7 +26,8 @@ save writes `[[devices]]`.
   and target where the new machine has that slot.
 - **The folded card flags still compile and do nothing.** `ultra64.enabled`, `test_device`, `virtio_serial.enabled` and
   `virtio_9p.enabled` are reset by `fold_cards` when a file is read. Read
-  `cfg.has_device("newport")` (the second head), `has_device("ultra64")`,
+  `cfg.has_second_head()` (not `has_device("newport")`: the machine's own
+  board is an entry too once it was chosen), `has_device("ultra64")`,
   and write with `cfg.set_device(ty, on)`. Grep for the old fields after a
   merge from main; the compiler will not find them.
 - The disc changers number drives by the slot key too: a disc command for
