@@ -94,16 +94,22 @@ pub struct GuiSettings {
 }
 
 /// How the guest display is sized (one setting for the application, D22).
+///
+/// The default is Actual Size, except on an iPad or iPhone, where it is Fit:
+/// the app has the whole screen there and no window to make smaller, and at
+/// Actual Size a guest's screen is a small picture in the middle of a large
+/// one (an open iPhone Duo, an iPad).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DisplayMode {
     /// One guest pixel to a point, sharp: black borders when the window is
     /// larger, scroll bars when it is smaller (as VMware's Actual Size).
     /// Older files' "scale" reads as this.
-    #[default]
+    #[cfg_attr(not(target_os = "ios"), default)]
     #[serde(alias = "scale")]
     Actual,
     /// As large as the window allows, keeping the aspect ratio.
+    #[cfg_attr(target_os = "ios", default)]
     Fit,
     /// Filling the window.
     Stretch,

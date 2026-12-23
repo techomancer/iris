@@ -32,6 +32,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 - On iPad and iPhone, pinching the guest's screen zooms in (two fingers then move the picture), and the screen and
   bars move up above the on-screen keyboard (the keyboard part not yet run).
 - App Store uploads of the iPad build are for iPhones too: one build, both device families.
+- On an iPad or iPhone the guest's screen is fitted to the space by default (it was Actual Size, a small picture in
+  the middle of an open iPhone Duo or an iPad). An installed app keeps the size it has; More > View changes it.
 - `[graphics] raster = "wgpu"` works on macOS: Newport, IMPACT and VPro accept Metal (checked on Apple silicon: each
   board's GPU tests and its PROM's screen, identical to the CPU raster's; on Newport also an IRIX 6.5 desktop). In the Mac app such a machine's frames stay
   on the GPU up to the window. A GPU that cannot run the rasters, such as the iOS simulator's, is refused at start.
