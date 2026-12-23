@@ -3,7 +3,7 @@
 Status: howto (2026-12-21), `iris-gui/frontends/android`. Design:
 [docs/gui-shell-android.md](../../docs/gui-shell-android.md).
 
-Run on an x86_64 API 37 tablet image, Windows host. IRIX 5.3 boots to its
+Last run 2026-12-23. Run on an x86_64 API 37 tablet image, Windows host. IRIX 5.3 boots to its
 login and desktop, suspends and resumes. **Not run: any real device, any
 arm64 device (it only builds), audible sound, mouse capture, two heads.**
 
@@ -21,6 +21,13 @@ arm64 device (it only builds), audible sound, mouse capture, two heads.**
   `cmd uimode night yes`.
 - The app's files: `run-as PACKAGE ls files/iris`; the log is `cache/iris.log`.
   `run-as` does not work on the release build.
+- The camera: `-camera-front imagefile:CHART.png -camera-back environment`. The
+  chart shows colours, the back camera's room shows which way is up; `adb emu
+  rotate` turns the device a quarter, sensors included, whatever
+  `cmd window user-rotation lock 0` holds the display at. `dumpsys
+  media.camera` says who has a camera open.
+- A machine with a VPro says Starting for about 50 s the first time here, while
+  the GPU's programs are made.
 - Do not measure or tap while a Cargo build runs: the emulator starves and
   shows "System UI isn't responding".
 - Test the minified release too (sign with `~/.android/debug.keystore`): R8

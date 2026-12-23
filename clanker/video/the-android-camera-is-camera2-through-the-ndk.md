@@ -1,6 +1,11 @@
 # The Android camera is Camera2 through the NDK
 
-Status: STATUSLINE
+Status: written 2026-12-23. Run on an x86-64 API 37 tablet emulator only, no
+device: both cameras in Camera Test, upright at all four quarter turns with the
+display's rotation locked, right colours, permission refused and then given,
+the camera handed from a running Indy to Camera Test and back, released off
+screen. **Not run:** any real camera, a front sensor mounted at 270 degrees,
+external cameras, a foldable's hinge, losing the camera to another app.
 
 **Why the NDK and not Kotlin.** `capture_loop` in every other backend is one
 thread that owns the camera until `running` clears. Camera2's C interface
@@ -31,7 +36,9 @@ fields are video range. `turned_nv12` narrows it. Without that, blacks and
 whites clip in the guest. PR 984's `bt709` flag must stay false here.
 
 **Errors.** A camera that cannot be opened or is lost is tried again once a
-second, for as long as its source lives, and `Shared::error` says why
+second, for as long as its source lives (one another app took: when the
+availability callback says it is free, since opening it could throw that app
+out again), and `Shared::error` says why
 meanwhile. That also covers a USB camera plugged in later. Android's camera
 privacy switch gives black frames and no error; the system shows its own
 notice.
