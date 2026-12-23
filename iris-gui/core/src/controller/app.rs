@@ -1212,6 +1212,11 @@ impl Controller for AppController {
         // A browser reading through the machine has nothing to read once it
         // stops: close it as soon as a stop or a disk sync begins.
         let machine_going = !self.session.is_running() || self.session.stopping() || self.session.syncing().is_some();
+        // The camera test belongs to the running machine (it is only offered
+        // then): it goes with it.
+        if machine_going && self.camera.is_open() {
+            self.camera.apply(super::camera::CameraAction::Close, &self.cfg);
+        }
         if machine_going && self.browser.as_ref().is_some_and(|b| b.live()) {
             // A job still reading through the machine: again next tick.
             if self.browser.as_mut().is_some_and(|b| b.close()) {
@@ -1760,6 +1765,12 @@ mod tests {
         assert!(std::path::Path::new("nvram.bin").exists(), "the NVRAM was seeded");
         let bar = app.status_bar();
         assert_eq!(bar.executor, super::super::session::SessionController::executor());
+        // The power button held down asks all the same, and Cancel leaves it on.
+        let held = super::super::commands::held(super::super::ids::toolbar::SHUT_DOWN_GUEST).unwrap();
+        let fx = app.command(held).effects;
+        let [Effect::Choose(q)] = &fx[..] else { panic!("{fx:?}") };
+        app.apply(AppAction::Answer(Answer::Chose { purpose: q.purpose, index: q.dismiss }));
+        assert!(app.session().is_running() && !app.session().stopping());
         let fx = app.apply(AppAction::Session(super::super::session::SessionAction::PowerOff));
         assert!(!fx.iter().any(|e| matches!(e, Effect::Choose(_))), "no disks, no question: {fx:?}");
         wait(&mut app, "stopped", &|a| !a.session().is_running() && a.session().is_idle());

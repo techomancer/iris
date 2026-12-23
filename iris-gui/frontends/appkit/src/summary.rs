@@ -305,7 +305,8 @@ fn saved_states(mtm: MainThreadMarker, o: &Overview) -> Vec<Retained<NSView>> {
 pub fn build(mtm: MainThreadMarker, o: Option<&Overview>, tab: usize) -> (Retained<NSView>, Option<Retained<NSView>>) {
     let Some(o) = o else {
         let l = secondary(mtm, &t!("ov-no-machine"));
-        return (view(&stack(mtm, &[view(&l)], true, 0.0)), None);
+        let new = button(mtm, &t!("tb-new-machine"), iris_gui_core::controller::commands::menu::NEW_MACHINE);
+        return (view(&stack(mtm, &[view(&l), view(&new)], true, 12.0)), None);
     };
     let mut rows: Vec<Retained<NSView>> = Vec::new();
     // The name and model are the window's title and subtitle.

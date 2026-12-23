@@ -92,14 +92,16 @@ fn section_row(mtm: MainThreadMarker, s: &Section) -> Retained<objc2_ui_kit::UIV
 }
 
 impl SettingsSheet {
-    pub fn new(mtm: MainThreadMarker, page: &'static str) -> Self {
+    /// `page` is a section to open at; without one the sheet shows the list
+    /// of them, so that all are seen.
+    pub fn new(mtm: MainThreadMarker, page: Option<&'static str>) -> Self {
         let sheet = Sheet::new(mtm, &t!("tb-settings"), Which::Settings);
         // Disk rows and the TOML editor want more room than a form sheet's.
         sheet.vc.setPreferredContentSize(CGSize::new(720.0, 780.0));
         let list = ui::stack(&[], true, 2.0);
         ui::set_id(&list, "settings.window");
         form::scrolling(&sheet.view(), &list, None);
-        Self { vc: sheet.vc.clone(), sheet, list, want: Some(page), detail: None, listed: None, sections: Vec::new() }
+        Self { vc: sheet.vc.clone(), sheet, list, want: page, detail: None, listed: None, sections: Vec::new() }
     }
 
     /// Show `page` (a section id); the next refresh pushes it.

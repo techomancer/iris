@@ -92,7 +92,14 @@ pub fn scsi_name(key: u8) -> String {
 /// The picker's choices: each board the graphics slot takes (an IR2 with one or two raster managers), then none, which the
 /// Onyx 3000 refuses.
 pub fn board_choices(profile: MachineProfile) -> Vec<Option<BoardConfig>> {
-    let boards = profile.graphics_boards();
+    // Once each: a machine with two slots its board can sit in (the Indigo2)
+    // names every board for both.
+    let mut boards = Vec::new();
+    for b in profile.graphics_boards() {
+        if !boards.contains(&b) {
+            boards.push(b);
+        }
+    }
     let pipes = |m: GraphicsBoard| 1..=if matches!(m, GraphicsBoard::Ir2 | GraphicsBoard::Ir2e) { 2 } else { 1 };
     let each = boards.iter().flat_map(|&m| pipes(m).map(move |raster_managers| BoardConfig { model: m, raster_managers, ..Default::default() }));
     each.map(Some).chain((!boards.is_empty() && profile != MachineProfile::Onyx3000Ip35).then_some(None)).collect()

@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use parking_lot::Mutex;
 
 use iris::dev::camera::CameraSource;
-use iris::video_source::{Field, VideoSource, VideoStandard};
+use iris::video_source::{Field, FieldParity, VideoSource, VideoStandard};
 
 #[derive(Default)]
 struct Shared {
@@ -39,7 +39,9 @@ pub struct CameraTest {
 
 impl CameraTest {
     /// Start capturing from host camera `index` using `standard`'s field size.
-    pub fn start(standard: VideoStandard, index: u32) -> Self {
+    /// `previous` is let go of first, on the worker: a camera must be released
+    /// before it is opened again, and that can take a second.
+    pub fn start(standard: VideoStandard, index: u32, previous: Option<CameraTest>) -> Self {
         let shared = Arc::new(Mutex::new(Shared {
             status: t!("camera-opening"),
             ..Shared::default()
@@ -51,6 +53,7 @@ impl CameraTest {
         let worker = std::thread::Builder::new()
             .name("iris-gui-camtest".into())
             .spawn(move || {
+                drop(previous);
                 let cam = match CameraSource::new_with_index(standard, index) {
                     Ok(c) => c,
                     Err(e) => {
@@ -58,16 +61,16 @@ impl CameraTest {
                         return;
                     }
                 };
+                let mut weave = Weave::default();
                 // next_field() paces itself to the field rate, so this loop
                 // runs at ~50–60 Hz without a manual sleep.
                 while r2.load(Ordering::Relaxed) {
                     let field = cam.next_field();
-                    let rgba = uyvy_field_to_rgba(&field);
                     let status = cam.status();
                     let error = cam.error();
                     let mut g = s2.lock();
                     g.status = status;
-                    g.frame = Some((field.width, field.height, rgba));
+                    g.frame = Some(weave.add(&field));
                     g.seq = g.seq.wrapping_add(1);
                     g.error = error.map(|e| t!("window-camera-error", error = e));
                 }
@@ -108,32 +111,43 @@ impl Drop for CameraTest {
     }
 }
 
-/// Convert one packed UYVY 4:2:2 field to RGBA8 (BT.601 limited range).
-/// Each 4-byte group `U Y0 V Y1` yields two pixels sharing the U/V chroma.
-fn uyvy_field_to_rgba(field: &Field) -> Vec<u8> {
-    let w = field.width as usize;
-    let h = field.height as usize;
-    let src = &field.pixels;
-    let mut out = vec![0u8; w * h * 4];
+/// The picture two fields make. VINO's camera delivers every other line at a
+/// time: one field alone is half as high as the 4:3 picture.
+#[derive(Default)]
+struct Weave {
+    size: (u32, u32),
+    rgba: Vec<u8>,
+}
 
-    for y in 0..h {
-        let row = y * w * 2;
-        for pair in 0..(w / 2) {
-            let i = row + pair * 4;
-            if i + 3 >= src.len() {
-                break;
-            }
-            let u = src[i] as i32;
-            let y0 = src[i + 1] as i32;
-            let v = src[i + 2] as i32;
-            let y1 = src[i + 3] as i32;
-
-            let o = (y * w + pair * 2) * 4;
-            yuv_to_rgba(y0, u, v, &mut out[o..o + 4]);
-            yuv_to_rgba(y1, u, v, &mut out[o + 4..o + 8]);
+impl Weave {
+    /// Put `field`'s lines (packed UYVY 4:2:2, BT.601 limited range: each
+    /// `U Y0 V Y1` is two pixels) among the other field's: the whole picture
+    /// as width, height and RGBA8. The first field fills both.
+    fn add(&mut self, field: &Field) -> (u32, u32, Vec<u8>) {
+        let (w, h) = (field.width as usize, field.height as usize);
+        let first = self.size != (field.width, field.height * 2);
+        if first {
+            self.size = (field.width, field.height * 2);
+            self.rgba = vec![0; w * h * 2 * 4];
         }
+        let odd = usize::from(field.parity == FieldParity::Odd);
+        if w >= 2 {
+            for (y, line) in field.pixels.chunks_exact(w * 2).take(h).enumerate() {
+                let at = (y * 2 + odd) * w * 4;
+                for (uyvy, out) in line.chunks_exact(4).zip(self.rgba[at..at + w * 4].chunks_exact_mut(8)) {
+                    let (u, v) = (uyvy[0] as i32, uyvy[2] as i32);
+                    let (a, b) = out.split_at_mut(4);
+                    yuv_to_rgba(uyvy[1] as i32, u, v, a);
+                    yuv_to_rgba(uyvy[3] as i32, u, v, b);
+                }
+                if first {
+                    let other = (y * 2 + 1 - odd) * w * 4;
+                    self.rgba.copy_within(at..at + w * 4, other);
+                }
+            }
+        }
+        (self.size.0, self.size.1, self.rgba.clone())
     }
-    out
 }
 
 #[inline]
@@ -148,4 +162,27 @@ fn yuv_to_rgba(y: i32, u: i32, v: i32, out: &mut [u8]) {
     out[1] = g.clamp(0, 255) as u8;
     out[2] = b.clamp(0, 255) as u8;
     out[3] = 255;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_fields_weave_into_one_picture_twice_as_high() {
+        // 2 x 2 fields of one grey each: the even one dark, the odd one light.
+        let field = |parity, y: u8| Field { parity, width: 2, height: 2, pixels: Arc::from([128, y, 128, y].repeat(2)) };
+        let line = |p: &[u8], y: usize| p[y * 8];
+        let mut weave = Weave::default();
+        let (w, h, p) = weave.add(&field(FieldParity::Even, 16));
+        assert_eq!((w, h, p.len()), (2, 4, 2 * 4 * 4));
+        assert!((0..4).all(|y| line(&p, y) == 0), "the first field fills both");
+        let (_, _, p) = weave.add(&field(FieldParity::Odd, 235));
+        assert_eq!([0, 1, 2, 3].map(|y| line(&p, y)), [0, 255, 0, 255]);
+        // A standard's field is half its 4:3 picture.
+        for s in [VideoStandard::Ntsc, VideoStandard::Pal] {
+            let (w, h) = s.field_size();
+            assert!((w as f32 / (h * 2) as f32 - 4.0 / 3.0).abs() < 0.03, "{w} x {h}");
+        }
+    }
 }

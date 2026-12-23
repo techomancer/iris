@@ -13,6 +13,11 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ## December 2026
 
+### Machines
+
+- On an Octane with a VPro, the PROM's menu comes back on the screen after a failed start ("Unable to boot; press any
+  key to continue"): it had moved to the serial console, and the screen looked frozen.
+
 ### Video capture
 
 - On the Indy, camera detection follows the digital input connection. IRIX capture clients can share one IndyCam field and record at multiple frame sizes.
@@ -35,6 +40,18 @@ hashes are given where a change is easiest to understand by reading the commit.
   guest clock's date and time: both were cut to a few letters.
 - On an open iPhone Duo, the button that leaves full screen works: it was under the clock and could not be tapped.
   Unfolding in full screen no longer brings the title and toolbar back over the picture.
+- New Machine makes the machine with the graphics board that was chosen: since 27 November every app
+  ignored the choice. New machines start with 256 MB where the machine takes it.
+- iPad and iPhone: Camera Test shows the whole 4:3 picture (it was squashed to half height, in the other apps too) and
+  has a **Flip Camera** button. The keys bar names its keys and keeps the keyboard button in view, Settings opens on
+  its list of pages, and a suspended machine's button says Resume.
+- Press and hold Shut Down to switch the machine off at once, in every native app; it asks first. On Android a tap on
+  it now shuts IRIX down, and Restart's menu has Restart as well as Reset.
+- Shut Down and Restart reach IRIX on the Octane, Origin 200, Origin 2000/Onyx2, Fuel, Tezro and Origin 3200/Onyx
+  3000; the apps' typing on the serial console was dropped there (part of #987). A root shell must still be logged
+  in on that console.
+- In the Linux app, the items of a machine's right-click menu work; clicking one only loaded a machine (#988).
+- The Mac, iPad and iPhone apps have a New Machine button where the machine would be when there is none yet.
 - App Store uploads of the iPad build are for iPhones too: one build, both device families.
 - The App Store workflow uploads the Mac app and the iPad/iPhone app in one run by default (`platform`: both). The
   next Mac release is named 2.1.

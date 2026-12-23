@@ -1,9 +1,10 @@
 # The iOS camera is its own AVFoundation backend
 
 Status: written 2026-12-22 (branch `apple-wgpu-display`). Compiles for iOS,
-opens and reports "no camera" in the simulator. **No frame has been seen from
-it yet**: the simulator has no camera, and on the reference Mac the test
-process had no camera permission. Not tried on an iPad or iPhone.
+opens and reports "no camera" in the simulator. Seen live on an iPhone 17 Pro
+Max (2026-12-23, build 20261129.13): the front camera in Camera Test, upright,
+natural colours. The back camera, turning the phone while it shows, and
+capture inside IRIX are untested.
 
 **Why not nokhwa.** Its AVFoundation backend is built on the Mac's `cocoa`
 bindings and does not compile for iOS. `src/dev/camera_avf.rs` talks to

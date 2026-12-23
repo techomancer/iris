@@ -117,10 +117,7 @@ config-rtc-seconds = Seconds
 # $time is a date and time such as "2001-05-17 09:30:00".
 config-rtc-preview = Guest clock starts at { $time } UTC
 config-rtc-at = Guest clock starts at
-config-rtc-at-help =
-    In UTC, as the machine's clock chip keeps it. It is held as a shift from the host clock rather than a
-    fixed moment, so a date eighteen years back stays eighteen years back tomorrow. IRIX setting the time
-    itself still works, and a machine that has set its own clock keeps that instead.
+config-rtc-at-help = In UTC, as the machine's clock chip keeps it. It is held as a shift from the host clock rather than a fixed moment, so a date eighteen years back stays eighteen years back tomorrow. IRIX setting the time itself still works, and a machine that has set its own clock keeps that instead.
 config-rtc-utc = UTC
 config-rtc-reset = Use the host clock
 config-rtc-already-host = The guest clock already starts at the host's time.

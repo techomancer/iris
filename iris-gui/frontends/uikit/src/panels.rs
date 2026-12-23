@@ -269,7 +269,12 @@ impl CameraSheet {
         ui::set_id(&image, "camera.preview");
         let status = ui::secondary(&t!("window-camera-starting"));
         ui::set_id(&status, "camera.status");
-        let body = ui::stack(&[view(&image), view(&status)], true, 12.0);
+        // The other camera, for this preview: the machine keeps its setting.
+        let flip = ui::plain_button(&t!("window-camera-flip"), ui::symbol("arrow.triangle.2.circlepath.camera"), || {
+            crate::app::dispatch(iris_gui_core::controller::app::AppAction::Camera(iris_gui_core::controller::camera::CameraAction::Flip))
+        });
+        ui::set_id(&flip, "camera.flip");
+        let body = ui::stack(&[view(&image), view(&flip), view(&status)], true, 12.0);
         sheet.scrolling(&body);
         Self { vc: sheet.vc, image, status, shown: String::new(), seq: 0 }
     }
@@ -373,6 +378,10 @@ impl SerialSheet {
         input.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         let ctrl_c = panel_button("Ctrl-C", id::SERIAL_CTRL_C);
         let clear = panel_button(&t!("window-serial-clear"), id::SERIAL_CLEAR);
+        // The input line gives way, not the buttons' titles.
+        for b in [&ctrl_c, &clear] {
+            b.setContentCompressionResistancePriority_forAxis(1000.0, objc2_ui_kit::UILayoutConstraintAxis::Horizontal);
+        }
         let bar = ui::stack(&[view(&input), view(&ctrl_c), view(&clear)], false, 8.0);
         let page = ui::stack(&[view(&text), view(&bar), view(&status)], true, 8.0);
         // The console takes the height the bar and status leave.

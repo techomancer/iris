@@ -111,7 +111,7 @@ impl NewMachineDialog {
                         self.cpu = self.profile.cpus()[0];
                         self.graphics = if self.profile.ip28() { Some(GraphicsBoard::SolidImpact) } else { self.profile.default_board() }.map(BoardConfig::new);
                         self.use_embedded_prom = true;
-                        self.ram_total_mb = crate::ram::ram_presets(self.profile)[0];
+                        self.ram_total_mb = crate::ram::default_total(self.profile);
                         self.ram_banks = distribute_ram(self.ram_total_mb, self.profile);
                         self.resolution = NewportResolution::Guest;
 

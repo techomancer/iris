@@ -230,6 +230,8 @@ fn machine_menu(name: &str) -> Retained<objc2_ui_kit::UIMenu> {
 pub struct Library {
     pub table: Retained<UITableView>,
     source: Retained<Source>,
+    /// What the list shows in place of rows while there is no machine.
+    empty: Retained<UIView>,
     _delegate: Retained<Delegate>,
 }
 
@@ -253,7 +255,17 @@ impl Library {
             table.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         }
         ui::set_id(&table, ids::library::LIST);
-        Self { table, source, _delegate: delegate }
+        let empty = UIView::new(mtm);
+        let new = ui::filled_button(&t!("tb-new-machine"), || crate::app::command(iris_gui_core::controller::commands::menu::NEW_MACHINE));
+        ui::set_id(&new, "library.new-machine");
+        let start = ui::stack(&[ui::view(&ui::secondary(&t!("ipad-no-machine"))), ui::view(&new)], true, 16.0);
+        start.setAlignment(objc2_ui_kit::UIStackViewAlignment::Center);
+        start.setTranslatesAutoresizingMaskIntoConstraints(false);
+        empty.addSubview(&start);
+        start.centerXAnchor().constraintEqualToAnchor(&empty.centerXAnchor()).setActive(true);
+        start.centerYAnchor().constraintEqualToAnchor(&empty.centerYAnchor()).setActive(true);
+        table.setBackgroundView(Some(&empty));
+        Self { table, empty, source, _delegate: delegate }
     }
 
     /// Show `groups`, with the selected machine highlighted. Reloads only on
@@ -261,6 +273,8 @@ impl Library {
     pub fn refresh(&self, groups: Vec<LibraryGroup>) {
         let st = self.source.ivars();
         if *st.groups.borrow() != groups {
+            let none = groups.iter().all(|g| g.rows.is_empty() && !g.collapsed);
+            self.table.setBackgroundView(none.then_some(&*self.empty));
             *st.groups.borrow_mut() = groups;
             self.table.reloadData();
         }

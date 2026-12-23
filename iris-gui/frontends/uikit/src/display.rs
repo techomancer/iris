@@ -580,6 +580,9 @@ impl DisplayView {
     /// A new run: the whole picture again, and black until its first frame.
     pub fn clear(&self) {
         let st = self.ivars();
+        if st.picture.get().is_none() && !st.cover.isHidden() {
+            return;
+        }
         let mut l = st.layout.get();
         (l.zoom, l.centre) = (1.0, (0.5, 0.5));
         self.set(l);
