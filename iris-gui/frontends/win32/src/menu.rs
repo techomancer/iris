@@ -174,15 +174,21 @@ pub fn command_of(n: usize) -> Option<String> {
     IDS.with(|ids| n.checked_sub(BASE).and_then(|i| ids.borrow().get(i).cloned()))
 }
 
-fn add(menu: HMENU, label: String, id: &str) {
+/// A menu item's text: its label, then its shortcut.
+fn item_text(label: &str, id: &str) -> Vec<u16> {
     let keys = KeyMap::default();
     let chord = Command::ALL.iter().copied().find(|c| id_of(*c) == id).and_then(|c| keys.chord(c)).map(|c| c.display(false));
     let text = match chord {
         Some(c) => format!("{}\t{c}", label.replace('&', "&&")),
         None => label.replace('&', "&&"),
     };
+    wide(&text)
+}
+
+fn add(menu: HMENU, label: String, id: &str) {
+    let text = item_text(&label, id);
     unsafe {
-        let _ = AppendMenuW(menu, MF_STRING, number(id), PCWSTR(wide(&text).as_ptr()));
+        let _ = AppendMenuW(menu, MF_STRING, number(id), PCWSTR(text.as_ptr()));
     }
 }
 
@@ -285,8 +291,9 @@ pub fn bar() -> HMENU {
 }
 
 /// A menu is about to open: grey out and tick its items as the controller
-/// says, and fill the Devices menu with the machine's disks as they are now.
-pub fn opening(menu: HMENU, enabled: impl Fn(&str) -> bool, checked: impl Fn(&str) -> bool, devices: impl FnOnce() -> Vec<Item>) {
+/// says, name the start of a suspended machine for what it does (`start`),
+/// and fill the Devices menu with the machine's disks as they are now.
+pub fn opening(menu: HMENU, start: impl Fn() -> String, enabled: impl Fn(&str) -> bool, checked: impl Fn(&str) -> bool, devices: impl FnOnce() -> Vec<Item>) {
     unsafe {
         if DEVICES.with(|d| *d.borrow() == Some(menu)) {
             while GetMenuItemCount(Some(menu)) > 0 {
@@ -303,6 +310,10 @@ pub fn opening(menu: HMENU, enabled: impl Fn(&str) -> bool, checked: impl Fn(&st
                 continue;
             }
             let Some(id) = command_of(n as usize) else { continue };
+            if id == tb::POWER_ON {
+                let text = item_text(&start(), &id);
+                let _ = ModifyMenuW(menu, i as u32, MF_BYPOSITION | MF_STRING, n as usize, PCWSTR(text.as_ptr()));
+            }
             let _ = EnableMenuItem(menu, i as u32, MF_BYPOSITION | if enabled(&id) { MF_ENABLED } else { MF_GRAYED });
             CheckMenuItem(menu, i as u32, (MF_BYPOSITION | if checked(&id) { MF_CHECKED } else { MF_UNCHECKED }).0);
         }

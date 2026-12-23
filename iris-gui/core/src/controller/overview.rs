@@ -40,15 +40,20 @@ pub struct Overview {
     pub rows: Vec<HardwareRow>,
     /// The machine's last screen, from when it last stopped.
     pub preview: Option<super::session::Picture>,
+    /// The machine was suspended: starting it resumes it.
+    pub resumes: bool,
+    /// A state saved now could be gone back to (`states_hold_disks`).
+    pub holds_states: bool,
 }
 
 /// One line for a missing image: "SCSI 1 (disk): disks/a.raw", or that no
 /// image was chosen when the path is empty.
 pub(crate) fn missing_line(m: &summary::MissingDisk) -> String {
     let id = m.name.as_str();
+    let path = summary::shown_path(&m.path, None);
     match (m.cdrom, m.path.is_empty()) {
-        (true, false) => t!("modal-missing-cdrom", id = id, path = m.path.as_str()),
-        (false, false) => t!("modal-missing-disk", id = id, path = m.path.as_str()),
+        (true, false) => t!("modal-missing-cdrom", id = id, path = path),
+        (false, false) => t!("modal-missing-disk", id = id, path = path),
         (true, true) => t!("modal-missing-cdrom-none", id = id),
         (false, true) => t!("modal-missing-disk-none", id = id),
     }
@@ -216,6 +221,8 @@ impl AppController {
             states: self.saved_states(),
             rows,
             preview: self.machine_dir().and_then(|d| super::session::Picture::at(d.join(crate::model::handle::LAST_SCREEN))),
+            resumes: self.suspended(),
+            holds_states: self.states_hold_disks(),
         })
     }
 }

@@ -28,6 +28,7 @@ use iris_gui_core::controller::icons::Icon;
 use iris_gui_core::controller::settings::{
     control_id, disk_kind_index, disk_kind_labels, forward_menu, part, DiskRow, Field, FieldKind, ForwardRow, Value,
 };
+use iris_gui_core::controller::suspend::picked_name;
 use iris_gui_core::controller::{Enabled, Severity};
 
 use crate::ui::{self, ns, view};
@@ -311,6 +312,37 @@ pub fn text_field(id: &str, value: &str, placeholder: &str, keyboard: UIKeyboard
     f
 }
 
+/// A file's path: a text box, or for a file picked elsewhere its name alone
+/// (the folders above it are the system's and say nothing), with a button to
+/// take it out if `clears`. An empty text is reported then.
+fn path_field(id: &str, path: &str, clears: bool) -> Vec<Retained<UIView>> {
+    use objc2_ui_kit::NSObjectUIAccessibility;
+    let Some(name) = picked_name(path) else {
+        return vec![view(&text_field(id, path, "", UIKeyboardType::URL))];
+    };
+    let l = one_line(&name);
+    // It takes the room the buttons leave, and gives way before they do.
+    l.setContentHuggingPriority_forAxis(1.0, H);
+    l.setContentCompressionResistancePriority_forAxis(250.0, H);
+    ui::set_id(&l, id);
+    let mut parts = vec![view(&l)];
+    if clears {
+        let config = UIButtonConfiguration::plainButtonConfiguration(ui::mtm());
+        config.setImage(ui::symbol("xmark.circle.fill").as_deref());
+        let b = UIButton::buttonWithConfiguration_primaryAction(&config, None);
+        b.setContentHuggingPriority_forAxis(750.0, H);
+        b.setAccessibilityLabel(Some(&ns(&t!("ipad-clear-file", name = name.as_str()))), ui::mtm());
+        ui::set_id(&b, &format!("{id}{CLEAR_DISC}"));
+        let id = id.to_string();
+        ui::on(&b, UIControlEvents::PrimaryActionTriggered, move |c| {
+            end_editing(c);
+            report(&id, Value::Text(String::new()));
+        });
+        parts.push(view(&b));
+    }
+    parts
+}
+
 /// A text box for a number, reported as `Value::Number` when editing ends.
 /// No range check here: the controller clamps what is typed. Text that is
 /// no number puts the old value back.
@@ -561,9 +593,9 @@ pub fn field_view(f: &Field, toml: &mut Option<Retained<UITextView>>) -> Retaine
         FieldKind::Action => (line(&[view(&push(id, &f.label)), spacer()]), Place::Alone),
         FieldKind::Memory { mb, stops, .. } => (memory(id, *mb, stops), Place::Above),
         FieldKind::Path { value, .. } => {
-            let t = text_field(id, value, "", UIKeyboardType::URL);
-            let b = push(&control_id(id, None, Some(part::BROWSE)), &t!("common-browse"));
-            (line(&[view(&t), view(&b)]), Place::Above)
+            let mut parts = path_field(id, value, true);
+            parts.push(view(&push(&control_id(id, None, Some(part::BROWSE)), &t!("common-browse"))));
+            (line(&parts), Place::Above)
         }
         FieldKind::BankGrid { banks, sizes, summary } => {
             let labels: Vec<String> =
@@ -673,8 +705,8 @@ fn disk_table(id: &'static str, rows: &[DiskRow]) -> Retained<UIView> {
             lines.push(line(&[caption(&t!("config-scsi-mac"), 90.0), view(&mac)]));
             lines.push(line(&[caption(&t!("config-scsi-subnet"), 90.0), view(&subnet)]));
         } else {
-            let path = text_field(&at(part::PATH), &d.path, "", UIKeyboardType::URL);
-            let mut second = vec![view(&path), view(&push(&at(part::PICK), &t!("settings-choose")))];
+            let mut second = path_field(&at(part::PATH), &d.path, true);
+            second.push(view(&push(&at(part::PICK), &t!("settings-choose"))));
             if d.is_disk() {
                 second.push(view(&push(&at(part::NEW_DISK), &t!("scsi-create-blank"))));
             }
@@ -702,16 +734,13 @@ fn disk_table(id: &'static str, rows: &[DiskRow]) -> Retained<UIView> {
             // that reports `disc:<n>` (a path, or Choose for a picker).
             for (n, disc) in d.discs.iter().enumerate() {
                 let slot = format!("{}{n}", part::DISC);
-                let field = text_field(&at(&slot), disc, "", UIKeyboardType::URL);
                 let pick = push(&at(&slot), &t!("settings-choose"));
                 let drop = push(&format!("{}{CLEAR_DISC}", at(&slot)), &t!("config-remove"));
                 hint(&drop, &t!("config-scsi-disc-remove-tip"));
-                lines.push(line(&[
-                    caption(&t!("config-scsi-changer-slot", n = n + 1), 70.0),
-                    view(&field),
-                    view(&pick),
-                    view(&drop),
-                ]));
+                let mut parts = vec![caption(&t!("config-scsi-changer-slot", n = n + 1), 70.0)];
+                parts.extend(path_field(&at(&slot), disc, false));
+                parts.extend([view(&pick), view(&drop)]);
+                lines.push(line(&parts));
             }
             let add = push(&at(part::ADD_DISC), &t!("config-scsi-add-disc"));
             hint(&add, &t!("config-scsi-changer"));

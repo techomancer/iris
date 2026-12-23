@@ -42,14 +42,33 @@ pub fn drives(cfg: &MachineConfig) -> Vec<Drive> {
     out
 }
 
+/// The last part of `path`.
+pub fn file_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Whether paths outside a machine's folder mean nothing to the user: a
+/// phone's or tablet's app has a folder the system named, a long way down.
+const HIDE_FOLDERS: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
+/// The name to show for a file picked elsewhere, instead of its path, on a
+/// system where the path says nothing; `None` where `path` itself is shown.
+pub fn picked_name(path: &str) -> Option<String> {
+    picked(path, HIDE_FOLDERS)
+}
+
+fn picked(path: &str, hide: bool) -> Option<String> {
+    (hide && std::path::Path::new(path).has_root()).then(|| file_name(path))
+}
+
 /// `path` as the summary shows it: relative to the machine folder when it is
 /// in it (the folder is the working directory, so a relative path already
-/// is), else as written. The full path is the label's tooltip.
+/// is), else as written, or its name alone ([`picked_name`]).
 pub fn shown_path(path: &str, machine_dir: Option<&std::path::Path>) -> String {
     let p = std::path::Path::new(path);
     match machine_dir.and_then(|dir| p.strip_prefix(dir).ok()) {
         Some(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().into_owned(),
-        _ => path.to_string(),
+        _ => picked_name(path).unwrap_or_else(|| path.to_string()),
     }
 }
 
@@ -148,6 +167,16 @@ mod tests {
     }
 
     fn none_readable(_: &str) -> bool { false }
+
+    #[test]
+    fn a_picked_file_goes_by_its_name_where_paths_mean_nothing() {
+        let long = "/storage/emulated/0/Android/data/io.github.danifunker.iris/files/images/IRIX 6.5.chd";
+        assert_eq!(picked(long, true).as_deref(), Some("IRIX 6.5.chd"));
+        assert_eq!(picked(long, false), None);
+        // A name in the machine's own folder can be typed, so it is shown whole.
+        assert_eq!(picked("disks/scsi1.raw", true), None);
+        assert_eq!(picked("", true), None);
+    }
 
     /// The settings panel writes the subnet as it is typed, and the summary reads the network on each change.
     #[test]

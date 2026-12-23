@@ -14,6 +14,7 @@ use iris_gui_core::controller::icons::Icon;
 use iris_gui_core::controller::ids::{item, toolbar as tb};
 use iris_gui_core::controller::overview::Overview;
 use iris_gui_core::controller::session::{LightTarget, Picture};
+use iris_gui_core::controller::suspend::{state_title, SUSPENDED};
 use iris_gui_core::controller::Severity;
 
 use crate::ui::{self, heading, label, mtm, ns, secondary, stack, view};
@@ -66,7 +67,8 @@ fn preview(o: &Overview) -> Retained<UIView> {
     let play = ui::command_button("", ui::symbol_at("play.circle.fill", 72.0), tb::POWER_ON);
     // SAFETY: a plain setter.
     unsafe { play.setTintColor(Some(&UIColor::colorWithWhite_alpha(1.0, 0.9))) };
-    play.setAccessibilityLabel(Some(&ns(&t!("tb-power-on"))), mtm());
+    let start = if o.resumes { t!("tb-resume") } else { t!("tb-power-on") };
+    play.setAccessibilityLabel(Some(&ns(&start)), mtm());
     play.setTranslatesAutoresizingMaskIntoConstraints(false);
     holder.addSubview(&play);
     play.centerXAnchor().constraintEqualToAnchor(&holder.centerXAnchor()).setActive(true);
@@ -183,7 +185,7 @@ fn saved_states(o: &Overview) -> Vec<Retained<UIView>> {
         "circle.circle",
         picture(o.preview.as_ref(), tw, th, ui::machine_image(o.icon, th * 0.8)),
         &t!("ov-current-state"),
-        &[t!("ov-not-running"), t!("ov-save-while-running")],
+        &if o.holds_states { vec![t!("ov-not-running"), t!("ov-save-while-running")] } else { vec![t!("ov-not-running")] },
         Vec::new(),
     ));
     if o.states.is_empty() {
@@ -193,15 +195,18 @@ fn saved_states(o: &Overview) -> Vec<Retained<UIView>> {
     for s in &o.states {
         rows.push(rule());
         let when = s.saved.map(format_time).unwrap_or_default();
-        let buttons = vec![
-            view(&ui::command_button("", ui::icon(Icon::Restore), &item::id(item::RESTORE_STATE, &s.name))),
-            view(&ui::command_button("", ui::icon(Icon::Rename), &item::id(item::RENAME_STATE, &s.name))),
-            view(&ui::command_button("", ui::icon(Icon::Delete), &item::id(item::DELETE_STATE, &s.name))),
-        ];
+        let mut buttons = Vec::new();
+        // The play button resumes a suspended machine; its state can only
+        // be discarded here.
+        if s.name != SUSPENDED {
+            buttons.push(view(&ui::command_button("", ui::icon(Icon::Restore), &item::id(item::RESTORE_STATE, &s.name))));
+            buttons.push(view(&ui::command_button("", ui::icon(Icon::Rename), &item::id(item::RENAME_STATE, &s.name))));
+        }
+        buttons.push(view(&ui::command_button("", ui::icon(Icon::Delete), &item::id(item::DELETE_STATE, &s.name))));
         rows.push(timeline_row(
             "circle",
             picture(s.picture.as_ref(), tw, th, ui::symbol_at("square.stack.3d.up", th / 3.0)),
-            &s.name,
+            &state_title(&s.name),
             &[t!("ov-saved-at", when = when.as_str()), human(s.bytes)],
             buttons,
         ));

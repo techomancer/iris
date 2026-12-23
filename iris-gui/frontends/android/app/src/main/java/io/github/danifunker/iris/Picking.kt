@@ -11,6 +11,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
+/** A copy under way; [size] is 0 when it is not known. */
+data class Copying(val name: String, val done: Long, val size: Long)
+
 /**
  * Files picked elsewhere, brought into the app: the emulator needs a path,
  * and Android gives one only for the app's own files. A file that is there
@@ -119,6 +122,6 @@ object Picking {
     private suspend fun currentCoroutineContextActive() = kotlinx.coroutines.currentCoroutineContext().ensureActive()
 
     private suspend fun show(item: Item, done: Long) = withContext(Dispatchers.Main) {
-        Iris.copying = item.name to if (item.size > 0) (done.toFloat() / item.size).coerceAtMost(1f) else 0f
+        Iris.copying = Copying(item.name, done, item.size)
     }
 }

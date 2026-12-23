@@ -970,6 +970,17 @@ pub fn shortcut(key: iris_gui_core::controller::keys::Key, mods: iris_gui_core::
     }
 }
 
+/// What the item that starts the selected machine says.
+pub fn start_label() -> String {
+    with(|s| s.app.power_on_label()).unwrap_or_else(|| t!("tb-power-on"))
+}
+
+/// A toolbar item's tooltip for the selected machine, with its shortcut.
+pub fn tip(id: &str) -> Option<String> {
+    let keys = iris_gui_core::controller::keys::KeyMap::default();
+    with(|s| s.app.tip(id, &keys)).flatten().map(|t| t.hover_text())
+}
+
 /// Whether a menu or toolbar item with this id is enabled.
 pub fn enabled(id: &str) -> bool {
     with(|s| s.app.command_enabled(id)).map_or(true, |e| e == Enabled::Yes)

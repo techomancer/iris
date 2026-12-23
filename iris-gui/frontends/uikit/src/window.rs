@@ -25,6 +25,7 @@ use iris_gui_core::controller::display::{DisplayAction, GuestChord, GuestKey};
 use iris_gui_core::controller::help::HelpPage;
 use iris_gui_core::controller::ids::{item, toolbar as tb};
 use iris_gui_core::controller::keys::KeyMap;
+use iris_gui_core::controller::suspend::SUSPENDED;
 use iris_gui_core::controller::session::{DeviceLight, LightState, RunState};
 use iris_gui_core::controller::icons::Icon;
 use iris_gui_core::controller::Enabled;
@@ -482,13 +483,19 @@ impl MainWindow {
         // Before the machine's page has been laid out (its first push on an
         // iPhone) its width is unknown: one column is a narrow window.
         let small = if width > 0.0 { width < SMALL_BAR } else { self.split.isCollapsed() };
-        let layout = (app.toolbar_layout(), small);
+        let mut buttons = app.toolbar_layout();
+        // A state that lacks a disk could not be gone back to safely.
+        buttons.retain(|id| *id != tb::SAVE_STATE || app.states_hold_disks());
+        let layout = (buttons, small);
         if *self.layout.borrow() != layout {
             self.build_bar(mtm, &layout.0, layout.1);
             *self.layout.borrow_mut() = layout;
         }
         for (id, b) in self.bar_items.borrow().iter() {
             b.setEnabled(app.command_enabled(id) == Enabled::Yes);
+            if *id == tb::POWER_ON {
+                b.setAccessibilityLabel(Some(&ns(&app.power_on_label())), mtm);
+            }
         }
 
         // Stopped: the summary page; running: the screen and its bars.
@@ -816,7 +823,8 @@ fn disc_menu() -> Vec<Retained<UIMenuElement>> {
 }
 
 fn saved_states_menu() -> Vec<Retained<UIMenuElement>> {
-    let states = crate::app::saved_states();
+    let mut states = crate::app::saved_states();
+    states.retain(|s| s.name != SUSPENDED);
     if states.is_empty() {
         let none = ui::action(&t!("ov-no-states"), None, || {});
         none.setAttributes(objc2_ui_kit::UIMenuElementAttributes::Disabled);
@@ -845,22 +853,26 @@ fn more_menu() -> Vec<Retained<UIMenuElement>> {
         "keyboard",
         vec![entry(m::SEND_F11, "F11".into()), entry(m::SEND_CAD, "Ctrl+Alt+Del".into()), entry(m::SEND_ESC, "Esc".into())],
     );
+    let (start, can_save) =
+        crate::app::with_app(|app| (app.power_on_label(), app.states_hold_disks())).unwrap_or((t!("tb-power-on"), true));
+    let mut states: Vec<Retained<UIMenuElement>> = Vec::new();
+    if can_save {
+        states.push(entry(tb::SAVE_STATE, t!("tb-save-state")));
+    }
+    states.push(Retained::into_super(ui::menu(&t!("tb-saved-states"), ui::symbol("square.stack.3d.up"), vec![ui::deferred(saved_states_menu)])));
+    states.push(entry(tb::SCREENSHOT, t!("tb-screenshot")));
     let machine = sub(
         t!("mb-machine"),
         "desktopcomputer",
         vec![
             ui::section(vec![
-                entry(tb::POWER_ON, t!("tb-power-on")),
+                entry(tb::POWER_ON, start),
                 entry(tb::SHUT_DOWN_GUEST, t!("tb-shut-down")),
                 entry(tb::POWER_OFF, t!("tb-power-off")),
                 entry(tb::RESTART, t!("tb-restart")),
                 entry(tb::RESET, t!("tb-reset")),
             ]),
-            ui::section(vec![
-                entry(tb::SAVE_STATE, t!("tb-save-state")),
-                Retained::into_super(ui::menu(&t!("tb-saved-states"), ui::symbol("square.stack.3d.up"), vec![ui::deferred(saved_states_menu)])),
-                entry(tb::SCREENSHOT, t!("tb-screenshot")),
-            ]),
+            ui::section(states),
             ui::section(vec![send, entry(tb::MACHINE_SETTINGS, t!("tb-settings"))]),
         ],
     );

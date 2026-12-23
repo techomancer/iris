@@ -359,6 +359,8 @@ pub fn saved_states(mtm: MainThreadMarker, states: &[iris_gui_core::controller::
     use iris_gui_core::controller::ids::item;
     let keys = KeyMap::default();
     let menu = NSMenu::initWithTitle(mtm.alloc(), &ns(&t!("ov-saved-states")));
+    // The start button resumes a suspended machine; the page discards it.
+    let states: Vec<_> = states.iter().filter(|s| s.name != iris_gui_core::controller::suspend::SUSPENDED).collect();
     if states.is_empty() {
         let none = system(mtm, &t!("ov-no-states"), sel!(act:), "");
         none.setEnabled(false);

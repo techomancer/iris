@@ -41,7 +41,7 @@ object Iris {
     var zoomed by mutableStateOf(false)
 
     /** A file is being copied into the app: its name and how far, 0 to 1. */
-    var copying by mutableStateOf<Pair<String, Float>?>(null)
+    var copying by mutableStateOf<Copying?>(null)
 
     /** One-shot events (toasts, links) go to the activity on screen. */
     var onEvent: ((JSONObject) -> Unit)? = null

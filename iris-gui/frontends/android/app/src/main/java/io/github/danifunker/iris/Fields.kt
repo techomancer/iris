@@ -92,7 +92,16 @@ private fun Field(f: JSONObject) {
             "menu" -> AddMenu(f, on)
             "memory" -> Memory(f, on)
             "path" -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) { TextEdit(id, f.optString("value"), label, on) { Native.set(id, "t", it) } }
+                val picked = f.str("picked")
+                if (picked == null) {
+                    Box(Modifier.weight(1f)) { TextEdit(id, f.optString("value"), label, on) { Native.set(id, "t", it) } }
+                } else {
+                    Column(Modifier.weight(1f)) {
+                        if (label.isNotEmpty()) Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        FileName(picked)
+                    }
+                    SymbolButton("\u2715", Iris.word("android-remove-disk")) { Iris.flush(); Native.set(id, "t", "") }
+                }
                 OutlinedButton({ Iris.press(f.getString("browse")) }, enabled = on) { Text(f.getString("browseLabel")) }
             }
             "cards" -> {
@@ -134,6 +143,10 @@ private fun Field(f: JSONObject, modifier: Modifier) = Box(modifier) {
         else -> Note(f)
     }
 }
+
+/** A file's name on one line: too long, it gives way in the middle, so the kind of file stays in sight. */
+@Composable
+fun FileName(name: String) = Text(name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
 
 private val clock = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 

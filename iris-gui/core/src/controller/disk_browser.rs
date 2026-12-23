@@ -336,12 +336,22 @@ impl DiskBrowserController {
     /// Open the browser on `target`. With `live` (the machine is running) the
     /// disk is read through the machine, read-only.
     pub fn open(target: BrowseTarget, live: Option<crate::model::handle::LiveDisk>, notify: Arc<dyn Notify>) -> Self {
+        Self::open_as(target, live, notify, None)
+    }
+
+    /// As [`Self::open`], and read-only when `keep` says why.
+    pub(crate) fn open_as(
+        target: BrowseTarget,
+        live: Option<crate::model::handle::LiveDisk>,
+        notify: Arc<dyn Notify>,
+        keep: Option<String>,
+    ) -> Self {
         let read_only = if target.cdrom {
             Some(t!("browser-ro-cdrom"))
         } else if live.is_some() {
             Some(t!("browser-ro-running"))
         } else {
-            None
+            keep
         };
         let mut c = Self {
             target,

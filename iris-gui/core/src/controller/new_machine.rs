@@ -427,7 +427,7 @@ impl NewMachineSpec {
         } else if machines::makes_blank(&self.disk_path) {
             t!("wizard-new-blank-disk", path = self.disk_path.as_str(), size = crate::model::disk_image::DEFAULT_MB / 1024)
         } else {
-            self.disk_path.clone()
+            crate::model::summary::shown_path(&self.disk_path, None)
         }
     }
 
@@ -441,7 +441,7 @@ impl NewMachineSpec {
             (t!("dialog-new-machine-hdd"), self.disk_summary()),
         ];
         if self.attach_cdrom {
-            v.push((t!("dialog-new-machine-cdrom"), if self.cdrom_path.is_empty() { t!("wizard-no-disc") } else { self.cdrom_path.clone() }));
+            v.push((t!("dialog-new-machine-cdrom"), if self.cdrom_path.is_empty() { t!("wizard-no-disc") } else { crate::model::summary::shown_path(&self.cdrom_path, None) }));
         }
         v
     }

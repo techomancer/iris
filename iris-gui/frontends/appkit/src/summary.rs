@@ -14,6 +14,7 @@ use objc2_foundation::NSArray;
 use iris_gui_core::controller::icons::Icon;
 use iris_gui_core::controller::ids::{item, toolbar as tb};
 use iris_gui_core::controller::overview::Overview;
+use iris_gui_core::controller::suspend::{state_title, SUSPENDED};
 use iris_gui_core::controller::session::Picture;
 use iris_gui_core::controller::Severity;
 
@@ -132,7 +133,7 @@ fn preview(mtm: MainThreadMarker, o: &Overview) -> Retained<NSView> {
     }
     pic.topAnchor().constraintEqualToAnchor(&holder.topAnchor()).setActive(true);
     pic.bottomAnchor().constraintEqualToAnchor(&holder.bottomAnchor()).setActive(true);
-    let start = t!("tb-power-on");
+    let start = if o.resumes { t!("tb-resume") } else { t!("tb-power-on") };
     let play = button(mtm, "", tb::POWER_ON);
     play.setBordered(false);
     play.setToolTip(Some(&ns(&start)));
@@ -278,16 +279,18 @@ fn saved_states(mtm: MainThreadMarker, o: &Overview) -> Vec<Retained<NSView>> {
     for s in &o.states {
         rows.push(rule(mtm, WIDTH));
         let when = s.saved.map(format_time).unwrap_or_default();
-        let buttons = vec![
-            view(&icon_button(mtm, &t!("ov-restore"), &item::id(item::RESTORE_STATE, &s.name), Icon::Restore)),
-            view(&icon_button(mtm, &t!("ov-rename"), &item::id(item::RENAME_STATE, &s.name), Icon::Rename)),
-            view(&icon_button(mtm, &t!("ov-delete"), &item::id(item::DELETE_STATE, &s.name), Icon::Delete)),
-        ];
+        let mut buttons = Vec::new();
+        // The start button resumes a suspended machine; here it is discarded.
+        if s.name != SUSPENDED {
+            buttons.push(view(&icon_button(mtm, &t!("ov-restore"), &item::id(item::RESTORE_STATE, &s.name), Icon::Restore)));
+            buttons.push(view(&icon_button(mtm, &t!("ov-rename"), &item::id(item::RENAME_STATE, &s.name), Icon::Rename)));
+        }
+        buttons.push(view(&icon_button(mtm, &t!("ov-delete"), &item::id(item::DELETE_STATE, &s.name), Icon::Delete)));
         rows.push(timeline_row(
             mtm,
             "circle",
             picture(mtm, s.picture.as_ref(), tw, th, glyphs::symbol_at("square.stack.3d.up", th / 3.0)),
-            &s.name,
+            &state_title(&s.name),
             &[t!("ov-saved-at", when = when.as_str()), human(s.bytes)],
             buttons,
         ));

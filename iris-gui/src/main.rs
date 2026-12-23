@@ -726,7 +726,8 @@ impl App {
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
                 .ui(ui, |ui| {
                 let running = self.app.session().handle().is_running();
-                if ui.add_enabled(!running, egui::Button::new(t!("menu-machine-start"))).clicked() {
+                let start = if self.app.suspended() { t!("tb-resume") } else { t!("menu-machine-start") };
+                if ui.add_enabled(!running, egui::Button::new(start)).clicked() {
                     self.start_emulator();
                     ui.close();
                 }
@@ -1094,7 +1095,8 @@ impl App {
         let running = self.app.session().handle().is_running();
         let full = egui::vec2(ui.available_width(), 0.0);
         if !running {
-            if ui.add_sized(full, crate::extra_ui::filled_button(RichText::new(t!("main-start")).size(16.0), Color32::from_rgb(40, 110, 40))).clicked()
+            let start = if self.app.suspended() { format!("▶ {}", t!("tb-resume")) } else { t!("main-start") };
+            if ui.add_sized(full, crate::extra_ui::filled_button(RichText::new(start).size(16.0), Color32::from_rgb(40, 110, 40))).clicked()
             {
                 self.start_emulator();
             }

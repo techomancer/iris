@@ -103,6 +103,11 @@ pub fn run_later() {
     }
 }
 
+/// What the item that starts the selected machine says.
+pub fn start_label() -> String {
+    with(|s| s.app.power_on_label()).unwrap_or_else(|| t!("tb-power-on"))
+}
+
 /// Whether a command can run now (menus ask as they open).
 pub fn enabled(id: &str) -> bool {
     if HelpPage::from_id(id).is_some() {
@@ -614,7 +619,8 @@ pub fn close_help(page: HelpPage) {
 
 /// The toolbar's Saved States: restore, rename or delete one.
 fn saved_states_menu() {
-    let states = with(|s| s.app.saved_states()).unwrap_or_default();
+    let mut states = with(|s| s.app.saved_states()).unwrap_or_default();
+    states.retain(|s| s.name != iris_gui_core::controller::suspend::SUSPENDED);
     let mut items = Vec::new();
     if states.is_empty() {
         items.push(Item::heading(t!("ov-no-states")));

@@ -219,6 +219,8 @@ pub struct SessionController {
     events: Vec<SessionEvent>,
     /// Restore this state once the machine is up.
     restore_after_start: Option<String>,
+    /// A start from this state failed, and why; the app controller asks.
+    pub(crate) resume_failed: Option<(String, String)>,
     /// A machine stopped by a power-on preflight answer waits here.
     pub(crate) pending: Pending,
     /// The disc in each CD-ROM (by SCSI id) since this run changed it: the
@@ -246,6 +248,10 @@ pub(crate) enum Pending {
     StateName,
     RenameState(String),
     DeleteState(String),
+    /// The suspended state can not be used: discard it and start, or not.
+    Discard,
+    /// This state's disks changed: restore it all the same, or not.
+    RestoreChanged(String),
     RollBack(u8),
     InsertDisc(u8),
     Screenshot,
@@ -289,6 +295,7 @@ impl SessionController {
             prev_stopped: false,
             events: Vec::new(),
             restore_after_start: None,
+            resume_failed: None,
             pending: Pending::None,
         }
     }
@@ -649,7 +656,7 @@ impl SessionController {
                     self.events.push(SessionEvent::Started);
                     fx.push(Effect::Toast(t!("toast-emulator-started")));
                     if let Some(name) = self.restore_after_start.take() {
-                        self.emu.send(Cmd::RestoreState(name));
+                        self.emu.send(Cmd::Resume(name));
                     }
                 }
                 Evt::Stopped => {
@@ -662,7 +669,17 @@ impl SessionController {
                     fx.push(Effect::Toast(t!("toast-emulator-stopped")));
                 }
                 Evt::PowerOff => fx.push(Effect::Toast(t!("toast-guest-powered-off"))),
-                Evt::StateSaved(n) => fx.push(Effect::Toast(t!("toast-state-saved", name = n))),
+                Evt::StateSaved(n) => {
+                    // A suspended one gets its note once the machine has stopped.
+                    if n != crate::model::state_disks::SUSPENDED {
+                        let noted = self.started.as_ref().map(|cfg| crate::model::state_disks::note(Path::new(""), &n, cfg, false));
+                        if let Some(Err(e)) = noted {
+                            log::warn!("no note of the disks of state {n}: {e}");
+                        }
+                    }
+                    fx.push(Effect::Toast(t!("toast-state-saved", name = n)));
+                }
+                Evt::ResumeFailed { name, error } => self.resume_failed = Some((name, error)),
                 Evt::StateRestored(n) => fx.push(Effect::Toast(t!("toast-state-restored", name = n))),
                 Evt::Screenshot(p) => fx.push(Effect::Toast(t!("toast-screenshot-saved", path = p.display()))),
                 // Only a failed start ends "starting": other errors on the way

@@ -23,6 +23,7 @@ use iris_gui_core::controller::disk_browser::{self, BrowserAction, DiskBrowserCo
 use iris_gui_core::controller::display::{follows_pointer, DisplayAction, GuestKey, PointerMode};
 use iris_gui_core::controller::help::{HelpDoc, HelpPage, Line};
 use iris_gui_core::controller::icons::Icon;
+use iris_gui_core::controller::suspend::{state_title, SUSPENDED};
 use iris_gui_core::controller::ids::{item, settings as pages, toolbar as tb};
 use iris_gui_core::controller::keys::KeyMap;
 use iris_gui_core::controller::network::{CheckLine, NetworkAction};
@@ -54,8 +55,6 @@ mod id {
     pub const WIZARD_NEXT: &str = "new-machine.next";
 }
 
-/// The state a suspended machine is saved under (saved over each time).
-pub const SUSPENDED: &str = "suspended";
 /// The resume question's purpose, and the Diagnostics alert's.
 const RESUME: &str = "shell.resume";
 const DIAGNOSTICS: &str = "shell.diagnostics";
@@ -493,7 +492,9 @@ impl Shell {
             return;
         }
         let Ok(name) = std::fs::read_to_string(self.note()) else { return };
-        if name.trim().is_empty() {
+        // Not one whose state could not be saved, or was used or discarded since.
+        if !self.app.is_suspended(name.trim()) {
+            let _ = std::fs::remove_file(self.note());
             return;
         }
         self.asking_resume = true;
@@ -508,13 +509,14 @@ impl Shell {
         }));
     }
 
+    /// Not now is not never: the machine still resumes when it is started.
     fn resume_answered(&mut self, yes: bool) {
         self.asking_resume = false;
         let name = std::fs::read_to_string(self.note()).unwrap_or_default();
         let _ = std::fs::remove_file(self.note());
         if yes {
             self.dispatch(AppAction::Select(name.trim().to_string()));
-            self.dispatch(AppAction::Session(SessionAction::RestoreState(SUSPENDED.into())));
+            self.dispatch(AppAction::Session(SessionAction::PowerOn));
         }
     }
 
@@ -928,8 +930,13 @@ impl Shell {
             .toolbar_layout()
             .into_iter()
             .filter(|id| !matches!(*id, tb::SHOW_LIBRARY | tb::TITLE | tb::GAP))
+            // A state is no use later unless it holds the disks too.
+            .filter(|id| *id != tb::SAVE_STATE || app.states_hold_disks())
             .filter_map(|id| {
-                let tip = commands::tip(id, &keys)?;
+                let mut tip = commands::tip(id, &keys)?;
+                if id == tb::POWER_ON {
+                    tip.tooltip = app.power_on_label();
+                }
                 let mut v = with_enabled(json!({ "id": id, "label": tip.tooltip, "icon": icon(tip.icon) }), &app.command_enabled(id));
                 let menu: Vec<J> = commands::toolbar_menu(id).iter().map(|e| enabled(app, &e.id, e.label.clone())).collect();
                 if !menu.is_empty() {
@@ -1050,10 +1057,8 @@ impl Shell {
             .iter()
             .map(|s| {
                 json!({
-                    "name": s.name, "saved": s.saved, "size": human(s.bytes), "picture": picture(s.picture.as_ref()),
-                    "restore": item::id(item::RESTORE_STATE, &s.name),
-                    "rename": item::id(item::RENAME_STATE, &s.name),
-                    "delete": item::id(item::DELETE_STATE, &s.name),
+                    "name": state_title(&s.name), "saved": s.saved, "size": human(s.bytes), "picture": picture(s.picture.as_ref()),
+                    "buttons": state_buttons(&self.app, &s.name),
                 })
             })
             .collect();
@@ -1061,7 +1066,9 @@ impl Shell {
             "name": o.name, "icon": machine_icon(o.icon), "spec": o.spec, "state": o.state,
             "warnings": o.warnings.iter().map(|(s, t)| json!({ "level": severity(s), "text": t })).collect::<Vec<_>>(),
             "rows": rows, "states": states, "preview": picture(o.preview.as_ref()),
-            "start": enabled(&self.app, tb::POWER_ON, t!("tb-power-on")),
+            "start": enabled(&self.app, tb::POWER_ON, self.app.power_on_label()),
+            // Shown for what there is, and where a new one is of use.
+            "showStates": !o.states.is_empty() || self.app.states_hold_disks(),
             "settings": enabled(&self.app, tb::MACHINE_SETTINGS, t!("ov-edit-settings")),
         })
     }
@@ -1239,37 +1246,33 @@ impl Shell {
             .app
             .saved_states()
             .iter()
-            .map(|s| {
-                submenu(
-                    &s.name,
-                    vec![
-                        e(&item::id(item::RESTORE_STATE, &s.name), t!("ov-restore")),
-                        e(&item::id(item::RENAME_STATE, &s.name), t!("ov-rename")),
-                        e(&item::id(item::DELETE_STATE, &s.name), t!("ov-delete")),
-                    ],
-                )
-            })
+            .filter(|s| s.name != SUSPENDED)
+            .map(|s| submenu(&s.name, state_buttons(&self.app, &s.name)))
             .collect();
-        let machine = submenu(
-            &t!("mb-machine"),
-            vec![
-                e(tb::POWER_ON, t!("tb-power-on")),
-                e(tb::SHUT_DOWN_GUEST, t!("tb-shut-down")),
-                e(tb::POWER_OFF, t!("tb-power-off")),
-                e(tb::RESTART, t!("tb-restart")),
-                e(tb::RESET, t!("tb-reset")),
-                rule(),
-                e(tb::SAVE_STATE, t!("tb-save-state")),
-                submenu(&t!("tb-saved-states"), states),
-                e(tb::SCREENSHOT, t!("tb-screenshot")),
-                rule(),
-                submenu(
-                    &t!("mb-send-key"),
-                    vec![e(m::SEND_F11, "F11".into()), e(m::SEND_CAD, "Ctrl+Alt+Del".into()), e(m::SEND_ESC, "Esc".into())],
-                ),
-                e(tb::MACHINE_SETTINGS, t!("tb-settings")),
-            ],
-        );
+        let mut entries = vec![
+            e(tb::POWER_ON, self.app.power_on_label()),
+            e(tb::SHUT_DOWN_GUEST, t!("tb-shut-down")),
+            e(tb::POWER_OFF, t!("tb-power-off")),
+            e(tb::RESTART, t!("tb-restart")),
+            e(tb::RESET, t!("tb-reset")),
+            rule(),
+        ];
+        if self.app.states_hold_disks() {
+            entries.push(e(tb::SAVE_STATE, t!("tb-save-state")));
+        }
+        if !states.is_empty() {
+            entries.push(submenu(&t!("tb-saved-states"), states));
+        }
+        entries.extend([
+            e(tb::SCREENSHOT, t!("tb-screenshot")),
+            rule(),
+            submenu(
+                &t!("mb-send-key"),
+                vec![e(m::SEND_F11, "F11".into()), e(m::SEND_CAD, "Ctrl+Alt+Del".into()), e(m::SEND_ESC, "Esc".into())],
+            ),
+            e(tb::MACHINE_SETTINGS, t!("tb-settings")),
+        ]);
+        let machine = submenu(&t!("mb-machine"), entries);
         let devices = submenu(&t!("mb-devices"), self.app.disk_menu().iter().map(json::group).collect());
         let size = self.app.display_size_item();
         let mut view: Vec<J> =
@@ -1455,6 +1458,20 @@ fn browser(b: &DiskBrowserController) -> J {
     })
 }
 
+/// What can be done with a saved state. A suspended machine resumes with the
+/// button that starts it, so that state can only be discarded here.
+fn state_buttons(app: &AppController, name: &str) -> Vec<J> {
+    let discard = enabled(app, &item::id(item::DELETE_STATE, name), t!("session-discard-ok"));
+    if name == SUSPENDED {
+        return vec![discard];
+    }
+    vec![
+        enabled(app, &item::id(item::RESTORE_STATE, name), t!("ov-restore")),
+        enabled(app, &item::id(item::RENAME_STATE, name), t!("ov-rename")),
+        enabled(app, &item::id(item::DELETE_STATE, name), t!("ov-delete")),
+    ]
+}
+
 /// The words Compose draws on its own account, by id.
 fn strings() -> J {
     // Not all in one `json!`: the macro would recurse too deep.
@@ -1467,6 +1484,8 @@ fn strings() -> J {
         ("android-no-app", t!("android-no-app")),
         ("android-no-machine", t!("android-no-machine")),
         ("android-suspending", t!("android-suspending")),
+        ("android-copying", t!("android-copying")),
+        ("android-remove-disk", t!("android-remove-disk")),
         ("common-apply", t!("common-apply")),
         ("common-cancel", t!("common-cancel")),
         ("common-close", t!("common-close")),
@@ -1474,11 +1493,8 @@ fn strings() -> J {
         ("mb-delete", t!("mb-delete")),
         ("mb-new-folder", t!("mb-new-folder")),
         ("mb-rename", t!("mb-rename")),
-        ("ov-delete", t!("ov-delete")),
         ("ov-details", t!("ov-details")),
         ("ov-no-states", t!("ov-no-states")),
-        ("ov-rename", t!("ov-rename")),
-        ("ov-restore", t!("ov-restore")),
         ("ov-saved-states", t!("ov-saved-states")),
         ("tb-capture", t!("tb-capture")),
         ("tb-new-machine", t!("tb-new-machine")),
@@ -1648,11 +1664,24 @@ mod tests {
         // A machine suspended by an app that was ended is offered on return.
         std::fs::write(dir.join(".suspended"), "Renamed").unwrap();
         assert!(sections(&mut s).get("question").is_none());
+        // But not one whose state never got finished.
         s.act("foreground", "");
+        assert!(sections(&mut s).get("question").is_none());
+        assert!(!dir.join(".suspended").exists());
+        std::fs::write(dir.join(".suspended"), "Renamed").unwrap();
+        let machine = s.app.prefs().machine_dir("Renamed").unwrap();
+        std::fs::create_dir_all(machine.join("saves").join(SUSPENDED)).unwrap();
+        iris_gui_core::controller::suspend::note(&machine, SUSPENDED, s.app.config(), true).unwrap();
         let v = sections(&mut s);
         assert_eq!(v["question"]["choices"].as_array().map(Vec::len), Some(2));
         s.answer(question(&v), None);
         assert!(!dir.join(".suspended").exists());
+        // Not Now keeps it: the button that starts the machine resumes it.
+        s.act("select", "Renamed");
+        let v: J = serde_json::from_str(&s.menu("more")).unwrap();
+        assert!(v.to_string().contains(&t!("tb-resume")), "{v}");
+        assert_eq!(s.overview()["start"]["label"], json!(t!("tb-resume")));
+        assert_eq!(s.overview()["states"][0]["buttons"].as_array().map(Vec::len), Some(1));
 
         // A saved file goes to a folder of the app's, under a name of its own.
         let spec = PickSpec::save("bench.save-report", "Save", "report.txt");

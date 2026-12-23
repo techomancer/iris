@@ -111,6 +111,8 @@ fn choice(id: String, label: &str, options: &[String], selected: usize) -> Value
 fn path(id: String, label: &str, value: &str, browse: String, browse_label: &str) -> Value {
     let mut v = text(id, label, value);
     v["kind"] = json!("path");
+    // A file picked elsewhere: its name, where the path says nothing.
+    v["picked"] = json!(iris_gui_core::controller::suspend::picked_name(value));
     v["browse"] = json!(browse);
     v["browseLabel"] = json!(browse_label);
     v

@@ -329,7 +329,8 @@ fn refresh_browser(s: &mut Shell) {
 fn saved_states_menu() {
     use iris_gui_core::controller::ids::{item, toolbar as tb};
     let Some(app) = application() else { return };
-    let states = with(|s| s.app.saved_states()).unwrap_or_default();
+    let mut states = with(|s| s.app.saved_states()).unwrap_or_default();
+    states.retain(|s| s.name != iris_gui_core::controller::suspend::SUSPENDED);
     let menu = gtk::gio::Menu::new();
     if states.is_empty() {
         let empty = gtk::gio::MenuItem::new(Some(&t!("ov-no-states")), None);
@@ -672,6 +673,9 @@ pub fn refresh() {
         let bench = s.bench.as_ref().is_some_and(|b| b.ctl.borrow().is_running()).then(|| Duration::from_secs(1));
         let camera = s.app.camera().is_open().then(|| Duration::from_millis(66)).or(bench);
         let app = &s.app;
+        if let Some(gtk_app) = application() {
+            menu::set_start(&gtk_app, app.power_on_label());
+        }
         menu::refresh_enabled(|id| app.command_enabled(id) == Enabled::Yes);
         match (app.wake_due_in(), camera) {
             (Some(a), Some(c)) => Some(a.min(c)),

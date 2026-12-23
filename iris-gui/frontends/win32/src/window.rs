@@ -585,7 +585,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_INITMENUPOPUP => {
-            menu::opening(HMENU(wp.0 as *mut _), crate::app::enabled, crate::app::checked, crate::app::devices_menu);
+            menu::opening(HMENU(wp.0 as *mut _), crate::app::start_label, crate::app::enabled, crate::app::checked, crate::app::devices_menu);
             LRESULT(0)
         }
         WM_SYSCOMMAND if (wp.0 & 0xfff0) == SC_KEYMENU as usize && display::wants_keys() => LRESULT(0),
