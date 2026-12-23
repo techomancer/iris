@@ -625,9 +625,10 @@ and Extended Virtual Addressing capabilities. The App Store workflow
 (`.github/workflows/appstore.yml`, platform *iPad* or *both*) does this and
 uploads the build to TestFlight; the iPad and the Mac app are one App Store
 app with one bundle id, each platform with its own version (the iPad's is in
-`scripts/dist/appstore-ipad-version`). An upload includes iPhones only when
-the workflow's `iphone` input is ticked: App Store Connect does not let a
-later build drop a device family an approved one had.
+`scripts/dist/appstore-ipad-version`). An upload is one build for iPads and
+iPhones. App Store Connect does not let a later build drop a device family
+an approved one had, and asks for iPhone screenshots before a version with
+iPhones goes to review; TestFlight builds need neither.
 
 ### The Android app
 
