@@ -5,7 +5,7 @@
 #   version.sh release vX.Y.Z         X.Y.Z  (accepts the tag or the bare version)
 #   version.sh appstore [V]           the App Store version: V, or the one
 #                                     in scripts/dist/appstore-version;
-#                                     above 20260824.1231
+#                                     above 20261129
 #   version.sh appstore-ipad [V]      the iPad app's App Store version: V, or
 #                                     the one in scripts/dist/appstore-ipad-version
 #   version.sh appstore-build RUN     the App Store build number for
@@ -29,7 +29,7 @@ APPSTORE_RE='^[0-9]+(\.[0-9]+){0,2}$'
 # The highest version Apple has approved for the App Store. Every new version
 # must be above it, compared number by number, so a version like 2.0 can never
 # be used: the release's name goes in scripts/dist/appstore-name instead.
-APPSTORE_APPROVED=20260824.1231
+APPSTORE_APPROVED=20261129
 # The App Store build number's first part. A Mac build number must be above
 # every build ever uploaded for the app, whatever its version; the last ones
 # were dated (20261128.156), so the run number goes after this.
