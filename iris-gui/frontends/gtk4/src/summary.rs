@@ -28,6 +28,14 @@ pub fn build(app: Option<&adw::Application>, o: Option<&Overview>, tab: &str, em
         let page = adw::StatusPage::builder().title(t!("toast-no-machine")).icon_name("computer-symbolic").build();
         if empty {
             page.set_description(Some(&t!("ov-no-machine")));
+            if let Some(app) = app {
+                let new = gtk::Button::with_label(&t!("tb-new-machine"));
+                new.set_action_name(Some(&format!("app.{}", crate::menu::action_for(app, iris_gui_core::controller::commands::menu::NEW_MACHINE))));
+                new.set_halign(gtk::Align::Center);
+                new.add_css_class("suggested-action");
+                new.add_css_class("pill");
+                page.set_child(Some(&new));
+            }
         }
         return page.upcast();
     };

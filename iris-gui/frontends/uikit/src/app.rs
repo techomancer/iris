@@ -142,6 +142,11 @@ define_class!(
                 run_effects(Vec::new());
                 // Back after iPadOS ended the app with a machine suspended.
                 crate::host::entering_foreground();
+                // The first run: offer to make a machine.
+                let first = with(|s| s.app.is_empty() && s.new_machine.is_none()) == Some(true);
+                if first && std::env::var_os("IRIS_UIKIT_SCRIPT").is_none() {
+                    later(open_new_machine);
+                }
             }
         }
 
