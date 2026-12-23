@@ -107,7 +107,7 @@ impl AppController {
                 }));
                 self.session_mut().pending = Pending::StateName;
             }
-            SessionAction::SaveState(name) => match plain_state_name(&name) {
+            SessionAction::SaveState(name) => match own_state_name(&name) {
                 Some(name) => self.session_mut().send(Cmd::SaveState(name)),
                 None => fx.push(Effect::Toast(t!("session-state-name-invalid"))),
             },
@@ -571,12 +571,12 @@ impl AppController {
                     self.recheck_grants(then_start, fx);
                 }
             }
-            (Answer::Text { purpose: session::STATE_NAME, text: Some(name) }, _) => match plain_state_name(&name) {
+            (Answer::Text { purpose: session::STATE_NAME, text: Some(name) }, _) => match own_state_name(&name) {
                 Some(name) => self.session_mut().send(Cmd::SaveState(name)),
                 None => fx.push(Effect::Toast(t!("session-state-name-invalid"))),
             },
             (Answer::Text { purpose: session::RENAME_STATE, text: Some(new) }, Pending::RenameState(old)) => {
-                let (Some(old), Some(new)) = (plain_state_name(&old), plain_state_name(&new)) else {
+                let (Some(old), Some(new)) = (plain_state_name(&old), own_state_name(&new)) else {
                     fx.push(Effect::Toast(t!("session-state-name-invalid")));
                     return;
                 };
@@ -704,6 +704,12 @@ fn plain_state_name(name: &str) -> Option<String> {
     (!t.is_empty() && !t.contains(['/', '\\', ':']) && !t.starts_with('.')).then(|| t.to_string())
 }
 
+/// As [`plain_state_name`], and not the suspended machine's: a state under
+/// that name would be taken for one.
+fn own_state_name(name: &str) -> Option<String> {
+    plain_state_name(name).filter(|n| !session::is_reserved_state(n))
+}
+
 fn save_name_rule(spec: &TextSpec, text: &str) -> Result<(), String> {
     // Saving over an existing state is allowed; only the shape is checked.
     let t = text.trim();
@@ -711,15 +717,14 @@ fn save_name_rule(spec: &TextSpec, text: &str) -> Result<(), String> {
         return Err(String::new());
     }
     let mut s = spec.clone();
-    // But not over the suspended machine's.
-    s.taken = vec![SUSPENDED.into()];
+    s.taken.clear();
     s.initial.clear();
     session::state_name_rule(&s, t)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::plain_state_name;
+    use super::{own_state_name, plain_state_name};
 
     #[test]
     fn a_state_name_is_a_plain_folder_name() {
@@ -728,5 +733,7 @@ mod tests {
         for bad in ["", "   ", "..", "../x", "a/b", "a\\b", "a:b", ".hidden"] {
             assert_eq!(plain_state_name(bad), None, "{bad:?}");
         }
+        assert_eq!(own_state_name("snap1"), Some("snap1".to_string()));
+        assert_eq!(own_state_name(" Suspended"), None, "the suspended machine's");
     }
 }
