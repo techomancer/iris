@@ -420,7 +420,7 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
     let disk_slots = crate::sn::IoSnapshot::scsi_targets(crate::topology::scsi_buses(&resolved.slots).into_iter().map(|b| b.1));
     let cards = Arc::new(resolved.build_cards(cfg, timers)?);
     eprintln!("iris: {}", cfg.graphics_board().map_or("no graphics", GraphicsBoard::label));
-    let console = connect_l1_board(
+    let (console, keys) = connect_l1_board(
         cfg,
         "Tezro",
         ["IOC4 0", "IOC4 1"],
@@ -485,6 +485,7 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
         ps2: ioc4.ps2(),
         flush_nvram: Box::new(move || timekeeper.flush()),
         console,
+        keys,
         attach_net: Box::new(move |link| eth.attach(link)),
         disks: Box::new(move |f| f(&(0..2).filter_map(|channel| disks.bus_for_channel(channel)).collect::<Vec<_>>())),
         disc_changer: Some(scsi),

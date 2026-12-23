@@ -16,6 +16,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use crate::dev::serial_host::ConsoleKeys;
 use crate::config::{GraphicsBoard, MachineConfig, MachineProfile};
 use crate::cpu::parts::{self, Part};
 use crate::cpu::mips_cache_v2::MipsCache;
@@ -296,6 +297,8 @@ pub struct OctaneMachine {
     monitor_port: u16,
     /// The console UART's in-process host end in CI mode (`--ci`).
     ci_serial: Option<Arc<crate::dev::serial_host::CiSerialBackend>>,
+    /// What the front end types on the console, `--ci` or not.
+    keys: Arc<ConsoleKeys>,
     pub bridge: Arc<Bridge>,
     /// The option boards in XIO slots (`[[xio_board]]`), each a Bridge of its
     /// own, in config order.
@@ -715,7 +718,8 @@ impl OctaneMachine {
         }
         let monitor_port = cfg.monitor_port.unwrap_or(crate::monitor::DEFAULT_PORT);
         let ci_serial = cfg.ci.then(|| Arc::new(crate::dev::serial_host::CiSerialBackend::new()));
-        Self::connect_serial(cfg, &ioc3, ci_serial.as_ref())?;
+        let keys = Arc::new(ConsoleKeys::default());
+        Self::connect_serial(cfg, &ioc3, ci_serial.as_ref(), &keys)?;
 
         // The Ethernet on the NAT gateway `[network]` describes.
         let (mut nat, mut frames) = (None, None);
@@ -742,6 +746,7 @@ impl OctaneMachine {
             monitor: Arc::new(monitor),
             monitor_port,
             ci_serial,
+            keys,
             bridge,
             xio_boards,
             ioc3,
@@ -809,8 +814,8 @@ impl OctaneMachine {
     }
 
     /// IOC3's first port is the console unless `machine.console` names the second.
-    fn connect_serial(cfg: &MachineConfig, ioc3: &Ioc3, ci: Option<&Arc<crate::dev::serial_host::CiSerialBackend>>) -> Result<(), String> {
-        let serial = |board, n| crate::dev::serial_dev::connect(cfg, "Octane", board, n, ci, None);
+    fn connect_serial(cfg: &MachineConfig, ioc3: &Ioc3, ci: Option<&Arc<crate::dev::serial_host::CiSerialBackend>>, keys: &Arc<ConsoleKeys>) -> Result<(), String> {
+        let serial = |board, n| crate::dev::serial_dev::connect(cfg, "Octane", board, n, ci, None, Some(keys));
         ioc3.set_serial_backend(0, serial("IOC3 A", 1)?);
         ioc3.set_serial_backend(1, serial("IOC3 B", 2)?);
         Ok(())
@@ -1201,9 +1206,7 @@ impl Workstation for OctaneMachine {
         self.ci_serial.clone()
     }
     fn inject_serial_console(&self, bytes: &[u8]) {
-        if let Some(ci) = &self.ci_serial {
-            ci.push_host(bytes);
-        }
+        self.keys.type_in(bytes);
     }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self

@@ -218,7 +218,7 @@ fn attach_mediaio(timers: &Arc<TimerManager>, cfg: &MachineConfig, bridge: &Brid
     pci.attach(DevFn { device: MEDIAIO_IOC3_DEVICE, function: 0 }, mio.clone());
     mio.connect_superio(pci);
     let name = cfg.machine.profile.product_name().unwrap_or_default();
-    let serial = |board, n| crate::dev::serial_dev::connect(cfg, name, board, n, None, None);
+    let serial = |board, n| crate::dev::serial_dev::connect(cfg, name, board, n, None, None, None);
     mio.set_serial_backend(0, serial("MediaIO IOC3 A", 3)?);
     mio.set_serial_backend(1, serial("MediaIO IOC3 B", 4)?);
     mio.register_locks();

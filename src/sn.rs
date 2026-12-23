@@ -12,7 +12,7 @@ use crate::cpu::mips_exec::CpuDevice;
 use crate::cpu::smp::World;
 use crate::dev::l1::L1;
 use crate::dev::ps2::Ps2Controller;
-use crate::dev::serial_host::CiSerialBackend;
+use crate::dev::serial_host::{CiSerialBackend, ConsoleKeys};
 use crate::dev::widths::{self, access_widths};
 use crate::devlog::{LogDevice, LogModule};
 use crate::gdb_stub::CpuDebug;
@@ -724,6 +724,8 @@ pub struct BoardIo {
     pub flush_nvram: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
     /// The console, when it serves the CI socket.
     pub console: Option<Arc<CiSerialBackend>>,
+    /// What the front end types on the console, `--ci` or not.
+    pub keys: Arc<ConsoleKeys>,
     pub attach_net: Box<dyn Fn(Link) + Send + Sync>,
     /// Run the closure over the SCSI buses that hold the machine's disks.
     #[allow(clippy::type_complexity)]
@@ -1285,9 +1287,7 @@ impl<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + N
         self.io.console.clone()
     }
     fn inject_serial_console(&self, bytes: &[u8]) {
-        if let Some(console) = &self.io.console {
-            console.push_host(bytes);
-        }
+        self.io.keys.type_in(bytes);
     }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self

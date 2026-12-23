@@ -266,7 +266,7 @@ fn build_baseio(
     ioc3.register_locks();
     fibre.register_locks();
     let section = cfg.ip35_section();
-    let console = connect_l1_board(
+    let (console, keys) = connect_l1_board(
         cfg,
         cfg.machine.profile.product_name().unwrap_or_default(),
         ["IOC3 A", "IOC3 B"],
@@ -309,6 +309,7 @@ fn build_baseio(
         ps2: ioc3.ps2(),
         flush_nvram: Box::new(move || timekeeper.flush_nvram()),
         console,
+        keys,
         attach_net: Box::new(move |link| eth.attach(link)),
         disks: Box::new(move |f| {
             use crate::scsi_monitor::ScsiTargets;

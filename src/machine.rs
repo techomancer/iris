@@ -339,7 +339,7 @@ impl Machine {
         let tag = if guinness { "Indy" } else { "Indigo2" };
         let serial_log = crate::dev::serial_host::open_log(&cfg, tag);
         let ci_serial = ci_enabled.then(|| Arc::new(crate::dev::serial_host::CiSerialBackend::new()));
-        let serial = |board, n| crate::dev::serial_dev::connect(&cfg, tag, board, n, ci_serial.as_ref(), serial_log.as_ref());
+        let serial = |board, n| crate::dev::serial_dev::connect(&cfg, tag, board, n, ci_serial.as_ref(), serial_log.as_ref(), None);
         ioc.scc().set_backend_b(serial("SCC channel B", 1)?);
         ioc.scc().set_backend_a(serial("SCC channel A", 2)?);
         ioc.set_heartbeat(heartbeat.clone());

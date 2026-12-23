@@ -172,7 +172,7 @@ fn build_baseio(
     let (scratch, disk_refs) = crate::scsi::attach_without_daynaport(cfg, table, product, &resolved, &buses)?;
     let disk_slots = crate::sn::IoSnapshot::scsi_targets(crate::topology::scsi_buses(&resolved.slots).into_iter().map(|b| b.1));
     let cards = Arc::new(resolved.build_cards(cfg, timers)?);
-    let console = connect_l1_board(
+    let (console, keys) = connect_l1_board(
         cfg,
         "Fuel",
         ["IOC3 A", "IOC3 B"],
@@ -218,6 +218,7 @@ fn build_baseio(
         ps2: ioc3.ps2(),
         flush_nvram: Box::new(move || timekeeper.flush_nvram()),
         console,
+        keys,
         attach_net: Box::new(move |link| eth.attach(link)),
         disks: Box::new(move |f| f(&(0..2).filter_map(|channel| disks.bus_for_channel(channel)).collect::<Vec<_>>())),
         disc_changer: Some(scsi),
