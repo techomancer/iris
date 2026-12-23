@@ -16,6 +16,12 @@ inset on one side only. Everything in the shell is pinned to
 `safeAreaLayoutGuide`, so nothing sits under it; do not centre anything on
 the window's width.
 
+The strip stays in full screen too, although the machine's controller hides
+the status bar, and it takes the touches. The exit button was pinned to the
+root view's corner, under the clock, and could not be tapped; it is in the
+safe area's corner now. Expanding the split view (unfolding) also shows the
+navigation bar that full screen had hidden; `refresh` hides it again.
+
 **What the audit (Xcode's app-resizability skill) found:**
 - `UIScreen.mainScreen` once, in `summary.rs` (icon-only Browse button under
   500 points). Now `summary::Width::of(the page's width)`, and the page is

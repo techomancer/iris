@@ -33,6 +33,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   bars move up above the on-screen keyboard (the keyboard part not yet run).
 - In a machine's settings on an iPhone, a disk image's name has a line of its own above its buttons, and so has the
   guest clock's date and time: both were cut to a few letters.
+- On an open iPhone Duo, the button that leaves full screen works: it was under the clock and could not be tapped.
+  Unfolding in full screen no longer brings the title and toolbar back over the picture.
 - App Store uploads of the iPad build are for iPhones too: one build, both device families.
 - The App Store workflow uploads the Mac app and the iPad/iPhone app in one run by default (`platform`: both). The
   next Mac release is named 2.1.

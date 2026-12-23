@@ -375,13 +375,16 @@ impl MainWindow {
         toast.heightAnchor().constraintGreaterThanOrEqualToConstant(36.0).setActive(true);
 
         // In full screen, a small button in the corner brings the bars back.
+        // In the safe area's corner, not the screen's: an open iPhone Duo keeps
+        // its strip with the clock, hidden status bar or not, and takes the
+        // touches there.
         let exit_full = ui::command_button("", ui::symbol("arrow.down.right.and.arrow.up.left"), tb::FULL_SCREEN);
         exit_full.setAlpha(0.6);
         exit_full.setHidden(true);
         exit_full.setTranslatesAutoresizingMaskIntoConstraints(false);
         root.addSubview(&exit_full);
-        exit_full.topAnchor().constraintEqualToAnchor_constant(&root.topAnchor(), 8.0).setActive(true);
-        exit_full.trailingAnchor().constraintEqualToAnchor_constant(&root.trailingAnchor(), -8.0).setActive(true);
+        exit_full.topAnchor().constraintEqualToAnchor_constant(&safe.topAnchor(), 8.0).setActive(true);
+        exit_full.trailingAnchor().constraintEqualToAnchor_constant(&safe.trailingAnchor(), -8.0).setActive(true);
 
         let machine_nav = UINavigationController::initWithRootViewController(mtm.alloc(), &machine);
         let split: Retained<UISplitViewController> = {
@@ -564,6 +567,11 @@ impl MainWindow {
             }
             self.machine.setNeedsStatusBarAppearanceUpdate();
             self.machine.setNeedsUpdateOfHomeIndicatorAutoHidden();
+        }
+        // The split view shows the bar again when it expands (an iPhone Duo
+        // unfolding), so full screen hides it whenever it is back.
+        if full && !self.machine_nav.isNavigationBarHidden() {
+            self.machine_nav.setNavigationBarHidden_animated(true, false);
         }
         self.exit_full.setHidden(!full);
 
