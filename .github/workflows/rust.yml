@@ -222,8 +222,12 @@ jobs:
             gpu_fault tests::present tests::fault snapshot::tests::gpu_ || b=$?
           # The VPro golden scenes drawn by the GPU unit: a pixel a unit off
           # is a failure here. Metal's fast maths reordered one sum and two
-          # scenes showed it while every other GPU test passed.
-          IRIS_VPRO_GPU=1 cargo test -p iris-odyssey --lib --features wgpu -- golden::scenes || c=$?
+          # scenes showed it while every other GPU test passed. On Metal
+          # only: on lavapipe the 76 scenes, each with a GPU unit of its
+          # own, took the runner down ten minutes in (2026-12-23).
+          if [ "${{ matrix.adapter }}" = Metal ]; then
+            IRIS_VPRO_GPU=1 cargo test -p iris-odyssey --lib --features wgpu -- golden::scenes || c=$?
+          fi
           exit $((a | b | c))
         } 2>&1 | tee boards.log
     # Every adapter the WARP run opened must be the pinned build: should the
