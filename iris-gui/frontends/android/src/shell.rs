@@ -938,8 +938,15 @@ impl Shell {
                     tip.tooltip = app.power_on_label();
                 }
                 let mut v = with_enabled(json!({ "id": id, "label": tip.tooltip, "icon": icon(tip.icon) }), &app.command_enabled(id));
-                let menu: Vec<J> = commands::toolbar_menu(id).iter().map(|e| enabled(app, &e.id, e.label.clone())).collect();
-                if !menu.is_empty() {
+                let mut menu: Vec<J> = commands::toolbar_menu(id).iter().map(|e| enabled(app, &e.id, e.label.clone())).collect();
+                if let Some(held) = commands::held(id) {
+                    // A tap runs it and a long press the forced version, so it needs no menu.
+                    v["held"] = json!(held);
+                } else if !menu.is_empty() {
+                    // A tap opens the menu, so the button's own action is in it too.
+                    if id == tb::RESTART {
+                        menu.insert(0, v.clone());
+                    }
                     v["menu"] = json!(menu);
                 }
                 Some(v)

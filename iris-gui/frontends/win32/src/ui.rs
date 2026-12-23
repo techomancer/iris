@@ -174,6 +174,8 @@ pub struct Node {
     pub tip: String,
     /// Why it cannot be used, when it cannot.
     pub off: Option<String>,
+    /// What pressing and holding it reports a click on, in its own click's place.
+    pub held: Option<&'static str>,
     /// In a row: as tall as the row.
     pub stretch: bool,
 }
@@ -181,7 +183,7 @@ pub struct Node {
 impl Node {
     pub fn new(kind: Kind) -> Node {
         let align = if matches!(kind, Kind::Row) { Align::Center } else { Align::Start };
-        Node { id: String::new(), kind, kids: Vec::new(), grow: 0.0, w: None, h: None, max_w: None, pad: [0.0; 4], gap: 0.0, align, tip: String::new(), off: None, stretch: false }
+        Node { id: String::new(), kind, kids: Vec::new(), grow: 0.0, w: None, h: None, max_w: None, pad: [0.0; 4], gap: 0.0, align, tip: String::new(), off: None, held: None, stretch: false }
     }
 
     pub fn id(mut self, id: impl Into<String>) -> Node {
@@ -190,6 +192,10 @@ impl Node {
     }
     pub fn kids(mut self, kids: Vec<Node>) -> Node {
         self.kids = kids;
+        self
+    }
+    pub fn held(mut self, id: Option<&'static str>) -> Node {
+        self.held = id;
         self
     }
     pub fn grow(mut self) -> Node {
@@ -591,6 +597,9 @@ struct State {
     /// No scrolling of its own: the content is cut off at the bottom.
     fixed: bool,
 }
+
+/// A widget with a `held` action is pressed.
+const TIMER_HOLD: usize = 1;
 
 /// What a message leaves to do once the state is no longer borrowed.
 enum After {
@@ -1594,6 +1603,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             }
                             s.press = None;
                         }
+                        if s.press.and_then(|i| s.node(i)).is_some_and(|(n, _)| n.held.is_some()) {
+                            SetTimer(Some(hwnd), TIMER_HOLD, 600, None);
+                        }
                         SetCapture(hwnd);
                     } else {
                         s.focus.clear();
@@ -1606,6 +1618,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let (px, py) = point(lp);
                 let (x, y) = (px as f32 / scale, py as f32 / scale + s.scroll);
                 let _ = ReleaseCapture();
+                let _ = KillTimer(Some(hwnd), TIMER_HOLD);
                 if s.thumb_drag.take().is_none() {
                     if let Some((id, at)) = s.drag.take() {
                         after.push(After::Emit(id, Val::Number(at as f64)));
@@ -1617,6 +1630,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     s.press = None;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                result = Some(LRESULT(0));
+            }
+            WM_TIMER if wp.0 == TIMER_HOLD => {
+                let _ = KillTimer(Some(hwnd), TIMER_HOLD);
+                // Still pressed, with the pointer still over it.
+                if let Some(i) = s.press.take() {
+                    if s.hover == Some(i) {
+                        if let Some(held) = s.node(i).and_then(|(n, _)| n.held) {
+                            after.push(After::Emit(held.into(), Val::Click));
+                        }
+                    }
+                    let _ = ReleaseCapture();
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 result = Some(LRESULT(0));

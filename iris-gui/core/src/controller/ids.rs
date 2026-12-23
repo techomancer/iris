@@ -9,6 +9,8 @@ pub mod toolbar {
     pub const POWER_ON: &str = "toolbar.power-on";
     pub const SHUT_DOWN_GUEST: &str = "toolbar.shut-down-guest";
     pub const POWER_OFF: &str = "toolbar.power-off";
+    /// The Shut Down button pressed and held: ask, then switch off at once.
+    pub const POWER_OFF_HELD: &str = "toolbar.power-off-held";
     /// Restart IRIX cleanly; Reset (in its menu) is the hard one.
     pub const RESTART: &str = "toolbar.restart";
     pub const RESET: &str = "toolbar.reset";

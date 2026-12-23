@@ -12,10 +12,12 @@ use std::ptr::NonNull;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, Message};
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSData, NSString};
 use objc2_ui_kit::{
-    UIAccessibilityIdentification, UIAction, UIButton, UIButtonConfiguration, UIColor, UIControl, UIControlEvents, UIFont, UIImage,
+    NSObjectUIAccessibility, UIAccessibilityIdentification, UIAction, UIButton, UIButtonConfiguration, UIColor, UIControl, UIControlEvents, UIControlState, UIFont, UIGestureRecognizerState,
+    UIImage, UILongPressGestureRecognizer,
     UIImageRenderingMode, UIImageSymbolConfiguration, UILabel, UILayoutConstraintAxis, UIMenu, UIMenuElement,
     UIMenuElementAttributes, UIMenuElementState, UIMenuOptions, UIStackView, UIStackViewAlignment, UIView,
     UIViewController,
@@ -202,6 +204,41 @@ pub fn deferred(f: impl Fn() -> Vec<Retained<UIMenuElement>> + 'static) -> Retai
 pub fn group_menu(g: &MenuGroup) -> Retained<UIMenuElement> {
     let items: Vec<_> = g.entries.iter().map(|e| element(entry_action(e))).collect();
     Retained::into_super(menu(&g.title, icon(g.icon), items))
+}
+
+define_class!(
+    /// A bar button with a second command for a long press.
+    #[unsafe(super(UIButton))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "IRISHeldButton"]
+    #[ivars = std::cell::Cell<&'static str>]
+    pub struct HeldButton;
+
+    impl HeldButton {
+        #[unsafe(method(held:))]
+        fn held(&self, g: &UILongPressGestureRecognizer) {
+            if g.state() == UIGestureRecognizerState::Began {
+                crate::app::command(self.ivars().get());
+            }
+        }
+    }
+);
+
+/// A button that runs command `id` on a tap and `held` on a long press.
+pub fn held_button(mtm: MainThreadMarker, image: Option<Retained<UIImage>>, label: &str, id: &str, held: &'static str) -> Retained<HeldButton> {
+    let this = mtm.alloc::<HeldButton>().set_ivars(std::cell::Cell::new(held));
+    let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(44.0, 44.0));
+    // SAFETY: UIView's designated initialiser.
+    let b: Retained<HeldButton> = unsafe { msg_send![super(this), initWithFrame: frame] };
+    b.setImage_forState(image.as_deref(), UIControlState::Normal);
+    b.setAccessibilityLabel(Some(&ns(label)), mtm);
+    b.setAccessibilityIdentifier(Some(&ns(id)));
+    let id = id.to_string();
+    on(&b, UIControlEvents::TouchUpInside, move |_| crate::app::command(&id));
+    // SAFETY: the target is the view the recogniser belongs to, which outlives it.
+    let press = unsafe { UILongPressGestureRecognizer::initWithTarget_action(mtm.alloc(), Some(&b), Some(sel!(held:))) };
+    b.addGestureRecognizer(&press);
+    b
 }
 
 /// Run `f` when `control` sends `events`.

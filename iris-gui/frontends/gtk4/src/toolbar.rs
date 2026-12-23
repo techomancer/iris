@@ -153,6 +153,15 @@ impl Toolbar {
                 menu.append_item(&item);
             }
             let b = adw::SplitButton::builder().child(&child).tooltip_text(&hover).action_name(&action).menu_model(&menu).build();
+            if let Some(held) = commands::held(id) {
+                // Taken before the button's own click, which must not follow.
+                let hold = gtk::GestureLongPress::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+                hold.connect_pressed(move |g, _, _| {
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                    crate::app::command(held);
+                });
+                b.add_controller(hold);
+            }
             b.upcast()
         };
         widget.set_widget_name(id);

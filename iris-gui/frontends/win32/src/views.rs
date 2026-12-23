@@ -52,7 +52,7 @@ pub fn toolbar(app: &AppController, library_shown: bool) -> Node {
                 } else {
                     ui::icon_button(id, Art::Ui(tip.icon), String::new()).w(40.0).h(36.0)
                 };
-                b = b.tip(tip.hover_text()).enabled(&enabled);
+                b = b.tip(tip.hover_text()).enabled(&enabled).held(commands::held(id));
                 // The forced version of a graceful action sits in a menu
                 // beside it: Shut Down has Power Off, Restart has Reset.
                 if commands::toolbar_menu(id).is_empty() {

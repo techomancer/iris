@@ -37,6 +37,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -61,6 +62,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -158,6 +160,8 @@ fun MenuButton(symbol: String, label: String, which: String) {
 
 @Composable
 private fun ToolButton(t: JSONObject) {
+    val held = t.str("held")
+    if (held != null) return HeldButton(t, held)
     var open by remember { mutableStateOf(false) }
     val menu = t.has("menu")
     Box {
@@ -171,6 +175,20 @@ private fun ToolButton(t: JSONObject) {
         if (menu) {
             androidx.compose.material3.DropdownMenu(open, { open = false }) { MenuItems(t.getJSONArray("menu").objects()) { open = false } }
         }
+    }
+}
+
+/** A tool button with a second action, [held], on a long press; that leaves no room for the hint others show then. */
+@Composable
+private fun HeldButton(t: JSONObject, held: String) {
+    val on = t.optBoolean("enabled", true)
+    Box(
+        Modifier.size(48.dp).clip(CircleShape)
+            .combinedClickable(enabled = on, role = Role.Button, onLongClick = { Iris.command(held) }) { Iris.command(t.getString("id")) },
+        Alignment.Center,
+    ) {
+        val tint = LocalContentColor.current
+        Glyph(t.getString("icon"), tint = if (on) tint else tint.copy(alpha = 0.38f), label = t.getString("label"))
     }
 }
 
