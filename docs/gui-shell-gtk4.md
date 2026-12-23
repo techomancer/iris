@@ -110,7 +110,8 @@ key does what.
 The header bar's buttons (`toolbar.rs`) are driven by
 `AppController::toolbar_layout`, as on the Mac. Where a graceful action
 carries a forceful one in a menu (Shut Down with Power Off, Restart with
-Reset), libadwaita already has the right widget, `AdwSplitButton`.
+Reset), libadwaita already has the right widget, `AdwSplitButton`. Shut Down
+pressed and held asks, then powers off (`commands::held`).
 
 Widget ids are attached as GTK widget names (`set_widget_name`).
 

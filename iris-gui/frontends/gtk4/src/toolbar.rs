@@ -156,10 +156,18 @@ impl Toolbar {
             if let Some(held) = commands::held(id) {
                 // Taken before the button's own click, which must not follow.
                 let hold = gtk::GestureLongPress::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
-                hold.connect_pressed(move |g, _, _| {
-                    g.set_state(gtk::EventSequenceState::Claimed);
-                    crate::app::command(held);
-                });
+                hold.connect_pressed(gtk::glib::clone!(
+                    #[weak]
+                    b,
+                    move |g, x, y| {
+                        // On the button itself, not its arrow or the open menu.
+                        let hit = b.pick(x, y, gtk::PickFlags::DEFAULT);
+                        if hit.is_some_and(|w| !w.is::<gtk::MenuButton>() && w.ancestor(gtk::MenuButton::static_type()).is_none()) {
+                            g.set_state(gtk::EventSequenceState::Claimed);
+                            crate::app::command(held);
+                        }
+                    }
+                ));
                 b.add_controller(hold);
             }
             b.upcast()

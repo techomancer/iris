@@ -1896,8 +1896,7 @@ impl App {
                         t!("window-camera-error", error = e));
                     ui.label(RichText::new(t!("window-camera-error-detail")).weak());
                 } else if let Some(tex) = &self.camera_test_tex {
-                    // The capture field is half-height (interlaced), so present
-                    // it at ~4:3 by drawing into a fixed-size rect.
+                    // The two fields woven, at a fixed 4:3 size.
                     ui.add(egui::Image::new(&*tex)
                         .fit_to_exact_size(egui::vec2(480.0, 360.0))
                         .corner_radius(4.0));

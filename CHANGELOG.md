@@ -42,7 +42,7 @@ hashes are given where a change is easiest to understand by reading the commit.
   Unfolding in full screen no longer brings the title and toolbar back over the picture.
 - New Machine makes the machine with the graphics board that was chosen: since 27 November every app
   ignored the choice. New machines start with 256 MB where the machine takes it.
-- iPad and iPhone: Camera Test shows the whole 4:3 picture (it was squashed to half height, in the other apps too) and
+- iPad and iPhone: Camera Test shows the whole 4:3 picture (it was squashed to half height, in the other native apps too) and
   has a **Flip Camera** button. The keys bar names its keys and keeps the keyboard button in view, Settings opens on
   its list of pages, and a suspended machine's button says Resume.
 - Press and hold Shut Down to switch the machine off at once, in every native app; it asks first. On Android a tap on

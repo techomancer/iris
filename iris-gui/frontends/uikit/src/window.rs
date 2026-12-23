@@ -306,6 +306,7 @@ impl MainWindow {
             keys_row.heightAnchor().constraintEqualToAnchor(&frame.heightAnchor()).setActive(true);
         }
         for k in keys.iter().chain(&ends) {
+            k.setContentHuggingPriority_forAxis(999.0, objc2_ui_kit::UILayoutConstraintAxis::Horizontal);
             k.setContentCompressionResistancePriority_forAxis(1000.0, objc2_ui_kit::UILayoutConstraintAxis::Horizontal);
         }
         let ends = ui::stack(&ends, false, 2.0);

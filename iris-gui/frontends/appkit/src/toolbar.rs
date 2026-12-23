@@ -4,7 +4,7 @@
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSEventType, NSMenu, NSMenuDelegate, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventType, NSMenu, NSMenuDelegate, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem};
 use objc2_foundation::{NSArray, NSCopying, NSProcessInfo, NSString};
 use iris_gui_core::controller::commands;
 use iris_gui_core::controller::keys::KeyMap;
@@ -229,7 +229,7 @@ define_class!(
         fn will_open(&self, menu: &NSMenu) {
             let Some(event) = NSApplication::sharedApplication(self.mtm()).currentEvent() else { return };
             let pressed = NSProcessInfo::processInfo().systemUptime() - event.timestamp();
-            if event.r#type() == NSEventType::LeftMouseDown && pressed > 0.2 {
+            if event.r#type() == NSEventType::LeftMouseDown && NSEvent::pressedMouseButtons() & 1 != 0 && pressed > 0.2 {
                 menu.cancelTrackingWithoutAnimation();
                 let held = *self.ivars();
                 crate::app::later(Box::new(move || crate::app::command(held)));
