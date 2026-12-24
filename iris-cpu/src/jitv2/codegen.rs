@@ -364,7 +364,12 @@ fn verify_ir_enabled() -> bool {
 
 /// How many consecutive head instructions may share ONE pending-interrupt
 /// check (`emit_pending_interrupt_preamble`) instead of each paying its own.
-/// `1` (the default) is the historical behaviour: every instruction checks.
+/// The default is 8: long enough to delete most of the checks (the corpus
+/// mean run is 4.33 heads and emitted size saturates by 8 — see
+/// `clanker/jitv2/interrupt-check-frequency-gates-gpr-forwarding.md`), short
+/// enough that interrupt-sampling latency stays within a few guest
+/// instructions. `1` is the historical behaviour: every instruction checks;
+/// `j2 intrun 1` (or `IRIS_JIT_INTRUN=1`) restores it, and lockstep forces it.
 ///
 /// # Why this exists
 ///
@@ -416,7 +421,7 @@ fn verify_ir_enabled() -> bool {
 /// Bounded deliberately rather than "once per region": a region can be
 /// hundreds of instructions, and interrupt latency should not scale with
 /// however long a straight-line run happens to be. `j2 intrun <n>` sets it.
-static CODEGEN_INTERRUPT_RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+static CODEGEN_INTERRUPT_RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(8);
 
 /// How many guest GPRs a compiled function keeps in Cranelift variables
 /// instead of reloading them from `MipsCore` at every use (`0` = none;

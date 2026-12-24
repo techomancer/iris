@@ -209,6 +209,19 @@ publish the same code.
   in every `jitv2` build, whether or not anything was ever compiled. Worth
   its own change: the generation only matters for a page that has code or a
   pending request.
+  - *Tried 2026-12-23 (i3-4130, Windows, `IRIS_JIT_DISPATCH=off` A/B, 11
+    rounds at `time_pct=30`):* a `GEN_WATCHED` bit (bit 63) armed by
+    `PhysicalCodePage::claim`, with window writers skipping the bump on
+    unclaimed pages. Soundness needs a Dekker pairing — a `SeqCst` fence
+    between the byte store and the watched-bit load, against the claim's
+    `fetch_or` + fence — and the fence costs about what the locked
+    `fetch_add` it replaces costs when the counter line is L1-resident:
+    suite verdict "same" (+0.7% median), `int/alu`/`muldiv`/`yuv2rgb`
+    judged slower. Not shipped. The fence-free versions are all unsound
+    under the store-buffering litmus (a plain load can bypass the un-drained
+    byte store on x86), and a plain-store bump would lose `GEN_HELD`
+    increments from concurrent `fetch_add`s. On this host the tick is
+    cheaper than the fence.
 - The gate still translates the fetch even when the page has no code at all
   and no request pending. A cheaper "is there anything to dispatch here?"
   check would save that too, but it changes the gate's shape more than this

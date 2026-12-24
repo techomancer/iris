@@ -670,6 +670,12 @@ hashes are given where a change is easiest to understand by reading the commit.
 - Under jitv2, code that turns hot while the compile workers are behind is
   compiled first. On a one-CPU Octane a program started just after login ran
   interpreted for 4 to 12 seconds; it now compiles within half a second.
+- Under jitv2, compiled regions now check for a pending interrupt every
+  8 instructions instead of every instruction (`j2 intrun` still sets it,
+  back to 1 for per-instruction checks). Compiled code is smaller and
+  faster — on a 2-core host the bench suite's integer, FPU and memory
+  kernels run 5–20% faster per instruction, and regions compile sooner.
+  All machines.
 
 ### jitv2 interrupts
 
