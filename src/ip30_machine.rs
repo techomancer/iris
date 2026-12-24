@@ -587,7 +587,7 @@ impl OctaneMachine {
         let cpus: Vec<Arc<dyn CpuDevice>> = (0..cpu_count)
             .map(|id| {
                 let (sysad, cached, tm, fasttick) = (phys.phys.clone(), flash_lines[id as usize].clone(), &timer_manager, ticks[id as usize].clone());
-                Self::build_cpu(part, id, cpu_count, memory.clone(), sysad, cached, tm, count_hz.max(1), fasttick, (cfg.machine.prid, cfg.machine.fpu_prid))
+                Self::build_cpu(part, id, cpu_count, memory.clone(), sysad, cached, tm, count_hz.max(1), fasttick, (cfg.machine.prid, cfg.machine.fpu_prid), world.parking().clone())
             })
             .collect();
         let cpu = cpus[0].clone();
@@ -661,7 +661,7 @@ impl OctaneMachine {
 
         // HEART's levels 0 to 4 are each CPU's IP2 to IP6.
         for (id, c) in cpus.iter().enumerate() {
-            heart.set_cpu_interrupts(id, c.interrupts_ptr());
+            heart.set_cpu_interrupts(id, c.irq());
             heart.set_cpu_park(id, c.park_slot());
         }
 
@@ -834,6 +834,7 @@ impl OctaneMachine {
         count_hz: u64,
         fasttick: Arc<AtomicU64>,
         ids: (Option<u32>, Option<u32>),
+        parking: Arc<crate::cpu::smp::Parking>,
     ) -> Arc<dyn CpuDevice> {
         let tm = tm.clone();
         crate::cpu::build::build(crate::cpu::build::CpuSpec {
@@ -857,7 +858,7 @@ impl OctaneMachine {
             batch_hook: Some(Box::new(move |exec| {
                 LAST_PC[id as usize].store(exec.core().pc, Ordering::Relaxed);
             })),
-            ..crate::cpu::build::CpuSpec::new(part, sysad, memory)
+            ..crate::cpu::build::CpuSpec::new(part, sysad, memory, parking)
         })
     }
 

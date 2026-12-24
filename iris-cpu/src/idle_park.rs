@@ -5,12 +5,12 @@
 //! kicks, the shared-loop rule) and jitv2 (probe runs, learned signatures)
 //! `clanker/perf/idle-park-smp-run-queue-polling.md`.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::mips_core::{CAUSE_IP_MASK, STATUS_IM_MASK};
 use crate::mips_core::MipsCore;
-use crate::smp::{HOST_PARK_BIT, MAX_CPUS};
+use crate::smp::{Parking, HOST_PARK_BIT};
 
 /// PCs kept for the idle-window test. The batch run loop calls [`sample`]
 /// after each ten-instruction group, so with [`SAMPLE_EVERY`] = 32 the ring
@@ -125,89 +125,24 @@ const PARK_BACKOFF_CYCLES: u64 = 2_000_000;
 /// boot; keep it at full speed, then start parking once it has settled.
 const PARK_WARMUP: Duration = Duration::from_secs(60);
 
-// PARKER, PARKED and `wake` live in `smp`, so devices outside the CPU can wake it.
-pub use crate::smp::{wake, PARKED, PARKER};
-/// A bit per CPU whose thread has run the idle detector, so a parked CPU of a
-/// multiprocessor knows which others could still hand it work.
-static SEEN: AtomicU8 = AtomicU8::new(0);
-/// A bit per CPU the detector last found in its idle loop, cleared when it
-/// leaves it. A CPU between two parks keeps its bit, so its waking does not
-/// count as another CPU running.
-static IDLE: AtomicU8 = AtomicU8::new(0);
-/// A bit per CPU another CPU asked to poll its run queue ([`kick_peers`]).
-/// Set before the unpark and consumed by the parked CPU, so it can tell the
-/// request from the wake every device interrupt sends to all parked CPUs.
-static KICKED: AtomicU8 = AtomicU8::new(0);
-/// The PC range (lowest, highest) of each CPU's dominant cluster while its
-/// window looks idle, zero otherwise. On a multiprocessor a CPU parks only
-/// where another CPU's idle-looking cluster lies within [`SHARED_LOOP_BYTES`]
-/// of its own: the idle loop is one piece of kernel code every idle CPU runs,
-/// where a busy kernel loop that happens to look idle (IRIX's `melf_findaddr`
-/// scanning a module's symbols with `strcmp`, in kernel mode with
-/// interrupts enabled, 12+ distinct PCs) runs on one CPU alone. Parked, that
-/// scan ran 1000 instructions per slice and a 4-CPU boot's rc phase took
-/// 88 s against 35 s.
-static IDLE_CLUSTER: [[AtomicU64; 2]; MAX_CPUS] = [const { [AtomicU64::new(0), AtomicU64::new(0)] }; MAX_CPUS];
 /// How far apart two CPUs' idle-looking clusters may lie and still count as
 /// the same loop: the dominant cluster is a sub-range of the idle path
-/// (IRIX 6.5's `idler`, `local_idle` and `idlerunq` span about 1.6 KiB).
+/// (IRIX 6.5's `idler`, `local_idle` and `idlerunq` span about 1.6 KiB). On
+/// a multiprocessor a CPU parks only where another CPU's idle-looking cluster
+/// (`Parking::clusters`) lies within this of its own: the idle loop is one
+/// piece of kernel code every idle CPU runs, where a busy kernel loop that
+/// happens to look idle (IRIX's `melf_findaddr` scanning a module's symbols
+/// with `strcmp`, in kernel mode with interrupts enabled, 12+ distinct PCs)
+/// runs on one CPU alone. Parked, that scan ran 1000 instructions per slice
+/// and a 4-CPU boot's rc phase took 88 s against 35 s.
 const SHARED_LOOP_BYTES: u64 = 2048;
-/// When this process first built an `IdleParkState`. One `Machine` per
-/// process, and the warm-up must not restart every time the monitor stops and
-/// starts the CPU thread (which builds a fresh state), so it is process-wide.
-static PROCESS_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-
-/// Park statistics, shown by the monitor's `idle status`. They answer "is
-/// this guest idle or just being throttled?" without a debugger.
-pub static PARK_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static PARK_SLEEP_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static PARK_WAKE_IRQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static PARK_WAKE_OTHER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Parks a multiprocessor ended after one slice because another CPU was
-/// still running.
-pub static PARK_WAKE_PEER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Parks a multiprocessor ended after a slice with every CPU idle, so the
-/// idle loop could poll its run queue.
-pub static PARK_WAKE_SLICE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Idle-looking windows a multiprocessor's CPU did not park on because no
-/// other CPU was in the same loop.
-pub static PARK_ALONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Interrupt wakes by the lowest pending Cause.IP line (IP0..IP7): which
-/// source keeps parked CPUs from sleeping.
-pub static PARK_WAKE_IRQ_LINE: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
-/// Interrupt wakes by the CPU that woke.
-pub static PARK_WAKE_IRQ_CPU: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
-/// Parks a multiprocessor ended because another CPU asked this one to poll.
-pub static PARK_WAKE_KICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Times a CPU asked the others to poll ([`kick_peers`]).
-pub static KICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Parks decided on compiled-code samples alone, from a learned signature.
-pub static KNOWN_PARKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Probe runs whose region-exit signature was learned as the idle loop.
-pub static LEARNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Batches a jitv2 build ran interpreted to sample the PCs inside a compiled
-/// loop (see [`IdleParkState::wants_probe`]).
-pub static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Detector counters for `idle status`: decisions past the warm-up and
-/// back-off, then why a window was reset (an interrupt ready, a masked line
-/// pending, IM=0, IE=0, a user-dominated ring), then full windows seen and
-/// the sample and distinct-PC counts of the last one's largest cluster.
-pub static UPDATES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static RESET_IRQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static RESET_IP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static RESET_IM0: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static RESET_IE0: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static RESET_USER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static WINDOW_FULL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static WINDOW_SAMPLES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static WINDOW_DISTINCT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn announce_parked(core: &MipsCore) {
-    PARKED.fetch_or(1 << core.cpu_id, Ordering::SeqCst);
+    core.parking.parked.fetch_or(Parking::bit(core.cpu_id), Ordering::SeqCst);
 }
 
 fn clear_parked(core: &MipsCore) {
-    PARKED.fetch_and(!(1 << core.cpu_id), Ordering::SeqCst);
+    core.parking.parked.fetch_and(!Parking::bit(core.cpu_id), Ordering::SeqCst);
 }
 
 /// Ask every other CPU of a multiprocessor to leave its park and poll its run
@@ -217,20 +152,15 @@ fn clear_parked(core: &MipsCore) {
 /// look at `PARKED`, so a CPU about to sleep either sees its bit or is
 /// unparked.
 fn kick_peers(core: &MipsCore) {
-    let others = SEEN.load(Ordering::Relaxed) & !(1 << core.cpu_id);
+    let p = &*core.parking;
+    let others = p.seen.load(Ordering::Relaxed) & !Parking::bit(core.cpu_id);
     if others == 0 {
         return;
     }
-    KICKS.fetch_add(1, Ordering::Relaxed);
-    KICKED.fetch_or(others, Ordering::SeqCst);
-    if PARKED.load(Ordering::SeqCst) & others != 0 {
-        for (cpu, t) in PARKER.lock().iter().enumerate() {
-            if others & (1 << cpu) != 0 {
-                if let Some(t) = t {
-                    t.unpark();
-                }
-            }
-        }
+    p.stats.kicks.fetch_add(1, Ordering::Relaxed);
+    p.kicked.fetch_or(others, Ordering::SeqCst);
+    if p.parked.load(Ordering::SeqCst) & others != 0 {
+        p.unpark(others);
     }
 }
 
@@ -262,9 +192,7 @@ pub struct IdleParkState {
     /// Do not park again before `hot.cycles` reaches this value; set after a
     /// park that woke on a masked line (see [`PARK_BACKOFF_CYCLES`]).
     park_skip_until_cycle: u64,
-    /// CPU-thread start, for [`PARK_WARMUP`].
-    started: Instant,
-    /// Warm-up length; `IRIS_IDLE_WARMUP_SECS` overrides it (0 disables).
+    /// Warm-up length, from the machine's start (`Parking::started`); `IRIS_IDLE_WARMUP_SECS` overrides it (0 disables).
     warmup: Duration,
     /// This CPU's bit in `IDLE` (multiprocessors only).
     idle: bool,
@@ -364,7 +292,6 @@ impl IdleParkState {
             quiet: false,
             last_cycles: 0,
             park_skip_until_cycle: 0,
-            started: *PROCESS_START.get_or_init(Instant::now),
             warmup,
         }
     }
@@ -374,7 +301,6 @@ impl IdleParkState {
     pub(crate) fn ready() -> Self {
         let mut s = Self::new();
         s.warmup = Duration::ZERO;
-        s.started = Instant::now();
         s
     }
 
@@ -568,7 +494,7 @@ impl IdleParkState {
 
     /// Remember the signature that started the current probe run as the
     /// idle loop seen through compiled code.
-    fn learn(&mut self) {
+    fn learn(&mut self, core: &MipsCore) {
         for k in 0..self.probe_sig_len {
             let pair = self.probe_sig[k];
             if self.knows(pair) {
@@ -583,7 +509,7 @@ impl IdleParkState {
             }
         }
         self.known_loop = self.last_loop;
-        LEARNED.fetch_add(1, Ordering::Relaxed);
+        core.parking.stats.learned.fetch_add(1, Ordering::Relaxed);
     }
 
     /// A full ring dominated by a stationary kernel cluster of too few
@@ -618,11 +544,11 @@ impl IdleParkState {
     /// two) was started by the idle loop's own exits: their signature is
     /// learned, and from then on compiled batches are read directly
     /// ([`IdleParkState::known_cluster`]) and the run ends at its park.
-    pub fn probe_done(&mut self, parked: bool) -> bool {
-        PROBES.fetch_add(1, Ordering::Relaxed);
+    pub fn probe_done(&mut self, core: &MipsCore, parked: bool) -> bool {
+        core.parking.stats.probes.fetch_add(1, Ordering::Relaxed);
         if parked {
             if self.probe_sig_len > 0 && PROBE_RUN - self.probe_left <= 2 {
-                self.learn();
+                self.learn(core);
             }
             self.probe_sig_len = 0;
             self.probe_backoff = 0;
@@ -644,7 +570,7 @@ impl IdleParkState {
     /// Publish this CPU's idle-looking cluster (or none) for the others.
     fn publish_cluster(core: &MipsCore, range: Option<(u64, u64)>) {
         let (lo, hi) = range.unwrap_or((0, 0));
-        let slot = &IDLE_CLUSTER[core.cpu_id as usize];
+        let slot = &core.parking.clusters[core.cpu_id as usize];
         slot[0].store(lo, Ordering::Relaxed);
         slot[1].store(hi, Ordering::Relaxed);
     }
@@ -652,7 +578,7 @@ impl IdleParkState {
     /// Whether another CPU's published cluster lies within
     /// [`SHARED_LOOP_BYTES`] of `range`.
     fn shared_by_a_peer(core: &MipsCore, (lo, hi): (u64, u64)) -> bool {
-        IDLE_CLUSTER.iter().enumerate().any(|(cpu, slot)| {
+        core.parking.clusters.iter().enumerate().any(|(cpu, slot)| {
             if cpu == core.cpu_id as usize {
                 return false;
             }
@@ -681,9 +607,9 @@ impl IdleParkState {
         self.batches_since_park = self.batches_since_park.saturating_add(1);
         let decision = self.decide(core);
         if core.smp {
-            let bit = 1 << core.cpu_id;
-            if SEEN.load(Ordering::Relaxed) & bit == 0 {
-                SEEN.fetch_or(bit, Ordering::Relaxed);
+            let bit = Parking::bit(core.cpu_id);
+            if core.parking.seen.load(Ordering::Relaxed) & bit == 0 {
+                core.parking.seen.fetch_or(bit, Ordering::Relaxed);
             }
             // A CPU stays idle through the interrupts that reset its window
             // (the clock tick); only a full window of other work clears it.
@@ -697,9 +623,9 @@ impl IdleParkState {
                     self.peer_backoff = 0;
                 }
                 if idle {
-                    IDLE.fetch_or(bit, Ordering::Relaxed);
+                    core.parking.idle.fetch_or(bit, Ordering::Relaxed);
                 } else {
-                    IDLE.fetch_and(!bit, Ordering::Relaxed);
+                    core.parking.idle.fetch_and(!bit, Ordering::Relaxed);
                     // The others sleep long while every CPU is idle: tell
                     // them one is not, so they poll on the peer slice.
                     kick_peers(core);
@@ -711,7 +637,7 @@ impl IdleParkState {
 
     fn decide(&mut self, core: &MipsCore) -> IdleDecision {
         // Boot warm-up ([`PARK_WARMUP`]): run at full speed.
-        if self.started.elapsed() < self.warmup {
+        if core.parking.started.elapsed() < self.warmup {
             self.clear_window();
             return IdleDecision::None;
         }
@@ -721,7 +647,7 @@ impl IdleParkState {
         if core.hot.cycles < self.park_skip_until_cycle {
             return IdleDecision::None;
         }
-        UPDATES.fetch_add(1, Ordering::Relaxed);
+        core.parking.stats.updates.fetch_add(1, Ordering::Relaxed);
         let pending = core.hot.interrupts.load(Ordering::Relaxed) as u32;
         let ip = (core.cp0_cause | pending) & CAUSE_IP_MASK;
         let im = core.cp0_status & STATUS_IM_MASK;
@@ -729,7 +655,7 @@ impl IdleParkState {
 
         // An interrupt is ready to deliver: run the guest, don't sleep.
         if interrupt_ready {
-            RESET_IRQ.fetch_add(1, Ordering::Relaxed);
+            core.parking.stats.reset_irq.fetch_add(1, Ordering::Relaxed);
             self.clear_window();
             return IdleDecision::None;
         }
@@ -740,7 +666,7 @@ impl IdleParkState {
         // (the PROM's device-poll and DELAY loops look exactly like this),
         // and sleeping it throttles boot to about one batch per slice.
         if im == 0 {
-            RESET_IM0.fetch_add(1, Ordering::Relaxed);
+            core.parking.stats.reset_im0.fetch_add(1, Ordering::Relaxed);
             self.clear_window();
             return IdleDecision::None;
         }
@@ -752,7 +678,7 @@ impl IdleParkState {
         // spins on the SCC's transmit-ready bit), and sleeping it waits on a
         // status change only its own next batch can observe.
         if !core.interrupts_enabled() {
-            RESET_IE0.fetch_add(1, Ordering::Relaxed);
+            core.parking.stats.reset_ie0.fetch_add(1, Ordering::Relaxed);
             self.clear_window();
             return IdleDecision::None;
         }
@@ -765,7 +691,7 @@ impl IdleParkState {
         // instead: bounded sleeps keep the host core free without waiting on
         // a wake condition the guest is about to create.
         if ip != 0 {
-            RESET_IP.fetch_add(1, Ordering::Relaxed);
+            core.parking.stats.reset_ip.fetch_add(1, Ordering::Relaxed);
             self.clear_window();
             return IdleDecision::Pace;
         }
@@ -775,12 +701,12 @@ impl IdleParkState {
         // the kernel idle path is always kernel mode. This is a privilege
         // filter, not an address match, so it is image-independent.
         if self.pc_len == PC_RING {
-            WINDOW_FULL.fetch_add(1, Ordering::Relaxed);
+            core.parking.stats.window_full.fetch_add(1, Ordering::Relaxed);
             let (samples, distinct, users, _) = self.largest_cluster();
-            WINDOW_SAMPLES.store(samples as u64, Ordering::Relaxed);
-            WINDOW_DISTINCT.store(distinct as u64, Ordering::Relaxed);
+            core.parking.stats.window_samples.store(samples as u64, Ordering::Relaxed);
+            core.parking.stats.window_distinct.store(distinct as u64, Ordering::Relaxed);
             if users > PC_RING / 4 {
-                RESET_USER.fetch_add(1, Ordering::Relaxed);
+                core.parking.stats.reset_user.fetch_add(1, Ordering::Relaxed);
             }
         }
         let (cluster, known) = match self.idle_cluster() {
@@ -792,7 +718,7 @@ impl IdleParkState {
                 if core.smp {
                     Self::publish_cluster(core, Some(range));
                     if !Self::shared_by_a_peer(core, range) {
-                        PARK_ALONE.fetch_add(1, Ordering::Relaxed);
+                        core.parking.stats.alone.fetch_add(1, Ordering::Relaxed);
                         self.streak = 0;
                         return IdleDecision::None;
                     }
@@ -802,7 +728,7 @@ impl IdleParkState {
                     self.streak = IDLE_STREAK;
                     self.parked_known = known;
                     if known {
-                        KNOWN_PARKS.fetch_add(1, Ordering::Relaxed);
+                        core.parking.stats.known_parks.fetch_add(1, Ordering::Relaxed);
                     } else {
                         self.last_loop = range;
                     }
@@ -845,8 +771,8 @@ impl IdleParkState {
         // without it: each sleep is a bounded slice, an interrupt from any
         // device thread (the 8254 timers included) ends it at once, and the
         // 60 s warm-up keeps the PROM and boot at full speed.
-        PARK_COUNT.fetch_add(1, Ordering::Relaxed);
-        PARKER.lock()[core.cpu_id as usize] = Some(std::thread::current());
+        core.parking.stats.parks.fetch_add(1, Ordering::Relaxed);
+        core.parking.register(core.cpu_id);
         // This CPU ran an interrupt handler or a stretch of work since it
         // last parked: either may have queued threads on the other CPUs' run
         // queues, which they find only by polling. Wake them to poll now,
@@ -859,11 +785,11 @@ impl IdleParkState {
         }
         self.irqs_at_park = core.irqs_taken;
         self.batches_since_park = 0;
-        let bit = 1u8 << core.cpu_id;
+        let bit = Parking::bit(core.cpu_id);
         let start = Instant::now();
         loop {
             if !running.load(Ordering::Relaxed) {
-                PARK_WAKE_OTHER.fetch_add(1, Ordering::Relaxed);
+                core.parking.stats.wake_other.fetch_add(1, Ordering::Relaxed);
                 break;
             }
             // Announce the park before the last look at the pending word: a
@@ -883,14 +809,14 @@ impl IdleParkState {
             // timer for good in such a loop: an IRIX 6.5 hang.)
             if ip != 0 {
                 self.quiet = false;
-                PARK_WAKE_IRQ.fetch_add(1, Ordering::Relaxed);
-                PARK_WAKE_IRQ_LINE[((ip >> 8).trailing_zeros() & 7) as usize].fetch_add(1, Ordering::Relaxed);
-                PARK_WAKE_IRQ_CPU[core.cpu_id as usize % MAX_CPUS].fetch_add(1, Ordering::Relaxed);
+                core.parking.stats.wake_irq.fetch_add(1, Ordering::Relaxed);
+                core.parking.stats.wake_irq_line[((ip >> 8).trailing_zeros() & 7) as usize].fetch_add(1, Ordering::Relaxed);
+                core.parking.stats.wake_irq_cpu[core.cpu_id as usize].fetch_add(1, Ordering::Relaxed);
                 break;
             }
             // Another CPU asked this one to poll its run queue.
-            if core.smp && KICKED.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
-                PARK_WAKE_KICK.fetch_add(1, Ordering::Relaxed);
+            if core.smp && core.parking.kicked.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
+                core.parking.stats.wake_kick.fetch_add(1, Ordering::Relaxed);
                 break;
             }
             // ci_clock has no hptimer — the fire point is a cycles threshold
@@ -913,8 +839,9 @@ impl IdleParkState {
             // until a line, but not for good: a guest with no interrupt
             // source never sends one (`UP_PARK_MAX_NS`).
             let peer_running = core.smp && {
-                let others = SEEN.load(Ordering::Relaxed) & !(1 << core.cpu_id);
-                (PARKED.load(Ordering::SeqCst) | IDLE.load(Ordering::Relaxed)) & others != others
+                let p = &*core.parking;
+                let others = p.seen.load(Ordering::Relaxed) & !Parking::bit(core.cpu_id);
+                (p.parked.load(Ordering::SeqCst) | p.idle.load(Ordering::Relaxed)) & others != others
             };
             let slice = if peer_running {
                 peer_slice_ns() << self.peer_backoff
@@ -932,12 +859,12 @@ impl IdleParkState {
             if waited >= slice {
                 if !core.smp {
                     self.quiet = true;
-                    PARK_WAKE_SLICE.fetch_add(1, Ordering::Relaxed);
+                    core.parking.stats.wake_slice.fetch_add(1, Ordering::Relaxed);
                 } else if peer_running {
-                    PARK_WAKE_PEER.fetch_add(1, Ordering::Relaxed);
+                    core.parking.stats.wake_peer.fetch_add(1, Ordering::Relaxed);
                     self.peer_backoff = (self.peer_backoff + 1).min(PEER_BACKOFF_MAX);
                 } else {
-                    PARK_WAKE_SLICE.fetch_add(1, Ordering::Relaxed);
+                    core.parking.stats.wake_slice.fetch_add(1, Ordering::Relaxed);
                 }
                 break;
             }
@@ -948,7 +875,7 @@ impl IdleParkState {
             let nap = if core.smp { slice - waited } else { (slice - waited).min(SLICE_NS) };
             std::thread::park_timeout(Duration::from_nanos(nap));
             let elapsed_ns = t0.elapsed().as_nanos() as u64;
-            PARK_SLEEP_NS.fetch_add(elapsed_ns, Ordering::Relaxed);
+            core.parking.stats.sleep_ns.fetch_add(elapsed_ns, Ordering::Relaxed);
             advance_parked(core, elapsed_ns);
         }
         // If the wake was for a line the guest cannot take (masked), this
@@ -982,7 +909,7 @@ impl IdleParkState {
     /// re-enables interrupts (the normal park path takes over next), or —
     /// under `ci_clock` — when the compare deadline is reached.
     pub fn pace(&self, core: &mut MipsCore, running: &AtomicBool) {
-        PARKER.lock()[core.cpu_id as usize] = Some(std::thread::current());
+        core.parking.register(core.cpu_id);
         loop {
             if !running.load(Ordering::Relaxed) {
                 break;
@@ -1029,27 +956,6 @@ impl IdleParkState {
     }
 }
 
-/// Is a CPU thread parked now? Tests wait for it, not a guessed sleep; the
-/// SEEQ's transmit gap lets frames go while the CPU idles.
-pub fn parked() -> bool {
-    PARKED.load(Ordering::SeqCst) != 0
-}
-
-/// Tests that park take this first: their cores are all CPU 0, one
-/// parked-thread slot, so two parking at once would miss their own wakes.
-#[cfg(test)]
-pub(crate) static PARK_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::const_mutex(());
-
-/// Runtime parking switch. `IRIS_IDLE=0` in the environment disables it at
-/// startup; the monitor's `idle on|off` overrides that for the run.
-static IDLE_ENABLED: AtomicBool = AtomicBool::new(true);
-static IDLE_INIT: std::sync::Once = std::sync::Once::new();
-
-/// The multiprocessor masks `idle status` shows: CPUs seen, idle, parked.
-pub fn smp_masks() -> (u8, u8, u8) {
-    (SEEN.load(Ordering::Relaxed), IDLE.load(Ordering::Relaxed), PARKED.load(Ordering::Relaxed))
-}
-
 /// The all-idle slice, overridable with `IRIS_IDLE_SLICE_US` for tuning.
 fn all_idle_slice_ns() -> u64 {
     iris_env::IDLE_SLICE_US.get().filter(|&us| us > 0).map_or(ALL_IDLE_SLICE_NS, |us| us * 1000)
@@ -1058,30 +964,6 @@ fn all_idle_slice_ns() -> u64 {
 /// The peer slice, overridable with `IRIS_IDLE_PEER_US` for tuning.
 fn peer_slice_ns() -> u64 {
     iris_env::IDLE_PEER_US.get().map_or(PEER_SLICE_NS, |us| us * 1000)
-}
-
-fn idle_init() {
-    IDLE_INIT.call_once(|| {
-        if !iris_env::IDLE.on() {
-            IDLE_ENABLED.store(false, Ordering::Relaxed);
-        }
-    });
-}
-
-pub fn idle_park_enabled() -> bool {
-    idle_init();
-    IDLE_ENABLED.load(Ordering::Relaxed)
-}
-
-/// Enable or disable parking at runtime (monitor `idle on|off`). Enabling
-/// unparks a thread already sleeping in `park`, so the change takes effect
-/// at once.
-pub fn set_idle_park_enabled(on: bool) {
-    idle_init();
-    IDLE_ENABLED.store(on, Ordering::Relaxed);
-    if on {
-        wake();
-    }
 }
 
 #[cfg(test)]
@@ -1177,13 +1059,14 @@ mod tests {
     /// is in the same loop: a busy kernel scan that looks idle runs alone.
     #[test]
     fn smp_parks_only_a_loop_another_cpu_shares() {
-        let _one = PARK_TEST_LOCK.lock();
         let mut c0 = kernel_idle();
         c0.smp = true;
         c0.cpu_id = 0;
         let mut c1 = kernel_idle();
         c1.smp = true;
         c1.cpu_id = 1;
+        // One machine: the CPUs see each other's clusters.
+        c1.parking = c0.parking.clone();
         let mut s0 = IdleParkState::ready();
         let mut s1 = IdleParkState::ready();
         let idle = six_five_idle_pcs();
@@ -1199,8 +1082,6 @@ mod tests {
         // idle loop again and runs it.
         assert!(matches!(drive(&mut s1, &mut c1, &scan), IdleDecision::None));
         assert!(matches!(drive(&mut s0, &mut c0, &idle), IdleDecision::None));
-        IdleParkState::publish_cluster(&c0, None);
-        IdleParkState::publish_cluster(&c1, None);
     }
 
     /// A ring of one repeated kernel PC (region exits under jitv2) starts a
@@ -1226,7 +1107,7 @@ mod tests {
             }
             assert!(!matches!(st.update(&core), IdleDecision::Park));
             batches += 1;
-            if !st.probe_done(false) {
+            if !st.probe_done(&core, false) {
                 break;
             }
         }
@@ -1240,7 +1121,7 @@ mod tests {
         // the exits that started it are learned, and the run ends there.
         let idle = six_five_idle_pcs();
         assert!(matches!(drive(&mut st, &mut core, &idle), IdleDecision::Park));
-        assert!(!st.probe_done(true), "a learned signature ends the run");
+        assert!(!st.probe_done(&core, true), "a learned signature ends the run");
         assert!(st.knows_compiled_idle());
     }
 
@@ -1254,10 +1135,10 @@ mod tests {
         assert!(matches!(drive(&mut st, &mut core, &exits), IdleDecision::None));
         assert!(st.wants_probe());
         for _ in 0..3 {
-            assert!(st.probe_done(false));
+            assert!(st.probe_done(&core, false));
         }
         assert!(matches!(drive(&mut st, &mut core, &six_five_idle_pcs()), IdleDecision::Park));
-        assert!(st.probe_done(true), "no signature: the batches after the park probe on");
+        assert!(st.probe_done(&core, true), "no signature: the batches after the park probe on");
         assert!(!st.knows_compiled_idle());
     }
 
@@ -1288,13 +1169,13 @@ mod tests {
         assert!(matches!(drive_exits(&mut st, &mut core, &exits), IdleDecision::None));
         assert!(st.wants_probe());
         assert!(matches!(drive(&mut st, &mut core, &six_five_idle_pcs()), IdleDecision::Park));
-        assert!(!st.probe_done(true));
-        let before = KNOWN_PARKS.load(Ordering::Relaxed);
+        assert!(!st.probe_done(&core, true));
+        let before = core.parking.stats.known_parks.load(Ordering::Relaxed);
         assert!(
             matches!(drive_exits(&mut st, &mut core, &exits), IdleDecision::Park),
             "the learned exits are the idle loop"
         );
-        assert!(KNOWN_PARKS.load(Ordering::Relaxed) > before);
+        assert!(core.parking.stats.known_parks.load(Ordering::Relaxed) > before);
         assert!(!st.wants_probe(), "a known ring needs no probe");
         // A busy loop calling the same helper from elsewhere.
         let busy = [(helper, 0xffff_ffff_8820_0040u64), (helper + 0x40, 0xffff_ffff_8820_0040u64)];
@@ -1312,7 +1193,7 @@ mod tests {
         drive_exits(&mut st, &mut core, &exits);
         assert!(st.wants_probe());
         drive(&mut st, &mut core, &six_five_idle_pcs());
-        st.probe_done(true);
+        st.probe_done(&core, true);
         assert!(st.knows_compiled_idle());
         core.hot.cycles = 10;
         st.update(&core);
@@ -1461,7 +1342,6 @@ mod tests {
         // `pace` publishes this thread in the one global parker slot even when
         // it returns at once; take the lock so it cannot steal a concurrent
         // park test's slot.
-        let _one = PARK_TEST_LOCK.lock();
         let mut core = MipsCore::default();
         let running = AtomicBool::new(false);
         let before = core.hot.cycles;
@@ -1473,7 +1353,6 @@ mod tests {
     /// Pacing returns at once when an interrupt becomes deliverable.
     #[test]
     fn pace_returns_when_an_interrupt_is_deliverable() {
-        let _one = PARK_TEST_LOCK.lock();
         let mut core = MipsCore::default();
         core.cp0_status = STATUS_IE | (1 << (STATUS_IM_SHIFT + 7));
         core.cp0_cause = crate::mips_core::CAUSE_IP7; // unmasked IP7 pending
@@ -1505,7 +1384,6 @@ mod tests {
     /// loop gets to execute the guest again.
     #[test]
     fn pace_sleeps_one_slice_and_returns() {
-        let _one = PARK_TEST_LOCK.lock();
         let mut core = MipsCore::default();
         core.cp0_status = 0;
         let running = AtomicBool::new(true);
@@ -1519,16 +1397,16 @@ mod tests {
     /// readers keep seeing progress.
     #[test]
     fn pace_advances_guest_cycles_while_masked() {
-        let _one = PARK_TEST_LOCK.lock();
         let mut core = MipsCore::default();
         core.cp0_status = 0; // interrupts masked: the pace path
         let running = std::sync::Arc::new(AtomicBool::new(true));
         let stop = running.clone();
         let before = core.hot.cycles;
+        let pk = core.parking.clone();
         let stopper = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(5));
             stop.store(false, Ordering::SeqCst);
-            wake();
+            pk.wake();
         });
         IdleParkState::ready().pace(&mut core, &running);
         stopper.join().unwrap();
@@ -1555,7 +1433,6 @@ mod wake_tests {
     /// returning on the CPU thread. `raise_after` picks where in a slice the
     /// interrupt lands.
     fn delivery_latency(raise_after: Duration) -> Duration {
-        let _one = PARK_TEST_LOCK.lock();
         let mut core = MipsCore::default();
         core.cp0_status = STATUS_IE | (1 << (STATUS_IM_SHIFT + 7));
         core.cp0_compare = 1;
@@ -1564,12 +1441,13 @@ mod wake_tests {
         let raised = Arc::new(parking_lot::Mutex::new(None::<Instant>));
         let raised_tx = raised.clone();
 
+        let pk = core.parking.clone();
         let raiser = std::thread::spawn(move || {
             let p = ptr;
             std::thread::sleep(raise_after);
             *raised_tx.lock() = Some(Instant::now());
             unsafe { &*p.0 }.fetch_or(CAUSE_IP7 as u64, Ordering::SeqCst);
-            wake();
+            pk.wake();
         });
 
         let mut st = IdleParkState::default();
@@ -1593,26 +1471,26 @@ mod wake_tests {
     /// park must work, and end on a device interrupt, with Compare at zero.
     #[test]
     fn parks_and_wakes_with_compare_unarmed() {
-        let _one = PARK_TEST_LOCK.lock();
         let mut core = MipsCore::default();
         core.cp0_status = STATUS_IE | (1 << (STATUS_IM_SHIFT + 3));
         assert_eq!(core.cp0_compare, 0, "Compare is zero out of reset and stays so");
         let ptr = InterruptsPtr(&core.hot.interrupts as *const AtomicU64);
         let running = Arc::new(AtomicBool::new(true));
         let stop = running.clone();
-        let before = PARK_COUNT.load(Ordering::Relaxed);
+        let before = core.parking.stats.parks.load(Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
+        let pk = core.parking.clone();
         let raiser = std::thread::spawn(move || {
             let p = ptr;
             let t0 = Instant::now();
-            while !parked() && t0.elapsed() < Duration::from_secs(2) {
+            while !pk.any_parked() && t0.elapsed() < Duration::from_secs(2) {
                 std::thread::yield_now();
             }
             unsafe { &*p.0 }.fetch_or(crate::mips_core::CAUSE_IP4 as u64, Ordering::SeqCst);
-            wake();
+            pk.wake();
             if rx.recv_timeout(Duration::from_secs(2)).is_err() {
                 stop.store(false, Ordering::SeqCst);
-                wake();
+                pk.wake();
                 return false;
             }
             true
@@ -1620,7 +1498,7 @@ mod wake_tests {
         IdleParkState::default().park(&mut core, &running);
         let _ = tx.send(());
         assert!(raiser.join().unwrap(), "the park never saw the interrupt");
-        assert!(PARK_COUNT.load(Ordering::Relaxed) > before, "park returned without parking");
+        assert!(core.parking.stats.parks.load(Ordering::Relaxed) > before, "park returned without parking");
     }
 
     #[test]
@@ -1631,7 +1509,6 @@ mod wake_tests {
         // `ip & im` and slept through it for good; the deadline turns that
         // hang into a failure.
         use crate::mips_core::CAUSE_IP4;
-        let _one = PARK_TEST_LOCK.lock();
         let mut core = MipsCore::default();
         core.cp0_status = STATUS_IE | (1 << (STATUS_IM_SHIFT + 6));
         core.cp0_compare = 1;
@@ -1639,18 +1516,19 @@ mod wake_tests {
         let running = Arc::new(AtomicBool::new(true));
         let stop = running.clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        let pk = core.parking.clone();
         let raiser = std::thread::spawn(move || {
             let p = ptr;
             let t0 = Instant::now();
-            while !parked() && t0.elapsed() < Duration::from_secs(2) {
+            while !pk.any_parked() && t0.elapsed() < Duration::from_secs(2) {
                 std::thread::yield_now();
             }
             unsafe { &*p.0 }.fetch_or(CAUSE_IP4 as u64, Ordering::SeqCst);
-            wake();
+            pk.wake();
             // the deadline: release a park that never returns
             if rx.recv_timeout(Duration::from_secs(2)).is_err() {
                 stop.store(false, Ordering::SeqCst);
-                wake();
+                pk.wake();
                 return false;
             }
             true
@@ -1667,7 +1545,6 @@ mod wake_tests {
     /// An interrupt wake restores the long bound.
     #[test]
     fn a_park_with_no_interrupt_source_ends_and_then_slices() {
-        let _one = PARK_TEST_LOCK.lock();
         let mut core = MipsCore::default();
         core.cp0_status = STATUS_IE | (1 << (STATUS_IM_SHIFT + 4)) | (1 << (STATUS_IM_SHIFT + 6));
         let running = AtomicBool::new(true);
@@ -1693,7 +1570,6 @@ mod wake_tests {
     #[test]
     fn a_park_woken_by_a_masked_line_backs_off() {
         use crate::mips_core::CAUSE_IP4;
-        let _one = PARK_TEST_LOCK.lock();
 
         // Masked: only IP6 unmasked, IP4 pending.
         let mut core = MipsCore::default();
@@ -1729,7 +1605,6 @@ mod wake_tests {
     #[cfg(not(feature = "ci_clock"))]
     #[test]
     fn an_armed_compare_timer_ends_the_park() {
-        let _one = PARK_TEST_LOCK.lock();
         let mut core = MipsCore::default();
         core.cp0_status = STATUS_IE | (1 << (STATUS_IM_SHIFT + 7));
         core.set_timer_manager(Arc::new(crate::hptimer::TimerManager::new()));
@@ -1759,7 +1634,6 @@ mod wake_tests {
     #[cfg(feature = "ci_clock")]
     #[test]
     fn ci_clock_cycle_compare_threshold_ends_the_park() {
-        let _one = PARK_TEST_LOCK.lock();
         let mut core = MipsCore::default();
         core.cp0_status = STATUS_IE | (1 << (STATUS_IM_SHIFT + 7));
         core.cp0_compare = 1;
@@ -1790,16 +1664,10 @@ mod wake_tests {
         let mut c1 = MipsCore::default();
         c1.smp = true;
         c1.cpu_id = 1;
-        SEEN.fetch_or(0b11, Ordering::SeqCst);
-        IDLE.fetch_or(0b11, Ordering::SeqCst);
-        KICKED.store(0, Ordering::SeqCst);
+        c1.parking = c0.parking.clone();
+        c0.parking.seen.fetch_or(0b11, Ordering::SeqCst);
+        c0.parking.idle.fetch_or(0b11, Ordering::SeqCst);
         (c0, c1)
-    }
-
-    fn smp_pair_done() {
-        SEEN.fetch_and(!0b11, Ordering::SeqCst);
-        IDLE.fetch_and(!0b11, Ordering::SeqCst);
-        KICKED.store(0, Ordering::SeqCst);
     }
 
     /// With every CPU idle a multiprocessor's park no longer ends after a
@@ -1807,17 +1675,17 @@ mod wake_tests {
     /// either, and a kick from another CPU ends it at once.
     #[test]
     fn an_all_idle_multiprocessor_park_sleeps_until_kicked() {
-        let _one = PARK_TEST_LOCK.lock();
         let (mut c0, c1) = smp_pair();
         let running = AtomicBool::new(true);
-        let kicks = PARK_WAKE_KICK.load(Ordering::Relaxed);
+        let kicks = c0.parking.stats.wake_kick.load(Ordering::Relaxed);
+        let pk = c0.parking.clone();
         let kicker = std::thread::spawn(move || {
             let t0 = Instant::now();
-            while !parked() && t0.elapsed() < Duration::from_secs(2) {
+            while !pk.any_parked() && t0.elapsed() < Duration::from_secs(2) {
                 std::thread::yield_now();
             }
             std::thread::sleep(Duration::from_millis(2));
-            wake();
+            pk.wake();
             std::thread::sleep(Duration::from_millis(2));
             let at = Instant::now();
             kick_peers(&c1);
@@ -1827,29 +1695,26 @@ mod wake_tests {
         IdleParkState::ready().park(&mut c0, &running);
         let returned = Instant::now();
         let kicked_at = kicker.join().unwrap();
-        smp_pair_done();
         assert!(returned >= kicked_at, "the park ended {:?} before the kick", kicked_at - returned);
         assert!(returned - t0 >= Duration::from_millis(4), "the park ended after {:?}", returned - t0);
         assert!(returned - kicked_at < Duration::from_millis(5), "the kick took {:?}", returned - kicked_at);
-        assert!(PARK_WAKE_KICK.load(Ordering::Relaxed) > kicks);
+        assert!(c0.parking.stats.wake_kick.load(Ordering::Relaxed) > kicks);
     }
 
     /// A park that follows an interrupt handler kicks the other CPUs; one
     /// that follows only a poll of the idle loop does not.
     #[test]
     fn parking_after_an_interrupt_kicks_the_others() {
-        let _one = PARK_TEST_LOCK.lock();
         let (mut c0, _c1) = smp_pair();
         let stopped = AtomicBool::new(false);
         let mut st = IdleParkState::ready();
         st.park(&mut c0, &stopped);
-        KICKED.store(0, Ordering::SeqCst);
+        c0.parking.kicked.store(0, Ordering::SeqCst);
         st.park(&mut c0, &stopped);
-        assert_eq!(KICKED.load(Ordering::SeqCst) & 0b10, 0, "a poll's park must not kick");
+        assert_eq!(c0.parking.kicked.load(Ordering::SeqCst) & 0b10, 0, "a poll's park must not kick");
         c0.irqs_taken += 1;
         st.park(&mut c0, &stopped);
-        let kicked = KICKED.load(Ordering::SeqCst);
-        smp_pair_done();
+        let kicked = c0.parking.kicked.load(Ordering::SeqCst);
         assert_ne!(kicked & 0b10, 0, "the park after a handler must kick CPU 1");
         assert_eq!(kicked & 0b01, 0, "a CPU does not kick itself");
     }
@@ -1905,17 +1770,17 @@ mod retired_tests {
     /// The real pacing path, run until a stopper ends it.
     #[test]
     fn pace_leaves_retired_alone() {
-        let _one = PARK_TEST_LOCK.lock();
         let mut core = MipsCore::default();
         core.cp0_status = 0; // interrupts masked: the pace path
         core.hot.cycles = 7;
         let p = ptr(&core);
         let running = std::sync::Arc::new(AtomicBool::new(true));
         let stop = running.clone();
+        let pk = core.parking.clone();
         let stopper = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(5));
             stop.store(false, Ordering::SeqCst);
-            wake();
+            pk.wake();
         });
         IdleParkState::ready().pace(&mut core, &running);
         stopper.join().unwrap();

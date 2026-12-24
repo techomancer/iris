@@ -536,6 +536,8 @@ struct IocState {
     /// executor lives in a top-level `Arc<Mutex<...>>` that outlives every
     /// device, including this one).
     interrupts: Option<*const AtomicU64>,
+    /// The machine's parking, which a raised line wakes the CPU through.
+    parking: Option<std::sync::Arc<crate::cpu::smp::Parking>>,
 }
 
 // Safety: `interrupts` points into the CPU executor's MipsCore, which
@@ -647,6 +649,7 @@ impl Ioc {
             reset_reg: 0,
             write_reg: 0,
             interrupts: None,
+            parking: None,
         }));
 
         let serial_irq = IrqLine::new(Arc::new(IocInputs(state.clone())), IocInterrupt::Serial.line());
@@ -708,8 +711,10 @@ impl Ioc {
         self.state.lock().gen_cntl_retrace_ack = on;
     }
 
-    pub fn set_interrupts(&self, interrupts: *const AtomicU64) {
-        self.state.lock().interrupts = Some(interrupts);
+    pub fn set_interrupts(&self, irq: crate::cpu::smp::CpuIrq) {
+        let mut s = self.state.lock();
+        s.interrupts = Some(irq.word);
+        s.parking = Some(irq.parking);
     }
 
     /// Bit assignments and IRQ source wiring are identical for guinness
@@ -1301,7 +1306,9 @@ impl IocState {
             if set_mask != 0 {
                 interrupts.fetch_or(set_mask, Ordering::SeqCst);
                 #[cfg(feature = "idle-pause")]
-                crate::cpu::idle_park::wake();
+                if let Some(p) = &self.parking {
+                    p.wake();
+                }
             }
             if clear_mask != 0 {
                 interrupts.fetch_and(!clear_mask, Ordering::SeqCst);
@@ -1499,7 +1506,7 @@ mod tests {
 
         let ioc = Ioc::new(&Arc::new(TimerManager::new()), false);
         let word = AtomicU64::new(u64::MAX); // every line pending, including the CPU's
-        ioc.set_interrupts(&word);
+        ioc.set_interrupts(crate::cpu::smp::CpuIrq::solo(&word));
         ioc.power_on();
 
         assert_eq!(word.load(Ordering::SeqCst), !IOC_OWNED_LINES,
@@ -1560,7 +1567,7 @@ mod tests {
     fn cpu_line_stays_up_while_one_slot_asserts() {
         let ioc = Ioc::new(&Arc::new(TimerManager::new()), false);
         let word = Box::leak(Box::new(AtomicU64::new(0)));
-        ioc.set_interrupts(word);
+        ioc.set_interrupts(crate::cpu::smp::CpuIrq::solo(word));
         ioc.state.lock().l0_mask = l0_regs::FIFO_FULL;
         ioc.set_interrupt(IocInterrupt::GioSgFifo, true);
         ioc.set_interrupt(IocInterrupt::GioS0Fifo, true);

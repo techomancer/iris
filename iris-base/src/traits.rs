@@ -102,6 +102,14 @@ impl CodeKey {
     }
 }
 
+/// Most CPUs one machine can have: the size of every per-CPU table and the
+/// width of the per-CPU bit masks (`smp::Parking`), one `u64` each. A machine
+/// holds fewer: each profile's own limit (its node boards' sockets times its
+/// node count, HEART's four processor ports) is at most this. Snapshots save
+/// per-CPU lists at the machine's own CPU count, so raising this changes no
+/// snapshot format.
+pub const MAX_CPUS: usize = 64;
+
 /// The page compiled code is kept and invalidated by, and the granularity of
 /// the per-page generation counters memory keeps for it. JIT v2 keys pages by
 /// PFN at this size (`jitv2::PAGE_SIZE`).

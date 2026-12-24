@@ -196,8 +196,8 @@ fn a_restart_reaches_the_machines_receiver_and_a_soft_reset_the_processor() {
     let (tx, rx) = crate::traits::MachineEvents::channel(4);
     hub.set_event_sender(tx);
     let words = [AtomicU64::new(0), AtomicU64::new(0)];
-    hub.pi.set_cpu_interrupts(0, &words[0]);
-    hub.pi.set_cpu_interrupts(1, &words[1]);
+    hub.pi.set_cpu_interrupts(0, crate::cpu::smp::CpuIrq::solo(&words[0]));
+    hub.pi.set_cpu_interrupts(1, crate::cpu::smp::CpuIrq::solo(&words[1]));
     // Enable and NMI are stored and reach nothing.
     hub.write64(regs::PI_CPU_ENABLE_B::OFFSET, 0);
     hub.write64(regs::PI_NMI_B::OFFSET, 1);
@@ -673,8 +673,8 @@ fn a_port_reset_stops_every_processor_until_the_machine_is_at_power_on() {
     use crate::cpu::smp::{ParkSlot, World, HOLD_RESET, HOST_PARK_BIT};
     let hub = hub(2, 3);
     let words = [AtomicU64::new(0), AtomicU64::new(0)];
-    let slots: Vec<_> = words.iter().enumerate().map(|(n, w)| Arc::new(ParkSlot::new(n as u8, w))).collect();
     let world = Arc::new(World::new());
+    let slots: Vec<_> = words.iter().enumerate().map(|(n, w)| Arc::new(ParkSlot::new(n as u8, w, world.parking().clone()))).collect();
     world.set_slots(slots.clone());
     let (tx, rx) = crate::traits::MachineEvents::channel(4);
     tx.set_cpus(world);
@@ -701,8 +701,8 @@ fn a_port_reset_stops_every_processor_until_the_machine_is_at_power_on() {
 fn a_reset_holds_the_processors_only_while_a_reset_can_follow() {
     use crate::cpu::smp::{ParkSlot, World, HOLD_RESET};
     let word = AtomicU64::new(0);
-    let slot = Arc::new(ParkSlot::new(0, &word));
     let world = Arc::new(World::new());
+    let slot = Arc::new(ParkSlot::new(0, &word, world.parking().clone()));
     world.set_slots(vec![slot.clone()]);
     let (tx, rx) = crate::traits::MachineEvents::channel(4);
     tx.set_cpus(world.clone());

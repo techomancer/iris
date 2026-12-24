@@ -24,7 +24,13 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use crate::clock::Clock;
-use crate::cpu::smp::{current_cpu, ParkSlot, HOLD_HEART, MAX_CPUS};
+use crate::cpu::smp::{current_cpu, CpuIrq, ParkSlot, Parking, HOLD_HEART};
+
+/// Processors HEART serves: it has four processor ports, each with its own
+/// interrupt mask register (IMR0..3) and disable bit in MODE. The Octane
+/// fits two (`MachineProfile::max_cpus`).
+pub const HEART_CPUS: usize = 4;
+const _: () = assert!(HEART_CPUS <= crate::traits::MAX_CPUS);
 use crate::dev::w1;
 use crate::devlog::LogModule;
 use crate::snapshot::{field, field_bool, field_u32, field_u32s, field_u64, field_u64s, StateTable};
@@ -104,7 +110,7 @@ struct Regs {
     onewire_level: bool,
     onewire_busy: bool,
     /// The levels last driven onto each processor's IP2..IP6.
-    out: [u8; MAX_CPUS],
+    out: [u8; HEART_CPUS],
 }
 
 impl Regs {
@@ -133,7 +139,7 @@ impl Regs {
             onewire_deadline_ns: 0,
             onewire_level: false,
             onewire_busy: false,
-            out: [0; MAX_CPUS],
+            out: [0; HEART_CPUS],
         }
     }
 
@@ -195,9 +201,11 @@ pub struct Heart {
     cfg: HeartConfig,
     clock: Clock,
     /// Each CPU's interrupt word (`MipsCore`'s), once the machine has it.
-    cpu_irq: [AtomicPtr<AtomicU64>; MAX_CPUS],
+    cpu_irq: [AtomicPtr<AtomicU64>; HEART_CPUS],
     /// Where the MODE register's disable bits hold each CPU.
-    cpu_park: Mutex<[Option<Arc<ParkSlot>>; MAX_CPUS]>,
+    cpu_park: Mutex<[Option<Arc<ParkSlot>>; HEART_CPUS]>,
+    /// The machine's parking, which a raised line wakes the CPUs through.
+    parking: std::sync::OnceLock<Arc<Parking>>,
     /// The guest asked for a software reset.
     reset_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Where descriptor writes go: the machine points it at
@@ -225,6 +233,7 @@ impl Heart {
             clock,
             cpu_irq: std::array::from_fn(|_| AtomicPtr::new(std::ptr::null_mut())),
             cpu_park: Mutex::new(Default::default()),
+            parking: std::sync::OnceLock::new(),
             reset_hook: Mutex::new(None),
             memcfg_hook: Mutex::new(None),
             mlan: Mutex::new(w1::Bus::new()),
@@ -243,14 +252,15 @@ impl Heart {
     /// (`MipsCpu::interrupts_ptr`). HEART's five outputs, levels 0 to 4,
     /// are the CPU's IP2 to IP6 (Cause bits 10 to 14); HEART touches no
     /// other bit. The word must outlive this HEART.
-    pub fn set_interrupts(&self, word: *const AtomicU64) {
-        self.set_cpu_interrupts(0, word);
+    pub fn set_interrupts(&self, irq: CpuIrq) {
+        self.set_cpu_interrupts(0, irq);
     }
 
     /// [`Self::set_interrupts`] for processor `cpu`.
-    pub fn set_cpu_interrupts(&self, cpu: usize, word: *const AtomicU64) {
+    pub fn set_cpu_interrupts(&self, cpu: usize, irq: CpuIrq) {
         let r = self.regs.lock();
-        self.cpu_irq[cpu].store(word as *mut AtomicU64, Ordering::Release);
+        let _ = self.parking.set(irq.parking);
+        self.cpu_irq[cpu].store(irq.word as *mut AtomicU64, Ordering::Release);
         // Publish the levels as they stand into the new word.
         self.drive(cpu, 0x1f, r.out[cpu]);
     }
@@ -352,7 +362,9 @@ impl Heart {
         if set != 0 {
             word.fetch_or(set, Ordering::SeqCst);
             #[cfg(feature = "idle-pause")]
-            crate::cpu::idle_park::wake();
+            if let Some(p) = self.parking.get() {
+                p.wake();
+            }
         }
         if clear != 0 {
             word.fetch_and(!clear, Ordering::SeqCst);
@@ -853,7 +865,7 @@ impl Saveable for Heart {
             out,
         };
         // Clear what HEART drove before the load, then drive the loaded levels.
-        let driven = std::mem::replace(&mut r.out, [0; MAX_CPUS]);
+        let driven = std::mem::replace(&mut r.out, [0; HEART_CPUS]);
         for (cpu, &levels) in driven.iter().enumerate().take(self.cfg.cpus as usize) {
             self.drive(cpu, levels, 0);
         }
@@ -910,9 +922,10 @@ mod tests {
         cfg.cpus = 2;
         let h = Heart::new(cfg, Clock::stepped());
         let words = Box::new([AtomicU64::new(0), AtomicU64::new(0)]);
-        let slots = [Arc::new(ParkSlot::new(0, &words[0])), Arc::new(ParkSlot::new(1, &words[1]))];
+        let parking = Arc::new(Parking::new());
+        let slots = [Arc::new(ParkSlot::new(0, &words[0], parking.clone())), Arc::new(ParkSlot::new(1, &words[1], parking.clone()))];
         for cpu in 0..2 {
-            h.set_cpu_interrupts(cpu, &words[cpu]);
+            h.set_cpu_interrupts(cpu, CpuIrq { word: &words[cpu], parking: parking.clone() });
             h.set_cpu_park(cpu, slots[cpu].clone());
         }
         TwoCpus { h, words, slots }
@@ -1144,7 +1157,7 @@ mod tests {
         // Pending before the CPU exists: published when the word arrives.
         wq(h, 0x10000, u64::MAX);
         h.set_line(5, true);
-        h.set_interrupts(&word);
+        h.set_interrupts(CpuIrq { word: &word, parking: Arc::new(Parking::new()) });
         assert_eq!(word.load(Ordering::SeqCst), others | ip(2), "level 0 is IP2");
         for (vector, n) in [(20u32, 3u32), (40, 4), (50, 5), (60, 6)] {
             h.set_line(vector, true);

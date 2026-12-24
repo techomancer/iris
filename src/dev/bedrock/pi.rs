@@ -177,6 +177,8 @@ pub(super) struct Pi {
     error_cause: [AtomicU64; 2],
     /// Each slot's processor's interrupt word, null for an empty slot.
     words: [AtomicPtr<AtomicU64>; 2],
+    /// The machine's parking, which a raised line wakes the processors through.
+    parking: std::sync::OnceLock<Arc<crate::cpu::smp::Parking>>,
     /// Each slot's IP2..IP6 as last written, held across an input change and its publish so levels
     /// arrive in order.
     out: Mutex<[u64; 2]>,
@@ -218,6 +220,7 @@ impl Pi {
             error_summary: AtomicU64::new(0),
             error_cause: Default::default(),
             words: Default::default(),
+            parking: std::sync::OnceLock::new(),
             out: Mutex::new([0; 2]),
             origin: AtomicU64::new(now / TICK),
             seen: AtomicU64::new(0),
@@ -255,7 +258,10 @@ impl Pi {
     }
     /// Where slot `slot`'s IP2..IP6 go, or nowhere for a null `word`. Taken under `out`,
     /// so a clear waits out a publish already writing the old word.
-    pub(super) fn set_word(&self, slot: usize, word: *const AtomicU64) {
+    pub(super) fn set_word(&self, slot: usize, word: *const AtomicU64, parking: Option<&Arc<crate::cpu::smp::Parking>>) {
+        if let Some(p) = parking {
+            let _ = self.parking.set(p.clone());
+        }
         let mut out = self.out.lock();
         self.words[slot].store(word as *mut AtomicU64, SeqCst);
         // SAFETY: `Bedrock::set_cpu_interrupts`'s contract: a word given here
@@ -332,7 +338,9 @@ impl Pi {
             if set != 0 {
                 word.fetch_or(set << CAUSE_IP2, SeqCst);
                 #[cfg(feature = "idle-pause")]
-                crate::cpu::idle_park::wake();
+                if let Some(p) = self.parking.get() {
+                    p.wake();
+                }
             }
             if clear != 0 {
                 word.fetch_and(!(clear << CAUSE_IP2), SeqCst);

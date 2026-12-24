@@ -8062,7 +8062,7 @@ mod tests {
         exec.core.pc = 0xffff_ffff_8000_1000;
         let jit = exec.jitv2.clone();
         let cpu = Arc::new(crate::mips_exec::MipsCpu::new(exec));
-        let world = crate::smp::World::new();
+        let world = crate::smp::World::with_parking(cpu.park_slot().parking().clone());
         world.set_slots(vec![cpu.park_slot()]);
         let page = || {
             let mut jit = jit.lock();
@@ -8197,8 +8197,9 @@ mod tests {
     #[test]
     fn a_monitor_step_after_a_remap_still_steps() {
         let cpu = nop_cpu();
-        let world = crate::smp::World::new();
-        world.set_slots(vec![crate::mips_exec::CpuDevice::park_slot(&cpu)]);
+        let slot = crate::mips_exec::CpuDevice::park_slot(&cpu);
+        let world = crate::smp::World::with_parking(slot.parking().clone());
+        world.set_slots(vec![slot]);
         world.layout_changed();
         let (r, out) = mon(&cpu, "step 2");
         assert!(r.is_ok(), "{:?}", r);
@@ -8537,7 +8538,7 @@ mod tests {
     #[cfg(feature = "idle-pause")]
     #[test]
     fn idle_park_wakes_for_an_interrupt_masked_by_a_raised_spl() {
-        use crate::idle_park::{parked, wake, IdleParkState, PARK_TEST_LOCK};
+        use crate::idle_park::IdleParkState;
         use crate::mips_core::{CAUSE_IP4, STATUS_EXL, STATUS_IE, STATUS_IM_SHIFT};
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
         use std::sync::mpsc::channel;
@@ -8568,13 +8569,15 @@ mod tests {
         struct Ptr(*const AtomicU64);
         unsafe impl Send for Ptr {}
 
-        let _one = PARK_TEST_LOCK.lock(); // (one parker at a time)
+        let parking = std::sync::Arc::new(crate::smp::Parking::new());
+        let cpu_parking = parking.clone();
         let running = std::sync::Arc::new(AtomicBool::new(true));
         let (ptr_tx, ptr_rx) = channel::<Ptr>();
         let (done_tx, done_rx) = channel::<Result<u32, u64>>();
         let run = running.clone();
         let cpu = std::thread::spawn(move || {
             let (mut exec, mem) = create_executor();
+            exec.core.parking = cpu_parking;
             // the loop
             let mut a = loop_pa;
             let mut put = |w: u32| { mem.set_word(a, w); a += 4; };
@@ -8633,11 +8636,11 @@ mod tests {
         let p = ptr_rx.recv().unwrap();
         // the guest parked in the masked stretch: now the timer
         let t0 = std::time::Instant::now();
-        while !parked() && t0.elapsed() < Duration::from_secs(5) {
+        while !parking.any_parked() && t0.elapsed() < Duration::from_secs(5) {
             std::thread::yield_now();
         }
         unsafe { &*p.0 }.fetch_or(CAUSE_IP4 as u64, Ordering::SeqCst);
-        wake();
+        parking.wake();
         let got = match done_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(r) => r,
             Err(_) => {

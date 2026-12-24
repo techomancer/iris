@@ -359,10 +359,10 @@ impl Bedrock {
     /// Where CPU `cpu`'s IP2..IP6 go: Cause bits 10-14 of its interrupt word, from its slot. The
     /// word must outlive every publishing thread: stop them, call [`Self::clear_cpu_interrupts`],
     /// then free it.
-    pub fn set_cpu_interrupts(&self, cpu: usize, word: *const AtomicU64) {
+    pub fn set_cpu_interrupts(&self, cpu: usize, irq: crate::cpu::smp::CpuIrq) {
         if let Some((interface, slot)) = self.processors.slot_of(cpu) {
             let pi = &self.pi[usize::from(interface)];
-            pi.set_word(slot, word);
+            pi.set_word(slot, irq.word, Some(&irq.parking));
             pi.publish(&self.levels);
         }
     }
@@ -371,7 +371,7 @@ impl Bedrock {
     pub fn clear_cpu_interrupts(&self) {
         for pi in &self.pi {
             for slot in 0..2 {
-                pi.set_word(slot, std::ptr::null());
+                pi.set_word(slot, std::ptr::null(), None);
             }
         }
     }

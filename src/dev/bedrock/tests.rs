@@ -589,7 +589,7 @@ impl Rig {
         let (events, receiver) = crate::traits::MachineEvents::channel(1024);
         let chip = Bedrock::new(BedrockConfig { processors, events: Some(events), ..test_config(&timers) }).unwrap();
         let word = Arc::new(AtomicU64::new(0));
-        chip.set_cpu_interrupts(0, &*word);
+        chip.set_cpu_interrupts(0, crate::cpu::smp::CpuIrq { word: &*word, parking: Arc::new(crate::cpu::smp::Parking::new()) });
         chip.start();
         let regs = chip.registers();
         Self { chip, clock, word, regs, events: parking_lot::Mutex::new(receiver) }

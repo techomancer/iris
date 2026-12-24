@@ -45,7 +45,7 @@ within seconds. Without `idle-pause` an idle guest burns one host core per CPU.
   idle batch parks again (cheap slices); a handler or a woken thread runs on.
   This rule applies to a uniprocessor too.
 - On a multiprocessor a CPU parks only where another CPU's idle-looking
-  cluster (`IDLE_CLUSTER`) lies within `SHARED_LOOP_BYTES` (2 KiB) of its
+  cluster (`Parking::clusters`, the machine's) lies within `SHARED_LOOP_BYTES` (2 KiB) of its
   own (`alone` in `idle status` counts the refusals). The idle loop is one
   piece of kernel code every idle CPU runs; a busy kernel loop that passes
   the window test runs on one CPU alone. Found with the kernel's

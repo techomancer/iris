@@ -33,7 +33,7 @@ impl Fixture {
         pi.start();
         let lines = Arc::new(Lines::default());
         for (slice, word) in lines.0.iter().enumerate() {
-            pi.set_cpu_interrupts(slice, word);
+            pi.set_cpu_interrupts(slice, crate::cpu::smp::CpuIrq::solo(word));
         }
         Self { pi, clock, lines, effects: Mutex::default() }
     }
@@ -886,7 +886,8 @@ fn a_failed_read_sets_the_error_pending_bit_a_store_of_ones_clears() {
 fn a_slice_polling_the_others_comparator_is_held_until_both_have_seen_the_code() {
     use crate::cpu::smp::{set_current_cpu, ParkSlot, HOLD_RENDEZVOUS};
     let t = Fixture::new(2);
-    let slots = [0, 1].map(|n| Arc::new(ParkSlot::new(n as u8, &t.lines.0[n])));
+    let parking = Arc::new(crate::cpu::smp::Parking::new());
+    let slots = [0, 1].map(|n| Arc::new(ParkSlot::new(n as u8, &t.lines.0[n], parking.clone())));
     let cycles = [0, 1].map(|_| Arc::new(AtomicU64::new(0)));
     t.pi.set_pair(pair(&slots, &cycles));
     let held = |n: usize| slots[n].holds() & HOLD_RENDEZVOUS != 0;
@@ -947,7 +948,8 @@ fn a_slice_polling_the_others_comparator_is_held_until_both_have_seen_the_code()
 fn a_hold_ends_when_the_other_slice_has_retired_enough_cycles() {
     use crate::cpu::smp::{set_current_cpu, ParkSlot, HOLD_RENDEZVOUS};
     let t = Fixture::new(2);
-    let slots = [0, 1].map(|n| Arc::new(ParkSlot::new(n as u8, &t.lines.0[n])));
+    let parking = Arc::new(crate::cpu::smp::Parking::new());
+    let slots = [0, 1].map(|n| Arc::new(ParkSlot::new(n as u8, &t.lines.0[n], parking.clone())));
     let cycles = [0, 1].map(|_| Arc::new(AtomicU64::new(0)));
     t.pi.set_pair(pair(&slots, &cycles));
     let held = |n: usize| slots[n].holds() & HOLD_RENDEZVOUS != 0;
@@ -988,7 +990,8 @@ fn pair(slots: &[Arc<crate::cpu::smp::ParkSlot>; 2], cycles: &[Arc<AtomicU64>; 2
 fn slice_b_waits_for_a_to_publish_after_the_match() {
     use crate::cpu::smp::{set_current_cpu, ParkSlot, HOLD_RENDEZVOUS};
     let t = Fixture::new(2);
-    let slots = [0, 1].map(|n| Arc::new(ParkSlot::new(n as u8, &t.lines.0[n])));
+    let parking = Arc::new(crate::cpu::smp::Parking::new());
+    let slots = [0, 1].map(|n| Arc::new(ParkSlot::new(n as u8, &t.lines.0[n], parking.clone())));
     let cycles = [0, 1].map(|_| Arc::new(AtomicU64::new(0)));
     t.pi.set_pair(pair(&slots, &cycles));
     let held = |n: usize| slots[n].holds() & HOLD_RENDEZVOUS != 0;
@@ -1023,7 +1026,8 @@ fn slice_b_waits_for_a_to_publish_after_the_match() {
 fn an_early_flag_word_store_does_not_publish() {
     use crate::cpu::smp::{set_current_cpu, ParkSlot, HOLD_RENDEZVOUS};
     let t = Fixture::new(2);
-    let slots = [0, 1].map(|n| Arc::new(ParkSlot::new(n as u8, &t.lines.0[n])));
+    let parking = Arc::new(crate::cpu::smp::Parking::new());
+    let slots = [0, 1].map(|n| Arc::new(ParkSlot::new(n as u8, &t.lines.0[n], parking.clone())));
     let cycles = [0, 1].map(|_| Arc::new(AtomicU64::new(0)));
     t.pi.set_pair(pair(&slots, &cycles));
     let held = |n: usize| slots[n].holds() & HOLD_RENDEZVOUS != 0;

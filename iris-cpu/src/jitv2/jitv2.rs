@@ -92,8 +92,13 @@ pub struct CpuBuses {
 /// page is keyed by the memory behind it, which each CPU may reach at its own
 /// address, so a compile reads the bytes at one CPU's address through that
 /// CPU's bus.
-#[derive(Default)]
 pub struct CodeBuses(parking_lot::RwLock<[Option<CpuBuses>; POOL_CPUS]>);
+
+impl Default for CodeBuses {
+    fn default() -> Self {
+        Self(parking_lot::RwLock::new(std::array::from_fn(|_| None)))
+    }
+}
 
 impl CodeBuses {
     /// One CPU, number 0, that fetches everything through `bus`.
@@ -117,7 +122,7 @@ impl CodeBuses {
 
     /// Let go of every bus (the machine is going away).
     pub fn clear(&self) {
-        *self.0.write() = Default::default();
+        *self.0.write() = std::array::from_fn(|_| None);
     }
 
     /// A bus and the address on it where `page`'s bytes are right now:
@@ -977,12 +982,6 @@ pub struct PhysicalCodePage {
     /// ([`CodeKey`]), the same for every CPU and through every remap.
     /// [`CodeKey::NONE`] while the slot is unclaimed.
     pub key: CodeKey,
-    /// Where each CPU that shares the pool last reached this page, by the
-    /// CPU's number in the pool: `frame << 1 | uncached`, or `NO_ADDR`. A
-    /// compile reads the bytes there through that CPU's bus
-    /// ([`CodeBuses::locate`]). A remap can leave one stale; nothing trusts it
-    /// without asking the bus for the key there again.
-    addr: [AtomicU32; POOL_CPUS],
     /// The page's 1024 words in its bank's own storage
     /// ([`crate::traits::CodePage::words`]), where a compile reads them, or
     /// null for a bank that hands none out: then the compile reads through a
@@ -1432,6 +1431,12 @@ pub struct PhysicalCodePage {
     /// last compile's set, 4 = a used word differs, 5 = gen moved, 6 =
     /// entry_gen ahead, 7 = killed since the snapshot.
     pub last_skip_reject: std::sync::atomic::AtomicU8,
+    /// Where each CPU that shares the pool last reached this page, by the
+    /// CPU's number in the pool: `frame << 1 | uncached`, or `NO_ADDR`. A
+    /// compile reads the bytes there through that CPU's bus
+    /// ([`CodeBuses::locate`]). A remap can leave one stale; nothing trusts it
+    /// without asking the bus for the key there again.
+    addr: [AtomicU32; POOL_CPUS],
 }
 
 /// What a successful compile of a page looked at, recorded so the next
@@ -6585,7 +6590,7 @@ mod tests {
             let dev: Arc<dyn BusDevice> = Arc::new(FakeDevice(AtomicU64::new(0)));
             let jit = Arc::new(Mutex::new(Jitv2::new(4)));
             let word = Arc::new(AtomicU64::new(0));
-            let slot = Arc::new(crate::smp::ParkSlot::new(0, Arc::as_ptr(&word)));
+            let slot = Arc::new(crate::smp::ParkSlot::new(0, Arc::as_ptr(&word), Arc::new(crate::smp::Parking::new())));
             let world = Arc::new(crate::smp::World::solo(slot.clone()));
             let cpu = FlushingCpu::start(jit.clone(), Some(world.clone()), dev.clone(), word.clone(), slot);
             let cpu_device: Arc<dyn Device> = cpu.clone();

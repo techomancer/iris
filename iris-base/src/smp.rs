@@ -16,17 +16,13 @@
 //! compiled code it was in ([`World::retire_code`]).
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
 
-/// Most CPUs one machine runs: two node boards of four (two C-bricks). HEART
-/// has slots for four (IRIX's Octane kernel and PROM use two) and a Tezro
-/// holds four. Per-CPU tables size to it. The CPU ids it bounds also index the
-/// idle parker's `u8` masks, one bit each, so eight is as far as those go.
-pub const MAX_CPUS: usize = 8;
+pub use crate::traits::MAX_CPUS;
 
 /// Bit of `MipsCore::hot.interrupts` asking the CPU to stop: it retires
 /// nothing more and parks at its next batch boundary. Bit 63 is the
@@ -94,6 +90,8 @@ pub struct ParkSlot {
     /// The CPU that parks here; a CPU number is not a slot index.
     cpu: u8,
     word: *const AtomicU64,
+    /// The machine's parking, which a hold wakes the CPU through.
+    parking: Arc<Parking>,
     /// A CPU thread exists for this CPU. A stopped CPU counts as parked.
     active: AtomicBool,
     state: Mutex<SlotState>,
@@ -107,8 +105,14 @@ unsafe impl Sync for ParkSlot {}
 
 impl ParkSlot {
     /// `word` must outlive the slot.
-    pub fn new(cpu: u8, word: *const AtomicU64) -> Self {
-        Self { cpu, word, active: AtomicBool::new(false), state: Mutex::new(SlotState::default()), changed: Condvar::new() }
+    pub fn new(cpu: u8, word: *const AtomicU64, parking: Arc<Parking>) -> Self {
+        assert!((cpu as usize) < MAX_CPUS, "CPU {cpu}: a machine has at most {MAX_CPUS}");
+        Self { cpu, word, parking, active: AtomicBool::new(false), state: Mutex::new(SlotState::default()), changed: Condvar::new() }
+    }
+
+    /// The machine's parking this CPU sleeps in.
+    pub fn parking(&self) -> &Arc<Parking> {
+        &self.parking
     }
 
     fn word(&self) -> &AtomicU64 {
@@ -122,7 +126,7 @@ impl ParkSlot {
         s.holds |= why;
         self.word().fetch_or(HOST_PARK_BIT, Ordering::SeqCst);
         #[cfg(feature = "idle-pause")]
-        wake();
+        self.parking.wake();
     }
 
     /// Drop one reason to stop, saying whether it was posted. The CPU
@@ -198,27 +202,51 @@ impl ParkSlot {
 ///
 /// A CPU belongs to one `World`: two would both hold it with
 /// [`HOLD_WORLD`], and either one's release would let it run under the other.
-#[derive(Default)]
 pub struct World {
     slots: OnceLock<Vec<Arc<ParkSlot>>>,
     leader: Mutex<()>,
+    /// Where the machine's CPUs sleep while idle; every slot's parking.
+    parking: Arc<Parking>,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl World {
+    /// A machine's world, with parking of its own. Build its CPUs with
+    /// [`Self::parking`].
     pub fn new() -> Self {
-        Self::default()
+        Self { slots: OnceLock::new(), leader: Mutex::new(()), parking: Arc::new(Parking::new()) }
     }
 
     /// The world of one CPU that shares its compile pool with no other. Its
     /// own flushes and its pool's then take turns as a machine's CPUs do.
     pub fn solo(slot: Arc<ParkSlot>) -> Self {
-        let world = Self::default();
+        let world = Self { slots: OnceLock::new(), leader: Mutex::new(()), parking: slot.parking.clone() };
         world.set_slots(vec![slot]);
         world
     }
 
-    /// The machine's CPUs, once they exist.
+    /// A world whose CPUs were built with `parking`.
+    pub fn with_parking(parking: Arc<Parking>) -> Self {
+        Self { slots: OnceLock::new(), leader: Mutex::new(()), parking }
+    }
+
+    /// The parking the machine's CPUs and the devices that raise their
+    /// interrupts share.
+    pub fn parking(&self) -> &Arc<Parking> {
+        &self.parking
+    }
+
+    /// The machine's CPUs, once they exist. Each must have been built with
+    /// this world's parking, or a device's wake would miss it.
     pub fn set_slots(&self, slots: Vec<Arc<ParkSlot>>) {
+        for s in &slots {
+            assert!(Arc::ptr_eq(&s.parking, &self.parking), "CPU {} was built with another machine's parking", s.cpu);
+        }
         let _ = self.slots.set(slots);
     }
 
@@ -335,8 +363,59 @@ mod tests {
     }
 
     fn slot(cpu: u8) -> (Arc<ParkSlot>, Arc<AtomicU64>) {
+        slot_in(&Arc::new(Parking::new()), cpu)
+    }
+
+    fn slot_in(parking: &Arc<Parking>, cpu: u8) -> (Arc<ParkSlot>, Arc<AtomicU64>) {
         let word = Arc::new(AtomicU64::new(0));
-        (Arc::new(ParkSlot::new(cpu, Arc::as_ptr(&word))), word)
+        (Arc::new(ParkSlot::new(cpu, Arc::as_ptr(&word), parking.clone())), word)
+    }
+
+    /// Two machines in one process park apart: one's wake leaves the
+    /// other's parked CPU asleep, and its own wakes it.
+    #[test]
+    fn a_wake_reaches_only_its_own_machines_cpus() {
+        let (mine, other) = (Arc::new(Parking::new()), Arc::new(Parking::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = mine.clone();
+        let t = std::thread::spawn(move || {
+            p.register(5);
+            p.parked.fetch_or(Parking::bit(5), Ordering::SeqCst);
+            tx.send(()).unwrap();
+            let t0 = std::time::Instant::now();
+            std::thread::park_timeout(Duration::from_secs(5));
+            p.parked.fetch_and(!Parking::bit(5), Ordering::SeqCst);
+            t0.elapsed()
+        });
+        rx.recv().unwrap();
+        other.wake();
+        assert!(!other.any_parked() && mine.any_parked());
+        std::thread::sleep(Duration::from_millis(50));
+        mine.wake();
+        let slept = t.join().unwrap();
+        assert!(slept >= Duration::from_millis(50), "another machine's wake woke it");
+        assert!(slept < Duration::from_secs(4), "its own wake did not");
+    }
+
+    /// Every CPU number up to the limit has its own bit and thread slot.
+    #[test]
+    fn the_masks_cover_every_cpu() {
+        let p = Parking::new();
+        let last = (MAX_CPUS - 1) as u8;
+        assert_eq!(Parking::bit(last), 1 << 63);
+        p.register(last);
+        p.unpark(Parking::bit(last));
+        assert_eq!(p.clusters.len(), MAX_CPUS);
+        assert_eq!(p.stats.wake_irq_cpu.len(), MAX_CPUS);
+    }
+
+    /// A CPU built with another machine's parking would miss the devices'
+    /// wakes: the world refuses it.
+    #[test]
+    #[should_panic(expected = "another machine's parking")]
+    fn a_world_refuses_a_cpu_of_another_machine() {
+        let (s, _word) = slot(0);
+        World::new().set_slots(vec![s]);
     }
 
     #[test]
@@ -386,7 +465,7 @@ mod tests {
         let running = Arc::new(AtomicBool::new(true));
         let work = Arc::new(AtomicUsize::new(0));
         let t = cpu_thread(s.clone(), word, running.clone(), 1, work.clone());
-        let world = World::new();
+        let world = World::with_parking(s.parking().clone());
         world.set_slots(vec![s]);
         world.stop_others(|| {
             let before = work.load(Ordering::SeqCst);
@@ -416,7 +495,7 @@ mod tests {
     #[test]
     fn a_layout_change_asks_every_cpu_without_holding_it() {
         let (s, word) = slot(0);
-        let world = World::new();
+        let world = World::with_parking(s.parking().clone());
         world.set_slots(vec![s.clone()]);
         world.layout_changed();
         if cfg!(feature = "jitv2") {
@@ -444,7 +523,7 @@ mod tests {
     fn a_retire_request_is_answered_by_its_release_and_does_not_park() {
         let (s, word) = slot(0);
         s.set_active(true);
-        let world = World::new();
+        let world = World::with_parking(s.parking().clone());
         world.set_slots(vec![s.clone()]);
         world.retire_code();
         assert_ne!(word.load(Ordering::SeqCst) & HOST_PARK_BIT, 0);
@@ -459,10 +538,10 @@ mod tests {
     /// A parked CPU and a CPU with no thread are outside compiled code.
     #[test]
     fn a_parked_or_stopped_cpu_has_answered_a_retire_request() {
-        let (stopped, _w) = slot(0);
-        let (parked, _w2) = slot(1);
-        parked.set_active(true);
         let world = World::new();
+        let (stopped, _w) = slot_in(world.parking(), 0);
+        let (parked, _w2) = slot_in(world.parking(), 1);
+        parked.set_active(true);
         world.set_slots(vec![stopped.clone(), parked.clone()]);
         world.retire_code();
         assert!(stopped.answered(REQUEST_JIT_RETIRE));
@@ -526,9 +605,9 @@ mod tests {
     }
 
     fn take_turns(first: u8, second: u8) {
-        let (a, wa) = slot(first);
-        let (b, wb) = slot(second);
         let world = Arc::new(World::new());
+        let (a, wa) = slot_in(world.parking(), first);
+        let (b, wb) = slot_in(world.parking(), second);
         world.set_slots(vec![a.clone(), b.clone()]);
         let turns = Arc::new(AtomicUsize::new(0));
         let spawn = |id: u8, s: Arc<ParkSlot>, w: Arc<AtomicU64>| {
@@ -557,29 +636,224 @@ mod tests {
     }
 }
 
-// ── Waking parked CPU threads ───────────────────────────────────────────────
+// ── Idle parking ────────────────────────────────────────────────────────────
 
-/// The CPU thread while it is parked in `IdleParkState::park` (`cpu::idle_park`), so an
-/// interrupt source can wake it at once instead of leaving it to notice on its
-/// next slice. One slot per CPU.
-pub static PARKER: parking_lot::Mutex<[Option<std::thread::Thread>; MAX_CPUS]> = parking_lot::const_mutex([const { None }; MAX_CPUS]);
-/// A bit per CPU, set while its thread is between its last look at the pending
-/// word and its sleep. Paired with the writers' order (set the bit, then read
-/// this) so a wakeup cannot be lost.
-pub static PARKED: AtomicU8 = AtomicU8::new(0);
+/// How a machine's CPU threads sleep while the guest idles
+/// (`IdleParkState` in `iris-cpu`'s `idle_park`), and how whatever raises a
+/// CPU's interrupt wakes them. One per machine, in its [`World`]: two
+/// machines in one process (the GUI starting another, tests in parallel)
+/// neither wake nor count each other's CPUs. Every per-CPU table is
+/// [`MAX_CPUS`] long and every mask one `u64`, a bit per CPU number.
+pub struct Parking {
+    /// Each CPU's thread while it parks, by CPU number, so a waker can
+    /// unpark it at once instead of leaving it to notice after its slice.
+    threads: Mutex<Box<[Option<std::thread::Thread>]>>,
+    /// A bit per CPU, set while its thread is between its last look at the
+    /// pending word and its sleep. Paired with the writers' order (set the
+    /// interrupt bit, then read this) so a wakeup cannot be lost.
+    pub parked: AtomicU64,
+    /// A bit per CPU whose thread has run the idle detector, so a parked CPU
+    /// of a multiprocessor knows which others could still hand it work.
+    pub seen: AtomicU64,
+    /// A bit per CPU the detector last found in its idle loop, cleared when
+    /// it leaves it. A CPU between two parks keeps its bit, so its waking
+    /// does not count as another CPU running.
+    pub idle: AtomicU64,
+    /// A bit per CPU another CPU asked to poll its run queue. Set before the
+    /// unpark and consumed by the parked CPU, so it can tell the request from
+    /// the wake every device interrupt sends to all parked CPUs.
+    pub kicked: AtomicU64,
+    /// The PC range (lowest, highest) of each CPU's dominant cluster while
+    /// its window looks idle, zero otherwise: a multiprocessor's CPU parks
+    /// only in a loop another CPU shares.
+    pub clusters: Box<[[AtomicU64; 2]]>,
+    /// When the machine was built. The boot warm-up counts from here, not
+    /// from each start of a CPU thread (the monitor's `stop` and `start`).
+    pub started: std::time::Instant,
+    /// Whether CPUs park at all: `IRIS_IDLE=0` turns it off for the run, the
+    /// monitor's `idle on|off` at any time.
+    enabled: AtomicBool,
+    /// What `idle status` shows.
+    pub stats: ParkStats,
+}
 
-/// Wake the parked CPU threads. Call after setting a bit in `hot.interrupts`
-/// from any thread; one relaxed-cost atomic load when no CPU is parked. Every
-/// parked CPU wakes and looks at its own word, so the caller need not say whose
-/// bit it set; one that finds nothing sleeps again.
-#[inline]
-pub fn wake() {
-    if PARKED.load(Ordering::SeqCst) != 0 {
-        for t in PARKER.lock().iter().flatten() {
-            t.unpark();
+/// Park statistics, shown by the monitor's `idle status`. They answer "is
+/// this guest idle or just being throttled?" without a debugger.
+pub struct ParkStats {
+    pub parks: AtomicU64,
+    pub sleep_ns: AtomicU64,
+    pub wake_irq: AtomicU64,
+    pub wake_other: AtomicU64,
+    /// Parks a multiprocessor ended after one slice because another CPU was
+    /// still running.
+    pub wake_peer: AtomicU64,
+    /// Parks a multiprocessor ended after a slice with every CPU idle, so the
+    /// idle loop could poll its run queue.
+    pub wake_slice: AtomicU64,
+    /// Idle-looking windows a multiprocessor's CPU did not park on because no
+    /// other CPU was in the same loop.
+    pub alone: AtomicU64,
+    /// Interrupt wakes by the lowest pending Cause.IP line (IP0..IP7): which
+    /// source keeps parked CPUs from sleeping.
+    pub wake_irq_line: [AtomicU64; 8],
+    /// Interrupt wakes by the CPU that woke.
+    pub wake_irq_cpu: Box<[AtomicU64]>,
+    /// Parks a multiprocessor ended because another CPU asked this one to poll.
+    pub wake_kick: AtomicU64,
+    /// Times a CPU asked the others to poll.
+    pub kicks: AtomicU64,
+    /// Parks decided on compiled-code samples alone, from a learned signature.
+    pub known_parks: AtomicU64,
+    /// Probe runs whose region-exit signature was learned as the idle loop.
+    pub learned: AtomicU64,
+    /// Batches a jitv2 build ran interpreted to sample the PCs inside a
+    /// compiled loop.
+    pub probes: AtomicU64,
+    /// Detector counters: decisions past the warm-up and back-off, then why
+    /// a window was reset (an interrupt ready, a masked line pending, IM=0,
+    /// IE=0, a user-dominated ring), then full windows seen and the sample
+    /// and distinct-PC counts of the last one's largest cluster.
+    pub updates: AtomicU64,
+    pub reset_irq: AtomicU64,
+    pub reset_ip: AtomicU64,
+    pub reset_im0: AtomicU64,
+    pub reset_ie0: AtomicU64,
+    pub reset_user: AtomicU64,
+    pub window_full: AtomicU64,
+    pub window_samples: AtomicU64,
+    pub window_distinct: AtomicU64,
+}
+
+fn counters(n: usize) -> Box<[AtomicU64]> {
+    (0..n).map(|_| AtomicU64::new(0)).collect()
+}
+
+impl Default for ParkStats {
+    fn default() -> Self {
+        let z = || AtomicU64::new(0);
+        Self {
+            parks: z(),
+            sleep_ns: z(),
+            wake_irq: z(),
+            wake_other: z(),
+            wake_peer: z(),
+            wake_slice: z(),
+            alone: z(),
+            wake_irq_line: [const { AtomicU64::new(0) }; 8],
+            wake_irq_cpu: counters(MAX_CPUS),
+            wake_kick: z(),
+            kicks: z(),
+            known_parks: z(),
+            learned: z(),
+            probes: z(),
+            updates: z(),
+            reset_irq: z(),
+            reset_ip: z(),
+            reset_im0: z(),
+            reset_ie0: z(),
+            reset_user: z(),
+            window_full: z(),
+            window_samples: z(),
+            window_distinct: z(),
         }
     }
 }
+
+impl Default for Parking {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Parking {
+    /// A machine's parking, on unless `IRIS_IDLE=0`.
+    pub fn new() -> Self {
+        Self {
+            threads: Mutex::new((0..MAX_CPUS).map(|_| None).collect()),
+            parked: AtomicU64::new(0),
+            seen: AtomicU64::new(0),
+            idle: AtomicU64::new(0),
+            kicked: AtomicU64::new(0),
+            clusters: (0..MAX_CPUS).map(|_| [AtomicU64::new(0), AtomicU64::new(0)]).collect(),
+            started: std::time::Instant::now(),
+            enabled: AtomicBool::new(iris_env::IDLE.on()),
+            stats: ParkStats::default(),
+        }
+    }
+
+    /// The bit of CPU `cpu` in the masks.
+    pub fn bit(cpu: u8) -> u64 {
+        debug_assert!((cpu as usize) < MAX_CPUS, "CPU {cpu} past MAX_CPUS");
+        1 << cpu
+    }
+
+    /// Wake the parked CPU threads. Call after setting a bit in a CPU's
+    /// `hot.interrupts`, from any thread; one atomic load when no CPU is
+    /// parked. Every parked CPU wakes and looks at its own word, so the
+    /// caller need not say whose bit it set; one that finds nothing sleeps
+    /// again.
+    #[inline]
+    pub fn wake(&self) {
+        if self.parked.load(Ordering::SeqCst) != 0 {
+            self.unpark(u64::MAX);
+        }
+    }
+
+    /// Unpark the parked threads of the CPUs in `mask`.
+    pub fn unpark(&self, mask: u64) {
+        for (cpu, t) in self.threads.lock().iter().enumerate() {
+            if mask >> cpu & 1 != 0 {
+                if let Some(t) = t {
+                    t.unpark();
+                }
+            }
+        }
+    }
+
+    /// The calling thread runs CPU `cpu` and is about to park.
+    pub fn register(&self, cpu: u8) {
+        self.threads.lock()[cpu as usize] = Some(std::thread::current());
+    }
+
+    /// Whether any CPU is parked.
+    pub fn any_parked(&self) -> bool {
+        self.parked.load(Ordering::SeqCst) != 0
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    /// Turn parking on or off (the monitor's `idle on|off`). Wakes the
+    /// threads already sleeping, so the change takes effect at once.
+    pub fn set_enabled(&self, on: bool) {
+        self.enabled.store(on, Ordering::Relaxed);
+        self.unpark(u64::MAX);
+    }
+}
+
+/// A CPU's interrupt word and its machine's parking, as a device that raises
+/// the CPU's lines holds them: set bits with [`Self::raise`], which wakes the
+/// CPU if it is parked.
+#[derive(Clone)]
+pub struct CpuIrq {
+    pub word: *const AtomicU64,
+    pub parking: Arc<Parking>,
+}
+
+impl CpuIrq {
+    /// `word` with parking of its own: a CPU outside any machine, as device
+    /// tests wire one.
+    pub fn solo(word: *const AtomicU64) -> Self {
+        Self { word, parking: Arc::new(Parking::new()) }
+    }
+}
+
+// SAFETY: `word` points into the CPU's `MipsCore`, which outlives the
+// devices wired to it (`MipsCpu::interrupts_ptr`'s contract), and is only
+// used atomically.
+unsafe impl Send for CpuIrq {}
+unsafe impl Sync for CpuIrq {}
 
 /// Where the CPU was at the end of its last batch, for the unmapped log.
 /// The machine's batch hook stores it.

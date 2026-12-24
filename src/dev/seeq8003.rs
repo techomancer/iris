@@ -242,6 +242,8 @@ pub struct Seeq8003 {
     /// The CPU's cycle counter, for the transmit gap (`TX_GAP_CYCLES`).
     /// Unset (tests, a machine that does not wire it): no gap.
     cpu_cycles: Arc<OnceLock<CyclesPtr>>,
+    /// The machine's parking: a parked CPU's count stands still.
+    parking: Arc<OnceLock<Arc<crate::cpu::smp::Parking>>>,
 }
 
 /// The network backend behind the Ethernet. Each `start` runs a fresh
@@ -337,22 +339,26 @@ impl Seeq8003 {
             net:      Mutex::new(Net { session: Default::default(), rx_wake: None, reporter: None, frames: None, nat: NatControl::new() }),
             heartbeat,
             cpu_cycles: Arc::new(OnceLock::new()),
+            parking: Arc::new(OnceLock::new()),
         }
     }
 
     /// Give the transmit gap (`TX_GAP_CYCLES`) the CPU's cycle counter. The
     /// CPU is built after this device, so it comes in here, once.
-    pub fn set_cpu_cycles(&self, cycles: CyclesPtr) {
+    pub fn set_cpu_cycles(&self, cycles: CyclesPtr, parking: Arc<crate::cpu::smp::Parking>) {
         let _ = self.cpu_cycles.set(cycles);
+        let _ = self.parking.set(parking);
     }
 
     /// Whether the transmit gap holds the next frame back: the CPU has not
     /// run `TX_GAP_CYCLES` since the last frame ended (`last_end`) and is not
     /// parked (`idle-pause`; without it an idle CPU spins and its count moves).
-    fn tx_gap_holds(cpu_cycles: &OnceLock<CyclesPtr>, last_end: Option<u64>) -> bool {
+    fn tx_gap_holds(cpu_cycles: &OnceLock<CyclesPtr>, parking: &OnceLock<Arc<crate::cpu::smp::Parking>>, last_end: Option<u64>) -> bool {
         let (Some(c), Some(end)) = (cpu_cycles.get(), last_end) else { return false };
         #[cfg(feature = "idle-pause")]
-        if crate::cpu::idle_park::parked() { return false; }
+        if parking.get().is_some_and(|p| p.any_parked()) { return false; }
+        #[cfg(not(feature = "idle-pause"))]
+        let _ = parking;
         c.get().wrapping_sub(end) < TX_GAP_CYCLES
     }
 
@@ -783,6 +789,7 @@ impl Device for Seeq8003 {
         let hold          = self.config.rx_hold;
         let hold_last_max = self.hold_last_max;
         let cpu_cycles    = self.cpu_cycles.clone();
+        let parking       = self.parking.clone();
         thread::Builder::new().name("seeq-enet".into()).spawn(move || {
             let mut tx_prod = tx_prod;
             let mut rx_cons = rx_cons;
@@ -832,7 +839,7 @@ impl Device for Seeq8003 {
                 //   Old: chan lock → SeeqState  (CPU thread reading CTRL)
                 // A frame not yet started waits for the transmit gap. Only a
                 // channel with work makes the wait short.
-                let gap = tx_partial.is_empty() && Self::tx_gap_holds(&cpu_cycles, tx_last_end);
+                let gap = tx_partial.is_empty() && Self::tx_gap_holds(&cpu_cycles, &parking, tx_last_end);
                 let tx_result = match tx_dma {
                     Some(ref dma) if !gap =>
                         Self::pump_tx(dma, &mut tx_prod, &tx_wake_enet, &in_reset_enet, &mut tx_partial),
@@ -1119,23 +1126,32 @@ mod tests {
 
     /// A frame waits until the CPU has run `TX_GAP_CYCLES` since the last
     /// one ended, so IRIX 5.3 reads ACTIVE before a packet it just queued can
-    /// go out. With no counter wired, or no frame sent yet, nothing waits.
-    /// (Not with `idle-pause`: another test's parked CPU would open the gap.)
-    #[cfg(not(feature = "idle-pause"))]
+    /// go out. With no counter wired, or no frame sent yet, nothing waits;
+    /// nor while the machine's CPU is parked (`idle-pause`), whose count
+    /// stands still.
     #[test]
     fn a_frame_waits_for_the_cpu_to_run_the_transmit_gap() {
+        let parking = OnceLock::new();
+        let _ = parking.set(Arc::new(crate::cpu::smp::Parking::new()));
         let unwired = OnceLock::new();
-        assert!(!Seeq8003::tx_gap_holds(&unwired, Some(0)), "no counter: no gap");
+        assert!(!Seeq8003::tx_gap_holds(&unwired, &parking, Some(0)), "no counter: no gap");
 
         let word = Box::into_raw(Box::new(1_000u64));
         let cycles = OnceLock::new();
         let _ = cycles.set(CyclesPtr::new(word));
-        assert!(!Seeq8003::tx_gap_holds(&cycles, None), "no frame sent yet: no gap");
-        assert!(Seeq8003::tx_gap_holds(&cycles, Some(1_000)), "the CPU has not moved");
+        assert!(!Seeq8003::tx_gap_holds(&cycles, &parking, None), "no frame sent yet: no gap");
+        assert!(Seeq8003::tx_gap_holds(&cycles, &parking, Some(1_000)), "the CPU has not moved");
+        #[cfg(feature = "idle-pause")]
+        {
+            let p = parking.get().unwrap();
+            p.parked.store(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(!Seeq8003::tx_gap_holds(&cycles, &parking, Some(1_000)), "a parked CPU opens the gap");
+            p.parked.store(0, std::sync::atomic::Ordering::SeqCst);
+        }
         unsafe { std::ptr::write_volatile(word, 1_000 + TX_GAP_CYCLES - 1) };
-        assert!(Seeq8003::tx_gap_holds(&cycles, Some(1_000)), "one cycle short");
+        assert!(Seeq8003::tx_gap_holds(&cycles, &parking, Some(1_000)), "one cycle short");
         unsafe { std::ptr::write_volatile(word, 1_000 + TX_GAP_CYCLES) };
-        assert!(!Seeq8003::tx_gap_holds(&cycles, Some(1_000)), "the gap has passed");
+        assert!(!Seeq8003::tx_gap_holds(&cycles, &parking, Some(1_000)), "the gap has passed");
         drop(unsafe { Box::from_raw(word) });
     }
 

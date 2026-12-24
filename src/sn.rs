@@ -42,6 +42,10 @@ pub const RESET_WINDOW: u64 = 0x1fc0_0000;
 
 /// The most nodes a machine holds on either family: two, joined by their NI ports.
 pub const MAX_NODES: usize = 2;
+/// The most processors one node board holds: a Bedrock's two PIs of two (a Hub
+/// has one PI of two).
+pub const MAX_NODE_CPUS: usize = 4;
+const _: () = assert!(MAX_NODES * MAX_NODE_CPUS <= crate::traits::MAX_CPUS, "per-CPU tables are MAX_CPUS long");
 
 /// A node number: the node field of a 40-bit physical address whose number
 /// starts at a family's node shift.

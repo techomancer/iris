@@ -217,7 +217,7 @@ pub(crate) fn machine(
                 let fasttick = io.fasttick.clone().filter(|_| index == 0 && n == 0);
                 let cpu_id = node.first_cpu + n;
                 let bus = node.bus.clone();
-                let mut spec = CpuSpec::sn(bus, node.chip.decode.physical().clone(), memory.clone(), spec.module, &timers, count_hz, cpu_id, smp);
+                let mut spec = CpuSpec::sn(bus, node.chip.decode.physical().clone(), memory.clone(), spec.module, &timers, count_hz, cpu_id, smp, world.parking().clone());
                 spec.ids = (cfg.machine.prid, cfg.machine.fpu_prid);
                 if let Some(fasttick) = fasttick {
                     let sn = spec.core.take().expect("CpuSpec::sn sets the core");

@@ -214,6 +214,8 @@ pub struct Pi {
     /// Each processor's interrupt word, where its four lines are published; null
     /// until the machine gives it. It must outlive every publisher; see `write_lines`.
     words: [AtomicPtr<AtomicU64>; 2],
+    /// The machine's parking, which a raised line wakes the processors through.
+    parking: OnceLock<Arc<crate::cpu::smp::Parking>>,
     /// Taken by every writer of the inputs of the lines and by the write of the
     /// lines to the words: see the module comment.
     lines: Mutex<()>,
@@ -258,6 +260,7 @@ impl Pi {
             rt_local_ctrl: AtomicU64::new(RT_LOCAL_CTRL_RESET),
             state: Mutex::new(State::new(cpus)),
             words: Default::default(),
+            parking: OnceLock::new(),
             lines: Mutex::new(()),
             #[cfg(test)]
             rises: Default::default(),
@@ -273,10 +276,19 @@ impl Pi {
 
     /// Where processor `slice`'s lines (bank 0, bank 1, its comparator, the profiling
     /// one) go. Stop publishers and call [`Self::clear_cpu_interrupts`] before freeing.
-    pub fn set_cpu_interrupts(&self, slice: usize, word: *const AtomicU64) {
+    pub fn set_cpu_interrupts(&self, slice: usize, irq: crate::cpu::smp::CpuIrq) {
         let _lines = self.lines.lock();
-        self.words[slice].store(word as *mut AtomicU64, Ordering::SeqCst);
+        let _ = self.parking.set(irq.parking);
+        self.words[slice].store(irq.word as *mut AtomicU64, Ordering::SeqCst);
         self.write_lines(slice);
+    }
+
+    /// Wake the machine's parked processors after raising a line.
+    #[cfg(feature = "idle-pause")]
+    fn wake(&self) {
+        if let Some(p) = self.parking.get() {
+            p.wake();
+        }
     }
 
     #[cfg(test)]
@@ -475,7 +487,7 @@ impl Pi {
         // clears the words, so none reaches here after the word is freed.
         unsafe { &*p }.fetch_or(SOFT_RESET_BIT, Ordering::SeqCst);
         #[cfg(feature = "idle-pause")]
-        crate::cpu::idle_park::wake();
+        self.wake();
     }
 
     /// Change an input of the lines and bring every slice's lines to what
@@ -512,7 +524,7 @@ impl Pi {
                 self.rises[s * LINES_PER_CPU + line].fetch_add(1, Ordering::SeqCst);
             }
             #[cfg(feature = "idle-pause")]
-            crate::cpu::idle_park::wake();
+            self.wake();
         }
         if have & !want != 0 {
             word.fetch_and(!((have & !want) << CAUSE_SHIFT), Ordering::SeqCst);

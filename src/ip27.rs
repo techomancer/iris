@@ -261,10 +261,10 @@ pub fn machine(
     for (node, spec) in nodes.iter().zip(&specs) {
         let mut cpus = Vec::new();
         for slice in 0..usize::from(spec.hub.cpus) {
-            let cpu = build_cpu(cfg, spec, node, slice, &memory, &timers, smp)?;
+            let cpu = build_cpu(cfg, spec, node, slice, &memory, &timers, smp, world.parking())?;
             // The Hub publishes its lines straight into the processor's
             // interrupt word, which `Drop` lets go of before the processor goes.
-            node.chip.pi.set_cpu_interrupts(slice, cpu.interrupts_ptr());
+            node.chip.pi.set_cpu_interrupts(slice, cpu.irq());
             cpu.register_locks();
             cpus.push(cpu);
         }
@@ -310,7 +310,7 @@ pub fn machine(
     })
 }
 
-/// `smp` when the board carries more than one node: the processors then
+/// `parking` is the machine's (`World::parking`). `smp` when the board carries more than one node: the processors then
 /// share memory, and a store-conditional has to be a compare-and-swap.
 fn build_cpu(
     cfg: &MachineConfig,
@@ -320,6 +320,7 @@ fn build_cpu(
     memory: &Arc<crate::memory_map::MemoryMap>,
     timers: &Arc<TimerManager>,
     smp: bool,
+    parking: &Arc<crate::cpu::smp::Parking>,
 ) -> Result<Arc<dyn CpuDevice>, String> {
     let physical = node.chip.decode.physical();
     let cached: Arc<dyn BusDevice> = physical.clone();
@@ -330,7 +331,7 @@ fn build_cpu(
     use crate::cpu::build::{build, CpuSpec};
     let cpu = build(CpuSpec {
         ids: (cfg.machine.prid, cfg.machine.fpu_prid),
-        ..CpuSpec::sn(bus, cached, memory, module, timers, count_hz, node.first_cpu + slice, smp)
+        ..CpuSpec::sn(bus, cached, memory, module, timers, count_hz, node.first_cpu + slice, smp, parking.clone())
     });
     crate::cpu::connect_cpu(&physical, &*cpu, true)?;
     Ok(cpu)

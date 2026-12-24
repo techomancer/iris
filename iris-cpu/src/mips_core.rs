@@ -81,7 +81,7 @@ pub use crate::traits::NS_PER_GUEST_CYCLE;
 /// next Compare write re-arms it via `MipsCore::arm_ip7_sequence`, which is
 /// exactly the guest's acknowledgement.
 #[inline]
-fn claim_ip7(seq: &AtomicU64, ticket: u64, irq: &AtomicU64, fasttick: &AtomicU64, _cpu: u8) -> bool {
+fn claim_ip7(seq: &AtomicU64, ticket: u64, irq: &AtomicU64, fasttick: &AtomicU64, _cpu: u8, _parking: &crate::smp::Parking) -> bool {
     if ticket == IP7_SEQ_CONSUMED {
         return false;
     }
@@ -99,7 +99,7 @@ fn claim_ip7(seq: &AtomicU64, ticket: u64, irq: &AtomicU64, fasttick: &AtomicU64
             true
         );
         #[cfg(feature = "idle-pause")]
-        crate::idle_park::wake();
+        _parking.wake();
         fasttick.fetch_add(1, Ordering::Relaxed);
         true
     } else {
@@ -841,6 +841,10 @@ pub struct MipsCore {
     /// More than one CPU shares this memory, so SC must be a host
     /// compare-exchange (`exec_sc`).
     pub smp: bool,
+    /// The machine's parking (`World::parking`): where this CPU's thread
+    /// sleeps while the guest idles, and what a raised interrupt wakes.
+    /// A CPU built alone has one of its own.
+    pub parking: Arc<crate::smp::Parking>,
     /// What the last LL/LLD loaded and from where: the compare-exchange's
     /// expected value, and whether an SC is to the same word.
     pub ll_value: u64,
@@ -1378,6 +1382,7 @@ impl MipsCore {
             tick_rate: Default::default(),
             cpu_id: 0,
             smp: false,
+            parking: Arc::new(crate::smp::Parking::new()),
             ll_value: 0,
             ll_phys: 0,
             running: false,
@@ -1713,6 +1718,7 @@ impl MipsCore {
                     &self.hot.interrupts,
                     &self.fasttick_count,
                     self.cpu_id,
+                    &self.parking,
                 );
             }
         }
@@ -1816,6 +1822,7 @@ impl MipsCore {
             let ticket = self.ip7_seq;
             let seq_ref = self.ip7_seq_shared.clone();
             let cpu = self.cpu_id;
+            let parking = self.parking.clone();
             // After firing, hardware would next match Compare again after a
             // full 32-bit Count wrap — self-reschedule that far out. In
             // practice the guest's interrupt handler writes Compare long
@@ -1836,7 +1843,7 @@ impl MipsCore {
                     // Compare write since this one-shot was scheduled has
                     // already issued a new ticket, so this claim fails and the
                     // interrupt the guest just acked is not re-asserted.
-                    let won = claim_ip7(&seq_ref, ticket, irq_ref, &fasttick, cpu);
+                    let won = claim_ip7(&seq_ref, ticket, irq_ref, &fasttick, cpu, &parking);
                     if !won {
                         return crate::hptimer::TimerReturn::Delete;
                     }
@@ -1931,7 +1938,7 @@ impl MipsCore {
         self.arm_ip7_sequence();
         self.reanchor_count_and_reschedule();
         if self.cp0_cause & CAUSE_IP7 != 0 {
-            claim_ip7(&self.ip7_seq_shared, self.ip7_seq, &self.hot.interrupts, &self.fasttick_count, self.cpu_id);
+            claim_ip7(&self.ip7_seq_shared, self.ip7_seq, &self.hot.interrupts, &self.fasttick_count, self.cpu_id, &self.parking);
         } else {
             self.hot.interrupts.fetch_and(!(CAUSE_IP7 as u64), Ordering::SeqCst);
         }
@@ -2106,6 +2113,7 @@ impl MipsCore {
                         &self.hot.interrupts,
                         &self.fasttick_count,
                         self.cpu_id,
+                        &self.parking,
                     );
                 }
 
@@ -2217,7 +2225,7 @@ impl MipsCore {
     pub fn set_interrupt(&self, bit: u8) {
         self.hot.interrupts.fetch_or(1u64 << (bit + 8), Ordering::SeqCst);
         #[cfg(feature = "idle-pause")]
-        crate::idle_park::wake();
+        self.parking.wake();
     }
 
     /// Clear interrupt bit
@@ -2719,7 +2727,7 @@ mod ip7_ticket_tests {
         let shared = core.ip7_seq_shared.load(Ordering::SeqCst);
         assert_ne!(shared, IP7_SEQ_CONSUMED, "the restored deadline was armed with the delivered sentinel");
         assert_eq!(shared, core.ip7_seq, "the armed one-shot's ticket must be the live sequence");
-        assert!(claim_ip7(&core.ip7_seq_shared, core.ip7_seq, &core.hot.interrupts, &core.fasttick_count, core.cpu_id),
+        assert!(claim_ip7(&core.ip7_seq_shared, core.ip7_seq, &core.hot.interrupts, &core.fasttick_count, core.cpu_id, &core.parking),
             "the restored deadline's one-shot could not deliver IP7");
     }
 
@@ -2778,6 +2786,7 @@ mod ip7_ticket_tests {
         let mut core = MipsCore::default();
         let seq = core.ip7_seq_shared.clone();
         let fasttick = core.fasttick_count.clone();
+        let parking = core.parking.clone();
         let irq = TimerIrqPtr(&core.hot.interrupts);
         // The ticket the claimer may claim, and the last one it tried.
         let (offered, tried) = (&AtomicU64::new(0), &AtomicU64::new(0));
@@ -2792,7 +2801,7 @@ mod ip7_ticket_tests {
                     }
                     if ticket != tried.load(Ordering::SeqCst) {
                         // SAFETY: the core outlives the scope, as it does the armed timer.
-                        claim_ip7(&seq, ticket, unsafe { &*irq.0 }, &fasttick, 0);
+                        claim_ip7(&seq, ticket, unsafe { &*irq.0 }, &fasttick, 0, &parking);
                         tried.store(ticket, Ordering::SeqCst);
                     }
                     std::thread::yield_now();

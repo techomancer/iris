@@ -2722,6 +2722,25 @@ fn observe(rig: &Rig) -> Vec<u32> {
     seen
 }
 
+/// The send doorbell marks are saved up to the last CPU that rang, so the
+/// CPU limit is not part of the format: an 8-CPU list from before it was
+/// raised loads, and a list longer than the limit is refused.
+#[test]
+fn doorbell_marks_save_up_to_the_last_cpu_that_rang() {
+    use super::dma::{load_doorbells, save_doorbells};
+    let mut d = [None; crate::cpu::smp::MAX_CPUS];
+    assert!(save_doorbells(&d).is_empty());
+    d[1] = Some(500);
+    d[3] = Some(0);
+    let saved = save_doorbells(&d);
+    assert_eq!(saved, vec![0, 501, 0, 1]);
+    let table = |list: Vec<u64>| crate::snapshot::StateTable::new().u64s("d", &list).build();
+    assert_eq!(load_doorbells(&table(saved), "d"), Ok(d));
+    let old = load_doorbells(&table(vec![0, 501, 0, 1, 0, 0, 0, 0]), "d").unwrap();
+    assert_eq!(old, d);
+    assert!(load_doorbells(&table(vec![0; crate::cpu::smp::MAX_CPUS + 1]), "d").is_err());
+}
+
 /// Save, load into a fresh powered-on chip and save again: the same table.
 #[test]
 fn save_load_round_trip() {
