@@ -110,6 +110,8 @@ pub struct CameraSource {
     /// process exits. The backend polls this between frames.
     running:  Arc<AtomicBool>,
     worker:   Option<thread::JoinHandle<()>>,
+    /// The field handed out before the camera's first frame.
+    black:    Arc<[u8]>,
 }
 
 impl CameraSource {
@@ -146,7 +148,7 @@ impl CameraSource {
             .spawn(move || backend::capture_loop(s2, frame_w, frame_h, camera_index, r2))
             .map_err(|e| format!("camera worker spawn failed: {}", e))?;
 
-        Ok(Self { standard, size, shared, running, worker: Some(worker) })
+        Ok(Self { standard, size, shared, running, worker: Some(worker), black: black_field(field_w, field_h) })
     }
 }
 
@@ -213,7 +215,7 @@ impl VideoSource for CameraSource {
             self.shared.lock().next_due = now + period;
         }
 
-        let pixels = pixels.unwrap_or_else(|| black_field(w, h));
+        let pixels = pixels.unwrap_or_else(|| self.black.clone());
         Field { parity, width: w, height: h, pixels }
     }
 }
@@ -222,10 +224,15 @@ impl VideoSource for CameraSource {
 
 pub(crate) fn black_field(w: u32, h: u32) -> Arc<[u8]> {
     let mut buf = vec![0u8; (w * h * 2) as usize];
-    for c in buf.chunks_mut(4) {
-        c[0] = 128; c[1] = 16; c[2] = 128; c[3] = 16;
-    }
+    fill_black(&mut buf);
     Arc::from(buf)
+}
+
+/// Black UYVY: neutral chroma and the lowest video luma, pixel by pixel.
+fn fill_black(uyvy: &mut [u8]) {
+    for p in uyvy.chunks_exact_mut(2) {
+        p.copy_from_slice(&[128, 16]);
+    }
 }
 
 /// One-pass area-averaging downscale + YUYV→UYVY reorder.
@@ -233,8 +240,15 @@ pub(crate) fn black_field(w: u32, h: u32) -> Arc<[u8]> {
 /// Input is standard YUYV (Y0 Cb Y1 Cr); output is canonical UYVY (U Y0 V Y1).
 /// See the long comment in the original camera.rs for why U/V are read straight
 /// without swapping.
+#[cfg(test)]
 pub(crate) fn downscale_yuyv_to_uyvy(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
     let mut dst = vec![0u8; (dw * dh * 2) as usize];
+    downscale_yuyv_into_uyvy(src, sw, sh, dw, dh, &mut dst);
+    dst
+}
+
+/// The same into `dst`, `dw`x`dh` UYVY.
+fn downscale_yuyv_into_uyvy(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32, dst: &mut [u8]) {
     let dw_pairs = dw / 2;
 
     for dy in 0..dh {
@@ -274,7 +288,6 @@ pub(crate) fn downscale_yuyv_to_uyvy(src: &[u8], sw: u32, sh: u32, dw: u32, dh: 
             dst[di + 3] = mean(y1_s);
         }
     }
-    dst
 }
 
 /// Convert video-range UYVY from the BT.709 matrix to the BT.601 one, in place.
@@ -335,47 +348,79 @@ impl FrameReporter {
     }
 }
 
+/// What a capture thread keeps from frame to frame, so that a camera that
+/// does not change size allocates nothing after its first frame or two.
+#[derive(Default)]
+struct Publish {
+    /// The downscaled picture, before it goes into the fields.
+    picture: Vec<u8>,
+    /// The fields published one frame before the current ones, to be written
+    /// in place once no consumer holds them.
+    spare: [Option<Arc<[u8]>>; 2],
+}
+
+thread_local! {
+    // Per capture thread, so the backends need not carry it; it goes when
+    // the thread does, with the camera.
+    static PUBLISH: std::cell::RefCell<Publish> = Default::default();
+}
+
+/// A spare field of `len` bytes to write, if nobody else still holds it, or
+/// a new one.
+fn writable(spare: &mut Option<Arc<[u8]>>, len: usize) -> Arc<[u8]> {
+    match spare.take() {
+        Some(a) if a.len() == len && Arc::strong_count(&a) == 1 && Arc::weak_count(&a) == 0 => a,
+        _ => Arc::from(vec![0u8; len]),
+    }
+}
+
 /// Downscale a converted frame to VINO's size, split it into fields and
 /// publish them.
 pub(crate) fn publish_frame(shared: &Mutex<Shared>, f: &format::YuyvFrame,
                             frame_w: u32, frame_h: u32) -> u64 {
     let (fit, bt709) = { let s = shared.lock(); (s.fit, s.bt709) };
     let (x, y, w, h) = fit.area(f.width, f.height, frame_w, frame_h);
-    let mut picture = downscale_yuyv_to_uyvy(&f.data, f.width, f.height, w, h);
-    // JPEG was decoded to RGB and is BT.601 already.
-    if bt709 && !f.was_jpeg {
-        bt709_to_bt601(&mut picture);
-    }
-    let frame = if (w, h) == (frame_w, frame_h) {
-        picture
-    } else {
-        let mut frame = black_field(frame_w, frame_h).to_vec();
-        for (row, line) in picture.chunks_exact(w as usize * 2).enumerate() {
-            let at = ((y as usize + row) * frame_w as usize + x as usize) * 2;
-            frame[at..at + line.len()].copy_from_slice(line);
+    PUBLISH.with(|p| {
+        let Publish { picture, spare } = &mut *p.borrow_mut();
+        picture.resize((w * h * 2) as usize, 0);
+        downscale_yuyv_into_uyvy(&f.data, f.width, f.height, w, h, picture);
+        // JPEG was decoded to RGB and is BT.601 already.
+        if bt709 && !f.was_jpeg {
+            bt709_to_bt601(picture);
         }
-        frame
-    };
-    let (even, odd) = split_fields(&frame, frame_w, frame_h);
-    let mut s = shared.lock();
-    s.even = Some(Arc::from(even));
-    s.odd  = Some(Arc::from(odd));
-    s.frame_count += 1;
-    s.frame_count
+        let len = (frame_w * (frame_h / 2) * 2) as usize;
+        let mut fields = [writable(&mut spare[0], len), writable(&mut spare[1], len)];
+        let [even, odd] = &mut fields;
+        write_fields(picture, (x, y, w, h), frame_w, frame_h,
+                     Arc::get_mut(even).unwrap(), Arc::get_mut(odd).unwrap());
+        let [even, odd] = fields;
+        let mut s = shared.lock();
+        *spare = [s.even.replace(even), s.odd.replace(odd)];
+        s.frame_count += 1;
+        s.frame_count
+    })
 }
 
-/// Split an interlaced frame into even (rows 0,2,…) and odd (rows 1,3,…) fields.
-pub(crate) fn split_fields(frame: &[u8], w: u32, h: u32) -> (Vec<u8>, Vec<u8>) {
-    let row_bytes = (w * 2) as usize;
-    let field_h   = (h / 2) as usize;
-    let mut even  = Vec::with_capacity(row_bytes * field_h);
-    let mut odd   = Vec::with_capacity(row_bytes * field_h);
-    for y in 0..h as usize {
-        let row = &frame[y * row_bytes .. (y + 1) * row_bytes];
-        if y & 1 == 0 { even.extend_from_slice(row); }
-        else          { odd .extend_from_slice(row); }
+/// Put `picture`, which covers `area` (x, y, width, height) of a
+/// `w`x`h` frame, into that frame's even (rows 0, 2, …) and odd (rows 1,
+/// 3, …) fields, black around it.
+fn write_fields(picture: &[u8], area: (u32, u32, u32, u32), w: u32, h: u32,
+                even: &mut [u8], odd: &mut [u8]) {
+    let (x, y, pw, ph) = area;
+    let row_bytes = w as usize * 2;
+    let (left, line) = (x as usize * 2, pw as usize * 2);
+    for r in 0..h {
+        let field = if r & 1 == 0 { &mut *even } else { &mut *odd };
+        let row = &mut field[(r / 2) as usize * row_bytes..][..row_bytes];
+        if (y..y + ph).contains(&r) {
+            let from = (r - y) as usize * line;
+            fill_black(&mut row[..left]);
+            row[left..left + line].copy_from_slice(&picture[from..from + line]);
+            fill_black(&mut row[left + line..]);
+        } else {
+            fill_black(row);
+        }
     }
-    (even, odd)
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -435,9 +480,51 @@ mod tests {
             0x01, 0x02, 0x03, 0x04,  // row 0 → even
             0x11, 0x12, 0x13, 0x14,  // row 1 → odd
         ];
-        let (e, o) = split_fields(&frame, 2, 2);
-        assert_eq!(e, vec![0x01, 0x02, 0x03, 0x04]);
-        assert_eq!(o, vec![0x11, 0x12, 0x13, 0x14]);
+        let (mut e, mut o) = ([0; 4], [0; 4]);
+        write_fields(&frame, (0, 0, 2, 2), 2, 2, &mut e, &mut o);
+        assert_eq!(e, [0x01, 0x02, 0x03, 0x04]);
+        assert_eq!(o, [0x11, 0x12, 0x13, 0x14]);
+    }
+
+    /// A letterboxed picture has black rows above and below it and black
+    /// columns beside it, in both fields.
+    #[test]
+    fn write_fields_frames_a_smaller_picture_in_black() {
+        // A 2x2 picture in the middle of a 4x4 frame.
+        let picture = [1, 2, 3, 4, 5, 6, 7, 8];
+        let (mut e, mut o) = ([0; 16], [0; 16]);
+        write_fields(&picture, (2, 2, 2, 2), 4, 4, &mut e, &mut o);
+        let black = [128, 16].repeat(4);
+        assert_eq!(e[..8], black[..]);
+        assert_eq!(o[..8], black[..]);
+        assert_eq!(e[8..], [128, 16, 128, 16, 1, 2, 3, 4]);
+        assert_eq!(o[8..], [128, 16, 128, 16, 5, 6, 7, 8]);
+    }
+
+    /// Frames of an unchanged size are written into the fields of two frames
+    /// before, once nobody holds them.
+    #[test]
+    fn publishing_reuses_fields_nobody_holds() {
+        let shared = Mutex::new(Shared {
+            even: None, odd: None, next_due: Instant::now(), next_parity: FieldParity::Even,
+            frame_count: 0, capture_res: None, error: None, fit: Fit::Stretch, bt709: false,
+        });
+        let grey = [128, 128, 128, 128].repeat(2);
+        let f = format::to_yuyv(format::PixelFormat::Yuyv, 2, 2, None, &grey).unwrap();
+        // On a thread of its own, as a backend's, for a fresh scratch.
+        thread::scope(|t| { t.spawn(|| {
+            publish_frame(&shared, &f, 2, 2);
+            let first = shared.lock().even.clone().unwrap();
+            publish_frame(&shared, &f, 2, 2);
+            publish_frame(&shared, &f, 2, 2);
+            // Still held here, so not reused.
+            assert!(!Arc::ptr_eq(&first, shared.lock().even.as_ref().unwrap()));
+            let second = Arc::as_ptr(shared.lock().even.as_ref().unwrap());
+            drop(first);
+            publish_frame(&shared, &f, 2, 2);
+            publish_frame(&shared, &f, 2, 2);
+            assert_eq!(Arc::as_ptr(shared.lock().even.as_ref().unwrap()), second);
+        }); });
     }
 
     #[test]

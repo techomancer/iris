@@ -131,7 +131,7 @@ impl Frames {
                 }
             }
             Err(e) => report.bad_frame(&e),
-        }
+        };
     }
 }
 

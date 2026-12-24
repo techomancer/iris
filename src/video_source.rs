@@ -64,17 +64,51 @@ pub trait VideoSource: Send + Sync {
     fn status(&self) -> String { "no status available".to_string() }
 }
 
+// ─── Field buffers reused ────────────────────────────────────────────────────
+
+/// Field buffers handed out in turn and written in place once their consumer
+/// has let go, so a source of one size allocates only its first few.
+pub(crate) struct FieldPool {
+    slots: [Option<Arc<[u8]>>; 3],
+    next:  usize,
+}
+
+impl FieldPool {
+    pub(crate) const fn new() -> Self {
+        Self { slots: [None, None, None], next: 0 }
+    }
+
+    /// A field of `len` bytes that `fill` has written all of.
+    pub(crate) fn next(&mut self, len: usize, fill: impl FnOnce(&mut [u8])) -> Arc<[u8]> {
+        let n = self.next;
+        self.next = (n + 1) % self.slots.len();
+        let slot = &mut self.slots[n];
+        let mut buf = match slot.take() {
+            Some(a) if a.len() == len => a,
+            _ => Arc::from(vec![0u8; len]),
+        };
+        if Arc::get_mut(&mut buf).is_none() {
+            // Still held: give this one up to its holder.
+            buf = Arc::from(vec![0u8; len]);
+        }
+        fill(Arc::get_mut(&mut buf).unwrap());
+        *slot = Some(buf.clone());
+        buf
+    }
+}
+
 // ─── CDMC register → pixel pipeline (Phase 3) ────────────────────────────────
 
 /// Applies IndyCam CDMC gain/balance/saturation to UYVY fields after capture.
 pub struct CdmcAdjustedSource {
     inner: Arc<dyn VideoSource>,
     vino:  crate::dev::vino::Vino,
+    pool:  Mutex<FieldPool>,
 }
 
 impl CdmcAdjustedSource {
     pub fn new(inner: Arc<dyn VideoSource>, vino: crate::dev::vino::Vino) -> Self {
-        Self { inner, vino }
+        Self { inner, vino, pool: Mutex::new(FieldPool::new()) }
     }
 }
 
@@ -84,9 +118,10 @@ impl VideoSource for CdmcAdjustedSource {
     fn next_field(&self) -> Field {
         let mut field = self.inner.next_field();
         let regs = self.vino.cdmc_regs();
-        let mut pixels = field.pixels.to_vec();
-        crate::dev::cdmc::Cdmc::apply_uyvy_field(&mut pixels, &regs);
-        field.pixels = Arc::from(pixels);
+        field.pixels = self.pool.lock().next(field.pixels.len(), |out| {
+            out.copy_from_slice(&field.pixels);
+            crate::dev::cdmc::Cdmc::apply_uyvy_field(out, &regs);
+        });
         field
     }
 
@@ -109,6 +144,8 @@ pub struct BlackSource {
     /// The size of a field.
     size:     (u32, u32),
     state:    Mutex<BlackState>,
+    /// Every field's pixels.
+    black:    Arc<[u8]>,
 }
 
 struct BlackState {
@@ -122,6 +159,8 @@ impl BlackSource {
     }
 
     pub fn with_field_size(standard: VideoStandard, size: (u32, u32)) -> Self {
+        // Black in UYVY: U=128, Y=16, V=128, Y=16.
+        let black = [128, 16].repeat((size.0 * size.1) as usize);
         Self {
             standard,
             size,
@@ -129,6 +168,7 @@ impl BlackSource {
                 next_due: Instant::now(),
                 parity:   FieldParity::Even,
             }),
+            black: Arc::from(black),
         }
     }
 }
@@ -159,12 +199,7 @@ impl VideoSource for BlackSource {
             self.state.lock().next_due = now + period;
         }
 
-        // Black in UYVY: U=128, Y=16, V=128, Y=16.
-        let mut buf = vec![0u8; (w * h * 2) as usize];
-        for c in buf.chunks_mut(4) {
-            c[0] = 128; c[1] = 16; c[2] = 128; c[3] = 16;
-        }
-        Field { parity, width: w, height: h, pixels: Arc::from(buf) }
+        Field { parity, width: w, height: h, pixels: self.black.clone() }
     }
 }
 
@@ -181,6 +216,7 @@ struct TestState {
     next_due: Instant,
     counter:  u32,
     parity:   FieldParity,
+    pool:     FieldPool,
 }
 
 impl TestPatternSource {
@@ -196,6 +232,7 @@ impl TestPatternSource {
                 next_due: Instant::now(),
                 counter:  0,
                 parity:   FieldParity::Even,
+                pool:     FieldPool::new(),
             }),
         }
     }
@@ -228,13 +265,14 @@ impl VideoSource for TestPatternSource {
             self.state.lock().next_due = now + period;
         }
 
-        Field { parity, width: w, height: h, pixels: render(w, h, counter) }
+        let pixels = self.state.lock().pool.next((w * h * 2) as usize, |buf| render(w, h, counter, buf));
+        Field { parity, width: w, height: h, pixels }
     }
 }
 
 /// BT.601 8-bit Y/Cb/Cr for 100% SMPTE bars (top 2/3 of the field).
 /// Bottom 1/3 is an animated 8-bit luma ramp that shifts each field.
-fn render(w: u32, h: u32, counter: u32) -> Arc<[u8]> {
+fn render(w: u32, h: u32, counter: u32, buf: &mut [u8]) {
     const BARS: [(u8, u8, u8); 8] = [
         (235, 128, 128), // white
         (210,  16, 146), // yellow
@@ -246,7 +284,6 @@ fn render(w: u32, h: u32, counter: u32) -> Arc<[u8]> {
         ( 16, 128, 128), // black
     ];
 
-    let mut buf  = vec![0u8; (w as usize) * (h as usize) * 2];
     let bar_h    = (h * 2) / 3;
     let bar_w    = (w / 8).max(1);
 
@@ -274,6 +311,4 @@ fn render(w: u32, h: u32, counter: u32) -> Arc<[u8]> {
             buf[i + 3] = y1v;
         }
     }
-
-    Arc::from(buf)
 }

@@ -177,6 +177,28 @@ pub(crate) struct YuyvFrame<'a> {
     pub was_jpeg: bool,
 }
 
+thread_local! {
+    /// The buffer of the capture thread's last converted frame, for its next.
+    static SPARE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// An empty buffer for a converted frame, with room for `len` bytes: the last
+/// frame's, so a camera that keeps its size converts without allocating.
+fn spare(len: usize) -> Vec<u8> {
+    let mut out = SPARE.take();
+    out.clear();
+    out.reserve(len);
+    out
+}
+
+impl Drop for YuyvFrame<'_> {
+    fn drop(&mut self) {
+        if let Cow::Owned(v) = std::mem::take(&mut self.data) {
+            SPARE.set(v);
+        }
+    }
+}
+
 /// Why a frame could not be used.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FrameError {
@@ -212,7 +234,7 @@ pub(crate) fn to_yuyv<'a>(format: PixelFormat, width: u32, height: u32,
     -> Result<YuyvFrame<'a>, FrameError>
 {
     if format == PixelFormat::Mjpeg {
-        return decode_mjpeg(data).map(|f| YuyvFrame { was_jpeg: false, ..f });
+        return decode_mjpeg(data);
     }
     let needs_pairs = !matches!(format, PixelFormat::Rgb24 | PixelFormat::Bgr24 | PixelFormat::Gray);
     if width == 0 || height == 0 || (needs_pairs && width % 2 != 0) {
@@ -233,8 +255,9 @@ pub(crate) fn to_yuyv<'a>(format: PixelFormat, width: u32, height: u32,
         // A camera that claims an uncompressed format but sends JPEG: decode
         // it rather than drop every frame.
         if data.starts_with(&[0xFF, 0xD8]) {
-            if let Ok(f) = decode_mjpeg(data) {
-                return Ok(YuyvFrame { was_jpeg: true, ..f });
+            if let Ok(mut f) = decode_mjpeg(data) {
+                f.was_jpeg = true;
+                return Ok(f);
             }
         }
         return Err(FrameError::Short { format, width, height, got: data.len(), expected });
@@ -271,7 +294,7 @@ pub(crate) fn infer_stride(format: PixelFormat, width: u32, height: u32, len: us
 // ─── Conversions ─────────────────────────────────────────────────────────────
 
 fn compact_rows(src: &[u8], row: usize, h: usize, stride: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(row * h);
+    let mut out = spare(row * h);
     for y in 0..h {
         out.extend_from_slice(&src[y * stride..y * stride + row]);
     }
@@ -279,7 +302,7 @@ fn compact_rows(src: &[u8], row: usize, h: usize, stride: usize) -> Vec<u8> {
 }
 
 fn uyvy_to_yuyv(src: &[u8], w: usize, h: usize, stride: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(w * h * 2);
+    let mut out = spare(w * h * 2);
     for y in 0..h {
         for q in src[y * stride..y * stride + w * 2].chunks_exact(4) {
             out.extend_from_slice(&[q[1], q[0], q[3], q[2]]);
@@ -290,7 +313,7 @@ fn uyvy_to_yuyv(src: &[u8], w: usize, h: usize, stride: usize) -> Vec<u8> {
 
 fn nv12_to_yuyv(src: &[u8], w: usize, h: usize) -> Vec<u8> {
     let (luma, chroma) = src.split_at(w * h);
-    let mut out = Vec::with_capacity(w * h * 2);
+    let mut out = spare(w * h * 2);
     for y in 0..h {
         let yrow = &luma[y * w..(y + 1) * w];
         let crow = &chroma[(y / 2) * w..(y / 2 + 1) * w];
@@ -337,7 +360,7 @@ fn rgb_to_ycbcr(r: i32, g: i32, b: i32) -> (u8, i32, i32) {
 /// Packed RGB (or BGR) to YUYV. An odd width loses its last column.
 fn rgb_to_yuyv(src: &[u8], w: usize, h: usize, stride: usize, bgr: bool) -> Vec<u8> {
     let pairs = w / 2;
-    let mut out = Vec::with_capacity(pairs * 4 * h);
+    let mut out = spare(pairs * 4 * h);
     for y in 0..h {
         let row = &src[y * stride..y * stride + w * 3];
         for p in 0..pairs {
@@ -363,7 +386,7 @@ fn rgb_to_yuyv(src: &[u8], w: usize, h: usize, stride: usize, bgr: bool) -> Vec<
 fn gray_to_yuyv(src: &[u8], w: usize, h: usize, stride: usize) -> Vec<u8> {
     let pairs = w / 2;
     let luma = |g: u8| (16 + (g as u32 * 219 + 127) / 255) as u8;
-    let mut out = Vec::with_capacity(pairs * 4 * h);
+    let mut out = spare(pairs * 4 * h);
     for y in 0..h {
         let row = &src[y * stride..y * stride + w];
         for p in 0..pairs {
