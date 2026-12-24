@@ -296,17 +296,39 @@ private fun Camera(c: JSONObject) = Sheet("camera", c.getString("title")) {
             delay(33)
         }
     }
-    Scrolling {
-        // VINO's picture is 4:3.
-        Box(Modifier.fillMaxWidth().aspectRatio(4f / 3).background(Color.Black)) {
-            picture?.let { Image(it, c.getString("title"), Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
-        }
+    @Composable
+    fun Preview(modifier: Modifier) = Box(modifier.background(Color.Black)) {
+        picture?.let { Image(it, c.getString("title"), Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
+    }
+    @Composable
+    fun Status() {
         val colors = MaterialTheme.colorScheme
         Text(c.getString("status"), color = if (c.getBoolean("error")) colors.error else colors.onSurfaceVariant)
     }
-    Buttons {
+    @Composable
+    fun Flip(modifier: Modifier = Modifier) {
         val flip = c.getJSONObject("flip")
-        Button({ Iris.press(flip.getString("id")) }) { Text(flip.getString("label")) }
+        Button({ Iris.press(flip.getString("id")) }, modifier) { Text(flip.getString("label")) }
+    }
+    // The whole picture, 4:3 as VINO's is, always fits: nothing here scrolls.
+    BoxWithConstraints(Modifier.weight(1f, false).padding(24.dp, 12.dp)) {
+        val apart = Arrangement.spacedBy(12.dp)
+        if (maxHeight < 360.dp && maxWidth > maxHeight) {
+            // A phone on its side: beside the picture, not under it.
+            Row(horizontalArrangement = apart) {
+                Preview(Modifier.fillMaxHeight().aspectRatio(4f / 3, true))
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), apart) {
+                    Status()
+                    Flip()
+                }
+            }
+        } else {
+            Column(verticalArrangement = apart) {
+                Preview(Modifier.weight(1f, false).aspectRatio(4f / 3))
+                Status()
+                Flip(Modifier.align(Alignment.End))
+            }
+        }
     }
 }
 
