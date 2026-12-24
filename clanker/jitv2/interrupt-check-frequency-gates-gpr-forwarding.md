@@ -342,6 +342,59 @@ code-arena pressure and so fewer exhaustion-driven `mega_flush`es on a long
 run, which is worth something on a memory-constrained host even when it never
 shows up in guest MIPS.
 
+## Addendum 2026-12-23: 8 is faster on a 2-core host (i3-4130)
+
+The "no benchmark difference" above was a live boot on a many-core host,
+where compile workers are never the scarce resource. On a 2-physical-core
+host (`i3-4130`, 4 logical CPUs, one compile worker for a 1-CPU guest) the
+picture changes in two ways, both measured with `iris-bench`:
+
+- **Steady compiled throughput.** Full-window runs (default suite length,
+  alternating `IRIS_JIT_INTRUN=1`/`8`, two runs each) gave a geomean
+  ns/instruction ratio of -11.5% for 8, with most kernels faster; the
+  largest outliers (`codec/crc32` -75%, `fpu/whetstone` +47%) are
+  compile-landing races in individual timed windows. The paired A/B at
+  `time_pct=400` (11 rounds started; the driver was killed after round 7,
+  leaving 7 complete pairs) is the cleaner evidence: per-kernel median
+  ns/instruction over the 7 pairs is faster at 8 on 34 of 46 kernels,
+  faster in **all 7 rounds** on most `int/`, `fpu/`, `mem/` and `img/`
+  kernels (`int/alu_ilp` -22.5%, `int/bitops` -20.7%, `int/muldiv` -16.3%,
+  `mem/fill` -10.9%), and within noise on the `sys/` and remaining
+  `codec/` kernels. The suite-aggregate ratio swings ±30% round to round
+  (a few huge-icount kernels with landing variance dominate the total);
+  the per-kernel paired medians are the signal. `img/sharpen5x5`'s median
+  (-94.9%) is a landing artifact — at intrun 1 its page repeatedly missed
+  the timed window — and is excluded from the geomean quoted in the PR.
+- **Compile drain.** At short windows the effect is mostly *when* code
+  lands: 8-check regions emit ~10% fewer bytes and compile correspondingly
+  sooner, so on a host where one worker serves the whole guest more
+  kernels (and, in a boot, more of the working set) reach compiled code
+  inside the window that measures them.
+
+The cost is unchanged and bounded: a pending interrupt is observed up to
+7 guest instructions later than at intrun 1, the same kind of deferral
+`skip_entry_preamble` already makes, in an emulator that is explicitly
+not cycle-accurate. Lockstep still forces 1, so the differential
+verifier keeps exercising per-instruction emission.
+
+**Status: the default stays 1.** The gain is from the bench suite on one
+2-core host; no IRIX boot was timed there, and the live boot above showed
+no difference on a many-core host. So it is a per-machine setting, not a
+change for everyone. Before raising the default, time an IRIX boot at 1
+and 8 on a small host.
+
+**Follow-up (same day): `[jitv2] intrun` config key.** The run length
+was only reachable from the env var and the monitor; it is now a
+machine setting (`jitv2.intrun`, 1–32, default 1, omitted from files
+while at the default), a `--jitv2-intrun` switch, and a Performance-tab
+field in iris-gui (both the egui tab and the controller settings the
+other shells render). Applied in `Jitv2Config::apply_env` at every
+machine start; `IRIS_JIT_INTRUN`, when set, still wins over the file.
+The trade-off is the point of the knob and is stated wherever it is
+exposed: intrun buys JIT performance (fewer checks, smaller and
+sooner-compiled regions) with interrupt latency, up to `intrun`
+guest instructions late.
+
 ## Measuring this yourself
 
 `IRIS_JIT_INTRUN=<n>` seeds the knob process-wide, read once via `Once` in

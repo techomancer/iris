@@ -1250,6 +1250,8 @@ Automation and debugging
   --jitv2-threads <N>         jitv2 compile-pool threads (default: one per guest CPU, at most 4,
                               capped by the host's usable CPUs)
   --jitv2-compile <MODE>      async (default) or sync (compile on the CPU thread; one CPU only)
+  --jitv2-intrun <N>          guest instructions per interrupt check in compiled code, 1-32
+                              (default 1; 8 can be faster on a host with few cores)
   --log <POINTS>              Turn trace points on from startup, e.g. heart,l1d.*,-l1d.hit (to stderr)
   --startup <COMMAND>         Run a monitor command once the machine is built, before the CPU
                               starts, e.g. "rex trace /tmp/rex.txt"; repeatable; replaces

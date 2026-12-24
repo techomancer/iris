@@ -362,9 +362,21 @@ fn verify_ir_enabled() -> bool {
     cfg!(any(test, feature = "developer")) || iris_env::JIT_VERIFY.on()
 }
 
+/// The unset default run length, also `[jitv2] intrun`'s config default in
+/// the `iris` crate (which mirrors it as `config::DEFAULT_JITV2_INTRUN`
+/// and asserts the two agree under the `jitv2` feature).
+///
+/// 1 on purpose: 8 measured faster only on a 2-core host, and made no
+/// difference to an IRIX boot on a many-core one, so every machine keeps the
+/// earliest possible interrupts and a host that gains sets `[jitv2] intrun`.
+pub const DEFAULT_INTERRUPT_RUN: u32 = 1;
+
 /// How many consecutive head instructions may share ONE pending-interrupt
 /// check (`emit_pending_interrupt_preamble`) instead of each paying its own.
-/// `1` (the default) is the historical behaviour: every instruction checks.
+/// `1` (the default, [`DEFAULT_INTERRUPT_RUN`]) checks at every instruction,
+/// and lockstep forces it. Emitted size saturates by 8 (the corpus mean run is
+/// 4.33 heads), so there is little reason to go higher; see
+/// `clanker/jitv2/interrupt-check-frequency-gates-gpr-forwarding.md`.
 ///
 /// # Why this exists
 ///
@@ -416,7 +428,7 @@ fn verify_ir_enabled() -> bool {
 /// Bounded deliberately rather than "once per region": a region can be
 /// hundreds of instructions, and interrupt latency should not scale with
 /// however long a straight-line run happens to be. `j2 intrun <n>` sets it.
-static CODEGEN_INTERRUPT_RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+static CODEGEN_INTERRUPT_RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(DEFAULT_INTERRUPT_RUN);
 
 /// How many guest GPRs a compiled function keeps in Cranelift variables
 /// instead of reloading them from `MipsCore` at every use (`0` = none;

@@ -2008,6 +2008,10 @@ fn show_performance(ui: &mut Ui, cfg: &mut MachineConfig) -> ConfigAction {
                     .tip(t!("config-jit-threads-tip"));
             });
             ui.end_row();
+            ui.label(t!("config-jit-intrun"));
+            ui.add(DragValue::new(&mut cfg.jitv2.intrun).range(1..=iris::config::MAX_JITV2_INTRUN))
+                .tip(t!("config-jit-intrun-tip"));
+            ui.end_row();
             ui.label(t!("config-jit-cache"));
             ui.checkbox(&mut cfg.jitv2.cache, "")
                 .tip(t!("config-jit-cache-tip"));
