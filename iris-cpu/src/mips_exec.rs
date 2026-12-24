@@ -526,6 +526,10 @@ const EXT_INT_MASK: u32 = crate::mips_core::CAUSE_IP7 |
 
 // Bit 63 of the interrupts word = soft-reset request. The Hub sets it too.
 pub const SOFT_RESET_BIT: u64 = 1u64 << 63;
+/// With `SOFT_RESET_BIT`: a cold reset that latches the byte order in
+/// `BIG_ENDIAN_BIT`, rather than the reset pin.
+const COLD_RESET_BIT: u64 = 1u64 << 61;
+const BIG_ENDIAN_BIT: u64 = 1u64 << 60;
 
 /// CP0 `Index` slot field, bits \[5:0\] — the only bits that select a TLB entry.
 ///
@@ -2619,17 +2623,17 @@ macro_rules! step_cycles {
 /// at the call site guarantees that directly, with no reliance on the
 /// inliner actually honoring the hint. Falls through (no early `return`)
 /// when the instruction at `core.pc` is clear to fetch/dispatch this call.
-/// Invoked as `step_preamble!(self)` from inside a `MipsExecutor<T, C>`
+/// Invoked as `step_preamble!(self, LE)` from inside a `MipsExecutor<T, C>`
 /// method — `macro_rules!` is hygienic, so `self` doesn't cross the
 /// expansion boundary implicitly and must be passed in explicitly as
-/// `$self`. `step_preamble!(self, no_cycles)` skips the `step_cycles!` bump
+/// `$self`. `step_preamble!(self, LE, no_cycles)` skips the `step_cycles!` bump
 /// — see `step_int_0cycles`'s doc comment for who wants that and why.
 macro_rules! step_preamble {
-    ($self:ident) => {{
+    ($self:ident, $le:expr) => {{
         step_cycles!($self);
-        step_preamble!($self, no_cycles)
+        step_preamble!($self, $le, no_cycles)
     }};
-    ($self:ident, no_cycles) => {{
+    ($self:ident, $le:expr, no_cycles) => {{
         /*
         // Reload external interrupt state every 16 instructions
         if $self.core.hot.cycles & 0xF == 0 {
@@ -2689,6 +2693,10 @@ macro_rules! step_preamble {
             // nothing (real semantic meaning, same as a bus-busy retry) —
             // EXEC_COMPLETE is reserved for "ran fine", which this didn't.
             if pending & SOFT_RESET_BIT != 0 {
+                if pending & COLD_RESET_BIT != 0 {
+                    $self.cold_reset::<{ $le }>(pending);
+                    return EXEC_RETRY;
+                }
                 $self.core.reset(true); // clears interrupts word (including bit 63)
                 // reset() rewrote cp0_status (BEV|ERL|SR) by direct field write and set
                 // pc to the KSEG1 reset vector. Without re-deriving, a soft reset taken
@@ -4098,6 +4106,57 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         self.resync_privilege_state();
     }
 
+    /// Power-on state of the CPU, its TLB and its caches.
+    fn power_on(&mut self) {
+        self.core.reset(false);
+        self.tlb.power_on();
+        self.cache.power_on();
+        self.core.in_delay_slot = false;
+        self.core.delay_slot_target = 0;
+        #[cfg(feature = "developer")]
+        self.undo_buffer.clear();
+        self.traceback = TracebackBuffer::new();
+        // breakpoints intentionally preserved — debugger state, not hardware state
+        #[cfg(feature = "developer")]
+        self.pending_memory_writes.clear();
+        // `reset()` above rewrote cp0_status by direct field write. Re-derive
+        // translate_fn/fpr accessors from it, and retire every cached translation:
+        // the reset TLB + CP0 state means all of them describe the *previous* machine.
+        // (This also covers the nanotlb and the jitv2 pcp, which the older
+        // hand-rolled `nutlb_clear()` here left live across a power-on.)
+        self.resync_privilege_state();
+    }
+
+    /// A pending cold reset, taken by the interpreter of the byte order it latches;
+    /// the other one leaves it for the next batch, which runs that interpreter.
+    #[cold]
+    #[inline(never)]
+    fn cold_reset<const LE: bool>(&mut self, pending: u64) {
+        if LE == (pending & BIG_ENDIAN_BIT == 0) {
+            self.power_on();
+            self.latch_byte_order(!LE);
+        }
+    }
+
+    /// Whether the CPU runs big-endian: Config.BE, which only a reset sets.
+    #[inline(always)]
+    pub fn big_endian(&self) -> bool {
+        self.core.cp0_config & (1 << CONFIG_BE) != 0
+    }
+
+    /// The byte order the next instruction runs in: a pending cold reset's, else Config.BE.
+    pub fn runs_big_endian(&self) -> bool {
+        let pending = self.core.hot.interrupts.load(Ordering::Relaxed);
+        if pending & COLD_RESET_BIT != 0 { pending & BIG_ENDIAN_BIT != 0 } else { self.big_endian() }
+    }
+
+    /// Set the byte order a reset leaves the CPU in; Config.BE reads it back.
+    /// Only called after a power-on, which has dropped every decoded instruction.
+    pub fn latch_byte_order(&mut self, big_endian: bool) {
+        let be = 1 << CONFIG_BE;
+        self.core.cp0_config = if big_endian { self.core.cp0_config | be } else { self.core.cp0_config & !be };
+    }
+
     /// Execute a single instruction (decode into scratch, then execute).
     ///
     /// Not on the `step()` hot path — this is the debug/test entry point
@@ -4113,7 +4172,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         self.jitv2_track(self.core.pc & 0xFFFF_FFFF, false);
         self.ins.raw = instr;
         self.ins.flags = FLAG_NOT_DECODED;
-        decode_into::<T, C>(&mut self.ins);
+        if self.big_endian() { decode_into::<T, C, false>(&mut self.ins) } else { decode_into::<T, C, true>(&mut self.ins) }
         let d: *const DecodedInstr = &self.ins;
         self.exec_decoded_int(unsafe { &*d })
     }
@@ -4347,7 +4406,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         if tr.is_exception() {
             return EXEC_COMPLETE;
         }
-        let r = self.sysad.read32(tr.phys);
+        let r = self.sysad.read32(if self.big_endian() { tr.phys } else { tr.phys ^ 4 });
         if !r.is_ok() || r.data == cached {
             return EXEC_COMPLETE;
         }
@@ -4366,11 +4425,16 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     }
 
     pub fn step_int(&mut self) -> ExecStatus {
-        step_preamble!(self);
+        if self.runs_big_endian() { self.step_int_in::<false>() } else { self.step_int_in::<true>() }
+    }
+
+    /// `step_int` for a CPU of one byte order, which the run loop picks once per batch.
+    pub fn step_int_in<const LE: bool>(&mut self) -> ExecStatus {
+        step_preamble!(self, LE);
         let pc = self.core.pc;
 
-        let fetch = self.fetch_instr(pc);
-        self.step_int_finish(pc, fetch)
+        let fetch = self.fetch_instr::<LE>(pc);
+        self.step_int_finish::<LE>(pc, fetch)
     }
 
     /// `step_int`, but reusing a fetch translation the caller already
@@ -4385,15 +4449,15 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     /// this can never run an instruction against a stale translation.
     #[cfg(feature = "jitv2")]
     fn step_int_pretranslated(&mut self, pre_pc: u64, t: TranslateResult) -> ExecStatus {
-        step_preamble!(self);
+        step_preamble!(self, false);
         let pc = self.core.pc;
 
         let fetch = if pre_pc == pc {
             self.fetch_instr_pretranslated(pc, t)
         } else {
-            self.fetch_instr(pc)
+            self.fetch_instr::<false>(pc)
         };
-        self.step_int_finish(pc, fetch)
+        self.step_int_finish::<false>(pc, fetch)
     }
 
     /// The second half of [`Self::step_int`]: decode the fetched
@@ -4404,13 +4468,13 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     /// `FetchInstrResult` round-trip) that the old code did not have — a
     /// measurable slowdown in a build with the dispatch gate off.
     #[inline(always)]
-    fn step_int_finish(&mut self, pc: u64, fetch: FetchInstrResult) -> ExecStatus {
+    fn step_int_finish<const LE: bool>(&mut self, pc: u64, fetch: FetchInstrResult) -> ExecStatus {
         let result = if fetch.status == EXEC_COMPLETE {
             {
                 let slot = fetch.instr as *mut DecodedInstr;
                 let d = unsafe { &mut *slot };
                 if d.flags != 0 {
-                    decode_into::<T, C>(d);
+                    decode_into::<T, C, LE>(d);
                 } else {
                     #[cfg(feature = "developer")]
                     self.decoded_count.fetch_add(1, Ordering::Relaxed);
@@ -4492,7 +4556,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
                     let status = unsafe { jit_fn(&mut self.core as *mut MipsCore) };
                     // The compiled code may have moved the PC, so this
                     // fallback cannot reuse the gate's translation.
-                    break 'gate if status != EXEC_FALLBACK { status } else { self.step_int() };
+                    break 'gate if status != EXEC_FALLBACK { status } else { self.step_int_in::<false>() };
                 }
                 // A denylisted offset has nothing to compile against these
                 // bytes: `prepare` masks denied offsets out of every
@@ -4684,7 +4748,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         if cfg!(feature = "lightning") && cached && self.cache.fetch_is_pure() {
             return EXEC_COMPLETE;
         }
-        self.fetch_instr(pc).status
+        self.fetch_instr::<false>(pc).status
     }
 
     /// Begin recording a per-instruction execution trace to `path`
@@ -5491,14 +5555,14 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     /// Returns a pointer to the DecodedInstr (in cache or self.ins scratch) on success,
     /// Fetch instruction, returning `FetchInstrResult`.
     /// `status == EXEC_COMPLETE` means hit; `instr` is valid. Any other status is an error.
-    fn fetch_instr(&mut self, virt_addr: u64) -> FetchInstrResult {
-        self.fetch_instr_impl::<false>(virt_addr)
+    fn fetch_instr<const LE: bool>(&mut self, virt_addr: u64) -> FetchInstrResult {
+        self.fetch_instr_impl::<false, LE>(virt_addr)
     }
 
     /// Debug instruction fetch: kernel-mode override, no breakpoints, no CP0 side-effects.
     /// Returns the raw instruction word only (no decode).
     pub fn debug_fetch_instr(&mut self, virt_addr: u64) -> Result<u32, ExecStatus> {
-        let r = self.fetch_instr_impl::<true>(virt_addr);
+        let r = self.fetch_instr_impl::<true, false>(if self.big_endian() { virt_addr } else { virt_addr ^ 4 });
         if r.status == EXEC_COMPLETE {
             Ok(unsafe { (*r.instr).raw })
         } else {
@@ -5512,7 +5576,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     /// - cp0_badvaddr is never written
     /// Returns `FetchInstrResult`; `status == EXEC_COMPLETE` means hit, `instr` is valid.
     #[inline]
-    fn fetch_instr_impl<const DEBUG: bool>(&mut self, virt_addr: u64) -> FetchInstrResult {
+    fn fetch_instr_impl<const DEBUG: bool, const LE: bool>(&mut self, virt_addr: u64) -> FetchInstrResult {
         #[cfg(not(feature = "lightning"))]
         if !DEBUG && self.bp_enabled() && self.check_breakpoint::<{ BpType::VirtFetch as u8 }>(virt_addr) {
             return FetchInstrResult::exception(EXEC_BREAKPOINT);
@@ -5523,7 +5587,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         } else {
             self.nanotlb_translate::<{AccessType::Fetch as u8}>(virt_addr)
         };
-        self.fetch_instr_translated::<DEBUG>(virt_addr, translate_result)
+        self.fetch_instr_translated::<DEBUG, LE>(virt_addr, translate_result)
     }
 
     /// The second half of the fetch: everything after the address
@@ -5536,16 +5600,19 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     /// `TranslateResult` round-trip that the old code did not have — a
     /// measurable slowdown in a build with the dispatch gate off.
     #[inline(always)]
-    fn fetch_instr_translated<const DEBUG: bool>(&mut self, virt_addr: u64, translate_result: TranslateResult) -> FetchInstrResult {
+    fn fetch_instr_translated<const DEBUG: bool, const LE: bool>(&mut self, virt_addr: u64, translate_result: TranslateResult) -> FetchInstrResult {
         if translate_result.is_exception() { return FetchInstrResult::exception(translate_result.status); }
         let phys_addr = translate_result.phys;
+        // A little-endian fetch reads the other word of its doubleword.
+        let lane: u64 = if LE { 4 } else { 0 };
+        let (fetch_virt, fetch_phys) = (virt_addr ^ lane, phys_addr ^ lane);
         if translate_result.is_cached() {
             #[cfg(not(feature = "lightning"))]
             if !DEBUG && self.bp_enabled() && self.check_breakpoint::<{ BpType::PhysFetch as u8 }>(phys_addr) {
                 return FetchInstrResult::exception(EXEC_BREAKPOINT);
             }
 
-            let r = self.cache.fetch(virt_addr, phys_addr);
+            let r = self.cache.fetch(fetch_virt, fetch_phys);
             if !DEBUG && r.status == exec_exception(EXC_VCEI) {
                 self.core.cp0_badvaddr = virt_addr;
             }
@@ -5558,7 +5625,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
 
             #[cfg(feature = "developer")]
             self.uncached_fetch_count.fetch_add(1, Ordering::Relaxed);
-            let r = self.sysad.read32(phys_addr);
+            let r = self.sysad.read32(fetch_phys);
             if r.is_ok() {
                 self.ins.flags = FLAG_NOT_DECODED;
                 self.ins.raw = r.data;
@@ -5566,7 +5633,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
             } else {
                 // BUS_BUSY == EXEC_RETRY (compile-time asserted in traits.rs); pass status through.
                 if r.status != BUS_BUSY {
-                    self.report_bus_error(BusErrorOp::Fetch, 4, virt_addr, phys_addr, 0, 0, r.status);
+                    self.report_bus_error(BusErrorOp::Fetch, 4, virt_addr, fetch_phys, 0, 0, r.status);
                 }
                 FetchInstrResult::fault(r.status)
             }
@@ -5589,22 +5656,28 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         if self.bp_enabled() && self.check_breakpoint::<{ BpType::VirtFetch as u8 }>(virt_addr) {
             return FetchInstrResult::exception(EXEC_BREAKPOINT);
         }
-        self.fetch_instr_translated::<false>(virt_addr, t)
+        self.fetch_instr_translated::<false, false>(virt_addr, t)
     }
 
     /// Production data read (with breakpoints, updates CP0 state on exceptions).
     #[inline]
     pub(crate) fn read_data<const SIZE: usize>(&mut self, virt_addr: u64) -> Result<u64, ExecStatus> {
-        self.read_data_impl::<false, SIZE>(virt_addr)
+        self.read_data_impl::<false, SIZE, false>(virt_addr)
+    }
+
+    /// A debug access of `size` bytes as the CPU sees it: a little-endian one lands on lane xor 8 - size.
+    fn debug_lane(&self, virt_addr: u64, size: usize) -> u64 {
+        if self.big_endian() || size >= 8 { virt_addr } else { virt_addr ^ (8 - size as u64) }
     }
 
     /// Debug data read: kernel-mode override, no breakpoints, no CP0 side-effects.
     pub fn debug_read(&mut self, virt_addr: u64, size: usize) -> Result<u64, ExecStatus> {
+        let virt_addr = self.debug_lane(virt_addr, size);
         match size {
-            1 => self.read_data_impl::<true, 1>(virt_addr),
-            2 => self.read_data_impl::<true, 2>(virt_addr),
-            4 => self.read_data_impl::<true, 4>(virt_addr),
-            8 => self.read_data_impl::<true, 8>(virt_addr),
+            1 => self.read_data_impl::<true, 1, false>(virt_addr),
+            2 => self.read_data_impl::<true, 2, false>(virt_addr),
+            4 => self.read_data_impl::<true, 4, false>(virt_addr),
+            8 => self.read_data_impl::<true, 8, false>(virt_addr),
             _ => Err(exec_exception(EXC_ADEL)),
         }
     }
@@ -5614,7 +5687,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     /// - Breakpoint checks are skipped
     /// - cp0_badvaddr is never written
     #[inline]
-    fn read_data_impl<const DEBUG: bool, const SIZE: usize>(&mut self, virt_addr: u64) -> Result<u64, ExecStatus> {
+    fn read_data_impl<const DEBUG: bool, const SIZE: usize, const LE: bool>(&mut self, virt_addr: u64) -> Result<u64, ExecStatus> {
         const { assert!(SIZE == 1 || SIZE == 2 || SIZE == 4 || SIZE == 8, "invalid memory access SIZE") };
         #[cfg(not(feature = "lightning"))]
         if !DEBUG && self.bp_enabled() && self.check_breakpoint::<{ BpType::VirtRead as u8 }>(virt_addr) {
@@ -5633,8 +5706,11 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
             self.nanotlb_translate::<{AccessType::Read as u8}>(virt_addr)
         };
         if translate_result.is_exception() { return Err(translate_result.status); }
+        // A little-endian access lands on the doubleword lane xor 8 - SIZE (none for a doubleword).
+        let lane: u64 = if LE { 8 - SIZE as u64 } else { 0 };
         let result = {
             let phys_addr = translate_result.phys;
+            let (bus_virt, bus_phys) = (virt_addr ^ lane, phys_addr ^ lane);
             let is_cached = translate_result.is_cached();
 
             if is_cached {
@@ -5647,7 +5723,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
                     #[cfg(feature = "jitstats")]
                     self.jit_stat_probe::<false>(virt_addr, phys_addr);
 
-                    let r = self.cache.read::<SIZE>(virt_addr, phys_addr);
+                    let r = self.cache.read::<SIZE>(bus_virt, bus_phys);
                     if r.is_ok() {
                         Ok(r.data)
                     } else {
@@ -5681,23 +5757,23 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
 
                     let res = {
                         let r = if SIZE == 1 {
-                            let r = self.sysad.read8(phys_addr);
+                            let r = self.sysad.read8(bus_phys);
                             BusRead64 { status: r.status, data: r.data as u64 }
                         } else if SIZE == 2 {
-                            let r = self.sysad.read16(phys_addr);
+                            let r = self.sysad.read16(bus_phys);
                             BusRead64 { status: r.status, data: r.data as u64 }
                         } else if SIZE == 4 {
-                            let r = self.sysad.read32(phys_addr);
+                            let r = self.sysad.read32(bus_phys);
                             BusRead64 { status: r.status, data: r.data as u64 }
                         } else {
-                            self.sysad.read64(phys_addr)
+                            self.sysad.read64(bus_phys)
                         };
                         if r.is_ok() {
                             Ok(r.data)
                         } else {
                             if r.status != BUS_BUSY {
                                 if !DEBUG {
-                                    self.report_bus_error(BusErrorOp::Read, SIZE, virt_addr, phys_addr, 0, 0, r.status);
+                                    self.report_bus_error(BusErrorOp::Read, SIZE, virt_addr, bus_phys, 0, 0, r.status);
                                     self.core.cp0_badvaddr = virt_addr;
                                 }
                             }
@@ -5752,7 +5828,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     /// Production data write (with breakpoints, undo tracking, updates CP0 state on exceptions).
     #[inline]
     pub(crate) fn write_data<const SIZE: usize>(&mut self, virt_addr: u64, val: u64) -> ExecStatus {
-        self.write_data_impl::<false, SIZE>(virt_addr, val)
+        self.write_data_impl::<false, SIZE, false>(virt_addr, val)
     }
 
     /// Partial masked doubleword write for SDL/SDR/SWL/SWR.
@@ -5763,11 +5839,12 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
 
     /// Debug data write: kernel-mode override, no breakpoints, no undo tracking, no CP0 side-effects.
     pub fn debug_write(&mut self, virt_addr: u64, val: u64, size: usize, mask: u64) -> ExecStatus {
+        let virt_addr = self.debug_lane(virt_addr, size);
         match size {
-            1 => self.write_data_impl::<true, 1>(virt_addr, val),
-            2 => self.write_data_impl::<true, 2>(virt_addr, val),
-            4 => self.write_data_impl::<true, 4>(virt_addr, val),
-            8 => self.write_data_impl::<true, 8>(virt_addr, val),
+            1 => self.write_data_impl::<true, 1, false>(virt_addr, val),
+            2 => self.write_data_impl::<true, 2, false>(virt_addr, val),
+            4 => self.write_data_impl::<true, 4, false>(virt_addr, val),
+            8 => self.write_data_impl::<true, 8, false>(virt_addr, val),
             _ => exec_exception(EXC_ADES),
         }
     }
@@ -5778,7 +5855,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     /// - cp0_badvaddr is never written
     /// - Undo buffer tracking is skipped
     #[inline]
-    fn write_data_impl<const DEBUG: bool, const SIZE: usize>(&mut self, virt_addr: u64, val: u64) -> ExecStatus {
+    fn write_data_impl<const DEBUG: bool, const SIZE: usize, const LE: bool>(&mut self, virt_addr: u64, val: u64) -> ExecStatus {
         const { assert!(SIZE == 1 || SIZE == 2 || SIZE == 4 || SIZE == 8, "invalid memory access SIZE") };
         #[cfg(not(feature = "lightning"))]
         if !DEBUG && self.bp_enabled() && self.check_breakpoint::<{ BpType::VirtWrite as u8 }>(virt_addr) {
@@ -5798,6 +5875,8 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         };
         if translate_result.is_exception() { return translate_result.status; }
         let phys_addr = translate_result.phys;
+        let lane: u64 = if LE { 8 - SIZE as u64 } else { 0 };
+        let (bus_virt, bus_phys) = (virt_addr ^ lane, phys_addr ^ lane);
         let is_cached = translate_result.is_cached();
 
         // Diagnostic (`jitv2_smc_check`): is this write landing on the code
@@ -5815,7 +5894,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         #[cfg(feature = "developer")]
         if !DEBUG && self.undo_buffer.is_enabled() {
             if self.memory.is_ram(phys_addr) {
-                let old_value = match self.read_data::<SIZE>(virt_addr) {
+                let old_value = match self.read_data_impl::<false, SIZE, LE>(virt_addr) {
                     Ok(v) => v,
                     Err(_) => 0,
                 };
@@ -5832,7 +5911,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
             #[cfg(feature = "jitstats")]
             self.jit_stat_probe::<true>(virt_addr, phys_addr);
 
-            let status = self.cache.write::<SIZE>(virt_addr, phys_addr, val);
+            let status = self.cache.write::<SIZE>(bus_virt, bus_phys, val);
             if status != BUS_OK && status != BUS_BUSY {
                 if !DEBUG { self.core.cp0_badvaddr = virt_addr; }
             }
@@ -5848,22 +5927,22 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
                 // register than the addressed lanes. Ordinary devices take
                 // the architectural low bits. Debug writes carry just the
                 // value they name, so they keep the ordinary-width path.
-                self.sysad.write_narrow_from(phys_addr, SIZE, val)
+                self.sysad.write_narrow_from(bus_phys, SIZE, val)
             } else if SIZE == 1 {
-                self.sysad.write8(phys_addr, val as u8)
+                self.sysad.write8(bus_phys, val as u8)
             } else if SIZE == 2 {
-                self.sysad.write16(phys_addr, val as u16)
+                self.sysad.write16(bus_phys, val as u16)
             } else if SIZE == 4 {
-                self.sysad.write32(phys_addr, val as u32)
+                self.sysad.write32(bus_phys, val as u32)
             } else {
-                self.sysad.write64(phys_addr, val)
+                self.sysad.write64(bus_phys, val)
             };
             if ws != BUS_OK && ws != BUS_BUSY && !DEBUG {
                 if C::POSTS_UNCACHED_STORES {
-                    self.post_refused_store(virt_addr, phys_addr, SIZE, val, ws);
+                    self.post_refused_store(virt_addr, bus_phys, SIZE, val, ws);
                     BUS_OK
                 } else {
-                    self.report_bus_error(BusErrorOp::Write, SIZE, virt_addr, phys_addr, val, 0, ws);
+                    self.report_bus_error(BusErrorOp::Write, SIZE, virt_addr, bus_phys, val, 0, ws);
                     ws
                 }
             } else {
@@ -6938,12 +7017,12 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     // Load/Store instructions (converted to use new interface)
 
     // LB - Load Byte (sign-extended)
-    fn exec_lb(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_lb<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_reg = d.rt as u32;
 
-        match self.read_data::<1>(virt_addr) {
+        match self.read_data_impl::<false, 1, LE>(virt_addr) {
             Ok(value) => {
                 // Sign-extend byte to 64 bits
                 self.core.write_gpr(rt_reg, value as i8 as i64 as u64);
@@ -6954,12 +7033,12 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     }
 
     // LBU - Load Byte Unsigned (zero-extended)
-    fn exec_lbu(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_lbu<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_reg = d.rt as u32;
 
-        match self.read_data::<1>(virt_addr) {
+        match self.read_data_impl::<false, 1, LE>(virt_addr) {
             Ok(value) => {
                 self.core.write_gpr(rt_reg, value);
                 self.handle_exec_complete()
@@ -6969,12 +7048,12 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     }
 
     // LH - Load Halfword (sign-extended)
-    fn exec_lh(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_lh<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_reg = d.rt as u32;
 
-        match self.read_data::<2>(virt_addr) {
+        match self.read_data_impl::<false, 2, LE>(virt_addr) {
             Ok(value) => {
                 // Sign-extend halfword to 64 bits
                 self.core.write_gpr(rt_reg, value as i16 as i64 as u64);
@@ -6985,12 +7064,12 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     }
 
     // LHU - Load Halfword Unsigned (zero-extended)
-    fn exec_lhu(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_lhu<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_reg = d.rt as u32;
 
-        match self.read_data::<2>(virt_addr) {
+        match self.read_data_impl::<false, 2, LE>(virt_addr) {
             Ok(value) => {
                 self.core.write_gpr(rt_reg, value);
                 self.handle_exec_complete()
@@ -7000,12 +7079,12 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     }
 
     // LW - Load Word (sign-extended)
-    fn exec_lw(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_lw<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_reg = d.rt as u32;
 
-        match self.read_data::<4>(virt_addr) {
+        match self.read_data_impl::<false, 4, LE>(virt_addr) {
             Ok(value) => {
                 // Sign-extend word to 64 bits
                 self.core.write_gpr(rt_reg, value as i32 as i64 as u64);
@@ -7016,12 +7095,12 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     }
 
     // LWU - Load Word Unsigned (zero-extended, MIPS III 64-bit)
-    fn exec_lwu(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_lwu<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_reg = d.rt as u32;
 
-        match self.read_data::<4>(virt_addr) {
+        match self.read_data_impl::<false, 4, LE>(virt_addr) {
             Ok(value) => {
                 // Zero-extend word to 64 bits
                 self.core.write_gpr(rt_reg, value as u64);
@@ -7047,32 +7126,32 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     }
 
     // SB - Store Byte
-    fn exec_sb(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_sb<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_val = self.core.read_gpr(d.rt as u32);
 
-        let status = self.write_data::<1>(virt_addr, rt_val);
+        let status = self.write_data_impl::<false, 1, LE>(virt_addr, rt_val);
         self.finish_status(status)
     }
 
     // SH - Store Halfword
-    fn exec_sh(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_sh<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_val = self.core.read_gpr(d.rt as u32);
 
-        let status = self.write_data::<2>(virt_addr, rt_val);
+        let status = self.write_data_impl::<false, 2, LE>(virt_addr, rt_val);
         self.finish_status(status)
     }
 
     // SW - Store Word
-    fn exec_sw(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_sw<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_val = self.core.read_gpr(d.rt as u32);
 
-        let status = self.write_data::<4>(virt_addr, rt_val);
+        let status = self.write_data_impl::<false, 4, LE>(virt_addr, rt_val);
         self.finish_status(status)
     }
 
@@ -7089,7 +7168,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     // LWL - Load Word Left
     // Loads the left portion of a word from an unaligned address
     // For big-endian: loads from MSB down to the byte at virt_addr
-    fn exec_lwl(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_lwl<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_reg = d.rt as u32;
@@ -7099,7 +7178,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         let byte_offset = (virt_addr & 3) as usize;
 
         // Read the aligned word
-        match self.read_data::<4>(aligned_addr) {
+        match self.read_data_impl::<false, 4, LE>(aligned_addr) {
             Ok(mem_word) => {
                 let mem_word = mem_word as u32;
                 let rt_val = self.core.read_gpr(rt_reg) as u32;
@@ -7109,7 +7188,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
                 // offset 1: load 3 bytes (shift 8)
                 // offset 2: load 2 bytes (shift 16)
                 // offset 3: load 1 byte (shift 24)
-                let shift = byte_offset * 8;
+                let shift = (if LE { 3 - byte_offset } else { byte_offset }) * 8;
 
                 // Mask preserves lower bytes of rt, loads upper bytes from memory
                 let mask = 0xFFFFFFFFu32 << shift;
@@ -7126,7 +7205,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     // LWR - Load Word Right
     // Loads the right portion of a word from an unaligned address
     // For big-endian: loads from the byte at virt_addr down to LSB
-    fn exec_lwr(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_lwr<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_reg = d.rt as u32;
@@ -7136,7 +7215,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         let byte_offset = (virt_addr & 3) as usize;
 
         // Read the aligned word
-        match self.read_data::<4>(aligned_addr) {
+        match self.read_data_impl::<false, 4, LE>(aligned_addr) {
             Ok(mem_word) => {
                 let mem_word = mem_word as u32;
                 let rt_val = self.core.read_gpr(rt_reg) as u32;
@@ -7146,7 +7225,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
                 // offset 1: load 2 bytes (shift 16)
                 // offset 2: load 3 bytes (shift 8)
                 // offset 3: load all 4 bytes (shift 0)
-                let shift = (3 - byte_offset) * 8;
+                let shift = (if LE { byte_offset } else { 3 - byte_offset }) * 8;
 
                 // Mask preserves upper bytes of rt, loads lower bytes from memory
                 let mask = 0xFFFFFFFFu32 >> shift;
@@ -7172,7 +7251,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     // SWL - Store Word Left
     // Stores the left portion of a word to an unaligned address
     // For big-endian: stores from MSB down to the byte at virt_addr
-    fn exec_swl(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_swl<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_val = self.core.read_gpr(d.rt as u32) as u32;
@@ -7183,13 +7262,13 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         // offset 1: store 3 bytes (mask 0x00FFFFFF)
         // offset 2: store 2 bytes (mask 0x0000FFFF)
         // offset 3: store 1 byte (mask 0x000000FF)
-        let word_shift = byte_offset * 8;
+        let word_shift = (if LE { 3 - byte_offset } else { byte_offset }) * 8;
         let word_mask = 0xFFFFFFFFu32 >> word_shift;
         let word_val  = rt_val >> word_shift;
         // Promote word mask/val into doubleword space at the dword-aligned address
         let aligned8  = virt_addr & !7;
         let half      = (virt_addr & 4) as usize; // 0 = upper dword half, 4 = lower
-        let dw_shift  = (4 - half) << 3;          // 32 for upper half, 0 for lower
+        let dw_shift  = (if LE { half } else { 4 - half }) << 3; // a little-endian word at 0 is the lower half
         let status = self.write_data64_masked(aligned8, (word_val as u64) << dw_shift, (word_mask as u64) << dw_shift);
         self.finish_unaligned(status, virt_addr)
     }
@@ -7197,7 +7276,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     // SWR - Store Word Right
     // Stores the right portion of a word to an unaligned address
     // For big-endian: stores from the byte at virt_addr down to LSB
-    fn exec_swr(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_swr<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_val = self.core.read_gpr(d.rt as u32) as u32;
@@ -7208,20 +7287,20 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         // offset 1: store 2 bytes (mask 0xFFFF0000)
         // offset 2: store 3 bytes (mask 0xFFFFFF00)
         // offset 3: store all 4 bytes (mask 0xFFFFFFFF)
-        let word_shift = (3 - byte_offset) * 8;
+        let word_shift = (if LE { byte_offset } else { 3 - byte_offset }) * 8;
         let word_mask  = 0xFFFFFFFFu32 << word_shift;
         let word_val   = rt_val << word_shift;
         // Promote word mask/val into doubleword space at the dword-aligned address
         let aligned8  = virt_addr & !7;
         let half      = (virt_addr & 4) as usize; // 0 = upper dword half, 4 = lower
-        let dw_shift  = (4 - half) << 3;          // 32 for upper half, 0 for lower
+        let dw_shift  = (if LE { half } else { 4 - half }) << 3;
         let status = self.write_data64_masked(aligned8, (word_val as u64) << dw_shift, (word_mask as u64) << dw_shift);
         self.finish_unaligned(status, virt_addr)
     }
 
     // LDL - Load Doubleword Left (MIPS III)
     // Loads the left portion of a doubleword from an unaligned address
-    fn exec_ldl(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_ldl<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_reg = d.rt as u32;
@@ -7231,12 +7310,12 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         let byte_offset = (virt_addr & 7) as usize;
 
         // Read the aligned doubleword
-        match self.read_data::<8>(aligned_addr) {
+        match self.read_data_impl::<false, 8, LE>(aligned_addr) {
             Ok(mem_dword) => {
                 let rt_val = self.core.read_gpr(rt_reg);
 
                 // Big-endian byte offset to shift amount
-                let shift = byte_offset * 8;
+                let shift = (if LE { 7 - byte_offset } else { byte_offset }) * 8;
 
                 // Mask preserves lower bytes of rt, loads upper bytes from memory
                 let mask = 0xFFFFFFFFFFFFFFFFu64 << shift;
@@ -7251,7 +7330,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
 
     // LDR - Load Doubleword Right (MIPS III)
     // Loads the right portion of a doubleword from an unaligned address
-    fn exec_ldr(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_ldr<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_reg = d.rt as u32;
@@ -7261,12 +7340,12 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         let byte_offset = (virt_addr & 7) as usize;
 
         // Read the aligned doubleword
-        match self.read_data::<8>(aligned_addr) {
+        match self.read_data_impl::<false, 8, LE>(aligned_addr) {
             Ok(mem_dword) => {
                 let rt_val = self.core.read_gpr(rt_reg);
 
                 // Big-endian byte offset to shift amount
-                let shift = (7 - byte_offset) * 8;
+                let shift = (if LE { byte_offset } else { 7 - byte_offset }) * 8;
 
                 // Mask preserves upper bytes of rt, loads lower bytes from memory
                 let mask = 0xFFFFFFFFFFFFFFFFu64 >> shift;
@@ -7281,7 +7360,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
 
     // SDL - Store Doubleword Left (MIPS III)
     // Stores the left portion of a doubleword to an unaligned address
-    fn exec_sdl(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_sdl<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_val = self.core.read_gpr(d.rt as u32);
@@ -7291,7 +7370,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         let byte_offset = (virt_addr & 7) as usize;
 
         // Big-endian byte offset to shift and mask
-        let shift = byte_offset * 8;
+        let shift = (if LE { 7 - byte_offset } else { byte_offset }) * 8;
         let mask = 0xFFFFFFFFFFFFFFFFu64 >> shift;
         let value = rt_val >> shift;
 
@@ -7301,7 +7380,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
 
     // SDR - Store Doubleword Right (MIPS III)
     // Stores the right portion of a doubleword to an unaligned address
-    fn exec_sdr(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_sdr<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_val = self.core.read_gpr(d.rt as u32);
@@ -7311,7 +7390,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         let byte_offset = (virt_addr & 7) as usize;
 
         // Big-endian byte offset to shift and mask
-        let shift = (7 - byte_offset) * 8;
+        let shift = (if LE { byte_offset } else { 7 - byte_offset }) * 8;
         let mask = 0xFFFFFFFFFFFFFFFFu64 << shift;
         let value = rt_val << shift;
 
@@ -7455,12 +7534,12 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         }
     }
 
-    fn exec_ll(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_ll<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_reg = d.rt as u32;
 
-        match self.read_data::<4>(virt_addr) {
+        match self.read_data_impl::<false, 4, LE>(virt_addr) {
             Ok(value) => {
                 // Sign-extend word to 64 bits
                 self.core.write_gpr(rt_reg, value as i32 as i64 as u64);
@@ -7483,7 +7562,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     }
 
     // SC - Store Conditional (32-bit)
-    fn exec_sc(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_sc<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         let base = self.core.read_gpr(d.rs as u32);
         let virt_addr = base.wrapping_add(d.immu64());
         let rt_reg = d.rt as u32;
@@ -7520,14 +7599,14 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         // Several CPUs: another's store cannot clear this LLbit, so the store
         // itself has to notice it (`clanker/cpu/mp-llsc-is-a-host-compare-exchange.md`).
         if self.core.smp && virt_addr & 3 == 0 && tr.phys == self.core.ll_phys {
-            if let Some(ok) = self.cache.cas_ram32(tr.phys, self.core.ll_value as u32, value as u32) {
+            if let Some(ok) = self.cache.cas_ram32(if LE { tr.phys ^ 4 } else { tr.phys }, self.core.ll_value as u32, value as u32) {
                 self.ll_stat_sc(ok);
                 self.core.write_gpr(rt_reg, ok as u64);
                 self.cache.set_llbit(false);
                 return self.handle_exec_complete();
             }
         }
-        let status = self.write_data::<4>(virt_addr, value);
+        let status = self.write_data_impl::<false, 4, LE>(virt_addr, value);
         if status == EXEC_COMPLETE {
             self.ll_stat_sc(true);
             self.core.write_gpr(rt_reg, 1);
@@ -9235,13 +9314,13 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
 
     // ===== COP1X (MIPS IV FPU extended) =====
 
-    fn exec_lwxc1(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_lwxc1<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         if (self.core.cp0_status & STATUS_CU1) == 0 { return self.cpu_unusable(1); }
         let base = self.core.read_gpr(d.rs as u32);
         let index = self.core.read_gpr(d.rt as u32);
         let addr = base.wrapping_add(index);
         let fd_reg = d.sa as u32;
-        match self.read_data::<4>(addr) {
+        match self.read_data_impl::<false, 4, LE>(addr) {
             Ok(val) => { (self.fpr_write_w)(&mut self.core, fd_reg, val as u32); self.handle_exec_complete() }
             Err(status) => self.finish_status(status),
         }
@@ -9257,14 +9336,14 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
             Err(status) => self.finish_status(status),
         }
     }
-    fn exec_swxc1(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_swxc1<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         if (self.core.cp0_status & STATUS_CU1) == 0 { return self.cpu_unusable(1); }
         let base = self.core.read_gpr(d.rs as u32);
         let index = self.core.read_gpr(d.rt as u32);
         let addr = base.wrapping_add(index);
         let fs_reg = d.rd as u32;
         let val = (self.fpr_read_w)(&self.core, fs_reg) as u64;
-        let status = self.write_data::<4>(addr, val);
+        let status = self.write_data_impl::<false, 4, LE>(addr, val);
         self.finish_status(status)
     }
     fn exec_sdxc1(&mut self, d: &DecodedInstr) -> ExecStatus {
@@ -9377,7 +9456,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     }
 
     // LWC1 - Load Word to FPU
-    fn exec_lwc1(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_lwc1<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         // Check if FPU is usable
         if (self.core.cp0_status & STATUS_CU1) == 0 {
             return self.cpu_unusable(1);
@@ -9388,7 +9467,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         let ft_reg = d.rt as u32;
 
         // Load word from memory (alignment check done by read_data)
-        match self.read_data::<4>(addr) {
+        match self.read_data_impl::<false, 4, LE>(addr) {
             Ok(value) => {
                 (self.fpr_write_w)(&mut self.core, ft_reg, value as u32);
                 self.handle_exec_complete()
@@ -9419,7 +9498,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     }
 
     // SWC1 - Store Word from FPU
-    fn exec_swc1(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_swc1<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
         // Check if FPU is usable
         if (self.core.cp0_status & STATUS_CU1) == 0 {
             return self.cpu_unusable(1);
@@ -9432,7 +9511,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         let value = (self.fpr_read_w)(&self.core, ft_reg) as u64;
 
         // Store word to memory (alignment check done by write_data)
-        let status = self.write_data::<4>(addr, value);
+        let status = self.write_data_impl::<false, 4, LE>(addr, value);
         self.finish_status(status)
     }
 
@@ -9693,10 +9772,10 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
             if status != EXEC_FALLBACK {
                 status
             } else {
-                self.step_int()
+                self.step_int_in::<false>()
             }
         } else {
-            self.step_int()
+            self.step_int_in::<false>()
         }
     }
 
@@ -9738,7 +9817,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     #[cfg(feature = "jitv2")]
     fn interp_dispatch_one(&mut self) -> ExecStatus {
         let pc = self.core.pc;
-        let fetch = self.fetch_instr(pc);
+        let fetch = self.fetch_instr::<false>(pc);
         if fetch.status != EXEC_COMPLETE {
             return if fetch.status & EXEC_IS_EXCEPTION != 0 {
                 self.handle_exception(fetch.status)
@@ -9757,7 +9836,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         let slot = fetch.instr as *mut DecodedInstr;
         let d = unsafe { &mut *slot };
         if d.flags != 0 {
-            decode_into::<T, C>(d);
+            decode_into::<T, C, false>(d);
         }
         // Record this fallback's own dispatch — without this, a fallback
         // word (an Excluded instruction the analyzer keeps in-region, run
@@ -9879,7 +9958,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         // re-run to compare against.
         self.ins.raw = raw;
         self.ins.flags = FLAG_NOT_DECODED;
-        decode_into::<T, C>(&mut self.ins);
+        decode_into::<T, C, false>(&mut self.ins);
         let d: *const DecodedInstr = &self.ins;
         type Fn2<T, C> = fn(&mut MipsExecutor<T, C>, &DecodedInstr) -> ExecStatus;
         let handler: Fn2<T, C> = unsafe { std::mem::transmute((*d).handler) };
@@ -10384,8 +10463,12 @@ fn is_fusable_load_store(next_raw: u32, addr_reg: u8) -> bool {
 /// left holding the load/store's raw word permanently (not transient) — the
 /// fused handler needs it at execution time to decode the load/store's own
 /// rt/offset fields.
-pub fn decode_into<T: Tlb, C: CpuModel>(ins: &mut DecodedInstr) {
+pub fn decode_into<T: Tlb, C: CpuModel, const LE: bool>(ins: &mut DecodedInstr) {
     let raw = ins.raw;
+    // The line fill pairs a word with the next in memory order, which is not the next one executed.
+    #[cfg(feature = "opcodefusion")]
+    if LE { ins.flags &= !FLAG_IMM_IS_NEXT; }
+    macro_rules! ls { ($f:ident) => { MipsExecutor::<T,C>::$f::<LE> } }
 
     let op    = ((raw >> 26) & 0x3F) as u8;
     let rs    = ((raw >> 21) & 0x1F) as u8;
@@ -10666,9 +10749,9 @@ pub fn decode_into<T: Tlb, C: CpuModel>(ins: &mut DecodedInstr) {
         // encoding uses it, so an R4400 must raise RI for the whole opcode.
         OP_COP1X => if C::MIPS4 {
                 match funct as u32 {
-                FUNCT_LWXC1   => MipsExecutor::<T,C>::exec_lwxc1,
+                FUNCT_LWXC1   => ls!(exec_lwxc1),
                 FUNCT_LDXC1   => MipsExecutor::<T,C>::exec_ldxc1,
-                FUNCT_SWXC1   => MipsExecutor::<T,C>::exec_swxc1,
+                FUNCT_SWXC1   => ls!(exec_swxc1),
                 FUNCT_SDXC1   => MipsExecutor::<T,C>::exec_sdxc1,
                 FUNCT_PREFX   => MipsExecutor::<T,C>::exec_prefx,
                 FUNCT_MADD_S  => MipsExecutor::<T,C>::exec_madd_s,
@@ -10682,30 +10765,30 @@ pub fn decode_into<T: Tlb, C: CpuModel>(ins: &mut DecodedInstr) {
                 _             => MipsExecutor::<T,C>::exec_reserved,
             }
         } else { MipsExecutor::<T,C>::exec_reserved },
-        OP_LB     => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_lb }
-        OP_LH     => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_lh }
-        OP_LWL    => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_lwl }
-        OP_LW     => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_lw }
-        OP_LBU    => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_lbu }
-        OP_LHU    => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_lhu }
-        OP_LWR    => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_lwr }
-        OP_LWU    => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_lwu }
-        OP_SB     => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_sb }
-        OP_SH     => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_sh }
-        OP_SWL    => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_swl }
-        OP_SW     => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_sw }
-        OP_SDL    => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_sdl }
-        OP_SDR    => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_sdr }
-        OP_SWR    => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_swr }
+        OP_LB     => { ins.set_imm_se(raw); ls!(exec_lb) }
+        OP_LH     => { ins.set_imm_se(raw); ls!(exec_lh) }
+        OP_LWL    => { ins.set_imm_se(raw); ls!(exec_lwl) }
+        OP_LW     => { ins.set_imm_se(raw); ls!(exec_lw) }
+        OP_LBU    => { ins.set_imm_se(raw); ls!(exec_lbu) }
+        OP_LHU    => { ins.set_imm_se(raw); ls!(exec_lhu) }
+        OP_LWR    => { ins.set_imm_se(raw); ls!(exec_lwr) }
+        OP_LWU    => { ins.set_imm_se(raw); ls!(exec_lwu) }
+        OP_SB     => { ins.set_imm_se(raw); ls!(exec_sb) }
+        OP_SH     => { ins.set_imm_se(raw); ls!(exec_sh) }
+        OP_SWL    => { ins.set_imm_se(raw); ls!(exec_swl) }
+        OP_SW     => { ins.set_imm_se(raw); ls!(exec_sw) }
+        OP_SDL    => { ins.set_imm_se(raw); ls!(exec_sdl) }
+        OP_SDR    => { ins.set_imm_se(raw); ls!(exec_sdr) }
+        OP_SWR    => { ins.set_imm_se(raw); ls!(exec_swr) }
         OP_CACHE  => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_cache }
-        OP_LL     => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_ll }
-        OP_LWC1   => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_lwc1 }
+        OP_LL     => { ins.set_imm_se(raw); ls!(exec_ll) }
+        OP_LWC1   => { ins.set_imm_se(raw); ls!(exec_lwc1) }
         OP_LDC1   => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_ldc1 }
-        OP_LDL    => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_ldl }
-        OP_LDR    => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_ldr }
+        OP_LDL    => { ins.set_imm_se(raw); ls!(exec_ldl) }
+        OP_LDR    => { ins.set_imm_se(raw); ls!(exec_ldr) }
         OP_LD     => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_ld }
-        OP_SC     => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_sc }
-        OP_SWC1   => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_swc1 }
+        OP_SC     => { ins.set_imm_se(raw); ls!(exec_sc) }
+        OP_SWC1   => { ins.set_imm_se(raw); ls!(exec_swc1) }
         OP_SDC1   => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_sdc1 }
         OP_SD     => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_sd }
         // PREF is MIPS IV; an R4400 (MIPS III) must raise RI.
@@ -11087,7 +11170,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> MipsCpu<T, C> {
         let mut exec = self.try_lock_executor()?;
         let cycles_before = exec.core.hot.cycles;
         #[cfg(feature = "jitv2")]
-        let status = if exec.jitv2_dispatch_enabled { exec.step_jit() } else { exec.step_int() };
+        let status = if exec.jitv2_dispatch_enabled && exec.runs_big_endian() { exec.step_jit() } else { exec.step_int() };
         #[cfg(not(feature = "jitv2"))]
         let status = exec.step_int();
         exec.last_step_status = status;
@@ -11530,8 +11613,10 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
                 // takes effect within at most 1000 instructions, same
                 // granularity this loop already gives breakpoint checks/
                 // idle-park/perf sampling.
+                let big_endian = guard.runs_big_endian();
+                // jitv2 has no little-endian code, so a little-endian CPU is interpreted.
                 #[cfg(feature = "jitv2")]
-                let jit_on = guard.jitv2_dispatch_enabled;
+                let jit_on = guard.jitv2_dispatch_enabled && big_endian;
                 #[cfg(not(feature = "jitv2"))]
                 let jit_on = false;
                 // A probe batch: the interpreter for 1000 instructions, so
@@ -11556,21 +11641,24 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
                         }
                     } else {
                         // is this going to be a problem for netbsd?
-                        for _ in 0..1000 {
-                            guard.step_int(); guard.step_int(); guard.step_int(); guard.step_int(); guard.step_int();
-                            guard.step_int(); guard.step_int(); guard.step_int(); guard.step_int(); guard.step_int();
-                            #[cfg(feature = "idle-pause")]
-                            idle_state.sample(&guard.core);
-                        }
+                        macro_rules! unrolled { ($le:literal) => {
+                            for _ in 0..1000 {
+                                guard.step_int_in::<$le>(); guard.step_int_in::<$le>(); guard.step_int_in::<$le>(); guard.step_int_in::<$le>(); guard.step_int_in::<$le>();
+                                guard.step_int_in::<$le>(); guard.step_int_in::<$le>(); guard.step_int_in::<$le>(); guard.step_int_in::<$le>(); guard.step_int_in::<$le>();
+                                #[cfg(feature = "idle-pause")]
+                                idle_state.sample(&guard.core);
+                            }
+                        } }
+                        if big_endian { unrolled!(false) } else { unrolled!(true) }
                                                  
                     }
                 }
                 #[cfg(not(feature = "lightning"))]
                 {
                     macro_rules! run_batch {
-                        ($step:ident) => {
+                        ($step:ident $(::<$le:literal>)?) => {
                             for _ in 0..1000 {
-                                let status = guard.$step();
+                                let status = guard.$step$(::<$le>)?();
                                 #[cfg(feature = "idle-pause")]
                                 idle_state.sample(&guard.core);
                                 match status {
@@ -11589,14 +11677,14 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
                             }
                         };
                     }
-                    #[cfg(feature = "jitv2")]
                     if jit_on {
+                        #[cfg(feature = "jitv2")]
                         run_batch!(step_jit);
+                    } else if big_endian {
+                        run_batch!(step_int_in::<false>);
                     } else {
-                        run_batch!(step_int);
+                        run_batch!(step_int_in::<true>);
                     }
-                    #[cfg(not(feature = "jitv2"))]
-                    run_batch!(step_int);
                 }
                 if let Some(mut hook) = guard.batch_hook.take() {
                     hook(&mut *guard);
@@ -11673,6 +11761,13 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
                 #[cfg(feature = "idle-pause")]
                 crate::idle_park::wake();
             }
+            Signal::ColdReset(big_endian) => {
+                let order = if big_endian { BIG_ENDIAN_BIT } else { 0 };
+                interrupts.fetch_and(!BIG_ENDIAN_BIT, Ordering::SeqCst);
+                interrupts.fetch_or(SOFT_RESET_BIT | COLD_RESET_BIT | order, Ordering::SeqCst);
+                #[cfg(feature = "idle-pause")]
+                crate::idle_park::wake();
+            }
             Signal::Interrupt(line, active) => {
                 let mask = 1u64 << (line + 8);
                 if active {
@@ -11698,6 +11793,8 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
 /// call here is setup, control or debug — never the instruction hot path.
 pub trait CpuDevice: Device + Resettable + Saveable + Send + Sync {
     fn as_device(self: Arc<Self>) -> Arc<dyn Device>;
+    /// Set the byte order the CPU runs in, as a reset latches it.
+    fn latch_byte_order(&self, big_endian: bool);
     fn debug_adapter(self: Arc<Self>) -> Arc<dyn crate::cpu_debug::CpuDebug>;
     /// This CPU's monitor commands; `CpuMonitor` is what the monitor talks to.
     fn monitor_commands(&self) -> Vec<(String, String)>;
@@ -11792,6 +11889,7 @@ pub trait CpuDevice: Device + Resettable + Saveable + Send + Sync {
 
 impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> CpuDevice for MipsCpu<T, C> {
     fn as_device(self: Arc<Self>) -> Arc<dyn Device> { self }
+    fn latch_byte_order(&self, big_endian: bool) { self.executor.lock().latch_byte_order(big_endian) }
     fn debug_adapter(self: Arc<Self>) -> Arc<dyn crate::cpu_debug::CpuDebug> {
         MipsCpuDebugAdapter::new(self)
     }
@@ -11869,24 +11967,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> CpuDevice for MipsCp
 
 impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Resettable for MipsCpu<T, C> {
     fn power_on(&self) {
-        let mut exec = self.executor.lock();
-        exec.core.reset(false);
-        exec.tlb.power_on();
-        exec.cache.power_on();
-        exec.core.in_delay_slot = false;
-        exec.core.delay_slot_target = 0;
-        #[cfg(feature = "developer")]
-        exec.undo_buffer.clear();
-        exec.traceback = TracebackBuffer::new();
-        // breakpoints intentionally preserved — debugger state, not hardware state
-        #[cfg(feature = "developer")]
-        exec.pending_memory_writes.clear();
-        // `reset()` above rewrote cp0_status by direct field write. Re-derive
-        // translate_fn/fpr accessors from it, and retire every cached translation:
-        // the reset TLB + CP0 state means all of them describe the *previous* machine.
-        // (This also covers the nanotlb and the jitv2 pcp, which the older
-        // hand-rolled `nutlb_clear()` here left live across a power-on.)
-        exec.resync_privilege_state();
+        self.executor.lock().power_on();
     }
 }
 
@@ -12080,6 +12161,7 @@ impl<T: Tlb, C: CpuModel> HostMemory<'_, T, C> {
     }
 }
 
+// Big-endian only: host calls serve IRIX programs.
 #[cfg(feature = "hostcall")]
 impl<T: Tlb, C: CpuModel> iris_hostcall::PageAccess for HostMemory<'_, T, C> {
     fn space(&self) -> u64 {
@@ -12089,7 +12171,7 @@ impl<T: Tlb, C: CpuModel> iris_hostcall::PageAccess for HostMemory<'_, T, C> {
     fn read_page(&mut self, page: u64, buf: &mut [u8; iris_hostcall::PAGE as usize]) -> Result<(), iris_hostcall::Fault> {
         self.usable(page, false)?;
         for (i, chunk) in buf.chunks_exact_mut(8).enumerate() {
-            let v = self.exec.read_data_impl::<true, 8>(Self::canon(page + (i as u64) * 8))
+            let v = self.exec.read_data_impl::<true, 8, false>(Self::canon(page + (i as u64) * 8))
                 .map_err(|_| iris_hostcall::Fault { page, write: false })?;
             // The host buffer is guest bytes: this is the edge where a guest
             // word becomes bytes in guest (big-endian) order.
@@ -12103,7 +12185,7 @@ impl<T: Tlb, C: CpuModel> iris_hostcall::PageAccess for HostMemory<'_, T, C> {
         debug_assert!(addr + data.len() as u64 <= page + iris_hostcall::PAGE);
         self.usable(page, true)?;
         for (i, &b) in data.iter().enumerate() {
-            if self.exec.write_data_impl::<true, 1>(Self::canon(addr + i as u64), b as u64) != EXEC_COMPLETE {
+            if self.exec.write_data_impl::<true, 1, false>(Self::canon(addr + i as u64), b as u64) != EXEC_COMPLETE {
                 return Err(iris_hostcall::Fault { page, write: true });
             }
         }

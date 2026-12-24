@@ -72,6 +72,34 @@ impl BusDevice for GioBusErrorDevice {
     fn write64(&self, addr: u64, _v: u64) -> u32 { self.mc.report_gio_timeout(addr); BUS_OK }
 }
 
+/// A GIO device as a little-endian MC drives it: words keep their address and a byte
+/// register is the low byte of its word, which undoes the CPU's lane rule for sub-doubleword cycles.
+struct GioSteer {
+    dev: Arc<dyn BusDevice>,
+}
+
+impl BusDevice for GioSteer {
+    fn read8(&self, addr: u64) -> BusRead8 { self.dev.read8(addr ^ 4) }
+    fn write8(&self, addr: u64, v: u8) -> u32 { self.dev.write8(addr ^ 4, v) }
+    fn read16(&self, addr: u64) -> BusRead16 { self.dev.read16(addr ^ 4) }
+    fn write16(&self, addr: u64, v: u16) -> u32 { self.dev.write16(addr ^ 4, v) }
+    fn read32(&self, addr: u64) -> BusRead32 { self.dev.read32(addr ^ 4) }
+    fn write32(&self, addr: u64, v: u32) -> u32 { self.dev.write32(addr ^ 4, v) }
+    // Word-invariant devices hold the word at the doubleword's address in its low half.
+    fn read64(&self, addr: u64) -> BusRead64 {
+        let r = self.dev.read64(addr);
+        BusRead64 { status: r.status, data: r.data.rotate_left(32) }
+    }
+    fn write64(&self, addr: u64, v: u64) -> u32 { self.dev.write64(addr, v.rotate_left(32)) }
+    fn write64_masked(&self, addr: u64, v: u64, mask: u64) -> u32 {
+        self.dev.write64_masked(addr, v.rotate_left(32), mask.rotate_left(32))
+    }
+    fn write_narrow_from(&self, addr: u64, size: usize, gpr: u64) -> u32 {
+        self.dev.write_narrow_from(addr ^ 4, size, gpr)
+    }
+    fn describe_fault(&self, addr: u64, size: usize) -> Option<String> { self.dev.describe_fault(addr, size) }
+}
+
 // Address range constants per MC/Indy hardware specification
 
 pub use iris_mem::memory_map::ip22::{LOMEM_BASE, LOMEM_END, HIMEM_BASE, HIMEM_END};
@@ -247,6 +275,8 @@ pub struct Ip22Bus {
     /// virtio-9p in a GIO expansion slot.
     pub virtio_9p: Option<Arc<crate::dev::virtio::mmio::VirtioMmio>>,
     pub vino: Vino,
+    /// Each GIO device's range, the device, and the device as a little-endian MC drives it.
+    gio_devices: Vec<(u32, u32, Arc<dyn BusDevice>, Arc<dyn BusDevice>, &'static str)>,
     /// Where the 512 KB alias at physical 0 points — see `alias_offset_for`.
     alias_offset: u32,
     /// This machine is an IP28. Only used to label the bank-map trace.
@@ -285,6 +315,13 @@ impl Ip22Bus {
             phys.map(base as u64, end as u64, dev, name);
         };
 
+        let gio_devices = std::cell::RefCell::new(Vec::new());
+        let set_gio = |base: u32, end: u32, dev: Arc<dyn BusDevice>, name: &'static str| {
+            set(base, end, dev.clone(), name);
+            let steered: Arc<dyn BusDevice> = Arc::new(GioSteer { dev: dev.clone() });
+            gio_devices.borrow_mut().push((base, end, dev, steered, name));
+        };
+
         // Whatever is never mapped below answers as a CPU bus error: the
         // whole 32-bit space now, and any slot above it the first time the
         // guest reaches it.
@@ -305,10 +342,11 @@ impl Ip22Bus {
         let indy = d.eisa.is_none();
         if let Some(eisa) = &d.eisa {
             use crate::dev::eisa::{EISA_BASE, EISA_END};
-            set(EISA_BASE, EISA_END, eisa.clone(), "eisa");
+            // The EIU takes GIO64 cycles, so it follows the MC's byte order (MC specification 3.1.5).
+            set_gio(EISA_BASE, EISA_END, eisa.clone(), "eisa");
         } else {
             // Map VINO (64KB at 0x00080000)
-            set(crate::dev::vino::VINO_BASE, crate::dev::vino::VINO_BASE + 0x1_0000,
+            set_gio(crate::dev::vino::VINO_BASE, crate::dev::vino::VINO_BASE + 0x1_0000,
                 Arc::new(d.vino.clone()), "vino");
         }
 
@@ -331,59 +369,59 @@ impl Ip22Bus {
 
         // Map Newport/REX3 (4MB GIO slot at 0x1F000000) — only if graphics enabled
         if let Some(rex3) = &d.rex3 {
-            set(NEWPORT_BASE, NEWPORT_END, rex3.clone(), "newport (rex3)");
+            set_gio(NEWPORT_BASE, NEWPORT_END, rex3.clone(), "newport (rex3)");
         } else if let Some(gr2) = &d.gr2 {
             // GR2 (XZ / Extreme): the whole 4 MB gfx slot; see src/dev/gr2.
-            set(NEWPORT_BASE, NEWPORT_END, gr2.clone(), "gr2");
+            set_gio(NEWPORT_BASE, NEWPORT_END, gr2.clone(), "gr2");
         } else if let Some(mgras) = &d.mgras {
             // IMPACT in the graphics slot. The expansion slots stay unmapped so
             // their probes bus-error, as empty slots do.
-            set(NEWPORT_BASE, NEWPORT_END, mgras.clone(), "impact (mgras)");
+            set_gio(NEWPORT_BASE, NEWPORT_END, mgras.clone(), "impact (mgras)");
         }
         // else: the GIO timeout above already covers the Newport slot
 
         // Second Newport head in GIO expansion slot 0 (REX3 at 0x1F4F0000),
         // the one address IRIX probes for a second board.
         if let Some(h1) = &d.rex3_head1 {
-            set(GIO_SLOT0_BASE, GIO_SLOT1_BASE, h1.clone(), "newport head 1");
+            set_gio(GIO_SLOT0_BASE, GIO_SLOT1_BASE, h1.clone(), "newport head 1");
         }
         if let Some(m1) = &d.mgras_head1 {
-            set(GIO_SLOT0_BASE, GIO_SLOT1_BASE, m1.clone(), "impact (mgras) head 1");
+            set_gio(GIO_SLOT0_BASE, GIO_SLOT1_BASE, m1.clone(), "impact (mgras) head 1");
         }
 
         // GIO expansion slot 0 (0x1F400000–0x1F5FFFFF): N64 dev board if enabled
         if let Some(u64) = &d.ultra64 {
             use crate::dev::ultra64::{GIO_SLOT0_BASE, RAMROM_BASE, RAMROM_SIZE};
             // Control registers: 0x1F400000–0x1F4FFFFF (16 × 64KB slots)
-            set(GIO_SLOT0_BASE, RAMROM_BASE, u64.clone(), "ultra64");
+            set_gio(GIO_SLOT0_BASE, RAMROM_BASE, u64.clone(), "ultra64");
             // RAMROM window: 0x1F500000–0x1F5FFFFF (16 × 64KB slots)
-            set(RAMROM_BASE, RAMROM_BASE + RAMROM_SIZE, u64.clone(), "ultra64");
+            set_gio(RAMROM_BASE, RAMROM_BASE + RAMROM_SIZE, u64.clone(), "ultra64");
         }
 
         // Test device: GIO expansion slot 0, which is empty on a
         // stock Indy and otherwise answers with a GIO timeout. See testdev.rs.
         if let Some(td) = &d.testdev {
             use crate::dev::testdev::{TEST_DEV_BASE, TEST_DEV_SIZE};
-            set(TEST_DEV_BASE, TEST_DEV_BASE + TEST_DEV_SIZE, td.clone(), "test device");
+            set_gio(TEST_DEV_BASE, TEST_DEV_BASE + TEST_DEV_SIZE, td.clone(), "test device");
         }
 
         // virtio: a GIO expansion slot, 64 KB window. Placement has already
         // refused a slot another card holds.
         if let Some((v, base)) = &d.virtio {
-            set(*base, *base + crate::dev::virtio::mmio::WINDOW as u32, v.clone(), "virtio-serial");
+            set_gio(*base, *base + crate::dev::virtio::mmio::WINDOW as u32, v.clone(), "virtio-serial");
         }
         if let Some((v, base)) = &d.virtio_9p {
-            set(*base, *base + crate::dev::virtio::mmio::WINDOW as u32, v.clone(), "virtio-9p");
+            set_gio(*base, *base + crate::dev::virtio::mmio::WINDOW as u32, v.clone(), "virtio-9p");
         }
 
         // Map MC registers (128KB at 0x1FA00000)
         set(MC_BASE, MC_END, Arc::new(d.mc.clone()), "mc");
 
         // Map HPC3 (512KB at 0x1FB80000)
-        set(HPC3_BASE, HPC3_END, Arc::new(d.hpc3.clone()), "hpc3");
+        set_gio(HPC3_BASE, HPC3_END, Arc::new(d.hpc3.clone()), "hpc3");
 
         // Map PROM (1MB at 0x1FC00000)
-        set(PROM_BASE, PROM_END, Arc::new(d.prom), "prom");
+        set_gio(PROM_BASE, PROM_END, Arc::new(d.prom), "prom");
 
         // Alias: re-dispatches into the bus with `alias_offset` added, so it
         // reaches whichever bank is mapped at the base of memory and tracks
@@ -415,9 +453,17 @@ impl Ip22Bus {
             virtio: d.virtio.map(|(v, _)| v),
             virtio_9p: d.virtio_9p.map(|(v, _)| v),
             vino: d.vino,
+            gio_devices: gio_devices.into_inner(),
             alias_offset,
             is_ip28: ip28,
             remap: Mutex::new(RemapState::default()),
+        }
+    }
+
+    /// Map the GIO devices for the MC's byte order (CPUCTRL0 LITTLE); the MC calls it when the bit changes.
+    pub fn set_gio_order(&self, little: bool) {
+        for (base, end, dev, steered, name) in &self.gio_devices {
+            self.phys.map(*base as u64, *end as u64, if little { steered } else { dev }.clone(), name);
         }
     }
 
@@ -826,5 +872,66 @@ mod bank_plan_tests {
         assert!(entry_eq(map[(PARKED >> SLOT_SHIFT) as usize], bus.unmapped_entry()),
                 "a slot outside the windows kept pointing at a bank that moved");
         assert!(outside.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod gio_steer_tests {
+    use super::*;
+
+    /// Two words, 0x11223344 at 0 and 0x55667788 at 4, big-endian like iris's devices.
+    #[derive(Default)]
+    struct TwoWords(Mutex<[u8; 8]>);
+
+    impl TwoWords {
+        fn loaded() -> Arc<Self> {
+            let d = Self::default();
+            *d.0.lock().unwrap() = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+            Arc::new(d)
+        }
+    }
+
+    impl BusDevice for TwoWords {
+        fn read8(&self, a: u64) -> BusRead8 { BusRead8::ok(self.0.lock().unwrap()[(a & 7) as usize]) }
+        fn write8(&self, a: u64, v: u8) -> u32 { self.0.lock().unwrap()[(a & 7) as usize] = v; BUS_OK }
+        fn read16(&self, a: u64) -> BusRead16 {
+            let m = self.0.lock().unwrap();
+            BusRead16::ok(u16::from_be_bytes([m[(a & 7) as usize], m[(a & 7) as usize + 1]]))
+        }
+        fn read32(&self, a: u64) -> BusRead32 {
+            let m = self.0.lock().unwrap();
+            BusRead32::ok(u32::from_be_bytes(m[(a & 7) as usize..(a & 7) as usize + 4].try_into().unwrap()))
+        }
+        fn write32(&self, a: u64, v: u32) -> u32 {
+            self.0.lock().unwrap()[(a & 7) as usize..(a & 7) as usize + 4].copy_from_slice(&v.to_be_bytes());
+            BUS_OK
+        }
+        fn read64(&self, _a: u64) -> BusRead64 { BusRead64::ok(u64::from_be_bytes(*self.0.lock().unwrap())) }
+        fn write64(&self, _a: u64, v: u64) -> u32 { *self.0.lock().unwrap() = v.to_be_bytes(); BUS_OK }
+    }
+
+    /// The CPU's lane rule (address xor 8 - size) and the steering compose into a word at its
+    /// own address and a byte or halfword at the low end of its word.
+    #[test]
+    fn a_little_endian_cpu_sees_words_in_place_and_bytes_at_the_word_low_end() {
+        let steer = GioSteer { dev: TwoWords::loaded() };
+        assert_eq!(steer.read32(0 ^ 4).data, 0x1122_3344);
+        assert_eq!(steer.read32(4 ^ 4).data, 0x5566_7788);
+        assert_eq!(steer.read16(0 ^ 6).data, 0x3344);
+        // The byte a little-endian CPU calls W is the word's low byte, as a device's bits 7:0.
+        assert_eq!(steer.read8(0 ^ 7).data, 0x44);
+        assert_eq!(steer.read8(4 ^ 7).data, 0x88);
+        assert_eq!(steer.write8(0 ^ 7, 0xAA), BUS_OK);
+        assert_eq!(steer.read32(0 ^ 4).data, 0x1122_33AA);
+    }
+
+    #[test]
+    fn a_doubleword_swaps_its_halves() {
+        let steer = GioSteer { dev: TwoWords::loaded() };
+        assert_eq!(steer.read64(0).data, 0x5566_7788_1122_3344);
+        steer.write64(0, 0xAABB_CCDD_EEFF_0011);
+        assert_eq!(steer.dev.read64(0).data, 0xEEFF_0011_AABB_CCDD);
+        steer.write64_masked(0, 0x1234_5678_0000_0000, 0xFFFF_FFFF_0000_0000);
+        assert_eq!(steer.dev.read32(4).data, 0x1234_5678);
     }
 }

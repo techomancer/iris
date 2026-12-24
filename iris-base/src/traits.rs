@@ -52,6 +52,8 @@ impl_bus_read!(BusRead64, u64);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Signal {
     Reset(bool),
+    /// An R4000 cold reset, which reloads the mode bits: here the byte order (true = big-endian).
+    ColdReset(bool),
     Interrupt(u32, bool),
 }
 

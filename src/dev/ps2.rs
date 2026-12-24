@@ -1176,7 +1176,7 @@ impl Device for Ps2Controller {
     fn is_running(&self) -> bool { self.running.load(Ordering::Relaxed) }
 
     fn register_commands(&self) -> Vec<(String, String)> {
-        vec![("ps2".to_string(), "PS/2 commands: ps2 type <ascii> | ps2 enter | ps2 esc | ps2 key <shift|ctrl|alt> <down|up> | ps2 mouse <dx> <dy> [buttons] | ps2 status".to_string())]
+        vec![("ps2".to_string(), "PS/2 commands: ps2 type <ascii> | ps2 enter | ps2 esc | ps2 key <shift|ctrl|alt|delete|tab> <down|up> | ps2 mouse <dx> <dy> [buttons] | ps2 status".to_string())]
     }
 
     fn execute_command(&self, cmd: &str, args: &[&str], mut writer: Box<dyn Write + Send>) -> Result<(), String> {
@@ -1213,12 +1213,14 @@ impl Device for Ps2Controller {
                     Some("shift") => KeyCode::ShiftLeft,
                     Some("ctrl") => KeyCode::ControlLeft,
                     Some("alt") => KeyCode::AltLeft,
-                    _ => return Err("Usage: ps2 key <shift|ctrl|alt> <down|up>".to_string()),
+                    Some("delete") => KeyCode::Delete,
+                    Some("tab") => KeyCode::Tab,
+                    _ => return Err("Usage: ps2 key <shift|ctrl|alt|delete|tab> <down|up>".to_string()),
                 };
                 let down = match args.get(2).copied() {
                     Some("down") => true,
                     Some("up") => false,
-                    _ => return Err("Usage: ps2 key <shift|ctrl|alt> <down|up>".to_string()),
+                    _ => return Err("Usage: ps2 key <shift|ctrl|alt|delete|tab> <down|up>".to_string()),
                 };
                 self.push_kb(key, down);
                 writeln!(writer, "PS/2: {} {}", args[1], if down { "down" } else { "up" }).unwrap();
@@ -1257,7 +1259,7 @@ impl Device for Ps2Controller {
                     s.mouse_queue_bytes, s.scancode_set, s.config, s.last_read).unwrap();
                 return Ok(());
             }
-            return Err("Usage: ps2 type <ascii> | ps2 enter | ps2 esc | ps2 key <shift|ctrl|alt> <down|up> | ps2 mouse <dx> <dy> [buttons] | ps2 status".to_string());
+            return Err("Usage: ps2 type <ascii> | ps2 enter | ps2 esc | ps2 key <shift|ctrl|alt|delete|tab> <down|up> | ps2 mouse <dx> <dy> [buttons] | ps2 status".to_string());
         }
         Err("Command not found".to_string())
     }
@@ -1517,6 +1519,21 @@ mod tests {
         p.push_kb(KeyCode::KeyA, false);
         assert_eq!(p.pop_from(false), Some(0xFA), "Disable is acknowledged");
         assert_eq!(p.pop_from(false), None, "and then the keys stop");
+    }
+
+    /// `ps2 key delete` and `ps2 key tab` press those keys, so a guest can be sent
+    /// Ctrl+Alt+Delete and Ctrl+Tab.
+    #[test]
+    fn the_key_command_presses_delete_and_tab() {
+        let p = Ps2Controller::new(None);
+        let sink = Arc::new(Recorder::default());
+        p.redirect_input(sink.clone());
+        for key in ["delete", "tab"] {
+            for state in ["down", "up"] {
+                p.execute_command("ps2", &["key", key, state], Box::new(std::io::sink())).unwrap();
+            }
+        }
+        assert_eq!(*sink.events.lock(), ["key Delete true", "key Delete false", "key Tab true", "key Tab false"]);
     }
 
     /// `type_char` sends what the keys themselves would: Shift around a

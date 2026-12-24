@@ -223,6 +223,12 @@ hashes are given where a change is easiest to understand by reading the commit.
   architecture specifies, not the aligned one. All MIPS machines.
 - A PS/2 keyboard keeps scanning after a Reset (0xFF), as a keyboard does; it stopped until an Enable (0xF4).
   Machines with PS/2 input.
+- An R4400 Indy or Indigo2 runs little-endian when its CPU-config EEROM says so, from power-on or after a
+  `WR_ST` restart, and snapshots keep it. The EEROM is kept in `<nvram>.cpu-eerom`, created big-endian.
+  `jitv2` leaves a little-endian CPU to the interpreter. Indy and Indigo2.
+- HPC3 DMA honours each channel's endian bit and the descriptor endian bit (`des_endian`). Only the PBUS bit
+  was used, as a byte swap of each halfword in place. Indy and Indigo2.
+- The monitor's `ps2 key` presses Delete and Tab, for Ctrl+Alt+Delete and Ctrl+Tab.
 
 ### Storage
 

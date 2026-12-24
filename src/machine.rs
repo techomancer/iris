@@ -263,7 +263,9 @@ impl Machine {
         // the MC (REG_EEROM @ 0x1fa00030 — CPU boot config, incl. CACHSZ_REG),
         // and a motherboard chip wired to HPC3 (MISC_EEPROM_DATA @
         // 0x1fbb0008 — NVRAM/env vars/MAC, see Eeprom93c56::backdoor_set_mac).
-        let eeprom_mc = Arc::new(Mutex::new(Eeprom93c56::new()));
+        let eerom_path = if cfg.nvram.is_empty() { String::new() } else { format!("{}.cpu-eerom", cfg.nvram) };
+        let eerom_seeded = !std::path::Path::new(&eerom_path).exists();
+        let eeprom_mc = Arc::new(Mutex::new(Eeprom93c56::with_path(crate::devlog::LogModule::Eeprom, eerom_path)));
         let eeprom_hpc3 = Arc::new(Mutex::new(Eeprom93c56::with_path(crate::devlog::LogModule::Nveeprom, cfg.nveeprom.clone())));
         // CACHSZ_REG (word 0x11): secondary cache size in 4KB pages. The PROM reads
         // it when Config.SC reports no probed L2, which is exactly the case for a
@@ -275,6 +277,10 @@ impl Machine {
         let model_has_l2 = cfg_cpu_model.l2_kb > 0;
         if !model_has_l2 {
             eeprom_mc.lock().set_cachsz(0);
+        }
+        // A new file starts big-endian in both bits, as the stock PROM and IRIX expect.
+        if eerom_seeded {
+            eeprom_mc.lock().set_word(0, !crate::dev::mc::EEROM_W0_MC_LITTLE);
         }
 
         #[cfg(feature = "ci_clock")]
@@ -640,6 +646,14 @@ impl Machine {
             }));
         }
 
+        // CPUCTRL0 LITTLE steers the GIO devices' cycles.
+        {
+            let board = Arc::downgrade(&board);
+            mc.set_gio_order_callback(Box::new(move |little| {
+                if let Some(board) = board.upgrade() { board.set_gio_order(little); }
+            }));
+        }
+
         // Fire initial remap using MC's boot-time MEMCFG values
         {
             let (memcfg0, memcfg1) = mc.get_memcfg();
@@ -751,7 +765,10 @@ impl Machine {
         cpu.share_jitv2(cpu.jitv2(), world.clone(), 0, 0);
         // Connect CPU to MC and IOC for signaling
         let cpu_device: Arc<dyn Device> = cpu.clone().as_device();
-        mc.set_cpu(Arc::downgrade(&cpu_device));
+        // An R5000 keeps EndBit at another bit of the stream, so it stays big-endian.
+        let r4000_boot_mode = cfg_cpu_model.family == crate::cpu::parts::Family::R4400;
+        mc.set_cpu(Arc::downgrade(&cpu_device), r4000_boot_mode);
+        cpu.latch_byte_order(mc.eerom_big_endian());
         ioc.set_interrupts(cpu.interrupts_ptr());
 
         // ppmem: the CPU's cache and the JIT read RAM through a cached view of
@@ -1413,6 +1430,7 @@ impl Machine {
         self.cpu.power_on();
         self.board.phys.reset_memory();
         self.mc.power_on();
+        self.cpu.latch_byte_order(self.mc.eerom_big_endian());
         self.hpc3.ioc().power_on();
         // SCC: clears channel regs; backend socket kept alive so console survives.
         self.hpc3.ioc().scc().power_on();
@@ -1817,6 +1835,18 @@ mod controller_lifetime_tests {
         machine.restore_live_checkpoint(&live).unwrap();
         assert!(!queue.is_current(sent), "a restore");
         machine.stop();
+    }
+
+    /// VINO sits below the GIO slots and follows the MC's byte order like them: a little-endian
+    /// doubleword's upper half is the word at +4, VINO's data word.
+    #[test]
+    fn vino_follows_the_mcs_byte_order() {
+        let nv = TempPath::dir("indy-vino-order");
+        let machine = build_machine(&nv);
+        let alpha_a = (crate::dev::vino::VINO_BASE + 0x28) as u64;
+        machine.board.set_gio_order(true);
+        machine.board.phys.write64(alpha_a, 0x42 << 32);
+        assert_eq!(machine.board.phys.read32(alpha_a).data, 0x42);
     }
 
     /// The Indy's console log adds to an existing file, and starts it over
@@ -2605,10 +2635,13 @@ mod virtio_tests {
     #[cfg(unix)]
     #[test]
     fn ip28_has_both_devices_in_their_slots() {
+        let nv = crate::test_temp::TempPath::dir("virtio-nv");
+        let nv_dir = nv.to_path_buf();
         std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
-            .spawn(|| {
+            .spawn(move || {
                 let mut cfg = MachineConfig::default();
+                crate::test_temp::nvram_in(&mut cfg, &nv_dir);
                 cfg.devices.clear();
                 cfg.headless = true;
                 cfg.machine.profile = MachineProfile::Indigo2Ip28;
