@@ -678,6 +678,10 @@ hashes are given where a change is easiest to understand by reading the commit.
 - Under jitv2, code that turns hot while the compile workers are behind is
   compiled first. On a one-CPU Octane a program started just after login ran
   interpreted for 4 to 12 seconds; it now compiles within half a second.
+- `[jitv2] intrun` (1 to 32, also `--jitv2-intrun` and a field on iris-gui's
+  Performance tab) sets how many guest instructions share one interrupt check
+  in compiled code. The default, 1, is unchanged; 8 can be faster on a host
+  with few cores and takes interrupts a few instructions later.
 
 ### jitv2 interrupts
 

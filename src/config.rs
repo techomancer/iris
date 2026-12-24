@@ -1643,6 +1643,16 @@ pub struct Jitv2Config {
     /// thread at the dispatch gate (`sync`). See [`JitCompile`].
     #[serde(default)]
     pub compile: JitCompile,
+    /// How many consecutive guest instructions share one pending-interrupt
+    /// check in compiled code (`j2 intrun`; `IRIS_JIT_INTRUN` overrides
+    /// this when set). The default, 1, checks at every instruction. A higher
+    /// run emits fewer checks and smaller regions, which measured faster on a
+    /// 2-core host, and takes timer and device interrupts up to that many
+    /// guest instructions late. It is a setting for the hosts that gain, not
+    /// the default for all. Range 1..=[`MAX_JITV2_INTRUN`]; 8 gets nearly all
+    /// of the gain.
+    #[serde(default = "default_jitv2_intrun", skip_serializing_if = "is_default_jitv2_intrun")]
+    pub intrun: u32,
     /// Keep compiled pages on disk across runs (`IRIS_JIT_CACHE`). 86-95%
     /// warm hits in the measurements in `docs/jitv2-persistent-cache.md`.
     #[serde(default)]
@@ -1657,6 +1667,19 @@ pub struct Jitv2Config {
 }
 
 fn default_jitv2_threads() -> usize { 1 }
+
+/// The unset `[jitv2] intrun` default (`j2 intrun`'s compile-time run
+/// length). Mirrors `jitv2::codegen::DEFAULT_INTERRUPT_RUN` in iris-cpu;
+/// a test asserts the two agree under the `jitv2` feature.
+pub const DEFAULT_JITV2_INTRUN: u32 = 1;
+
+/// The largest `[jitv2] intrun` accepted. Mirrors
+/// `jitv2::codegen::MAX_INTERRUPT_RUN` in iris-cpu (asserted there too).
+pub const MAX_JITV2_INTRUN: u32 = 32;
+
+fn default_jitv2_intrun() -> u32 { DEFAULT_JITV2_INTRUN }
+
+fn is_default_jitv2_intrun(n: &u32) -> bool { *n == DEFAULT_JITV2_INTRUN }
 
 /// Most compile threads an unset `[jitv2] threads` gives: what was measured.
 /// Four threads cut IRIX login time by 12-19% against one in the median and
@@ -1716,7 +1739,7 @@ pub fn auto_jitv2_threads(guest_cpus: usize, host_cpus: usize) -> (usize, String
 
 impl Default for Jitv2Config {
     fn default() -> Self {
-        Self { threads: default_jitv2_threads(), compile: JitCompile::default(), cache: false, cache_dir: String::new() }
+        Self { threads: default_jitv2_threads(), compile: JitCompile::default(), intrun: DEFAULT_JITV2_INTRUN, cache: false, cache_dir: String::new() }
     }
 }
 
@@ -1727,7 +1750,17 @@ impl Jitv2Config {
     /// `IRIS_JIT_CACHE_DIR`; false and blank leave the environment's values
     /// alone, as in `DebugConfig::apply_env`. The directory can only be given
     /// before the cache first looks it up; a later one is reported and ignored.
+    ///
+    /// `[jitv2] intrun` is applied to the codegen's run length here too,
+    /// on every machine start (so iris-gui's Stop/Start picks up an edit),
+    /// unless `IRIS_JIT_INTRUN` is set in the environment — the env var
+    /// seeds the same knob at first compile and wins over the config file,
+    /// so a shell-level override beats a saved machine setting.
     pub fn apply_env(&self) {
+        #[cfg(feature = "jitv2")]
+        if iris_env::JIT_INTRUN.get().is_none() {
+            crate::cpu::jitv2::codegen::Codegen::set_interrupt_run(self.intrun);
+        }
         if self.cache {
             iris_env::JIT_CACHE.set(true);
         }
@@ -3593,6 +3626,11 @@ impl MachineConfig {
                 "jitv2.threads must be at least 1 — 0 would silently degrade to no compile threads, everything sticky-fails to compile forever".into(),
             );
         }
+        if !(1..=MAX_JITV2_INTRUN).contains(&self.jitv2.intrun) {
+            return Err(format!(
+                "jitv2.intrun must be from 1 to {MAX_JITV2_INTRUN} — how many guest instructions share one interrupt check in compiled code (1 = every instruction, the lowest-latency setting)",
+            ));
+        }
         if self.jitv2.compile == JitCompile::Sync {
             if cfg!(feature = "lightning") {
                 return Err("jitv2.compile = \"sync\" is not available in a `lightning` build, which always compiles on the pool".into());
@@ -3805,6 +3843,11 @@ pub struct Cli {
     /// One CPU only.
     #[arg(long = "jitv2-compile", value_name = "MODE")]
     pub jitv2_compile: Option<JitCompile>,
+
+    /// Guest instructions per interrupt check in compiled code (default 1:
+    /// every instruction; see jitv2.intrun)
+    #[arg(long = "jitv2-intrun", value_name = "N")]
+    pub jitv2_intrun: Option<u32>,
 
     /// SCSI ID 1 image path (HDD)
     #[arg(long)]
@@ -4121,6 +4164,7 @@ impl Cli {
         // After `--machine`, which can change the CPU count.
         cfg.settle_jitv2_threads();
         if let Some(m) = self.jitv2_compile { cfg.jitv2.compile = m; }
+        if let Some(n) = self.jitv2_intrun { cfg.jitv2.intrun = n; }
 
         for (id, p, cdrom, discs) in [
             (1, &self.scsi1, false, &vec![]), (2, &self.scsi2, false, &vec![]), (3, &self.scsi3, false, &vec![]),
@@ -4837,6 +4881,80 @@ newport_mode = \"readback\"
             .expect("parse flags");
         assert_eq!(cli.jitv2_compile, Some(JitCompile::Sync));
         assert!(Cli::try_parse_from(["iris", "--jitv2-compile", "never"]).is_err());
+    }
+
+    #[test]
+    fn jitv2_intrun_defaults_to_every_instruction_and_reads_from_toml_and_the_command_line() {
+        let parse = |t: &str| MachineConfig::parse_toml(t).expect("parse");
+        assert_eq!(parse("").jitv2.intrun, 1);
+        assert_eq!(parse("[jitv2]\nintrun = 8\n").jitv2.intrun, 8);
+        assert_eq!(parse("[jitv2]\nintrun = 32\n").jitv2.intrun, MAX_JITV2_INTRUN);
+
+        use clap::Parser;
+        let cli = Cli::try_parse_from(["iris", "--jitv2-intrun", "2"]).expect("parse flags");
+        assert_eq!(cli.apply(parse("")).jitv2.intrun, 2);
+        let cli = Cli::try_parse_from(["iris", "--jitv2-intrun", "1"]).expect("parse flags");
+        assert_eq!(cli.apply(parse("[jitv2]\nintrun = 32\n")).jitv2.intrun, 1, "the command line wins over the file");
+    }
+
+    #[test]
+    fn jitv2_intrun_out_of_range_is_refused_not_clamped() {
+        // Like an explicit pool size of 0: the value reaches validate()
+        // untouched, and validate refuses it rather than the setter
+        // silently clamping a user's saved setting.
+        for bad in [0, MAX_JITV2_INTRUN + 1] {
+            let mut cfg = MachineConfig::default();
+            cfg.devices.clear();
+            cfg.jitv2.intrun = bad;
+            let err = cfg.validate().unwrap_err();
+            assert!(err.contains("jitv2.intrun"), "{err}");
+        }
+        let mut cfg = MachineConfig::default();
+        cfg.devices.clear();
+        cfg.jitv2.intrun = 1;
+        cfg.validate().expect("intrun 1 (check every instruction) is valid");
+    }
+
+    #[test]
+    fn jitv2_intrun_serializes_only_when_not_the_default() {
+        let mut cfg = MachineConfig::default();
+        cfg.devices.clear();
+        let text = cfg.to_toml(Dump::Full).expect("write");
+        assert!(!text.contains("intrun"), "the default run length stays out of the file:\n{text}");
+        cfg.jitv2.intrun = 8;
+        let text = cfg.to_toml(Dump::Full).expect("write");
+        assert!(text.contains("intrun = 8"), "a non-default run length is written:\n{text}");
+        let back = MachineConfig::parse_toml(&text).expect("reparse");
+        assert_eq!(back.jitv2.intrun, 8, "and reads back");
+        let minimal = cfg.to_toml(Dump::Minimal).expect("write minimal");
+        assert!(minimal.contains("intrun = 8"), "minimal dump keeps a non-default too:\n{minimal}");
+    }
+
+    /// `[jitv2] intrun` reaches the codegen at machine start, unless the
+    /// env var is set (then the env seed wins and the config value is not
+    /// applied over it).
+    #[test]
+    #[cfg(feature = "jitv2")]
+    fn jitv2_intrun_applies_to_codegen_unless_the_env_var_is_set() {
+        if iris_env::JIT_INTRUN.get().is_some() {
+            return; // the env seed owns the knob in this process
+        }
+        let mut cfg = MachineConfig::default();
+        cfg.jitv2.intrun = 3;
+        cfg.jitv2.apply_env();
+        assert_eq!(crate::cpu::jitv2::codegen::Codegen::interrupt_run(), 3);
+        // Restore the process default for other tests in this binary.
+        crate::cpu::jitv2::codegen::Codegen::set_interrupt_run(DEFAULT_JITV2_INTRUN);
+    }
+
+    /// The config defaults are copies of iris-cpu's: the two crates cannot
+    /// share one constant (iris-cpu sits below the config), so pin the
+    /// agreement here under the feature that builds both.
+    #[test]
+    #[cfg(feature = "jitv2")]
+    fn jitv2_intrun_constants_agree_with_codegen() {
+        assert_eq!(DEFAULT_JITV2_INTRUN, crate::cpu::jitv2::codegen::DEFAULT_INTERRUPT_RUN);
+        assert_eq!(MAX_JITV2_INTRUN, crate::cpu::jitv2::codegen::MAX_INTERRUPT_RUN);
     }
 
     #[test]

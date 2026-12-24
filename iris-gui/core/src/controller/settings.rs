@@ -63,6 +63,7 @@ pub mod field {
     pub const REFRESH_CORE: &str = "settings.performance.refresh-core";
     pub const JIT_THREADS_AUTO: &str = "settings.performance.jit-threads-auto";
     pub const JIT_THREADS: &str = "settings.performance.jit-threads";
+    pub const JIT_INTRUN: &str = "settings.performance.jit-intrun";
     pub const JIT_CACHE: &str = "settings.performance.jit-cache";
     pub const JIT_CACHE_DIR: &str = "settings.performance.jit-cache-dir";
     pub const VNC_LISTEN: &str = "settings.performance.vnc-listen";
@@ -407,7 +408,7 @@ pub fn action_for(id: &str, value: Value, disk_keys: &[u8], forwards: &[ForwardR
         field::BANKS, field::MEMORY, field::BOARD, field::HEADS, field::RESOLUTION, field::GPU_RASTER, field::DISKS, field::NET_MODE, field::NAT_SUBNET,
         field::PCAP_INTERFACE, field::FORWARDS, field::TOML, field::VINO_SOURCE, field::VINO_STANDARD,
         field::VINO_CAMERA, field::AFFINITY, field::CPU_CORE, field::REX3_CORE, field::REFRESH_CORE,
-        field::JIT_THREADS_AUTO, field::JIT_THREADS, field::JIT_CACHE, field::JIT_CACHE_DIR, field::VNC_LISTEN,
+        field::JIT_THREADS_AUTO, field::JIT_THREADS, field::JIT_INTRUN, field::JIT_CACHE, field::JIT_CACHE_DIR, field::VNC_LISTEN,
         field::VNC_FPS, field::VNC_PASSWORD, field::NFS_ENABLE, field::NFS_DIR, field::NFS_VERSION, field::NFS_PCAP_IP,
         field::RTC_AT, field::RTC_RESET, field::TFTP_DIR, field::RSH_DIR,
     ]
@@ -945,6 +946,13 @@ impl SettingsController {
                 help: None,
                 kind: FieldKind::Number { value: cfg.jitv2.threads as f64, min: 1.0, max: cores, step: 1.0, unit: String::new() },
                 enabled: Enabled::when(!auto, || t!("config-jit-threads-auto-tip")),
+            });
+            f.push(Field {
+                id: field::JIT_INTRUN,
+                label: t!("config-jit-intrun"),
+                help: Some(t!("config-jit-intrun-tip")),
+                kind: FieldKind::Number { value: cfg.jitv2.intrun as f64, min: 1.0, max: iris::config::MAX_JITV2_INTRUN as f64, step: 1.0, unit: String::new() },
+                enabled: at_power_on(),
             });
             f.push(Field {
                 id: field::JIT_CACHE,
@@ -1498,6 +1506,9 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
             cfg.jitv2_threads_set = true;
             set_num(&mut cfg.jitv2.threads, (n.round().clamp(1.0, host_cores() as f64)) as _)
         }
+        (field::JIT_INTRUN, Value::Number(n)) => {
+            set_num(&mut cfg.jitv2.intrun, (n.round().clamp(1.0, iris::config::MAX_JITV2_INTRUN as f64)) as _)
+        }
         (field::JIT_CACHE, Value::Bool(b)) => set_num(&mut cfg.jitv2.cache, b),
         (field::JIT_CACHE_DIR, Value::Text(t)) => replace(&mut cfg.jitv2.cache_dir, t.trim().to_string()),
         (field::VNC_LISTEN, Value::Text(t)) => {
@@ -1891,6 +1902,30 @@ mod tests {
         assert!(set(&mut cfg, field::BOARD, Value::Index(extreme)));
         assert_eq!((cfg.graphics.raster, cfg.graphics.gpu_present), (RasterUnit::Cpu, None));
         assert!(switch(&cfg, false, true).is_none());
+    }
+
+    #[test]
+    fn the_jit_intrun_field_offers_the_configured_run_and_clamps() {
+        if !iris::build_features::JITV2 {
+            return; // the field exists only in jitv2 builds
+        }
+        let c = SettingsController::default();
+        let mut cfg = MachineConfig::default();
+        let field_of = |cfg: &MachineConfig| {
+            c.sections(cfg, false).into_iter().flat_map(|s| s.fields).find(|f| f.id == field::JIT_INTRUN).expect("the intrun field")
+        };
+        let f = field_of(&cfg);
+        assert_eq!(f.kind, FieldKind::Number { value: iris::config::DEFAULT_JITV2_INTRUN as f64, min: 1.0, max: iris::config::MAX_JITV2_INTRUN as f64, step: 1.0, unit: String::new() });
+        assert!(matches!(f.enabled, Enabled::Yes), "editable at power on");
+        assert!(set(&mut cfg, field::JIT_INTRUN, Value::Number(8.0)));
+        assert_eq!(cfg.jitv2.intrun, 8);
+        assert!(!set(&mut cfg, field::JIT_INTRUN, Value::Number(8.0)), "already 8");
+        // Out of range clamps to the codegen ceiling, never past it.
+        assert!(set(&mut cfg, field::JIT_INTRUN, Value::Number(99.0)));
+        assert_eq!(cfg.jitv2.intrun, iris::config::MAX_JITV2_INTRUN);
+        assert!(set(&mut cfg, field::JIT_INTRUN, Value::Number(0.0)));
+        assert_eq!(cfg.jitv2.intrun, 1);
+        cfg.validate().expect("the clamped values validate");
     }
 
 }
