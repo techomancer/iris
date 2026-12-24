@@ -336,16 +336,18 @@ impl Layout {
         }
     }
 
-    fn pack(self, line: &[Pixel], rgb: bool) -> Vec<u8> {
+    /// `line` packed into `out`, which keeps its capacity from line to line.
+    fn pack(self, line: &[Pixel], rgb: bool, out: &mut Vec<u8>) {
         const ALPHA: u8 = 0xff;
         // The samples in SGI's order, V or R first.
         let samples = |&[y, u, v]: &Pixel| if rgb { to_rgb(y, u, v) } else { [v, y, u] };
+        out.clear();
         match self {
-            Layout::Yvyu422 => line.chunks_exact(2).flat_map(|p| [p[0][1], p[0][0], p[0][2], p[1][0]]).collect(),
-            Layout::Yvyu422In16 => line.chunks_exact(2).flat_map(|p| [p[0][1], 0, p[0][0], 0, p[0][2], 0, p[1][0], 0]).collect(),
-            Layout::Forward => line.iter().map(samples).flat_map(|[a, b, c]| [a, b, c, ALPHA]).collect(),
-            Layout::Forward3 => line.iter().flat_map(samples).collect(),
-            Layout::Reverse => line.iter().map(samples).flat_map(|[a, b, c]| [ALPHA, c, b, a]).collect(),
+            Layout::Yvyu422 => out.extend(line.chunks_exact(2).flat_map(|p| [p[0][1], p[0][0], p[0][2], p[1][0]])),
+            Layout::Yvyu422In16 => out.extend(line.chunks_exact(2).flat_map(|p| [p[0][1], 0, p[0][0], 0, p[0][2], 0, p[1][0], 0])),
+            Layout::Forward => out.extend(line.iter().map(samples).flat_map(|[a, b, c]| [a, b, c, ALPHA])),
+            Layout::Forward3 => out.extend(line.iter().flat_map(samples)),
+            Layout::Reverse => out.extend(line.iter().map(samples).flat_map(|[a, b, c]| [ALPHA, c, b, a])),
         }
     }
 }
@@ -357,8 +359,8 @@ fn to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
 }
 
 /// Line `y` of `field` scaled to `width`x`lines`, from pixel `from` on:
-/// `count` of them, each the average of what it covers.
-fn scaled_line(field: &Field, width: u32, lines: u32, y: u32, from: u32, count: u32) -> Vec<Pixel> {
+/// `count` of them, each the average of what it covers, into `out`.
+fn scaled_line(field: &Field, width: u32, lines: u32, y: u32, from: u32, count: u32, out: &mut Vec<Pixel>) {
     let (w, h) = (field.width, field.height);
     let span = |n: u32, of: u32, size: u32| {
         let start = (n as u64 * size as u64 / of as u64).min(size as u64 - 1) as u32;
@@ -366,7 +368,8 @@ fn scaled_line(field: &Field, width: u32, lines: u32, y: u32, from: u32, count: 
         start..end.max(start + 1)
     };
     let rows = span(y, lines, h);
-    (from..from + count).map(|x| {
+    out.clear();
+    out.extend((from..from + count).map(|x| {
         let columns = span(x, width, w);
         let mut sum = [0u32; 3];
         for row in rows.clone() {
@@ -379,12 +382,21 @@ fn scaled_line(field: &Field, width: u32, lines: u32, y: u32, from: u32, count: 
         }
         let n = rows.len() as u32 * columns.len() as u32;
         sum.map(|s| ((s + n / 2) / n) as u8)
-    }).collect()
+    }));
+}
+
+/// What a transfer works in, kept by the capture thread so that moving a
+/// field allocates nothing once the first has grown it.
+#[derive(Default)]
+pub struct Scratch {
+    line: Vec<Pixel>,
+    bytes: Vec<u8>,
+    pages: Vec<u64>,
 }
 
 impl Transfer {
     /// Move `field`, as `scale` has it, to memory.
-    pub fn run(&self, field: &Field, scale: &Scale, dma: &dyn PciDma) -> Result<(), String> {
+    pub fn run(&self, field: &Field, scale: &Scale, dma: &dyn PciDma, scratch: &mut Scratch) -> Result<(), String> {
         const SETUP_RGB: u64 = 1 << 5;
         if self.setup & SETUP_TO_VIDEO != 0 {
             return Ok(());
@@ -400,15 +412,16 @@ impl Transfer {
         // counts 244 in and out.
         let width = scale.width.1;
         let height = (field.height * scale.lines.1).div_ceil(scale.lines.0.max(1));
-        let mut out = Pages::new(dma, self.pages & PAGES_ADDRESS);
+        let Scratch { line, bytes, pages } = scratch;
+        let mut out = Pages::new(dma, self.pages & PAGES_ADDRESS, pages);
         let mut at = self.data;
         for y in 0..lines {
-            let line = scaled_line(field, width.max(1), height.max(1), top + y, left, count);
-            let bytes = layout.pack(&line, self.setup & SETUP_RGB != 0);
+            scaled_line(field, width.max(1), height.max(1), top + y, left, count, line);
+            layout.pack(line, self.setup & SETUP_RGB != 0, bytes);
             if y == 0 && self.pages & PAGES_LINE_DOWN != 0 {
                 at += bytes.len() as u64;
             }
-            out.write(at, &bytes)?;
+            out.write(at, bytes)?;
             at += bytes.len() as u64 + self.stride;
         }
         Ok(())
@@ -419,13 +432,16 @@ impl Transfer {
 struct Pages<'a> {
     dma: &'a dyn PciDma,
     list: u64,
-    pages: Vec<u64>,
+    /// The pages read from the list so far, in the capture thread's scratch.
+    pages: &'a mut Vec<u64>,
     complete: bool,
 }
 
 impl<'a> Pages<'a> {
-    fn new(dma: &'a dyn PciDma, list: u64) -> Self {
-        Self { dma, list, pages: Vec::new(), complete: false }
+    fn new(dma: &'a dyn PciDma, list: u64, pages: &'a mut Vec<u64>) -> Self {
+        pages.clear();
+        pages.reserve(MAX_PAGES);
+        Self { dma, list, pages, complete: false }
     }
 
     fn page(&mut self, n: usize) -> Result<u64, String> {

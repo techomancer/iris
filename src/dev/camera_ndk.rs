@@ -579,7 +579,7 @@ impl Camera {
                 }
             }
             Err(e) => report.bad_frame(&e),
-        }
+        };
     }
 }
 

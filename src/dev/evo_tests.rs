@@ -210,7 +210,7 @@ fn captured(setup: u64, bytes_per_line: u64, down: bool, scaler: Option<(u16, u1
         }
     }
     let ram = Ram::new();
-    chip.transfers()[0].expect("taken").run(&red_corner(), &s.scale((720, 243)), &ram).unwrap();
+    chip.transfers()[0].expect("taken").run(&red_corner(), &s.scale((720, 243)), &ram, &mut vgi1::Scratch::default()).unwrap();
     ram
 }
 
@@ -251,7 +251,7 @@ fn a_transfer_follows_the_page_list_and_stops_at_its_end() {
         chip.write(off, v, u64::MAX);
     }
     chip.begin(false, Duration::from_micros(64));
-    let e = chip.transfers()[0].unwrap().run(&red_corner(), &Scaler::default().scale((720, 243)), &Ram::with_pages(2)).unwrap_err();
+    let e = chip.transfers()[0].unwrap().run(&red_corner(), &Scaler::default().scale((720, 243)), &Ram::with_pages(2), &mut vgi1::Scratch::default()).unwrap_err();
     assert!(e.contains("ends after 2 pages"), "{e}");
 }
 
@@ -376,7 +376,7 @@ fn every_timings_picture_starts_at_its_first_pixel() {
             chip.write(0x1220, 0x100, u64::MAX);
             chip.begin(second, Duration::from_micros(64));
             let ram = Ram::new();
-            chip.transfers()[0].unwrap().run(&field, &s.scale((field.width, field.height)), &ram).unwrap();
+            chip.transfers()[0].unwrap().run(&field, &s.scale((field.width, field.height)), &ram, &mut vgi1::Scratch::default()).unwrap();
             assert_eq!(ram.at(0x8000, 2), [first, 0], "{name}, second field {second}");
         }
     }

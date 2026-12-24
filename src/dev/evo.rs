@@ -468,6 +468,7 @@ impl EvoCard {
     /// The worker: fields from the source while a channel wants them.
     fn capture(&self) {
         let mut source: Option<Box<dyn VideoSource>> = None;
+        let mut scratch = vgi1::Scratch::default();
         let mut last_used = Instant::now();
         let mut opened = Instant::now();
         while self.running.load(Ordering::Acquire) {
@@ -496,13 +497,13 @@ impl EvoCard {
                 continue;
             }
             let field = source.next_field();
-            self.field(source.standard(), &field);
+            self.field(source.standard(), &field, &mut scratch);
             last_used = Instant::now();
         }
     }
 
     /// One field from its beginning to the end of its transfers.
-    fn field(&self, standard: VideoStandard, field: &Field) {
+    fn field(&self, standard: VideoStandard, field: &Field, scratch: &mut vgi1::Scratch) {
         let began = Instant::now();
         let period = standard.field_period();
         let line = period * 2 / match standard { VideoStandard::Ntsc => 525, VideoStandard::Pal => 625 };
@@ -518,7 +519,7 @@ impl EvoCard {
         if let Some(host) = self.host.get() {
             for (chip, scale) in transfers.iter().zip(&scales) {
                 for t in chip.iter().flatten() {
-                    if let Err(e) = t.run(field, scale, &*host.dma) {
+                    if let Err(e) = t.run(field, scale, &*host.dma, scratch) {
                         dlog!(LogModule::Evo, "evo: field not moved: {e}");
                     }
                 }

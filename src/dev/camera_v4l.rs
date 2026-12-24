@@ -239,7 +239,7 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
                 }
             }
             Err(e) => report.bad_frame(&e),
-        }
+        };
         } // inner frame loop
     } // outer reopen loop
 }
