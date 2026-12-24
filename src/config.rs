@@ -1172,9 +1172,13 @@ pub enum UiRenderer {
 pub use crate::gfx_display::{GraphicsBoard, RasterUnit, WgpuPresent};
 
 impl GraphicsSection {
-    /// `threads`, or the board's `default` when unset.
+    /// `threads` when set — an explicit count always wins — or the board's
+    /// `default`, reduced on a small host (see [`auto_graphics_threads`]).
     pub fn threads(&self, default: usize) -> usize {
-        self.threads.unwrap_or(default).max(1)
+        match self.threads {
+            Some(n) => n.max(1),
+            None => auto_graphics_threads(default, host_parallelism()),
+        }
     }
 
     pub fn wgpu_present(&self) -> WgpuPresent {
@@ -1735,6 +1739,32 @@ pub fn auto_jitv2_threads(guest_cpus: usize, host_cpus: usize) -> (usize, String
         )
     };
     (threads, reason)
+}
+
+/// The raster thread count for a board whose default is `default` when
+/// `[graphics] threads` is unset: `default`, less one on a host with at
+/// most four usable CPUs, and one on a host with at most two.
+///
+/// The boards' own front-end and raster threads (VPro's work and raster
+/// threads, the O2 engine thread the count includes, Kona's `kona-hip`)
+/// are not part of any budget here — they mostly wait on the workers —
+/// but together with the guest CPU thread and the display refresh they
+/// are always runnable while a frame draws. On a two-logical-CPU host
+/// the default pool alone oversubscribes it several times over, and the
+/// guest CPU thread — which transforms the geometry the workers shade —
+/// pays for the context switches. One fewer worker on a four-logical-CPU
+/// host (a desktop i3's two cores with hyperthreading) leaves the guest
+/// CPU and the display a core to land on. An explicit `[graphics]
+/// threads` is never reduced.
+pub fn auto_graphics_threads(default: usize, host_cpus: usize) -> usize {
+    let default = default.max(1);
+    if host_cpus <= 2 {
+        1
+    } else if host_cpus <= 4 {
+        default.saturating_sub(1).max(1)
+    } else {
+        default
+    }
 }
 
 impl Default for Jitv2Config {
@@ -4847,6 +4877,30 @@ newport_mode = \"readback\"
         assert!(auto_jitv2_threads(2, 16).1.contains("one worker per guest CPU"));
         assert!(auto_jitv2_threads(4, 4).1.contains("3 of 4 workers"), "{}", auto_jitv2_threads(4, 4).1);
         assert!(auto_jitv2_threads(4, 4).1.contains("device threads"), "{}", auto_jitv2_threads(4, 4).1);
+    }
+
+    /// The auto raster size has to fit the host too: the board's own
+    /// threads, the guest CPU and the refresh thread are runnable beside
+    /// the workers, so a small host sheds one worker (four logical CPUs,
+    /// as a desktop i3 has) or all but one (two logical CPUs). An explicit
+    /// `[graphics] threads` is never reduced.
+    #[test]
+    fn the_auto_graphics_size_fits_the_host() {
+        assert_eq!(auto_graphics_threads(2, 16), 2);
+        assert_eq!(auto_graphics_threads(3, 16), 3);
+        assert_eq!(auto_graphics_threads(3, 5), 3);
+        assert_eq!(auto_graphics_threads(2, 4), 1);
+        assert_eq!(auto_graphics_threads(3, 4), 2);
+        assert_eq!(auto_graphics_threads(3, 3), 2);
+        assert_eq!(auto_graphics_threads(2, 2), 1);
+        assert_eq!(auto_graphics_threads(3, 1), 1);
+        assert_eq!(auto_graphics_threads(1, 4), 1);
+        assert_eq!(auto_graphics_threads(0, 4), 1);
+
+        let mut cfg = MachineConfig::default();
+        cfg.graphics.threads = Some(3);
+        assert_eq!(cfg.graphics.threads(2), 3, "an explicit count wins over the auto size");
+        assert_eq!(cfg.graphics_threads(), 3);
     }
 
     /// An explicitly set pool size wins over the auto size, and says so.

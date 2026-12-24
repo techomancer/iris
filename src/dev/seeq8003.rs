@@ -476,12 +476,19 @@ impl Seeq8003 {
         if frame.capacity() == 0 { frame.reserve(1518); }
         let mut got_eop = false;
         let mut dma_st = DmaStatus::ok();
-        while let Some((b, dst)) = tx_dma.read() {
-            frame.push(b as u8);
+        // Bulk reads stop at the packet-end unit, as the per-byte loop did.
+        // A short read (fewer bytes than the scratch) is the channel
+        // running dry or stopping, and ends this poll as `None` did: bytes
+        // past it belong to the next poll's frame.
+        let mut scratch = [0u8; 512];
+        while let Some((n, dst)) = tx_dma.read_bulk(&mut scratch) {
+            if n == 0 { break; }
+            frame.extend_from_slice(&scratch[..n]);
             dma_st = dst;
             if dst.eop() { got_eop = true; break; }
             // No frame is this long: the channel is not delivering one.
             if frame.len() > TX_PARTIAL_MAX { frame.clear(); }
+            if n < scratch.len() { break; }
         }
         if frame.is_empty() { return TxPumpResult::Nothing; }
         if !got_eop { *partial = frame; return TxPumpResult::Nothing; }
@@ -548,10 +555,13 @@ impl Seeq8003 {
         crate::pf_instant!(crate::perfetto::events::ENET_RX, frame.len());
         // Any write can end the frame's DMA with an interrupt (a frame longer
         // than its buffer stops the channel mid-frame), so keep every status.
+        // The bulk write stops where the channel stops (overflow, EOX or
+        // refused); the bytes it could not take would only have been
+        // refused against the stopped channel, and the status byte below
+        // still collects that refusal exactly as the per-byte writes did.
         let mut dma_st = dst | rx_dma.write(0, false); // pad[1]
-        for b in &frame {
-            dma_st |= rx_dma.write(*b as u32, false);
-        }
+        let (_, bulk_st) = rx_dma.write_bulk(&frame, false);
+        dma_st |= bulk_st;
         // Status byte — eop=true so DmaStatus::EOP is set; also catches EOX/IRQ if chain ended.
         // HPC3 hands the descriptor back to the host as this write completes.
         dma_st |= rx_dma.write(RX_STATUS_GOOD as u32, true);
