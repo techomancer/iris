@@ -22,6 +22,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 - Android: the IndyCam can show the device's camera (Video In source **camera**: 0 is the front camera, 1 the back),
   and Camera Test is under More > Tools, with **Flip Camera**. IRIS asks for the camera when one is first needed.
+- Android: Camera Test shows its whole picture on a phone held sideways; the lower half was cut off.
 - On the Indy, camera detection follows the digital input connection. IRIX capture clients can share one IndyCam field and record at multiple frame sizes.
 
 ### Builds
