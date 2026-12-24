@@ -250,9 +250,9 @@ impl O2Machine {
         let cpu_mhz = (count_hz as f64 * 2.0 / 1e6).round().max(1.0) as u32;
         let boot = Arc::new(BootState::new());
         let memory = Arc::new(crate::ip32::memory_map());
-        let cpu: Arc<dyn CpuDevice> =
-            Self::build_cpu(part, memory.clone(), sysad, &timer_manager, arcs_fpu, count_hz, boot.clone(), (cfg.machine.prid, cfg.machine.fpu_prid, cfg.clock_ec()?));
         let world = Arc::new(crate::cpu::smp::World::new());
+        let cpu: Arc<dyn CpuDevice> =
+            Self::build_cpu(part, memory.clone(), sysad, &timer_manager, arcs_fpu, count_hz, boot.clone(), (cfg.machine.prid, cfg.machine.fpu_prid, cfg.clock_ec()?), world.parking().clone());
         world.set_slots(vec![cpu.park_slot()]);
         bus.ram.set_world(world.clone());
         // The CPU's pool flushes through this world too: a CPU belongs to one.
@@ -371,7 +371,7 @@ impl O2Machine {
 
     #[allow(clippy::too_many_arguments)]
     fn build_cpu(part: &'static crate::cpu::parts::Part, memory: Arc<crate::memory_map::MemoryMap>, sysad: Arc<dyn BusDevice>, tm: &Arc<TimerManager>, arcs_fpu: bool, count_hz: u64, boot: Arc<BootState>,
-                    ids: (Option<u32>, Option<u32>, Option<u32>)) -> Arc<dyn CpuDevice> {
+                    ids: (Option<u32>, Option<u32>, Option<u32>), parking: Arc<crate::cpu::smp::Parking>) -> Arc<dyn CpuDevice> {
         let tm = tm.clone();
         crate::cpu::build::build(crate::cpu::build::CpuSpec {
             o2: true,
@@ -432,7 +432,7 @@ impl O2Machine {
                     }
                 }
             })),
-            ..crate::cpu::build::CpuSpec::new(part, sysad, memory)
+            ..crate::cpu::build::CpuSpec::new(part, sysad, memory, parking)
         })
     }
 

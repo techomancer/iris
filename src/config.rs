@@ -5220,6 +5220,18 @@ newport_mode = \"readback\"
         assert!(e.contains("[onyx2]") && e.contains("octane_ip30"), "{e}");
     }
 
+    /// Every machine's processors fit the per-CPU tables: a profile's node
+    /// board limit times the most nodes a machine has.
+    #[test]
+    fn every_profile_fits_the_cpu_limit() {
+        for p in MachineProfile::ALL {
+            let cpus = usize::from(p.max_cpus());
+            assert!(cpus <= crate::sn::MAX_NODE_CPUS, "{p:?}");
+            assert!(cpus * crate::sn::MAX_NODES <= crate::traits::MAX_CPUS, "{p:?}");
+        }
+        assert!(usize::from(MachineProfile::OctaneIp30.max_cpus()) <= crate::dev::heart::HEART_CPUS);
+    }
+
     /// The deskside tables take one or two node boards; the refusal names the table.
     #[test]
     fn the_deskside_has_one_or_two_node_boards() {

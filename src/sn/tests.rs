@@ -285,8 +285,8 @@ pub(crate) struct ParkProbe {
 impl ParkProbe {
     pub(crate) fn new() -> Self {
         let words: Vec<Arc<AtomicU64>> = (0..2).map(|_| Arc::new(AtomicU64::new(0))).collect();
-        let slots: Vec<Arc<ParkSlot>> = words.iter().enumerate().map(|(cpu, w)| Arc::new(ParkSlot::new(cpu as u8, Arc::as_ptr(w)))).collect();
         let world = Arc::new(World::new());
+        let slots: Vec<Arc<ParkSlot>> = words.iter().enumerate().map(|(cpu, w)| Arc::new(ParkSlot::new(cpu as u8, Arc::as_ptr(w), world.parking().clone()))).collect();
         world.set_slots(slots.clone());
         Self { world, slots, words, flushes: Default::default() }
     }

@@ -487,10 +487,16 @@ impl CpuRate {
 }
 
 /// Every CPU's rates over the last window.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Debug)]
 pub struct Rates {
     n: usize,
     cpus: [CpuRate; MAX_CPUS],
+}
+
+impl Default for Rates {
+    fn default() -> Self {
+        Self { n: 0, cpus: [CpuRate::default(); MAX_CPUS] }
+    }
 }
 
 impl Rates {

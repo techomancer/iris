@@ -51,15 +51,15 @@ pub static IOC_LINES: [EventDef; 32] = [
     pin("IP6 (bus error)"), pin("unused 29"), pin("unused 30"), pin("unused 31"),
 ];
 
-/// Per-CPU tracks for the clock interrupt: one each for processors 0 to 7
-/// (`MipsCore::cpu_id`; a higher number shares track `id & 7`).
-pub const IP7_CPUS: usize = 8;
+/// Per-CPU tracks for the clock interrupt: one for each processor
+/// (`MipsCore::cpu_id`) a machine can have.
+pub const IP7_CPUS: usize = crate::traits::MAX_CPUS;
 macro_rules! per_cpu {
     ($ctor:ident, $base:literal) => {
-        [
-            $ctor(concat!($base, " cpu 0")), $ctor(concat!($base, " cpu 1")), $ctor(concat!($base, " cpu 2")), $ctor(concat!($base, " cpu 3")),
-            $ctor(concat!($base, " cpu 4")), $ctor(concat!($base, " cpu 5")), $ctor(concat!($base, " cpu 6")), $ctor(concat!($base, " cpu 7")),
-        ]
+        per_cpu!(@ $ctor, $base, 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63)
+    };
+    (@ $ctor:ident, $base:literal, $($n:literal)*) => {
+        [$($ctor(concat!($base, " cpu ", $n))),*]
     };
 }
 const fn ip7_compare(track: &'static str) -> EventDef {

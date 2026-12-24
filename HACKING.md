@@ -572,6 +572,22 @@ one `Physical`. `iris-base/src/smp.rs` holds what they share:
   (`share_jitv2`, `attach_pool`), and a CPU built without one (in a test) gets
   a world of one (`World::solo`, in `MipsCpu::new`), so its pool's flushes and
   its own take turns the same way.
+- **Idle parking belongs to the machine.** Each `World` owns a `Parking`: the
+  parked CPU threads, the bit-per-CPU masks the idle detector shares (parked,
+  seen, idle, kicked), its statistics for `idle status` and the `idle on|off`
+  switch. CPUs get it through `CpuSpec::parking` and keep it in
+  `MipsCore::parking`; a device that raises a CPU's lines gets it with the
+  word, as a `CpuIrq` (`CpuDevice::irq`), and wakes through it after setting a
+  bit. Build a machine's `World` before its CPUs: `World::set_slots` refuses a
+  CPU built with another parking, whose wakes would go astray. Two machines in
+  one process (the GUI, parallel tests) therefore never wake or count each
+  other's CPUs.
+- **How many CPUs.** `traits::MAX_CPUS` (64) sizes every per-CPU table and is
+  the width of the parking masks. A machine allows fewer: its profile's
+  processors per node board (`MachineProfile::max_cpus`, at most
+  `sn::MAX_NODE_CPUS`) times its nodes (`sn::MAX_NODES`), and HEART its own
+  four (`heart::HEART_CPUS`). Snapshots save per-CPU lists at the length they
+  need, so the limit is not part of any snapshot format.
 
 The monitor reaches CPUs through `CpuMonitor` (`iris-cpu/src/cpu_monitor.rs`), on
 every machine: it routes each command and the commands themselves live in

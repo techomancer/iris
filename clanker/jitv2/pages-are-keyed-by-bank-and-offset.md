@@ -66,7 +66,7 @@ level and the D-cache geometry are per pool.
 - Flash parts (`CfiFlash`, bedrock `Flash`) hand out no storage pointer (their
   `Vec<u8>` lifetime and mode-dependent reads were not audited), so their
   pages still read through the bus.
-- `POOL_CPUS` is `smp::MAX_CPUS` (4).
+- `POOL_CPUS` is `smp::MAX_CPUS` (64 since 2026-12-21; was 4, then 8).
 - `j2 status` prints `shared pages`: pages more than one CPU reached, and
   how many at different addresses. IRIX replicates kernel text per node, so
   each node's CPUs run their own copy (different banks, no sharing there);

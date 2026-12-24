@@ -703,8 +703,8 @@ mod tests {
     fn a_store_that_moves_banks_asks_for_a_flush() {
         use crate::cpu::smp::{ParkSlot, World, REQUEST_JIT_REMAP};
         let word = AtomicU64::new(0);
-        let processor = Arc::new(ParkSlot::new(0, &word));
         let world = Arc::new(World::new());
+        let processor = Arc::new(ParkSlot::new(0, &word, world.parking().clone()));
         world.set_slots(vec![processor.clone()]);
         let md = TestMd::with_world(&FUEL_BANKS, world).unwrap();
         md.md_bus().write64(reg::MEMORY_CONFIG::OFFSET, 0x33);

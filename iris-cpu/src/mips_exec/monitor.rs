@@ -3349,51 +3349,36 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> MipsCpu<T, C> {
             #[cfg(feature = "idle-pause")]
             "idle" => {
                 let sub = actual_args.first().copied().unwrap_or("status");
+                let p = self.park.parking();
                 match sub {
                     "on" => {
-                        crate::idle_park::set_idle_park_enabled(true);
+                        p.set_enabled(true);
                         writeln!(writer, "idle: parking enabled").unwrap();
                     }
                     "off" => {
-                        crate::idle_park::set_idle_park_enabled(false);
+                        p.set_enabled(false);
                         writeln!(writer, "idle: parking disabled").unwrap();
                     }
                     "status" => {
                         use std::sync::atomic::Ordering::Relaxed as R;
-                        let n = crate::idle_park::PARK_COUNT.load(R);
-                        let ns = crate::idle_park::PARK_SLEEP_NS.load(R);
-                        let irq = crate::idle_park::PARK_WAKE_IRQ.load(R);
-                        let other = crate::idle_park::PARK_WAKE_OTHER.load(R);
+                        let st = &p.stats;
                         writeln!(writer, "idle: {}  parks={} slept={:.3}s wake_irq={} wake_other={} wake_peer={} wake_slice={} alone={} probes={}",
-                            if crate::idle_park::idle_park_enabled() { "on" } else { "off" },
-                            n, ns as f64 / 1e9, irq, other,
-                            crate::idle_park::PARK_WAKE_PEER.load(R),
-                            crate::idle_park::PARK_WAKE_SLICE.load(R),
-                            crate::idle_park::PARK_ALONE.load(R),
-                            crate::idle_park::PROBES.load(R)).unwrap();
+                            if p.enabled() { "on" } else { "off" },
+                            st.parks.load(R), st.sleep_ns.load(R) as f64 / 1e9, st.wake_irq.load(R), st.wake_other.load(R),
+                            st.wake_peer.load(R), st.wake_slice.load(R), st.alone.load(R), st.probes.load(R)).unwrap();
                         writeln!(writer, "  wake_kick={} kicks={} known_parks={} learned={}",
-                            crate::idle_park::PARK_WAKE_KICK.load(R),
-                            crate::idle_park::KICKS.load(R),
-                            crate::idle_park::KNOWN_PARKS.load(R),
-                            crate::idle_park::LEARNED.load(R)).unwrap();
-                        let lines: Vec<String> = crate::idle_park::PARK_WAKE_IRQ_LINE.iter().enumerate()
+                            st.wake_kick.load(R), st.kicks.load(R), st.known_parks.load(R), st.learned.load(R)).unwrap();
+                        let lines: Vec<String> = st.wake_irq_line.iter().enumerate()
                             .filter(|(_, n)| n.load(R) != 0).map(|(i, n)| format!("ip{i}={}", n.load(R))).collect();
-                        let cpus: Vec<String> = crate::idle_park::PARK_WAKE_IRQ_CPU.iter().enumerate()
+                        let cpus: Vec<String> = st.wake_irq_cpu.iter().enumerate()
                             .filter(|(_, n)| n.load(R) != 0).map(|(i, n)| format!("cpu{i}={}", n.load(R))).collect();
                         writeln!(writer, "  wake_irq by line: {}  by cpu: {}", lines.join(" "), cpus.join(" ")).unwrap();
-                        let (seen, idle, parked) = crate::idle_park::smp_masks();
-                        writeln!(writer, "  cpus: seen={seen:#06b} idle={idle:#06b} parked={parked:#06b}").unwrap();
+                        let (seen, idle, parked) = (p.seen.load(R), p.idle.load(R), p.parked.load(R));
+                        writeln!(writer, "  cpus (bit per CPU): seen={seen:#x} idle={idle:#x} parked={parked:#x}").unwrap();
                         writeln!(writer, "  updates={} full={} largest={} distinct={}",
-                            crate::idle_park::UPDATES.load(R),
-                            crate::idle_park::WINDOW_FULL.load(R),
-                            crate::idle_park::WINDOW_SAMPLES.load(R),
-                            crate::idle_park::WINDOW_DISTINCT.load(R)).unwrap();
+                            st.updates.load(R), st.window_full.load(R), st.window_samples.load(R), st.window_distinct.load(R)).unwrap();
                         writeln!(writer, "  resets: irq={} ip={} im0={} ie0={} user={}",
-                            crate::idle_park::RESET_IRQ.load(R),
-                            crate::idle_park::RESET_IP.load(R),
-                            crate::idle_park::RESET_IM0.load(R),
-                            crate::idle_park::RESET_IE0.load(R),
-                            crate::idle_park::RESET_USER.load(R)).unwrap();
+                            st.reset_irq.load(R), st.reset_ip.load(R), st.reset_im0.load(R), st.reset_ie0.load(R), st.reset_user.load(R)).unwrap();
                     }
                     _ => return Err("Usage: idle <on|off|status>".to_string()),
                 }
@@ -3417,11 +3402,9 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> MipsCpu<T, C> {
                         exec.idle_profile_report(count, &mut writer);
                     }
                     "stats" => {
-                        use std::sync::atomic::Ordering;
-                        let n = crate::idle_park::PARK_COUNT.load(Ordering::Relaxed);
-                        let ns = crate::idle_park::PARK_SLEEP_NS.load(Ordering::Relaxed);
-                        let irq = crate::idle_park::PARK_WAKE_IRQ.load(Ordering::Relaxed);
-                        let other = crate::idle_park::PARK_WAKE_OTHER.load(Ordering::Relaxed);
+                        use std::sync::atomic::Ordering::Relaxed as R;
+                        let st = &self.park.parking().stats;
+                        let (n, ns, irq, other) = (st.parks.load(R), st.sleep_ns.load(R), st.wake_irq.load(R), st.wake_other.load(R));
                         writeln!(writer, "idleprof: parks={} slept={:.3}s wake_irq={} wake_other={}",
                             n, ns as f64 / 1e9, irq, other).unwrap();
                     }

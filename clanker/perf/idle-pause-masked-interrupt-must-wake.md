@@ -44,9 +44,10 @@ Tests: `update_declines_to_park_while_a_masked_interrupt_is_pending`,
 IP4 from another thread once the CPU has parked. All three hang (end at
 their deadline) without the fix.
 
-Tests that park take `PARK_TEST_LOCK`: there is one `PARKER` slot, so two
-parking at once wake each other's threads. They wait for `parked()`, not a
-guessed sleep, to keep the lock briefly - `an_interrupt_ends_the_park...`
+Tests that park wait for `Parking::any_parked()`, not a guessed sleep. Each
+test's core has parking of its own (2026-12-21: parking moved from process
+globals into each machine's `World`), so they no longer take a lock; until
+then one `PARKER` slot meant two parking at once woke each other's threads - `an_interrupt_ends_the_park...`
 measures latency under the whole suite's load and was already occasionally
 over its limit (about 1 run in 25 with `--features idle-pause,jitv2`, on
 `main` as with this change).

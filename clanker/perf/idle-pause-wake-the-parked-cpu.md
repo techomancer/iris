@@ -14,7 +14,9 @@ Measured on an otherwise idle machine, from `fetch_or` on the raising thread to
 | `thread::sleep` slices | 649 us - 1.26 ms, spread across the slice |
 | `park_timeout` + `unpark` | 6.2 - 6.8 us at every phase |
 
-The fix is a registered thread handle plus a `PARKED` flag. Ordering is the
+The fix is a registered thread handle plus a `PARKED` flag (since 2026-12-21
+per machine: `Parking::threads` and the `Parking::parked` mask in the
+machine's `World`, reached from `MipsCore::parking` and a device's `CpuIrq`). Ordering is the
 only subtle part, and it is a Dekker pattern: the parker stores `PARKED = true`
 **before** its last look at the pending word, and each writer sets its bit
 **before** reading `PARKED`. Both sides use `SeqCst`, so either the parker sees

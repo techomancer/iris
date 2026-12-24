@@ -1150,12 +1150,25 @@ impl State {
 // The arrival line for a snapshot: each held completion with its deadline
 // as an absolute machine time and each processor's doorbell mark.
 
+/// The marks by CPU number, up to the last CPU that rang: neither the
+/// machine's CPU count nor [`MAX_CPUS`](crate::cpu::smp::MAX_CPUS) is part of
+/// the format.
 pub(super) fn save_doorbells(d: &Doorbells) -> Vec<u64> {
-    d.iter().map(|&m| crate::clock::encode(m)).collect()
+    let len = d.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
+    d[..len].iter().map(|&m| crate::clock::encode(m)).collect()
 }
 
+/// A list of any length up to `MAX_CPUS`; the CPUs past its end never rang.
 pub(super) fn load_doorbells(v: &toml::Value, key: &str) -> Result<Doorbells, String> {
-    Ok(crate::snapshot::field_u64s::<{ crate::cpu::smp::MAX_CPUS }>(v, key)?.map(crate::clock::decode))
+    let list = crate::snapshot::field_u64_vec(v, key)?;
+    let mut d: Doorbells = [None; crate::cpu::smp::MAX_CPUS];
+    if list.len() > d.len() {
+        return Err(format!("{key}: {} CPUs, a machine has at most {}", list.len(), d.len()));
+    }
+    for (mark, &n) in d.iter_mut().zip(&list) {
+        *mark = crate::clock::decode(n);
+    }
+    Ok(d)
 }
 
 pub(super) fn save_latency(line: &std::collections::VecDeque<HeldCompletion>) -> toml::Value {

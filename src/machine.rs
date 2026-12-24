@@ -739,7 +739,7 @@ impl Machine {
             }),
             // Default symbol maps, if they exist.
             symbol_maps: &["prom.map", "unix.map"],
-            ..crate::cpu::build::CpuSpec::new(cfg_cpu_model, sysad.clone(), memory.clone())
+            ..crate::cpu::build::CpuSpec::new(cfg_cpu_model, sysad.clone(), memory.clone(), world.parking().clone())
         });
 
         // The developer status bar shows the CPU's Count rate.
@@ -752,7 +752,7 @@ impl Machine {
         // Connect CPU to MC and IOC for signaling
         let cpu_device: Arc<dyn Device> = cpu.clone().as_device();
         mc.set_cpu(Arc::downgrade(&cpu_device));
-        ioc.set_interrupts(cpu.interrupts_ptr());
+        ioc.set_interrupts(cpu.irq());
 
         // ppmem: the CPU's cache and the JIT read RAM through a cached view of
         // the window that is the CPU's own, so what the cache holds stays out
@@ -800,7 +800,7 @@ impl Machine {
             }
         }
         hpc3.scsi().set_cpu_cycles(cpu.cycles_ptr());
-        hpc3.seeq().set_cpu_cycles(cpu.cycles_ptr());
+        hpc3.seeq().set_cpu_cycles(cpu.cycles_ptr(), world.parking().clone());
         #[cfg(feature = "ci_clock")]
         timer_manager.clock().set_cpu_cycles(cpu.cycles_ptr());
 

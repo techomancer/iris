@@ -230,7 +230,7 @@ fn the_timer_manager_delivers_expirations_without_mmio_polling() {
     let tm = Arc::new(crate::hptimer::TimerManager::new());
     let chip = super::super::Bedrock::new(super::super::test_config(&tm)).unwrap();
     let word = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    chip.set_cpu_interrupts(0, &*word);
+    chip.set_cpu_interrupts(0, crate::cpu::smp::CpuIrq::solo(&*word));
     let regs = chip.registers();
     // The counter runs from the chip's creation and a compare it has passed waits a revolution, so
     // run it past the 10 ms compare, then zero it to count from here.
@@ -298,7 +298,7 @@ fn four_processors_know_their_slots_and_their_own_pi() {
     // CPU 1 only.
     let words: Vec<Arc<std::sync::atomic::AtomicU64>> = (0..4).map(|_| Arc::new(Default::default())).collect();
     for (cpu, word) in words.iter().enumerate() {
-        rig.chip.set_cpu_interrupts(cpu, &**word);
+        rig.chip.set_cpu_interrupts(cpu, crate::cpu::smp::CpuIrq::solo(&**word));
     }
     rig.w(PI1_BASE + reg::INT_MASK0_A::OFFSET, 1 << 9);
     rig.w(PI1_BASE + reg::INT_PEND_MOD::OFFSET, 0x109);

@@ -84,11 +84,14 @@ pub struct CpuSpec {
     /// Symbol maps to load if the files exist (`prom.map`, `unix.map`).
     pub symbol_maps: &'static [&'static str],
     pub batch_hook: Option<BatchHook>,
+    /// The machine's parking (`World::parking`): every CPU of a machine
+    /// shares one, or a device's wake misses the CPU.
+    pub parking: Arc<crate::smp::Parking>,
 }
 
 impl CpuSpec {
     /// `part` with the shadow cache, on `sysad` alone, everything else as built.
-    pub fn new(part: &'static Part, sysad: Arc<dyn BusDevice>, memory: Arc<MemoryMap>) -> Self {
+    pub fn new(part: &'static Part, sysad: Arc<dyn BusDevice>, memory: Arc<MemoryMap>, parking: Arc<crate::smp::Parking>) -> Self {
         CpuSpec {
             part,
             shadow: true,
@@ -106,6 +109,7 @@ impl CpuSpec {
             counters: None,
             symbol_maps: &[],
             batch_hook: None,
+            parking,
         }
     }
 
@@ -124,6 +128,7 @@ impl CpuSpec {
         count_hz: u64,
         cpu_id: usize,
         smp: bool,
+        parking: Arc<crate::smp::Parking>,
     ) -> Self {
         let (config, timers) = (module.config(), timers.clone());
         CpuSpec {
@@ -138,7 +143,7 @@ impl CpuSpec {
             })),
             jit_bus: Some(cached.clone()),
             cache_bus: Some(cached),
-            ..CpuSpec::new(module.part, bus, memory)
+            ..CpuSpec::new(module.part, bus, memory, parking)
         }
     }
 }
@@ -158,6 +163,7 @@ where
     exec.phys_alias_bypass = spec.phys_alias_bypass;
     exec.set_ids(spec.ids.0, spec.ids.1);
     exec.set_clock_ec(spec.clock_ec);
+    exec.core.parking = spec.parking;
     if let Some(core) = spec.core {
         core(&mut exec.core);
     }
@@ -201,7 +207,7 @@ pub fn build(spec: CpuSpec) -> Arc<dyn CpuDevice> {
 }
 
 /// A processor of type `C` on an IP27 or IP35 node; see [`CpuSpec::sn`]. For tests
-/// that need the executor; machines use [`build`].
+/// that need the executor, each with parking of its own; machines use [`build`].
 #[allow(clippy::too_many_arguments)]
 pub fn build_cpu<C>(
     bus: Arc<dyn BusDevice>,
@@ -216,7 +222,7 @@ pub fn build_cpu<C>(
 where
     C: CpuModel + From<Arc<dyn BusDevice>>,
 {
-    build_exec::<C>(CpuSpec::sn(bus, cached, memory, module, timers, count_hz, cpu_id, smp))
+    build_exec::<C>(CpuSpec::sn(bus, cached, memory, module, timers, count_hz, cpu_id, smp, Arc::new(crate::smp::Parking::new())))
 }
 
 /// Run `$body` with `$C` the cache type of `$part`, chosen once at machine
