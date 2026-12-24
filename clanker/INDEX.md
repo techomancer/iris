@@ -540,6 +540,7 @@ Host performance: idle parking, thread parking, GFIFO, benchmarks.
 | [idle-pause-wake-the-parked-cpu.md](perf/idle-pause-wake-the-parked-cpu.md) | rule | idle-pause: an interrupt must unpark the CPU thread, not wait for the slice |
 | [idle-pause-work.md](perf/idle-pause-work.md) | history | Idle-pause work — findings & handoff |
 | [idle-poll-backoffs-for-small-hosts.md](perf/idle-poll-backoffs-for-small-hosts.md) | rule | Idle poll backoffs: sleeps in milliseconds, not microseconds |
+| [pdma-bulk-and-small-host-graphics-threads.md](perf/pdma-bulk-and-small-host-graphics-threads.md) | rule | HPC3 PDMA moves descriptor runs in one bus copy, not a locked byte at a time (WD33C93A, SEEQ); a short bulk read is the dry point; unset graphics thread counts shed a worker on hosts with at most four usable CPUs |
 | [phase3-platform.md](perf/phase3-platform.md) | design | Phase 3 platform notes |
 | [rex3-dirty-uploads-cut-presentation-traffic.md](perf/rex3-dirty-uploads-cut-presentation-traffic.md) | measure | REX3 dirty uploads cut source-plane presentation traffic |
 | [rex3-processor-must-park-when-idle.md](perf/rex3-processor-must-park-when-idle.md) | rule | The REX3-Processor thread must park when the gfifo is idle |

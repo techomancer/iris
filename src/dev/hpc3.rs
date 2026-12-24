@@ -733,8 +733,152 @@ fn start_transaction(&mut self) {
         self.advance(step, eop)
     }
 
+    /// Whether a bulk transfer may copy a whole descriptor run at once:
+    /// a byte-wide GIO channel (8-11 without DMA16) with memory attached
+    /// and no PDMA dump running. Everything else — PBUS channels, whose
+    /// units pack samples into a word, DMA16 SCSI channels, and a dump in
+    /// progress — keeps the per-unit path, dump files included.
+    fn bulk_fast(&self) -> bool {
+        self.id >= 8
+            && !self.width_16
+            && self.sys_mem.is_some()
+            && self.dump_file.is_none()
+            && (self.dump_enabled.load(Ordering::Relaxed) >> self.id) & 1 == 0
+    }
+
+    /// Bytes to the u32 wrap of `cbp`: a run stops there, as the per-unit
+    /// path wraps `cbp` one byte at a time.
+    fn cbp_room(&self) -> usize {
+        u32::MAX as usize - self.cbp as usize + 1
+    }
+
+    /// [`DmaClient::read_bulk`](crate::traits::DmaClient::read_bulk) on the
+    /// channel, the lock already held. The fast path copies each descriptor
+    /// run with `physical::read_bytes` (one bus copy a page at a time
+    /// instead of a locked, dispatched byte at a time) and folds the run
+    /// through [`advance`](Self::advance) once: a run never crosses a
+    /// descriptor's byte count, so the folded advance lands exactly where
+    /// the per-unit advances did — descriptor-end writebacks, EOX stops
+    /// and the RX overflow included. A run the bus refuses is redone unit
+    /// by unit from its first byte, which is also where the copy stopped,
+    /// so an error part-way through a run keeps the scalar outcome.
+    fn dma_read_bulk(&mut self, out: &mut [u8]) -> Option<(usize, DmaStatus)> {
+        if !self.bulk_fast() {
+            let mut n = 0;
+            let mut st = DmaStatus::ok();
+            while n < out.len() {
+                let Some((v, s)) = self.dma_read() else { break };
+                out[n] = v as u8;
+                n += 1;
+                st = s;
+                if s.eop() || s.eox() || s.overflow() { break; }
+            }
+            return (n > 0).then_some((n, st));
+        }
+        if !self.is_active() { return None; }
+        let mem = self.sys_mem.clone().expect("bulk_fast checked sys_mem");
+        let mut done = 0usize;
+        let mut last = DmaStatus::ok();
+        while done < out.len() {
+            if !self.is_active() { break; }
+            let count = self.bc & 0x3FFF;
+            if count == 0 {
+                // An armed zero count: one scalar unit drives the
+                // descriptor-end machinery (a link or an EOX marker).
+                let Some((v, s)) = self.dma_read() else { break };
+                out[done] = v as u8;
+                done += 1;
+                last = s;
+                if s.eop() || s.eox() || s.overflow() { break; }
+                continue;
+            }
+            let chunk = (count as usize)
+                .min(out.len() - done)
+                .min(self.cbp_room());
+            if crate::physical::read_bytes(&*mem, self.cbp as u64, &mut out[done..done + chunk]) != BUS_OK {
+                let end = done + chunk;
+                while done < end {
+                    let Some((v, s)) = self.dma_read() else { return (done > 0).then_some((done, last)) };
+                    out[done] = v as u8;
+                    done += 1;
+                    last = s;
+                    if s.eop() || s.eox() || s.overflow() { return Some((done, last)); }
+                }
+                continue;
+            }
+            self.dev_reads += chunk as u64;
+            last = self.advance(chunk as u32, false);
+            done += chunk;
+            if last.eop() || last.eox() || last.overflow() { break; }
+        }
+        (done > 0).then_some((done, last))
+    }
+
+    /// [`DmaClient::write_bulk`](crate::traits::DmaClient::write_bulk) on
+    /// the channel, the lock already held; the write twin of
+    /// [`dma_read_bulk`](Self::dma_read_bulk). `caller_eop` reaches
+    /// `advance` only on the run that holds `data`'s last byte, as it
+    /// reached only the last unit before. A refused run is redone unit by
+    /// unit: rewriting the same bytes to the same addresses is idempotent,
+    /// and the advances happen only in the redo.
+    fn dma_write_bulk(&mut self, data: &[u8], eop_on_last: bool) -> (usize, DmaStatus) {
+        if !self.bulk_fast() {
+            let mut n = 0;
+            let mut st = DmaStatus::ok();
+            while n < data.len() {
+                st = self.dma_write(data[n] as u32, eop_on_last && n + 1 == data.len());
+                if st.not_active() { break; }
+                n += 1;
+                if st.eox() || st.overflow() { break; }
+            }
+            return (n, st);
+        }
+        if !self.is_active() {
+            if self.log_active() { dlog_dev!(LogModule::Pdma, "PDMA[{}]: dma_write refused — channel not active (CBP={:08x} BC={:08x})", self.id, self.cbp, self.bc); }
+            return (0, DmaStatus(DmaStatus::NOT_ACTIVE));
+        }
+        let mem = self.sys_mem.clone().expect("bulk_fast checked sys_mem");
+        let mut done = 0usize;
+        let mut last = DmaStatus::ok();
+        while done < data.len() {
+            if !self.is_active() { break; }
+            let count = self.bc & 0x3FFF;
+            if count == 0 {
+                let st = self.dma_write(data[done] as u32, eop_on_last && done + 1 == data.len());
+                if st.not_active() { last = st; break; }
+                done += 1;
+                last = st;
+                if st.eox() || st.overflow() { break; }
+                continue;
+            }
+            let chunk = (count as usize)
+                .min(data.len() - done)
+                .min(self.cbp_room());
+            let eop_chunk = eop_on_last && done + chunk == data.len();
+            if crate::physical::write_bytes(&*mem, self.cbp as u64, &data[done..done + chunk]) != BUS_OK {
+                let end = done + chunk;
+                while done < end {
+                    let st = self.dma_write(data[done] as u32, eop_on_last && done + 1 == data.len());
+                    if st.not_active() { return (done, st); }
+                    done += 1;
+                    last = st;
+                    if st.eox() || st.overflow() { return (done, last); }
+                }
+                continue;
+            }
+            self.dev_writes += chunk as u64;
+            last = self.advance(chunk as u32, eop_chunk);
+            done += chunk;
+            if last.eox() || last.overflow() { break; }
+        }
+        (done, last)
+    }
+
     /// Move past `step` bytes; at the end of a descriptor, write it back
-    /// (Ethernet), then stop at EOX or fetch the next one.
+    /// (Ethernet), then stop at EOX or fetch the next one. A bulk run
+    /// calls it once with the run's length: within a descriptor only the
+    /// run's last unit can end it, so the folded call matches the
+    /// per-unit ones (which is why a run is clamped to the count left).
     fn advance(&mut self, step: u32, caller_eop: bool) -> DmaStatus {
         self.cbp = self.cbp.wrapping_add(step);
         self.bytes_transferred += step as usize;
@@ -890,6 +1034,12 @@ impl DmaClient for PdmaClientImpl {
     }
     fn write(&self, val: u32, eop: bool) -> DmaStatus {
         self.channel.lock().dma_write(val, eop)
+    }
+    fn read_bulk(&self, out: &mut [u8]) -> Option<(usize, DmaStatus)> {
+        self.channel.lock().dma_read_bulk(out)
+    }
+    fn write_bulk(&self, data: &[u8], eop_on_last: bool) -> (usize, DmaStatus) {
+        self.channel.lock().dma_write_bulk(data, eop_on_last)
     }
     fn wait_active(&self, timeout: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
@@ -3112,5 +3262,144 @@ mod enet_rx_chain_tests {
         for (p, guinness) in [(P::IndyIp24, true), (P::Indigo2Ip22, false), (P::Indigo2Ip28, false)] {
             assert_eq!(Hpc3::new_scsi_buses(guinness).len(), crate::topology::scsi_buses(&p.slots()).len(), "{p:?}");
         }
+    }
+
+    /// Two SCSI descriptors: 5 bytes (XIE), then 7 bytes to EOX|EOP, the
+    /// second buffer odd-aligned so the bulk copy takes a ragged head.
+    fn two_descriptors() -> (Hpc3, Arc<Ram>) {
+        let hpc3 = hpc3_for_test();
+        let ram = Arc::new(Ram(Mutex::new(vec![0; 0x2000])));
+        hpc3.set_phys(ram.clone());
+        ram.write32(0x100, 0x1000);
+        ram.write32(0x104, PDMA_DESC_XIE | 5);
+        ram.write32(0x108, 0x110);
+        ram.write32(0x110, 0x1011);
+        ram.write32(0x114, PDMA_DESC_EOX | PDMA_DESC_EOP | PDMA_DESC_XIE | 7);
+        ram.write32(0x118, 0x110);
+        for i in 0..5 {
+            ram.write8((0x1000 + i) as u64, 0xa0 + i as u8);
+        }
+        for i in 0..7 {
+            ram.write8((0x1011 + i) as u64, 0xb0 + i as u8);
+        }
+        hpc3.write32(reg(SCSI0_BASE + SCSI_NBDP), 0x100);
+        hpc3.write32(reg(SCSI0_BASE + SCSI_CTRL), SCSI_CTRL_ACTIVE);
+        (hpc3, ram)
+    }
+
+    /// The bulk read copies the same bytes the per-byte loop reads, stops
+    /// at the same packet end, and leaves the channel in the same state.
+    #[test]
+    fn bulk_reads_match_per_unit_reads() {
+        let want: Vec<u8> = (0..5).map(|i| 0xa0 + i).chain((0..7).map(|i| 0xb0 + i)).collect();
+
+        let (hpc3, _ram) = two_descriptors();
+        let dma = PdmaClientImpl::new(hpc3.pdma_channels[8].clone());
+        let mut scalar = Vec::new();
+        while let Some((b, st)) = dma.read() {
+            scalar.push(b as u8);
+            if st.eop() { break; }
+        }
+        let scalar_state = { let c = hpc3.pdma_channels[8].lock(); (c.cbp, c.bytes_transferred, c.is_active()) };
+
+        let (hpc3, _ram) = two_descriptors();
+        let dma = PdmaClientImpl::new(hpc3.pdma_channels[8].clone());
+        let mut bulk = Vec::new();
+        let mut scratch = [0u8; 4]; // smaller than either descriptor: several calls
+        loop {
+            match dma.read_bulk(&mut scratch) {
+                Some((n, st)) => {
+                    bulk.extend_from_slice(&scratch[..n]);
+                    if st.eop() { break; }
+                }
+                None => break,
+            }
+        }
+        let bulk_state = { let c = hpc3.pdma_channels[8].lock(); (c.cbp, c.bytes_transferred, c.is_active()) };
+
+        assert_eq!(scalar, want);
+        assert_eq!(bulk, want);
+        assert_eq!(bulk_state, scalar_state);
+        assert!(!bulk_state.2, "the channel ran past EOX");
+    }
+
+    /// The bulk write lands the same bytes, marks the packet sent, and
+    /// stops the channel at EOX, as the per-byte writes do.
+    #[test]
+    fn bulk_writes_match_per_unit_writes() {
+        let data: Vec<u8> = (0..13u8).map(|i| 0x40 + i).collect();
+        let armed = |hpc3: &Hpc3, ram: &Ram| {
+            ram.write32(0x104, PDMA_DESC_EOX | PDMA_DESC_EOP | PDMA_DESC_XIE | data.len() as u32);
+            hpc3.write32(reg(ENET_TX_BASE + ENET_TX_NBDP), 0x100);
+            hpc3.write32(reg(ENET_TX_BASE + ENET_TX_CTRL), ENET_TX_CTRL_ACTIVE);
+        };
+
+        let (hpc3, ram) = one_descriptor(0);
+        armed(&hpc3, &ram);
+        let tx = PdmaClientImpl::new(hpc3.pdma_channels[11].clone());
+        let mut st = DmaStatus::ok();
+        for (i, &b) in data.iter().enumerate() {
+            st |= tx.write(b as u32, i + 1 == data.len());
+        }
+        assert!(st.eox() && !hpc3.pdma_channels[11].lock().is_active());
+
+        let (hpc3b, ramb) = one_descriptor(0);
+        armed(&hpc3b, &ramb);
+        let txb = PdmaClientImpl::new(hpc3b.pdma_channels[11].clone());
+        let mut sent = 0;
+        let mut bulk_st = DmaStatus::ok();
+        while sent < data.len() {
+            let (n, s) = txb.write_bulk(&data[sent..], true);
+            assert!(n > 0, "the bulk write stalled at {sent}");
+            sent += n;
+            bulk_st = s;
+        }
+        assert!(bulk_st.eox(), "the bulk write did not stop at EOX: {:#x}", bulk_st.0);
+        assert!(!hpc3b.pdma_channels[11].lock().is_active());
+
+        let image = |r: &Ram| (0..data.len()).map(|i| r.read8((0x1000 + i) as u64).data).collect::<Vec<u8>>();
+        assert_eq!(image(&ram), data);
+        assert_eq!(image(&ramb), data);
+        assert_eq!(ramb.read32(0x104).data & 0xffff, ram.read32(0x104).data & 0xffff,
+            "the TXD mark differs: {:#x} vs {:#x}", ramb.read32(0x104).data, ram.read32(0x104).data);
+        assert_ne!(ramb.read32(0x104).data & ENET_BC_TXD as u32, 0, "the packet was not marked sent");
+    }
+
+    /// A bulk receive writes the descriptor back with the remaining count
+    /// when its last byte carries EOP, exactly as the per-byte writes do,
+    /// and a frame longer than its buffer still stops with OVERFLOW
+    /// instead of spilling into the next descriptor.
+    #[test]
+    fn bulk_receive_matches_per_unit_receive() {
+        let frame = |fill: u8, len: usize| {
+            let mut v = vec![0u8, 0];
+            v.extend(std::iter::repeat(fill).take(len));
+            v.push(0x30);
+            v
+        };
+
+        let (hpc3, ram) = ring(2, 1);
+        let want_st = deliver(&hpc3, 60, 7);
+
+        let (hpc3b, ramb) = ring(2, 1);
+        let rxb = PdmaClientImpl::new(hpc3b.pdma_channels[10].clone());
+        let data = frame(7, 60);
+        let (n, st) = rxb.write_bulk(&data, true);
+        assert_eq!(n, data.len());
+        assert_eq!(st.0 & !DmaStatus::EOP, want_st.0 & !DmaStatus::EOP, "bulk {:#x} vs scalar {:#x} (EOP aside)", st.0, want_st.0);
+        assert_eq!(word1(&ramb, 0), word1(&ram, 0));
+        for i in 0..data.len() {
+            assert_eq!(ramb.read8((buf(0) + i as u32) as u64).data, ram.read8((buf(0) + i as u32) as u64).data, "byte {i}");
+        }
+
+        // Longer than the 40-byte buffer: stops in the first descriptor.
+        let (hpc3c, ramc) = ring_armed(2, 1, (ARMED & !0x3fff) | 40);
+        let rxc = PdmaClientImpl::new(hpc3c.pdma_channels[10].clone());
+        let data = frame(9, 60);
+        let (n, st) = rxc.write_bulk(&data, true);
+        assert_eq!(n, 40, "the bulk write crossed the buffer");
+        assert!(st.overflow() && st.irq(), "no RBO stop: {:#x}", st.0);
+        assert!(!hpc3c.pdma_channels[10].lock().is_active());
+        assert_eq!(word1(&ramc, 1), (ARMED & !0x3fff) | 40 | PDMA_DESC_EOX, "the frame spilled into the next descriptor");
     }
 }

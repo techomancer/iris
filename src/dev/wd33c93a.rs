@@ -1662,11 +1662,12 @@ impl Wd33c93aState {
         dlog_dev!(self.log_module(), "DMA_OUT start: 0x{:x} bytes (offset=0x{:x})", data.len() - offset, offset);
         if let Some(dma_dev) = dma {
             let total = data.len();
-            let last_idx = total.saturating_sub(1);
             let mut i = offset;
             while i < total {
-                let is_last = i == last_idx;
-                let mut st = dma_dev.write(data[i] as u32, is_last);
+                // One bulk call moves a whole descriptor run (or to the
+                // data's end); the pause and arming rules below are the
+                // per-byte loop's, applied to the run's last status.
+                let (mut n, mut st) = dma_dev.write_bulk(&data[i..], true);
                 if i == 0 && st.not_active() {
                     // Driver calls wdsc_dmago *after* writing TRANSFER_INFO, so the channel
                     // may not be active yet. Wait up to 100ms for the CPU thread to arm it.
@@ -1681,23 +1682,26 @@ impl Wd33c93aState {
                         if now >= deadline { break; }
                         dma_dev.wait_active(deadline - now);
                         polls += 1;
-                        st = dma_dev.write(data[i] as u32, is_last);
+                        (n, st) = dma_dev.write_bulk(&data[i..], true);
                     }
                     ARM_WAITS.record(polls, start.elapsed(), !st.not_active());
                     if st.not_active() {
                         dlog!(self.log_module(), "WD33C93A({}): DMA channel still not active after 100ms — pausing", self.id);
+                        // Retry from the top: the arming may still land, and
+                        // each pass blocks in `wait_active` meanwhile.
+                        continue;
                     }
                 }
-                // On refused: byte was not accepted, do not advance or decrement.
-                // On eox/irq: byte was accepted, advance and decrement.
-                if !st.refused() {
-                    i += 1;
-                    self.decrement_transfer_count();
+                // On refused: no byte was accepted, do not advance or decrement.
+                // On eox/irq: the run's bytes were accepted, advance and decrement by them.
+                if n > 0 {
+                    i += n;
+                    self.decrement_transfer_count_by(n as u32);
                 }
                 // EOX mid-transfer: chain exhausted early (device sent less than allocated).
                 // Pause so IRIX can re-arm via SELECT_ATN_XFER for the next chunk.
                 // XIE (irq without eox): descriptor boundary, chain continues — keep writing.
-                let pause = (st.eox() || st.refused()) && !is_last;
+                let pause = (st.eox() || st.refused()) && i < total;
                 if pause {
                     dlog!(self.log_module(), "WD33C93A({}): EOX={} XIE={} refused={} at offset=0x{:x}, remaining=0x{:x} — pausing", self.id,
                         st.eox(), st.irq(), st.refused(), i, total - i);
@@ -1707,6 +1711,12 @@ impl Wd33c93aState {
                     dlog_dev!(self.log_module(), "DMA_OUT pause: EOX={} refused={} at offset=0x{:x}", st.eox(), st.refused(), i);
                     self.queue_interrupt(Some(command_phase::TRANSFER_COUNT), scsi_status::UNEXPECTED_SEND_DATA);
                     return false;
+                }
+                if n == 0 {
+                    // Refused with nothing accepted and no arming wait ahead
+                    // (mid-transfer): the pause above has it whenever bytes
+                    // remain; this only guards a contract-breaking client.
+                    break;
                 }
             }
         }
@@ -1726,12 +1736,15 @@ impl Wd33c93aState {
         dlog!(self.log_module(), "WD33C93A({}): Receiving 0x{:x} bytes via DMA (have=0x{:x})", self.id, total - data.len(), data.len());
         dlog_dev!(self.log_module(), "DMA_IN start: 0x{:x} bytes (have=0x{:x})", total - data.len(), data.len());
         if let Some(dma_dev) = dma {
+            // One bulk call per descriptor run; the pause and arming rules
+            // below are the per-byte loop's, applied to each run's end.
+            let mut scratch = [0u8; 512];
             while data.len() < total {
-                match dma_dev.read() {
-                    Some((val, st)) => {
-                        // Byte accepted — decrement transfer count register to mirror real HW.
-                        data.push(val as u8);
-                        self.decrement_transfer_count();
+                match dma_dev.read_bulk(&mut scratch) {
+                    Some((n, st)) => {
+                        // Bytes accepted — decrement transfer count register to mirror real HW.
+                        data.extend_from_slice(&scratch[..n]);
+                        self.decrement_transfer_count_by(n as u32);
                         // XIE without EOX: descriptor boundary, chain continues — keep reading.
                         // EOX mid-transfer: chain exhausted before all bytes received — pause for IRIX resume.
                         let pause = st.eox() && data.len() < total;
@@ -1763,7 +1776,7 @@ impl Wd33c93aState {
                                     if now >= deadline { break; }
                                     let active = dma_dev.wait_active(deadline - now);
                                     polls += 1;
-                                    let Some((val, st)) = dma_dev.read() else {
+                                    let Some((n, st)) = dma_dev.read_bulk(&mut scratch) else {
                                         // Active yet unreadable (a bus error on the
                                         // buffer): wait_active returns at once now, so
                                         // pace the retries instead of spinning.
@@ -1772,8 +1785,8 @@ impl Wd33c93aState {
                                     };
                                     {
                                         ARM_WAITS.record(polls, start.elapsed(), true);
-                                        data.push(val as u8);
-                                        self.decrement_transfer_count();
+                                        data.extend_from_slice(&scratch[..n]);
+                                        self.decrement_transfer_count_by(n as u32);
                                         let pause = st.eox() && data.len() < total;
                                         if pause {
                                             dlog_dev!(self.log_module(), "DMA_IN pause(EOX after wait): offset=0x{:x}", data.len());
@@ -1793,7 +1806,7 @@ impl Wd33c93aState {
                                     dlog_dev!(self.log_module(), "DMA_IN wait TIMEOUT: channel never became active");
                                     break;
                                 }
-                                // Successfully got first byte — continue outer loop
+                                // Successfully got the first run — continue outer loop
                             } else {
                                 // Mid-transfer: chain exhausted early — pause for IRIX resume
                                 dlog!(self.log_module(), "WD33C93A({}): EOX at offset=0x{:x}, remaining=0x{:x} — pausing", self.id, data.len(), remaining);
@@ -1830,9 +1843,15 @@ impl Wd33c93aState {
         }
         if self.use_dma() {
             if let Some(dma_dev) = dma {
-                let last = data.len().saturating_sub(1);
-                for (i, &b) in data.iter().enumerate() {
-                    let _ = dma_dev.write(b as u32, i == last);
+                // Statuses are ignored here as they were per byte: a refused
+                // or EOX-stopped run ends the push (later bytes would only
+                // be refused against a stopped channel).
+                let mut sent = 0;
+                while sent < data.len() {
+                    let (n, st) = dma_dev.write_bulk(&data[sent..], true);
+                    if n == 0 { break; }
+                    sent += n;
+                    if st.eox() || st.refused() { break; }
                 }
             }
         } else {
@@ -1847,9 +1866,11 @@ impl Wd33c93aState {
         let mut data = vec![0u8; len];
         if self.use_dma() {
             if let Some(dma_dev) = dma {
-                for i in 0..len {
-                    if let Some((val, _)) = dma_dev.read() {
-                        data[i] = val as u8;
+                let mut got = 0;
+                while got < len {
+                    match dma_dev.read_bulk(&mut data[got..]) {
+                        Some((n, _)) if n > 0 => got += n,
+                        _ => break,
                     }
                 }
             }
@@ -1878,7 +1899,13 @@ impl Wd33c93aState {
     /// which decrements on every byte transferred. save_datap() reads this to compute
     /// count_xferd = wd_xferlen - count_remain.
     fn decrement_transfer_count(&mut self) {
-        let count = self.get_transfer_count().saturating_sub(1);
+        self.decrement_transfer_count_by(1);
+    }
+
+    /// [`decrement_transfer_count`](Self::decrement_transfer_count) for a
+    /// whole DMA run at once; the register ends where repeated singles put it.
+    fn decrement_transfer_count_by(&mut self, n: u32) {
+        let count = self.get_transfer_count().saturating_sub(n);
         self.set_transfer_count(count);
     }
 }
