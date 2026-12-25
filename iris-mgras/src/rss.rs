@@ -2878,6 +2878,18 @@ impl Rss {
         if self.fill_span(b, pp1) {
             return;
         }
+        // 12:12:12 fast fills keep the fill colour's twelve bits (b.color
+        // has eight).
+        if self.deep36() && !self.draws_overlay() && self.reg(reg::FILLMODE) & FILL_FAST != 0 {
+            let v = pack36([0, 1, 2].map(|k| self.reg(reg::FILL_COLOR_R + k) & 0xFFF));
+            for row in 0..b.rows() {
+                for col in 0..b.cols() {
+                    let (x, y) = self.block_px(b, col, row);
+                    self.put36(x, y, v);
+                }
+            }
+            return;
+        }
         #[cfg(feature = "gr4-jit")]
         if super::rss_jit::fill(self, b) {
             return;
@@ -3972,6 +3984,38 @@ mod tests {
         r.write(reg::FILL_COLOR_R, 0xFF0, false);
         block(&mut r, 3, 3, 3, 3);
         assert_eq!(r.mem.get(&main_buffer(), 3, y as u32) & 0xFF_FFFF, 0x78_45FF);
+    }
+
+    /// A 12:12:12 fast fill keeps all twelve bits of its colour whether or
+    /// not the window is clipped, by a screen mask, the clipping ids or the
+    /// edge of the screen.
+    #[test]
+    fn rgb36_fast_fill_keeps_twelve_bits_when_clipped() {
+        let deep = |r: &mut Rss| {
+            #[cfg(feature = "gr4-jit")]
+            {
+                r.jit.mode = super::super::rss_jit::MODE_SYNC;
+            }
+            r.write(reg::PP1FILLMODE, 0x0C00_6304, false);
+            r.write(reg::FILLMODE, FILL_FAST, false);
+            for (k, c) in [0x123u32, 0x456, 0x789].iter().enumerate() {
+                r.write(reg::FILL_COLOR_R + k as u32, *c, false);
+            }
+            r.write(reg::COLORMASKLSBSA, u32::MAX, false);
+            r.write(reg::COLORMASKMSBS, 0xF, false);
+        };
+        let at = |r: &Rss, x: u32| unpack36(r.mem.get(&main_buffer(), x, (SCREEN_H - 1 - 3) as u32));
+        let mut r = x_server();
+        deep(&mut r);
+        r.write(reg::CLIP_X, 4 << 16 | 6, false);
+        r.write(reg::CLIP_Y, (SCREEN_H - 1) as u32, false);
+        r.write(reg::CLIP_MODE, 0x11, false);
+        block(&mut r, 0, 3, 9, 3);
+        assert_eq!([3, 4, 6, 7].map(|x| at(&r, x)), [[0; 3], [0x123, 0x456, 0x789], [0x123, 0x456, 0x789], [0; 3]], "screen mask");
+        let mut r = x_server();
+        deep(&mut r);
+        block(&mut r, WIDTH as u32 - 2, 3, WIDTH as u32 + 5, 3);
+        assert_eq!(at(&r, WIDTH as u32 - 1), [0x123, 0x456, 0x789], "edge of the screen");
     }
 
     /// Dithered 12-bit pairs: a grey of 0x7F (7.5 in 4 bits) splits evenly

@@ -353,20 +353,6 @@ impl Tiles {
         self.shared.poisoned.load(SeqCst)
     }
 
-    /// One wait slice for the producer: spin, then yield, then park
-    /// briefly — on a small host the producer must not keep cores from
-    /// the workers it waits on. `spins` counts this wait's slices.
-    fn wait_step(&self, spins: &mut u32) {
-        *spins += 1;
-        if *spins < 2000 {
-            std::hint::spin_loop();
-        } else if *spins < 2200 {
-            std::thread::yield_now();
-        } else {
-            std::thread::park_timeout(std::time::Duration::from_micros(50));
-        }
-    }
-
     /// The producer is waiting on the workers: the driver's watchdog is told.
     fn working(&self) {
         if let Some(h) = &self.handle {
@@ -407,7 +393,8 @@ impl Tiles {
                 None => {
                     self.stats.waits += 1;
                     self.working();
-                    self.wait_step(&mut spins);
+                    spins = spins.saturating_add(1);
+                    iris_base::sync::worker_wait_step(spins);
                 }
             }
         };
@@ -444,7 +431,8 @@ impl Tiles {
         while self.head - self.tail > self.mask || (self.inflight > 0 && self.over_budget()) {
             waited = true;
             self.working();
-            self.wait_step(&mut spins);
+            spins = spins.saturating_add(1);
+            iris_base::sync::worker_wait_step(spins);
             self.retire();
         }
         self.stats.waits += waited as u64;
@@ -509,7 +497,8 @@ impl Tiles {
         while self.tail < self.head {
             self.working();
             self.retire();
-            self.wait_step(&mut spins);
+            spins = spins.saturating_add(1);
+            iris_base::sync::worker_wait_step(spins);
         }
         if self.is_poisoned() {
             Err(Poisoned)
