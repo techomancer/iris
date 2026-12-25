@@ -117,7 +117,8 @@ fn command(s: &mut TcpStream, cmd: &str) -> String {
 fn loads(fixture: &str, profile: &str, prom_bytes: usize, banks: &str, older: Option<u32>) {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots").join(fixture);
     assert!(src.is_dir(), "fixture {} is missing", src.display());
-    let dir: PathBuf = std::env::temp_dir().join(format!("iris-snapshot-schemas-{fixture}-{}", std::process::id()));
+    // Two tests use each fixture, at the same time: a directory each.
+    let dir: PathBuf = std::env::temp_dir().join(format!("iris-snapshot-schemas-{fixture}-{}-{}", older.unwrap_or(0), std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     copy_dir(&src, &dir.join("saves"));
     let manifest = dir.join("saves/fixture/snapshot.toml");
