@@ -259,21 +259,23 @@ impl NfsBacking {
         }
     }
 
-    /// Create an empty regular file `name` in `dirid`; returns its fileid.
-    pub fn create(&mut self, dirid: u64, name: &[u8]) -> Option<u64> {
-        let comp = valid_component(name)?;
-        let rel = self.rel_of(dirid)?.join(&comp);
-        let abs = self.root.join(&rel);
-        std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&abs).ok()?;
-        Some(self.intern(rel))
+    /// Create an empty regular file `name` in `dirid`; returns its fileid, or
+    /// the NFS status of the failure.
+    pub fn create(&mut self, dirid: u64, name: &[u8]) -> Result<u64, u32> {
+        self.make(dirid, name, |abs| std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(abs).map(drop))
     }
 
-    /// Create directory `name` in `dirid`; returns its fileid.
-    pub fn mkdir(&mut self, dirid: u64, name: &[u8]) -> Option<u64> {
-        let comp = valid_component(name)?;
-        let rel = self.rel_of(dirid)?.join(&comp);
-        std::fs::create_dir(self.root.join(&rel)).ok()?;
-        Some(self.intern(rel))
+    /// Create directory `name` in `dirid`; returns its fileid, or the NFS
+    /// status of the failure.
+    pub fn mkdir(&mut self, dirid: u64, name: &[u8]) -> Result<u64, u32> {
+        self.make(dirid, name, |abs| std::fs::create_dir(abs))
+    }
+
+    fn make(&mut self, dirid: u64, name: &[u8], f: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<u64, u32> {
+        let comp = valid_component(name).ok_or(NFS3ERR_IO)?;
+        let rel = self.rel_of(dirid).ok_or(NFS3ERR_IO)?.join(&comp);
+        f(&self.root.join(&rel)).map_err(|e| nfs_status(&e))?;
+        Ok(self.intern(rel))
     }
 
     /// Remove file `name` from `dirid`.
@@ -632,6 +634,21 @@ const NFS3ERR_NOENT: u32 = 2;
 const NFS3ERR_NOTDIR: u32 = 20;
 const NFS3ERR_STALE: u32 = 70;
 const NFS3ERR_NOTEMPTY: u32 = 66;
+const NFS3ERR_ACCES: u32 = 13;
+const NFS3ERR_EXIST: u32 = 17;
+const NFS3ERR_NOSPC: u32 = 28;
+
+/// The status for a host error, the same number in v2 and v3.
+fn nfs_status(e: &std::io::Error) -> u32 {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        AlreadyExists => NFS3ERR_EXIST,
+        NotFound => NFS3ERR_NOENT,
+        PermissionDenied => NFS3ERR_ACCES,
+        StorageFull => NFS3ERR_NOSPC,
+        _ => NFS3ERR_IO,
+    }
+}
 
 // fsinfo3 sizes. Reads can be large (the NAT fragments outbound); writes need
 // the inbound-reassembly increment before a large wtmax is safe.
@@ -988,20 +1005,20 @@ fn nfs3_create(call: &RpcCall, args: &mut Cur, b: &mut NfsBacking, dir: bool) ->
         }
     };
     let made = if dir { b.mkdir(parent, &name) } else { b.create(parent, &name) };
-    if let (Some(fid), Some(m)) = (made, mode) {
+    if let (Ok(fid), Some(m)) = (made, mode) {
         b.set_exec(fid, m);
     }
     let mut x = reply(call.xid, accept::SUCCESS);
     match made {
-        Some(fid) => {
+        Ok(fid) => {
             x.u32(NFS3_OK);
             x.bool(true); // post_op_fh3: handle follows
             put_fh(&mut x, fid);
             put_post_op_attr(&mut x, b.attr(fid).as_ref());
             put_wcc_data(&mut x, b.attr(parent).as_ref());
         }
-        None => {
-            x.u32(NFS3ERR_IO);
+        Err(status) => {
+            x.u32(status);
             x.bool(false); // no handle
             put_post_op_attr(&mut x, None);
             put_wcc_data(&mut x, b.attr(parent).as_ref());
@@ -1246,19 +1263,19 @@ fn nfs2_create(call: &RpcCall, args: &mut Cur, b: &mut NfsBacking, dir: bool) ->
     // sattr: only a requested execute bit is honored.
     let mode = if dir { None } else { parse_sattr2(args).and_then(|(_, m)| m) };
     let made = if dir { b.mkdir(parent, &name) } else { b.create(parent, &name) };
-    if let (Some(fid), Some(m)) = (made, mode) {
+    if let (Ok(fid), Some(m)) = (made, mode) {
         b.set_exec(fid, m);
     }
     let mut x = reply(call.xid, accept::SUCCESS);
     match made {
-        Some(fid) => {
+        Ok(fid) => {
             x.u32(NFS2_OK);
             put_fh2(&mut x, fid);
             if let Some(a) = b.attr(fid) {
                 put_fattr2(&mut x, &a);
             }
         }
-        None => x.u32(NFS3ERR_IO),
+        Err(status) => x.u32(status),
     }
     x.into_bytes()
 }
@@ -1652,7 +1669,7 @@ mod tests {
         // A non-directory has neither, and the mutating ops still refuse both.
         let f = b.create(ROOT_ID, b"f").unwrap();
         assert!(b.lookup(f, b".").is_none());
-        assert!(b.mkdir(ROOT_ID, b"..").is_none());
+        assert!(b.mkdir(ROOT_ID, b"..").is_err());
         assert!(!b.rmdir(ROOT_ID, b".."));
         assert!(!b.rename(ROOT_ID, b"..", ROOT_ID, b"z"));
         std::fs::remove_dir_all(&root).ok();
@@ -1671,6 +1688,28 @@ mod tests {
         assert!(!root.join("dir/x").exists());
         assert!(b.remove(ROOT_ID, b"y"));
         assert!(b.rmdir(ROOT_ID, b"dir"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// `mkdir` of a name that is there says so, in both versions (the guest
+    /// prints "File exists", and `mkdir -p` and tar rely on it).
+    #[test]
+    fn mkdir_of_an_existing_name_says_so() {
+        let root = temp_export();
+        std::fs::create_dir(root.join("dir")).unwrap();
+        let mut b = NfsBacking::new(&root);
+        assert_eq!(b.mkdir(ROOT_ID, b"dir"), Err(NFS3ERR_EXIST));
+        let mut s = NfsServer::new(&root, NfsVersion::Auto);
+        // The status is the first word after the 24-byte reply header.
+        let status = |r: Vec<u8>| u32::from_be_bytes(r[24..28].try_into().unwrap());
+        let mut a = Xdr::new();
+        put_fh(&mut a, ROOT_ID);
+        a.opaque(b"dir");
+        assert_eq!(status(s.handle(&call_xid(1, PROC3_MKDIR, &a.into_bytes())).unwrap()), NFS3ERR_EXIST);
+        let mut a = Xdr::new();
+        put_fh2(&mut a, ROOT_ID);
+        a.opaque(b"dir");
+        assert_eq!(status(s.handle(&call2(2, PROC2_MKDIR, &a.into_bytes())).unwrap()), NFS3ERR_EXIST);
         std::fs::remove_dir_all(&root).ok();
     }
 
