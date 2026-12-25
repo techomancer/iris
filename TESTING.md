@@ -1057,6 +1057,38 @@ tools/scsi-armwait-e2e.py target/release/iris NetBSD-11.1-sgimips.iso
 The CD image comes from the NetBSD project and is opened read-only; the
 machine has no disk. `--keep DIR` keeps the config, console log and iris
 output, `--monitor-port` moves the monitor (default 23460).
+
+## Disk, filesystem and network I/O in the guest
+
+`test/fstest` checks that data survives the trip through the guest's disks, NFS
+and network, and shows how fast each path is. `fstest.c` builds on IRIX and on
+the host; every word it writes depends on the file and the offset, so a wrong
+byte is reported with its place, and the host can check what the guest wrote.
+`run.sh` covers large files (buffered, direct and mmap), random and unaligned
+I/O, trees of small files, a remount with `xfs_check`, raw SCSI (`test/dktest`),
+NFS, TCP and UDP (`test/net`), and all of them at once.
+
+It overwrites the raw disk it is given and unmounts the filesystem, so attach
+two blank disks for it, for example `mkvh build fs.img --size 3G --part
+7:10:+:6200000 x=x` for the filesystem. On the host, with `DIR` the directory
+that `[nfs] shared_dir` names:
+
+```sh
+sh test/fstest/host.sh prepare DIR      # files for the guest to read
+nettest serve 15555                     # test/net/nettest.c
+sh test/fstest/host.sh check DIR        # afterwards: what the guest wrote
+```
+
+In the guest, with `fstest`, `nettest`, `dktest` and `run.sh` in one directory
+on another disk:
+
+```sh
+DISK_DIR=/t3 DISK_DEV=/dev/dsk/dks0d3s7 NFS_DIR=/shared \
+RAW_DISK=/hw/scsi_ctlr/0/target/2/lun/0/scsi sh run.sh
+```
+
+(`DISK_DIR=...` as a prefix is Bourne shell; root's shell on IRIX is csh.)
+
 ## O2 snapshots, CD changes and scratch over iris-ci
 
 `tools/tests/o2-ci-rollback.sh` boots a headless O2 on its built-in PROM (no
