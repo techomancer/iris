@@ -383,6 +383,18 @@ no difference on a many-core host. So it is a per-machine setting, not a
 change for everyone. Before raising the default, time an IRIX boot at 1
 and 8 on a small host.
 
+**Addendum 2026-12-25: the unset default follows the host.** With the
+2-core smoothness pass, `[jitv2] intrun` unset now resolves through
+`config::auto_jitv2_intrun`: 8 on hosts with at most four usable CPUs
+(the measured case above, re-confirmed with two more quick-suite pairs
+on the same i3-4130: per-kernel median ratios 0.95 and 0.87, wins 28/46
+and 35/46), 1 above that. The codegen's compile-time default is still
+1, so lockstep, tests and the corpus tools are unchanged; an explicit
+file value, `--jitv2-intrun`, `IRIS_JIT_INTRUN` and `j2 intrun` all win
+over the host default. The IRIX-boot timing the paragraph above asked
+for is still the open half of the evidence — guest boots on the small
+host are the check.
+
 **Follow-up (same day): `[jitv2] intrun` config key.** The run length
 was only reachable from the env var and the monitor; it is now a
 machine setting (`jitv2.intrun`, 1–32, default 1, omitted from files

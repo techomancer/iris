@@ -19,6 +19,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   key to continue"): it had moved to the serial console, and the screen looked frozen.
 - Indy and Indigo2 disk and Ethernet transfers move whole DMA runs instead of a byte at a time, and on hosts with few
   cores an unset `[graphics] threads` runs one fewer draw thread: both leave a small 2-core machine's cores for the guest.
+- On hosts with at most four cores, JIT-compiled code checks for interrupts every 8 guest instructions by default
+  (`[jitv2] intrun` unset), measured faster there; larger hosts keep checking every instruction. All machines.
 
 ### Video capture
 

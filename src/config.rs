@@ -1649,12 +1649,12 @@ pub struct Jitv2Config {
     pub compile: JitCompile,
     /// How many consecutive guest instructions share one pending-interrupt
     /// check in compiled code (`j2 intrun`; `IRIS_JIT_INTRUN` overrides
-    /// this when set). The default, 1, checks at every instruction. A higher
-    /// run emits fewer checks and smaller regions, which measured faster on a
-    /// 2-core host, and takes timer and device interrupts up to that many
-    /// guest instructions late. It is a setting for the hosts that gain, not
-    /// the default for all. Range 1..=[`MAX_JITV2_INTRUN`]; 8 gets nearly all
-    /// of the gain.
+    /// this when set). Unset, a host with at most four usable CPUs runs 8
+    /// (see [`auto_jitv2_intrun`]: measured faster there — fewer checks,
+    /// smaller regions, sooner compiles) and larger hosts check at every
+    /// instruction. A higher run takes timer and device interrupts up to
+    /// that many guest instructions late. Range 1..=[`MAX_JITV2_INTRUN`];
+    /// 8 gets nearly all of the gain.
     #[serde(default = "default_jitv2_intrun", skip_serializing_if = "is_default_jitv2_intrun")]
     pub intrun: u32,
     /// Keep compiled pages on disk across runs (`IRIS_JIT_CACHE`). 86-95%
@@ -1681,9 +1681,9 @@ pub const DEFAULT_JITV2_INTRUN: u32 = 1;
 /// `jitv2::codegen::MAX_INTERRUPT_RUN` in iris-cpu (asserted there too).
 pub const MAX_JITV2_INTRUN: u32 = 32;
 
-fn default_jitv2_intrun() -> u32 { DEFAULT_JITV2_INTRUN }
+fn default_jitv2_intrun() -> u32 { auto_jitv2_intrun(host_parallelism()) }
 
-fn is_default_jitv2_intrun(n: &u32) -> bool { *n == DEFAULT_JITV2_INTRUN }
+fn is_default_jitv2_intrun(n: &u32) -> bool { *n == auto_jitv2_intrun(host_parallelism()) }
 
 /// Most compile threads an unset `[jitv2] threads` gives: what was measured.
 /// Four threads cut IRIX login time by 12-19% against one in the median and
@@ -1741,6 +1741,25 @@ pub fn auto_jitv2_threads(guest_cpus: usize, host_cpus: usize) -> (usize, String
     (threads, reason)
 }
 
+/// The unset `[jitv2] intrun` for a host with `host_cpus` usable CPUs: 8
+/// on a host with at most four, the per-instruction default
+/// ([`DEFAULT_JITV2_INTRUN`]) above that.
+///
+/// Measured on an i3-4130 (2 physical cores, 4 logical): sharing one
+/// pending-interrupt check across 8 guest instructions was faster on
+/// 34 of 46 bench kernels in paired rounds (geomean about −11%
+/// ns/instruction) — fewer checks, smaller regions (about 10% fewer
+/// emitted bytes), and compiles landing sooner when one worker serves
+/// the whole guest. On a many-core host the same change measured no
+/// difference in a live boot, so the per-instruction check stays there.
+/// The cost is bounded and stated where the setting is exposed: a
+/// pending interrupt is taken up to 7 guest instructions later, in an
+/// emulator that is not cycle-accurate. An explicit `[jitv2] intrun`
+/// (or `IRIS_JIT_INTRUN`, or `j2 intrun`) always wins over this default.
+pub fn auto_jitv2_intrun(host_cpus: usize) -> u32 {
+    if host_cpus <= 4 { 8 } else { DEFAULT_JITV2_INTRUN }
+}
+
 /// The raster thread count for a board whose default is `default` when
 /// `[graphics] threads` is unset: `default`, less one on a host with at
 /// most four usable CPUs, and one on a host with at most two.
@@ -1769,7 +1788,7 @@ pub fn auto_graphics_threads(default: usize, host_cpus: usize) -> usize {
 
 impl Default for Jitv2Config {
     fn default() -> Self {
-        Self { threads: default_jitv2_threads(), compile: JitCompile::default(), intrun: DEFAULT_JITV2_INTRUN, cache: false, cache_dir: String::new() }
+        Self { threads: default_jitv2_threads(), compile: JitCompile::default(), intrun: default_jitv2_intrun(), cache: false, cache_dir: String::new() }
     }
 }
 
@@ -4940,7 +4959,11 @@ newport_mode = \"readback\"
     #[test]
     fn jitv2_intrun_defaults_to_every_instruction_and_reads_from_toml_and_the_command_line() {
         let parse = |t: &str| MachineConfig::parse_toml(t).expect("parse");
-        assert_eq!(parse("").jitv2.intrun, 1);
+        // Unset follows the host: 8 on a small host, 1 on a large one.
+        assert_eq!(auto_jitv2_intrun(1), 8);
+        assert_eq!(auto_jitv2_intrun(4), 8);
+        assert_eq!(auto_jitv2_intrun(5), DEFAULT_JITV2_INTRUN);
+        assert_eq!(parse("").jitv2.intrun, auto_jitv2_intrun(host_parallelism()));
         assert_eq!(parse("[jitv2]\nintrun = 8\n").jitv2.intrun, 8);
         assert_eq!(parse("[jitv2]\nintrun = 32\n").jitv2.intrun, MAX_JITV2_INTRUN);
 
@@ -4975,13 +4998,15 @@ newport_mode = \"readback\"
         cfg.devices.clear();
         let text = cfg.to_toml(Dump::Full).expect("write");
         assert!(!text.contains("intrun"), "the default run length stays out of the file:\n{text}");
-        cfg.jitv2.intrun = 8;
+        // A run length the host does not default to (8, or 1 on a large host).
+        let other = if auto_jitv2_intrun(host_parallelism()) == 8 { 1 } else { 8 };
+        cfg.jitv2.intrun = other;
         let text = cfg.to_toml(Dump::Full).expect("write");
-        assert!(text.contains("intrun = 8"), "a non-default run length is written:\n{text}");
+        assert!(text.contains(&format!("intrun = {other}")), "a non-default run length is written:\n{text}");
         let back = MachineConfig::parse_toml(&text).expect("reparse");
-        assert_eq!(back.jitv2.intrun, 8, "and reads back");
+        assert_eq!(back.jitv2.intrun, other, "and reads back");
         let minimal = cfg.to_toml(Dump::Minimal).expect("write minimal");
-        assert!(minimal.contains("intrun = 8"), "minimal dump keeps a non-default too:\n{minimal}");
+        assert!(minimal.contains(&format!("intrun = {other}")), "minimal dump keeps a non-default too:\n{minimal}");
     }
 
     /// `[jitv2] intrun` reaches the codegen at machine start, unless the

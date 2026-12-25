@@ -536,7 +536,7 @@ Omit `[nfs]` to disable the share; the default forward list is empty.
 |---|---|---|
 | `jitv2.threads` | one per CPU, at most 4, capped by the host's CPUs | Fixed compile-pool size at startup; must be at least 1 (0 is rejected). Unset, the pool has one thread per guest CPU, up to 4 — capped by the host's usable CPUs, one of which is held back for the emulator's device threads. The guest's own CPU threads are not counted against the pool: they are the ones waiting for the compiles, and they keep interpreting while the pool works. `--jitv2-threads` overrides. |
 | `jitv2.compile` | `async` | Where a hot region is compiled: `async` on the pool's threads while the CPU keeps interpreting it (fastest), or `sync` on the CPU thread, so the compiled code runs at once and every run executes the same host code. `sync` needs one CPU and is refused in a `lightning` build. `--jitv2-compile` overrides. |
-| `jitv2.intrun` | `1` | How many consecutive guest instructions share one pending-interrupt check in compiled code (1–32). 1 checks at every instruction. A higher number makes compiled code smaller and can make it faster, mostly on hosts with few cores, but an interrupt is taken up to that many guest instructions late. 8 gets nearly all of the gain. `--jitv2-intrun` overrides this key, and `IRIS_JIT_INTRUN` overrides both. |
+| `jitv2.intrun` | `8` on hosts with at most 4 usable CPUs, else `1` | How many consecutive guest instructions share one pending-interrupt check in compiled code (1–32). 1 checks at every instruction. A higher number makes compiled code smaller and can make it faster, mostly on hosts with few cores — 8 gets nearly all of the gain — but an interrupt is taken up to that many guest instructions late. `--jitv2-intrun` overrides this key, and `IRIS_JIT_INTRUN` overrides both. |
 | `jitv2.cache` | `false` | Opt-in compiled-page disk cache; needs jitv2. |
 | `jitv2.cache_dir` | `""` | Blank selects platform user cache directory plus iris/jitv2. |
 
@@ -679,7 +679,7 @@ iris-gui does not parse this standalone option set; use its named-machine UI.
 | `--bank3` | RAM bank 3 size in MB (0/8/16/32/64/128; IP28 also supports 256/512) |
 | `--jitv2-threads` | jitv2 compile-pool threads (default: one per guest CPU, at most 4, capped by the host's usable CPUs; see jitv2.threads) |
 | `--jitv2-compile MODE` | Where jitv2 compiles: `async` on the pool's threads (default) or `sync` on the CPU thread, so a run executes the same host code every time. One CPU only. Sets `jitv2.compile`. |
-| `--jitv2-intrun N` | Guest instructions per interrupt check in compiled code, 1–32 (default 1: every instruction; see jitv2.intrun). Sets `jitv2.intrun`. |
+| `--jitv2-intrun N` | Guest instructions per interrupt check in compiled code, 1–32 (default 8 on hosts with at most 4 usable CPUs, else 1; see jitv2.intrun). Sets `jitv2.intrun`. |
 | `--device SPEC` | Place a device: `[NAME:]TYPE[@SLOT][,KEY=VALUE]...`, as a `[[devices]]` entry (`hdd@scsi0/t1,path=irix65.raw`; a value is read as TOML when it parses as one). A named one replaces the file's device of that name. |
 | `--list-slots` | Print the machine's slots as a tree, their aliases, what is in each and what it takes, then exit. |
 | `--config-show` | Print the effective config as an iris.toml with only what differs from the machine's defaults, each device at its resolved slot, then exit. |
