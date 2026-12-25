@@ -276,6 +276,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Networking
 
+- `mkdir` of a directory that already exists on the NFS share says "File exists" instead of "I/O error". All machines.
 - Live subnet, port-forward and capture-interface changes survive network-backend restarts, including
   guest resets. All machines using the shared network link.
 - IRIX 5.3 no longer freezes during NFS writes or other heavy transmit traffic. A packet could go out before
