@@ -1890,7 +1890,7 @@ fn overlay_pixels_cover_the_normal_planes_and_zero_is_clear() {
 /// still level 1 exactly, 1.4142 is 7/16; 1 and below magnify.
 #[test]
 fn the_level_of_detail_follows_the_real_o2() {
-    let t = Texture { w: 64, h: 64, repeat_s: true, repeat_t: true, linear: false, base: 0, bpt: 4, typ: 2, map_level: 4, max_level: 6, min_filter: 4, subtiled: true };
+    let t = Texture { w: 64, h: 64, repeat_s: true, repeat_t: true, linear: false, base: 0, bpt: 4, typ: 2, map_level: 4, max_level: 6, min_filter: 4, subtiled: true, wbits: 4, trunc: 1 };
     // A step of `ratio` texels a pixel in s, in tex_coord units (2^-30 map).
     let lod = |ratio: f64| CrimeRe::tex_lod(&t, [((ratio / 64.0 * (1u64 << 30) as f64) as i64, 0)]);
     let real = [

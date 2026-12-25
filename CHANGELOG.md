@@ -162,6 +162,9 @@ hashes are given where a change is easiest to understand by reading the commit.
 - IMPACT textured drawing is faster in both the raster JIT and the interpreter: the JIT steps its colour and
   texture planes instead of multiplying per pixel, fills take the row-run path even with the JIT on, and the
   interpreter fetches whole texture cells at once. IMPACT machines.
+- O2 textured drawing is faster in the interpreter (the path taken with the JIT off) and the raster thread no
+  longer spins for cores its workers need: texture wrapping, fetching and coordinate division do less per texel.
+  O2.
 - The window now draws through wgpu by default (the `wgpu` feature is on in default builds). OpenGL remains as
   a fallback: iris uses it when the host has no usable wgpu device, or when asked with `renderer = "gl"`. All machines.
 - Newport composes its screen like every other board: on the window's GPU with `renderer = "wgpu"`, in

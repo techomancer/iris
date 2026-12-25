@@ -44,6 +44,11 @@ pub(super) struct Texture {
     /// as a frame buffer's do: a DM pbuffer textured in place, or any map
     /// loaded with GLCRMTEXUSEONCE set (the real O2 draws both alike).
     pub(super) subtiled: bool,
+    /// Bilinear weight bits and the filtered-texel cut (`TEX_WEIGHT_BITS` /
+    /// `TEX_TRUNC`), taken when the texture is decoded: the monitor's
+    /// `re texbits` between primitives, not mid-primitive.
+    pub(super) wbits: u32,
+    pub(super) trunc: u32,
 }
 
 /// Where absolute mip level `a` (0 = 1024 x 1024) starts, as a byte address
@@ -141,6 +146,8 @@ impl Texture {
             max_level: (mode >> 10) & 15,
             min_filter: (mode >> 7) & 7,
             subtiled: mode & (1 << 24) != 0,
+            wbits: TEX_WEIGHT_BITS.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 16),
+            trunc: TEX_TRUNC.load(std::sync::atomic::Ordering::Relaxed),
         })
     }
 
@@ -153,7 +160,8 @@ impl Texture {
     /// wrapped or clamped, as R, G, B, A.
     pub(super) fn texel<R: RegFile + ?Sized>(&self, r: &R, mem: &RamWindow, level: u32, u: i64, v: i64) -> [u32; 4] {
         let (w, h) = ((self.w >> level).max(1), (self.h >> level).max(1));
-        let wrap = |c: i64, n: u32, rep: bool| if rep { c.rem_euclid(n as i64) as u32 } else { c.clamp(0, n as i64 - 1) as u32 };
+        // A repeating axis wraps by its power-of-two mask, not a division.
+        let wrap = |c: i64, n: u32, rep: bool| if rep { (c & (n as i64 - 1)) as u32 } else { c.clamp(0, n as i64 - 1) as u32 };
         let (u, v) = (wrap(u, w, self.repeat_s), wrap(v, h, self.repeat_t));
         // A map of 64 x 64 or less sits where its size's level of a full
         // pyramid would, entry and offset (a 32 x 32 map at 0x8000 of entry
@@ -179,10 +187,13 @@ impl Texture {
         let Some(o) = r.tile_base(mem, entry_index(TLB_TEX, entry as u32)).map(|b| b + byte) else {
             return [0; 4];
         };
+        // One aligned load: a texel's bytes are aligned to its size in
+        // the tile (byte columns are texel multiples, tiles 64 KB).
+        let p = mem.get_be(o, n as u32);
         if n == 4 {
-            return [mem[o], mem[o + 1], mem[o + 2], mem[o + 3]].map(|b| b as u32);
+            return [(p >> 24) & 0xff, (p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff];
         }
-        texel16(self.typ, ((mem[o] as u32) << 8) | mem[o + 1] as u32)
+        texel16(self.typ, p)
     }
 
     /// Whether the map's texels carry alpha (RGBA, RGBA4, ALPHA,
@@ -217,7 +228,7 @@ impl Texture {
             return self.texel(r, mem, level, u >> 16, v >> 16).map(|c| c << 8);
         }
         let (u, v) = (u - (1 << 15), v - (1 << 15));
-        let bits = TEX_WEIGHT_BITS.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 16);
+        let bits = self.wbits;
         let one = 1u32 << bits;
         let (fu, fv) = (((u & 0xffff) >> (16 - bits)) as u32, ((v & 0xffff) >> (16 - bits)) as u32);
         let (u0, v0) = (u >> 16, v >> 16);
@@ -241,7 +252,7 @@ impl Texture {
     /// level towards a 127 one).
     pub(super) fn sample<R: RegFile + ?Sized>(&self, r: &R, mem: &RamWindow, s: i64, t: i64, lod: i64) -> [u32; 4] {
         let c = self.sample_filtered(r, mem, s, t, lod);
-        if TEX_TRUNC.load(std::sync::atomic::Ordering::Relaxed) != 0 { c.map(|v| v & !0xff) } else { c }
+        if self.trunc != 0 { c.map(|v| v & !0xff) } else { c }
     }
 
     fn sample_filtered<R: RegFile + ?Sized>(&self, r: &R, mem: &RamWindow, s: i64, t: i64, lod: i64) -> [u32; 4] {
@@ -261,7 +272,7 @@ impl Texture {
         let l1 = (l0 + 1).min(last);
         let f = (lod - 16 * l0).clamp(0, 16) as u32;
         let (mut a, mut b) = (self.sample_level(r, mem, l0 as u32, linear, s, t), self.sample_level(r, mem, l1 as u32, linear, s, t));
-        if TEX_TRUNC.load(std::sync::atomic::Ordering::Relaxed) == 2 {
+        if self.trunc == 2 {
             (a, b) = (a.map(|v| v & !0xff), b.map(|v| v & !0xff));
         }
         std::array::from_fn(|k| (a[k] * (16 - f) + b[k] * f) >> 4)
@@ -285,8 +296,25 @@ pub(super) static TEX_WEIGHT_BITS: std::sync::atomic::AtomicU32 = std::sync::ato
 /// flag's 16 or 1, in 2^-30 of the map.
 pub(super) fn tex_coord(num: i64, q: i64, scale: i64) -> i64 {
     let n = (num * scale) << 16;
-    let d = n / q;
-    if (n % q != 0) && ((n < 0) != (q < 0)) { d - 1 } else { d }
+    // The floor quotient from a double reciprocal estimate, corrected
+    // in integers — the JIT's `tex_coord`, so both agree exactly. The
+    // estimate is within a couple of the true quotient, and past 2^50
+    // (where it may not be) the exact division runs.
+    let ad = q.unsigned_abs();
+    let nn = if q < 0 { n.wrapping_neg() } else { n };
+    let qf = nn as f64 * (1.0 / ad as f64);
+    if !(qf.abs() < (1u64 << 50) as f64) || q == i64::MIN {
+        let d = n / q;
+        return if (n % q != 0) && ((n < 0) != (q < 0)) { d - 1 } else { d };
+    }
+    let ad = ad as i64;
+    let mut qq = qf as i64;
+    for _ in 0..2 {
+        let r = nn.wrapping_sub(qq.wrapping_mul(ad));
+        qq -= (r < 0) as i64;
+        qq += (r >= ad) as i64;
+    }
+    qq
 }
 
 /// `tex_coord`'s division, `n` already scaled, for the JIT's tests.
