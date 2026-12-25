@@ -332,32 +332,28 @@ impl VramPtr {
         true
     }
 
-    /// Merge `(old & keep) | orv` into `n` consecutive u32s from byte
-    /// address `a` (4-aligned), marking each touched word dirty. False
-    /// when the run wraps the end of memory.
+    /// Merge `(old & keep) | orv` into `n` consecutive 4-byte pixels from
+    /// byte address `a` (4-aligned). A word's first pixel is its high half,
+    /// so whole words take the pair and an odd pixel at either end its half.
+    /// False when the run wraps the end of memory.
     #[inline]
-    pub fn fill_u32s(&self, a: u64, n: usize, keep: u32, orv: u32) -> bool {
-        if a % 4 != 0 {
+    pub fn fill_halves(&self, a: u64, n: usize, keep: u32, orv: u32) -> bool {
+        const LOW: u64 = 0xFFFF_FFFF;
+        if a % 4 != 0 || ((a >> 2) as usize & (self.mask * 2 + 1)) + n > (self.mask + 1) * 2 {
             return false;
         }
-        let start = (a >> 3) as usize & self.mask;
-        let nwords = n.div_ceil(2);
-        let Some(words) = self.words_mut(a & !7, nwords) else { return false };
-        // SAFETY: the words are in the array; the u32s lie within them
-        // (n of them from the half holding a).
-        let slice = unsafe { std::slice::from_raw_parts_mut((words.as_mut_ptr() as *mut u32).add(((a >> 2) & 1) as usize), n) };
-        if keep == 0 {
-            slice.fill(orv);
-        } else {
-            for w in slice.iter_mut() {
-                *w = (*w & keep) | orv;
-            }
+        let (keep, orv) = (keep as u64, orv as u64);
+        let (mut a, mut n) = (a, n);
+        if a & 4 != 0 && n > 0 {
+            self.fill_words_step(a, 1, 1, !LOW | keep, orv);
+            a += 4;
+            n -= 1;
         }
-        if !self.dirty.is_null() {
-            for i in 0..nwords {
-                // SAFETY: see fill_words_step.
-                unsafe { (*self.dirty).mark_word((start + i) & self.mask) };
-            }
+        if n >= 2 {
+            self.fill_words_step(a, n / 2, 1, keep << 32 | keep, orv << 32 | orv);
+        }
+        if n % 2 != 0 {
+            self.fill_words_step(a + 4 * (n as u64 - 1), 1, 1, keep << 32 | LOW, orv << 32);
         }
         true
     }

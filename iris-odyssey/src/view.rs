@@ -324,10 +324,8 @@ impl Rows {
             // 4-byte field in a word's high half, == 4 in its low half;
             // a 3-byte field at == 0 covers the top three bytes.
             let done = match (len, stride, self.v.at % 8) {
-                (8, 8, 0) => self.mem.fill_words_step(a, seg_len, 1, 0, v),
-                (8, 16, 0) => self.mem.fill_words_step(a, seg_len, 2, 0, v),
-                (4, 4, 0) => self.mem.fill_u32s(a, seg_len, 0, v as u32),
-                (3, 4, 0) => self.mem.fill_u32s(a, seg_len, 0x0000_00FF, (v as u32) << 8),
+                (4, 4, 0) => self.mem.fill_halves(a, seg_len, 0, v as u32),
+                (3, 4, 0) => self.mem.fill_halves(a, seg_len, 0x0000_00FF, (v as u32) << 8),
                 (4, 8, 0) => self.mem.fill_words_step(a, seg_len, 1, 0xFFFF_FFFF, v << 32),
                 (4, 8, 4) => self.mem.fill_words_step(a, seg_len, 1, 0xFFFF_FFFF_0000_0000, v),
                 (4, 16, 0) => self.mem.fill_words_step(a, seg_len, 2, 0xFFFF_FFFF, v << 32),
@@ -389,5 +387,57 @@ mod tests {
         let front = Rows::new(m.ptr(), View::colour(&s, l.front, 64));
         front.store_word(1, 1, 0xa520_ff00);
         assert_eq!(front.load_word(1, 1), Some(0xaa22_ff00));
+    }
+
+    /// fill() leaves what a store of each pixel leaves, memory and dirty
+    /// map, for every field position, start and length across two tiles.
+    #[test]
+    fn a_fill_is_its_pixels_stores() {
+        let mut bad = Vec::new();
+        let noise: Vec<u64> = (0..1u64 << 12).map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15)).collect();
+        let (mut a, mut b) = (Vram::new(1 << 15), Vram::new(1 << 15));
+        a.track_dirty();
+        b.track_dirty();
+        let (pa, pb) = (a.ptr(), b.ptr());
+        let texel = |bytes| Codec::Texel { bytes, field: FIELD_FOUR };
+        for (codec, len) in [(Codec::Byte, 1u8), (texel(2), 2), (texel(4), 4), (Codec::Lanes, 6), (Codec::Byte, 3)] {
+            for log2 in 0..=5u8 {
+                for at in (0..1u8 << log2).filter(|at| at + len <= 1 << log2 && at % 8 + len <= 8) {
+                    // The last base ends the surface's first row of tiles at the end of memory.
+                    let row = 2 * 256u64 << log2;
+                    for base in [0x100u32, (((1u64 << 15) - row) / UNIT) as u32] {
+                        let s = Surface::new(base, 2, log2);
+                        let v = if len == 3 { View::of(&s, at, Kind::Z24, 16) } else { View::colour(&s, Field { at, codec }, 16) };
+                        let mut wrong = 0;
+                        for x0 in 0..32 {
+                            for x1 in x0..32 {
+                                for y in [0, 15] {
+                                    pa.write_words_untracked(0, &noise);
+                                    pb.write_words_untracked(0, &noise);
+                                    pa.clear_dirty();
+                                    pb.clear_dirty();
+                                    Rows::new(pa, v).fill(y, x0, x1, 0x1234_5678);
+                                    for x in x0..=x1 {
+                                        Rows::new(pb, v).store_word(x, y, 0x1234_5678);
+                                    }
+                                    let same = pa.words(0, noise.len()) == pb.words(0, noise.len());
+                                    let dirty = pa.take_dirty_runs() == pb.take_dirty_runs();
+                                    if !(same && dirty) {
+                                        if wrong == 0 {
+                                            println!("len {len} stride {} at {at} base {base:#x}: first wrong x {x0}..={x1} y {y} memory {same} dirty {dirty}", 1 << log2);
+                                        }
+                                        wrong += 1;
+                                    }
+                                }
+                            }
+                        }
+                        if wrong != 0 {
+                            bad.push((len, log2, at, base, wrong));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "(len, log2, at, base, fills wrong of 1056): {bad:?}");
     }
 }

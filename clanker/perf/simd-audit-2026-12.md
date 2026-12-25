@@ -10,13 +10,21 @@
 tile-address computation per pixel). It now segments by tile row (16
 pixels) and stores runs: contiguous u32 fills, strided u64 merges for
 16-byte pixels, and the 3-byte depth merge, all through
-`VramPtr::fill_words_step`/`fill_u32s` with dirty marking preserved
+`VramPtr::fill_words_step`/`fill_halves` with dirty marking preserved
 and a per-pixel fallback when a run wraps memory or the field shape
 is unusual. `raster_bench` Clear: 109 -> 215 Mpix/s. The first cut
 only matched fields at word offset 0 and measured *slower* (segment
 overhead, then fallback) — the bench scene's colour field sits at
 byte 12 and depth at stride 16, which is why the arms key on the
 field's position within its word.
+
+Gotcha: a word's lower address is its **high** half, so a run of 4-byte
+pixels is not a `[u32]` slice of host memory: on a little-endian host that
+swaps each pair, and a run with an odd end stores the neighbouring pixel.
+`fill_halves` stores whole words and merges the odd pixel at each end.
+`view.rs` `a_fill_is_its_pixels_stores` checks every field position, start
+and length against single stores. The 12-bit lanes (6 bytes) and 2-byte
+fields still store a pixel at a time.
 
 ## Measured not-worth-it (stub experiments, reverted)
 
