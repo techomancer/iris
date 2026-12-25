@@ -353,6 +353,20 @@ impl Tiles {
         self.shared.poisoned.load(SeqCst)
     }
 
+    /// One wait slice for the producer: spin, then yield, then park
+    /// briefly — on a small host the producer must not keep cores from
+    /// the workers it waits on. `spins` counts this wait's slices.
+    fn wait_step(&self, spins: &mut u32) {
+        *spins += 1;
+        if *spins < 2000 {
+            std::hint::spin_loop();
+        } else if *spins < 2200 {
+            std::thread::yield_now();
+        } else {
+            std::thread::park_timeout(std::time::Duration::from_micros(50));
+        }
+    }
+
     /// The producer is waiting on the workers: the driver's watchdog is told.
     fn working(&self) {
         if let Some(h) = &self.handle {
@@ -385,6 +399,7 @@ impl Tiles {
             self.refs[h as usize] -= 1;
             self.held = None;
         }
+        let mut spins = 0u32;
         let i = loop {
             self.retire();
             match self.refs.iter().position(|&r| r == 0) {
@@ -392,7 +407,7 @@ impl Tiles {
                 None => {
                     self.stats.waits += 1;
                     self.working();
-                    std::thread::yield_now();
+                    self.wait_step(&mut spins);
                 }
             }
         };
@@ -425,10 +440,11 @@ impl Tiles {
         }
         self.retire();
         let mut waited = false;
+        let mut spins = 0u32;
         while self.head - self.tail > self.mask || (self.inflight > 0 && self.over_budget()) {
             waited = true;
             self.working();
-            std::thread::yield_now();
+            self.wait_step(&mut spins);
             self.retire();
         }
         self.stats.waits += waited as u64;
@@ -489,10 +505,11 @@ impl Tiles {
     pub fn drain(&mut self) -> Result<(), Poisoned> {
         self.stats.drains += 1;
         self.stats.busy_drains += (self.queued() > 0) as u64;
+        let mut spins = 0u32;
         while self.tail < self.head {
             self.working();
             self.retire();
-            std::thread::yield_now();
+            self.wait_step(&mut spins);
         }
         if self.is_poisoned() {
             Err(Poisoned)

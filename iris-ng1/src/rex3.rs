@@ -1920,6 +1920,15 @@ impl Rex3 {
         Ok(Snapshot { epoch: status.accepted.epoch.value(), workload: status.workload, board, traffic })
     }
 
+    /// Whether a wgpu resident batch is open (its flush age is running):
+    /// the processor thread's park backstop only needs to stay short
+    /// while one is.
+    #[cfg(feature = "wgpu")]
+    fn resident_batch_pending(&self) -> bool {
+        if !self.resident_frame.is_active() { return false; }
+        matches!(&*self.raster.lock(), RasterMode::Resident(r) if r.batch_pending())
+    }
+
     #[cfg(feature = "wgpu")]
     fn flush_resident_if_due(&self) {
         if !self.resident_frame.is_active() { return; }
@@ -3271,22 +3280,32 @@ impl Rex3 {
                 // CPU at ~100%. Tests leak their Rex3 and its processor thread,
                 // so spinning ones also starve a CI runner.
                 if backoff.is_completed() {
-                    // A batch still young waits through the park below (at
-                    // most 2 ms) and goes on a later pass, once it is due.
+                    // A batch still young waits through the park below and
+                    // goes on a later pass, once it is due: while one is
+                    // open the backstop stays at 2 ms, otherwise it is a
+                    // pure paranoia timeout and can be 50 ms (a push
+                    // unparks us at once either way).
                     #[cfg(feature = "wgpu")]
-                    {
+                    let backstop = {
                         self.flush_resident_if_due();
                         self.poll_resident_device_health();
-                    }
+                        if self.resident_batch_pending() {
+                            std::time::Duration::from_millis(2)
+                        } else {
+                            std::time::Duration::from_millis(50)
+                        }
+                    };
+                    #[cfg(not(feature = "wgpu"))]
+                    let backstop = std::time::Duration::from_millis(50);
                     // Set parked BEFORE the final emptiness re-check so a racing
                     // gfifo_push either (a) is seen by the peek below, or (b) sees
                     // parked=true and unparks us — the unpark token makes
                     // park_timeout return immediately, so no wakeup is lost. The
-                    // 2ms timeout is only a backstop; a missed unpark costs latency,
+                    // timeout is only a backstop; a missed unpark costs latency,
                     // never correctness.
                     self.processor_parked.store(true, Ordering::Release);
                     if self.gfifo.peek().is_none() && self.running.load(Ordering::Relaxed) {
-                        thread::park_timeout(std::time::Duration::from_millis(2));
+                        thread::park_timeout(backstop);
                     }
                     self.processor_parked.store(false, Ordering::Release);
                     backoff.reset();
