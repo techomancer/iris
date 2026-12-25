@@ -161,11 +161,20 @@ impl TriFrag {
     }
 
     /// The source colour at a pixel as RGBA, before fog and packing.
-    #[inline]
+    #[inline(always)]
     fn rgba_tex<R: RegFile + ?Sized>(&self, r: &R, mem: &RamWindow, px: i64, py: i64) -> [u32; 4] {
-        let Some(t) = &self.tex else {
-            return if self.shaded { self.channels(px, py) } else { self.cref };
-        };
+        match &self.tex {
+            Some(t) => self.rgba_textured(r, mem, t, px, py),
+            None if self.shaded => self.channels(px, py),
+            None => self.cref,
+        }
+    }
+
+    /// `rgba_tex` with a texture. Not inlined: untextured fragments then
+    /// return their colour in place, where the shared exit copied it from
+    /// words just written and stalled for as long as the rest of the pixel.
+    #[inline(never)]
+    fn rgba_textured<R: RegFile + ?Sized>(&self, r: &R, mem: &RamWindow, t: &Texture, px: i64, py: i64) -> [u32; 4] {
         let (dx, dy) = (px - self.rx, py - self.ry);
         if self.qp.at(dx, dy) == 0 {
             return self.cref;
@@ -188,7 +197,7 @@ impl TriFrag {
         CrimeRe::tex_env(r, t, tx, self.channels(px, py))
     }
 
-    #[inline]
+    #[inline(always)]
     fn rgba_at<R: RegFile + ?Sized>(&self, r: &R, mem: &RamWindow, px: i64, py: i64) -> [u32; 4] {
         let c = self.rgba_tex(r, mem, px, py);
         if !self.fog {
