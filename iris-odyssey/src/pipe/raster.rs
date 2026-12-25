@@ -497,7 +497,7 @@ pub(crate) fn triangle_quads(st: &RasterState, t: &Triangle, within: Option<(i32
             let mut qy = qy0;
             // The edges step rather than recompute per quad: wrapping
             // adds, so the values are the ones edges_at would give.
-            let estep = [t.dx[0] * 2, t.dx[1] * 2, t.dx[2] * 2];
+            let estep = t.dx.map(|d| d.wrapping_mul(2));
             // With one kept clip rectangle and no id test, owned() holds
             // for every pixel the bounds admit (walk_bounds clamped to
             // that rectangle and the plane), so the per-pixel test is
@@ -533,7 +533,7 @@ pub(crate) fn triangle_quads(st: &RasterState, t: &Triangle, within: Option<(i32
                         }
                     }
                     if cov == 0 {
-                        e = [e[0] + estep[0], e[1] + estep[1], e[2] + estep[2]];
+                        e = [0, 1, 2].map(|k| e[k].wrapping_add(estep[k]));
                         qx += 2;
                         continue;
                     }
@@ -574,7 +574,7 @@ pub(crate) fn triangle_quads(st: &RasterState, t: &Triangle, within: Option<(i32
                     if q.cov != 0 {
                         emit(&q);
                     }
-                    e = [e[0] + estep[0], e[1] + estep[1], e[2] + estep[2]];
+                    e = [0, 1, 2].map(|k| e[k].wrapping_add(estep[k]));
                     qx += 2;
                 }
                 qy += 2;

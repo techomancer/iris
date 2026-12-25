@@ -38,8 +38,6 @@ pub(crate) const ODYSSEY_POOL_THREAD: &str = "odyssey-pool";
 
 /// Slots in the ring.
 const RING: usize = 1 << 14;
-/// How long a thread spins before it yields or sleeps.
-const SPINS: u32 = 2000;
 /// How long an idle worker spins for a tile before it sleeps.
 const IDLE_SPINS: u32 = 200;
 
@@ -334,18 +332,8 @@ impl QuadRing {
                 spins = 0;
                 continue;
             }
-            spins += 1;
-            if spins < SPINS {
-                std::hint::spin_loop();
-            } else if spins < SPINS + 200 {
-                std::thread::yield_now();
-            } else {
-                // The room frees when a worker retires a tile, and on a
-                // small host a yield-spinning raster thread takes cores
-                // from those workers. Park in short slices instead; the
-                // loop rechecks (and runs any tile that lands) each slice.
-                std::thread::park_timeout(std::time::Duration::from_micros(50));
-            }
+            spins = spins.saturating_add(1);
+            iris_base::sync::worker_wait_step(spins);
         }
     }
 

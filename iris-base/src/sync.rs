@@ -107,3 +107,21 @@ mod loom_shim {
         }
     }
 }
+
+/// One step of a thread's wait for its own worker threads, `spins` steps in:
+/// spin, then yield, then nap for 50 us so that on a host with few cores the
+/// waiter leaves them to the workers. The caller rechecks after every step.
+/// Nobody unparks the waiter, so the nap has to be short: Windows rounds one
+/// up to its 16 ms timer tick, and there the wait goes on yielding.
+#[inline]
+pub fn worker_wait_step(spins: u32) {
+    const SPINS: u32 = 2000;
+    const YIELDS: u32 = 200;
+    if spins < SPINS {
+        std::hint::spin_loop();
+    } else if cfg!(windows) || spins < SPINS + YIELDS {
+        std::thread::yield_now();
+    } else {
+        std::thread::park_timeout(std::time::Duration::from_micros(50));
+    }
+}
