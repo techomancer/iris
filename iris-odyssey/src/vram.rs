@@ -292,6 +292,76 @@ impl VramPtr {
         Some(unsafe { std::slice::from_raw_parts(self.ptr.add(i), n) })
     }
 
+    /// The mutable form of [`words`](Self::words).
+    #[inline(always)]
+    pub fn words_mut(&self, a: u64, n: usize) -> Option<&mut [u64]> {
+        let i = (a >> 3) as usize & self.mask;
+        if i + n > self.mask + 1 {
+            return None;
+        }
+        // SAFETY: in the array (see the type); the caller holds the run
+        // exclusively for the slice's life, as store_quiet's callers do.
+        Some(unsafe { std::slice::from_raw_parts_mut(self.ptr.add(i), n) })
+    }
+
+    /// Merge `(old & keep) | orv` into every `step`-th word from byte
+    /// address `a`, `n` words in all, marking each written word dirty.
+    /// False when the run wraps the end of memory.
+    #[inline]
+    pub fn fill_words_step(&self, a: u64, n: usize, step: usize, keep: u64, orv: u64) -> bool {
+        let start = (a >> 3) as usize & self.mask;
+        let Some(words) = self.words_mut(a, n * step) else { return false };
+        let mut i = 0;
+        if keep == 0 {
+            while i < words.len() {
+                words[i] = orv;
+                i += step;
+            }
+        } else {
+            while i < words.len() {
+                words[i] = (words[i] & keep) | orv;
+                i += step;
+            }
+        }
+        if !self.dirty.is_null() {
+            for i in 0..n {
+                // SAFETY: the dirty map outlives the pointer (see the type).
+                unsafe { (*self.dirty).mark_word((start + i * step) & self.mask) };
+            }
+        }
+        true
+    }
+
+    /// Merge `(old & keep) | orv` into `n` consecutive u32s from byte
+    /// address `a` (4-aligned), marking each touched word dirty. False
+    /// when the run wraps the end of memory.
+    #[inline]
+    pub fn fill_u32s(&self, a: u64, n: usize, keep: u32, orv: u32) -> bool {
+        if a % 4 != 0 {
+            return false;
+        }
+        let start = (a >> 3) as usize & self.mask;
+        let nwords = n.div_ceil(2);
+        let Some(words) = self.words_mut(a & !7, nwords) else { return false };
+        // SAFETY: the words are in the array; the u32s lie within them
+        // (n of them from the half holding a).
+        let slice = unsafe { std::slice::from_raw_parts_mut((words.as_mut_ptr() as *mut u32).add(((a >> 2) & 1) as usize), n) };
+        if keep == 0 {
+            slice.fill(orv);
+        } else {
+            for w in slice.iter_mut() {
+                *w = (*w & keep) | orv;
+            }
+        }
+        if !self.dirty.is_null() {
+            for i in 0..nwords {
+                // SAFETY: see fill_words_step.
+                unsafe { (*self.dirty).mark_word((start + i) & self.mask) };
+            }
+        }
+        true
+    }
+
     /// The value of the n bytes (1 to 8) at byte address a, which lie in
     /// one word: the bits of it they are, the lowest address highest.
     #[inline(always)]

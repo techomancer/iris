@@ -311,8 +311,37 @@ impl Rows {
             _ => w as u64,
         };
         let len = self.v.value_len();
-        for x in x0..=x1 {
-            self.mem.store_quiet(self.v.addr(x, y), len, v);
+        // Tile row segments (16 pixels) whose words the field fills
+        // whole or by a fixed merge store as slice runs; anything else
+        // keeps the per-pixel stores.
+        let stride = 1u32 << self.v.log2;
+        let mut x = x0;
+        while x <= x1 {
+            let seg_end = x1.min((x & !15) + 15);
+            let seg_len = (seg_end - x + 1) as usize;
+            let a = self.v.addr(x, y);
+            // By where the field sits in its word: at % 8 == 0 puts a
+            // 4-byte field in a word's high half, == 4 in its low half;
+            // a 3-byte field at == 0 covers the top three bytes.
+            let done = match (len, stride, self.v.at % 8) {
+                (8, 8, 0) => self.mem.fill_words_step(a, seg_len, 1, 0, v),
+                (8, 16, 0) => self.mem.fill_words_step(a, seg_len, 2, 0, v),
+                (4, 4, 0) => self.mem.fill_u32s(a, seg_len, 0, v as u32),
+                (3, 4, 0) => self.mem.fill_u32s(a, seg_len, 0x0000_00FF, (v as u32) << 8),
+                (4, 8, 0) => self.mem.fill_words_step(a, seg_len, 1, 0xFFFF_FFFF, v << 32),
+                (4, 8, 4) => self.mem.fill_words_step(a, seg_len, 1, 0xFFFF_FFFF_0000_0000, v),
+                (4, 16, 0) => self.mem.fill_words_step(a, seg_len, 2, 0xFFFF_FFFF, v << 32),
+                (4, 16, 4) => self.mem.fill_words_step(a, seg_len, 2, 0xFFFF_FFFF_0000_0000, v),
+                (3, 8, 0) => self.mem.fill_words_step(a, seg_len, 1, 0x0000_00FF_FFFF_FFFF, v << 40),
+                (3, 16, 0) => self.mem.fill_words_step(a, seg_len, 2, 0x0000_00FF_FFFF_FFFF, v << 40),
+                _ => false,
+            };
+            if !done {
+                for gx in x..=seg_end {
+                    self.mem.store_quiet(self.v.addr(gx, y), len, v);
+                }
+            }
+            x = seg_end + 1;
         }
         self.mem.mark_written();
     }
