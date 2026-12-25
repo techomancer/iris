@@ -1668,7 +1668,7 @@ impl Wd33c93aState {
                 // data's end); the pause and arming rules below are the
                 // per-byte loop's, applied to the run's last status.
                 let (mut n, mut st) = dma_dev.write_bulk(&data[i..], true);
-                if i == 0 && st.not_active() {
+                if i == 0 && n == 0 && st.not_active() {
                     // Driver calls wdsc_dmago *after* writing TRANSFER_INFO, so the channel
                     // may not be active yet. Wait up to 100ms for the CPU thread to arm it.
                     // `wait_active` blocks until the arming write wakes us (HPC3), with no
@@ -1677,23 +1677,23 @@ impl Wd33c93aState {
                     let start = std::time::Instant::now();
                     let deadline = start + std::time::Duration::from_millis(100);
                     let mut polls = 0u64;
-                    while st.not_active() {
+                    while n == 0 && st.not_active() {
                         let now = std::time::Instant::now();
                         if now >= deadline { break; }
                         dma_dev.wait_active(deadline - now);
                         polls += 1;
                         (n, st) = dma_dev.write_bulk(&data[i..], true);
                     }
-                    ARM_WAITS.record(polls, start.elapsed(), !st.not_active());
-                    if st.not_active() {
+                    ARM_WAITS.record(polls, start.elapsed(), n > 0);
+                    if n == 0 {
                         dlog!(self.log_module(), "WD33C93A({}): DMA channel still not active after 100ms — pausing", self.id);
-                        // Retry from the top: the arming may still land, and
-                        // each pass blocks in `wait_active` meanwhile.
-                        continue;
+                        // The pause below is the way out: this runs under the
+                        // chip's state lock, which the driver, a bus reset and
+                        // `stop` need, so it must not wait for ever.
                     }
                 }
-                // On refused: no byte was accepted, do not advance or decrement.
-                // On eox/irq: the run's bytes were accepted, advance and decrement by them.
+                // `n` bytes were accepted, whatever the status: a refusal is
+                // of the byte after them.
                 if n > 0 {
                     i += n;
                     self.decrement_transfer_count_by(n as u32);
@@ -1738,9 +1738,12 @@ impl Wd33c93aState {
         if let Some(dma_dev) = dma {
             // One bulk call per descriptor run; the pause and arming rules
             // below are the per-byte loop's, applied to each run's end.
-            let mut scratch = [0u8; 512];
+            let mut scratch = [0u8; 4096];
             while data.len() < total {
-                match dma_dev.read_bulk(&mut scratch) {
+                // Never past the command's length: the channel may be armed
+                // for more, and what is left in it is not this command's.
+                let want = scratch.len().min(total - data.len());
+                match dma_dev.read_bulk(&mut scratch[..want]) {
                     Some((n, st)) => {
                         // Bytes accepted — decrement transfer count register to mirror real HW.
                         data.extend_from_slice(&scratch[..n]);
@@ -1776,7 +1779,7 @@ impl Wd33c93aState {
                                     if now >= deadline { break; }
                                     let active = dma_dev.wait_active(deadline - now);
                                     polls += 1;
-                                    let Some((n, st)) = dma_dev.read_bulk(&mut scratch) else {
+                                    let Some((n, st)) = dma_dev.read_bulk(&mut scratch[..want]) else {
                                         // Active yet unreadable (a bus error on the
                                         // buffer): wait_active returns at once now, so
                                         // pace the retries instead of spinning.
@@ -2210,5 +2213,63 @@ mod data_out_phase_tests {
         assert!(done);
         assert_eq!(*dma.taken.lock(), vec![5, 6, 7, 8]);
         assert_eq!(dma.waits.load(Ordering::Relaxed), 1, "the chip polled instead of waiting for the arming");
+    }
+
+    /// A channel the driver armed for more than this command asks for: the
+    /// chip takes the command's bytes and leaves the rest in the channel.
+    #[test]
+    fn data_out_of_the_host_stops_at_the_length_asked_for() {
+        let dma = FedDma::new(&[7u8; 1024]);
+        let dev = Wd33c93a::new(None, None, Arc::new(AtomicU64::new(0)));
+        let mut s = dev.state.lock();
+        s.set_transfer_count(24);
+        let got = s.receive_data_chunked(24, Some(&dma)).expect("not paused");
+        assert_eq!(got.len(), 24, "the chip took bytes the command did not ask for");
+        assert_eq!(dma.0.lock().len(), 1000);
+    }
+
+    /// A channel nobody arms: after its wait the chip pauses and interrupts,
+    /// which lets go of its state. The driver, a bus reset and `stop` all need
+    /// that state.
+    #[test]
+    fn a_channel_that_is_never_armed_pauses_the_transfer() {
+        struct Dead;
+        impl DmaClient for Dead {
+            fn read(&self) -> Option<(u32, DmaStatus)> { None }
+            fn write(&self, _: u32, _: bool) -> DmaStatus { DmaStatus(DmaStatus::NOT_ACTIVE) }
+            fn wait_active(&self, t: std::time::Duration) -> bool { std::thread::sleep(t); false }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let dev = Wd33c93a::new(None, None, Arc::new(AtomicU64::new(0)));
+            let done = dev.state.lock().send_data_chunked(vec![1, 2, 3, 4], 0, Some(&Dead));
+            let _ = tx.send(done);
+        });
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(3)), Ok(false), "the chip never let go of its state");
+    }
+
+    /// The channel takes some bytes and stops without EOX (its chain ends in
+    /// an empty EOX descriptor): the transfer pauses there, and the bytes
+    /// already taken are not sent again when the driver arms the channel.
+    #[test]
+    fn a_channel_that_stops_mid_run_resumes_where_it_stopped() {
+        struct Three { left: Mutex<usize>, taken: Mutex<Vec<u8>> }
+        impl DmaClient for Three {
+            fn read(&self) -> Option<(u32, DmaStatus)> { None }
+            fn write(&self, v: u32, _: bool) -> DmaStatus {
+                let mut l = self.left.lock();
+                if *l == 0 { return DmaStatus(DmaStatus::NOT_ACTIVE); }
+                *l -= 1;
+                self.taken.lock().push(v as u8);
+                DmaStatus::ok()
+            }
+            fn wait_active(&self, _: std::time::Duration) -> bool { *self.left.lock() = 100; true }
+        }
+        let dma = Three { left: Mutex::new(3), taken: Mutex::new(Vec::new()) };
+        let dev = Wd33c93a::new(None, None, Arc::new(AtomicU64::new(0)));
+        let mut s = dev.state.lock();
+        assert!(!s.send_data_chunked(vec![1, 2, 3, 4, 5], 0, Some(&dma)), "the transfer did not pause");
+        assert_eq!(s.xfer_offset, 3);
+        assert_eq!(*dma.taken.lock(), vec![1, 2, 3]);
     }
 }
