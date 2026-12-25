@@ -1915,11 +1915,14 @@ mod tests {
             c.sections(cfg, false).into_iter().flat_map(|s| s.fields).find(|f| f.id == field::JIT_INTRUN).expect("the intrun field")
         };
         let f = field_of(&cfg);
-        assert_eq!(f.kind, FieldKind::Number { value: iris::config::DEFAULT_JITV2_INTRUN as f64, min: 1.0, max: iris::config::MAX_JITV2_INTRUN as f64, step: 1.0, unit: String::new() });
+        // The unset default follows the host (8 on small hosts, 1 elsewhere).
+        let default = iris::config::auto_jitv2_intrun(iris::config::host_parallelism());
+        assert_eq!(f.kind, FieldKind::Number { value: default as f64, min: 1.0, max: iris::config::MAX_JITV2_INTRUN as f64, step: 1.0, unit: String::new() });
         assert!(matches!(f.enabled, Enabled::Yes), "editable at power on");
-        assert!(set(&mut cfg, field::JIT_INTRUN, Value::Number(8.0)));
-        assert_eq!(cfg.jitv2.intrun, 8);
-        assert!(!set(&mut cfg, field::JIT_INTRUN, Value::Number(8.0)), "already 8");
+        let other = if default == 8 { 1.0 } else { 8.0 };
+        assert!(set(&mut cfg, field::JIT_INTRUN, Value::Number(other)));
+        assert_eq!(cfg.jitv2.intrun, other as u32);
+        assert!(!set(&mut cfg, field::JIT_INTRUN, Value::Number(other)), "already there");
         // Out of range clamps to the codegen ceiling, never past it.
         assert!(set(&mut cfg, field::JIT_INTRUN, Value::Number(99.0)));
         assert_eq!(cfg.jitv2.intrun, iris::config::MAX_JITV2_INTRUN);
