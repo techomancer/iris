@@ -331,13 +331,20 @@ impl QuadRing {
             }
             if let Some(t) = self.ready.pop() {
                 self.run_tile(t);
+                spins = 0;
                 continue;
             }
             spins += 1;
             if spins < SPINS {
                 std::hint::spin_loop();
-            } else {
+            } else if spins < SPINS + 200 {
                 std::thread::yield_now();
+            } else {
+                // The room frees when a worker retires a tile, and on a
+                // small host a yield-spinning raster thread takes cores
+                // from those workers. Park in short slices instead; the
+                // loop rechecks (and runs any tile that lands) each slice.
+                std::thread::park_timeout(std::time::Duration::from_micros(50));
             }
         }
     }

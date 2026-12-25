@@ -600,42 +600,74 @@ fn store_colour<const C: u32>(m: VramPtr, a: u64, c: [u32; 4]) {
     }
 }
 
+/// One pixel's colour into a target of format C: replaced, or blended
+/// over the destination it reads back.
+#[inline(always)]
+fn store_colour_pixel<const OP: u32, const C: u32>(st: &BackendState, mem: VramPtr, a: u64, src: [u32; 4]) {
+    let out = if OP == OP_REPLACE {
+        src.map(|c| c >> 4)
+    } else {
+        let d = load_colour::<C>(mem, a).map(widen8);
+        (st.blend_fn)(src, d, &st.const_colour).map(|c| c >> 4)
+    };
+    store_colour::<C>(mem, a, out);
+}
+
 /// A quad's store: depth Z (0 none, else 1 + the comparison's code times 2
 /// + the write), colour operation OP and colour format C.
 fn store_quad<const Z: u32, const OP: u32, const C: u32>(st: &BackendState, m: &DestMem, q: &BackQuad) {
+    // Depth for the quad first, on its own plane: the colour stores below
+    // then need both pixels of a pair's verdicts (see there), and nothing
+    // in a quad's depth half can alias its colour half in order.
+    let mut pass = [false; 4];
     for i in 0..4usize {
         if q.cov & (1 << i) == 0 {
             continue;
         }
-        let (x, y) = (q.x + (i & 1) as i32, q.y + (i >> 1) as i32);
+        pass[i] = true;
         if Z != 0 {
+            let (x, y) = (q.x + (i & 1) as i32, q.y + (i >> 1) as i32);
             let (mem, a) = (m.depth.mem(), m.depth.addr(x, y));
             let zq = q.zq[i];
             let stored = mem.load(a, 3) as u32;
             if !Compare::of((Z - 1) >> 1).test(zq, stored) {
+                pass[i] = false;
                 continue;
             }
             if (Z - 1) & 1 != 0 {
                 mem.store(a, 3, (zq & ODSY_DEPTH24_MAX) as u64);
             }
         }
-        if OP == OP_NONE {
+    }
+    if OP == OP_NONE {
+        return;
+    }
+    for b in 0..2 {
+        if !st.targets[b] {
             continue;
         }
-        let src = q.rgba[i].map(u32::from);
-        for b in 0..2 {
-            if !st.targets[b] {
+        let rows = &m.colour[b];
+        let mut i = 0;
+        while i < 4 {
+            if !pass[i] {
+                i += 1;
                 continue;
             }
-            // The target's colour field, of format C (BackendState::select).
-            let (mem, a) = (m.colour[b].mem(), m.colour[b].addr(x, y));
-            let out = if OP == OP_REPLACE {
-                src.map(|c| c >> 4)
-            } else {
-                let d = load_colour::<C>(mem, a).map(widen8);
-                (st.blend_fn)(src, d, &st.const_colour).map(|c| c >> 4)
-            };
-            store_colour::<C>(mem, a, out);
+            let (x, y) = (q.x + (i & 1) as i32, q.y + (i >> 1) as i32);
+            let a = rows.addr(x, y);
+            // A replaced RGBA8 pair side by side in one word is one store
+            // instead of two read-modify-writes.
+            if OP == OP_REPLACE && C == C_RGBA8 && i % 2 == 0 && i + 1 < 4 && pass[i + 1] && a & 7 == 0 {
+                let a1 = rows.addr(x + 1, y);
+                if a1 == a + 4 {
+                    let p = |j: usize| pack_rgba8(q.rgba[j].map(u32::from).map(|c| c >> 4));
+                    rows.mem().store(a, 8, ((p(i) as u64) << 32) | p(i + 1) as u64);
+                    i += 2;
+                    continue;
+                }
+            }
+            store_colour_pixel::<OP, C>(st, rows.mem(), a, q.rgba[i].map(u32::from));
+            i += 1;
         }
     }
 }

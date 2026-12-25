@@ -157,6 +157,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Graphics
 
+- IMPACT block fills and VPro drawing are faster on small hosts: fills store whole tile rows at once instead of a
+  pixel at a time, and the VPro raster setup does less work per quad. Octane, Indigo2 and the other IMPACT/VPro machines.
 - The window now draws through wgpu by default (the `wgpu` feature is on in default builds). OpenGL remains as
   a fallback: iris uses it when the host has no usable wgpu device, or when asked with `renderer = "gl"`. All machines.
 - Newport composes its screen like every other board: on the window's GPU with `renderer = "wgpu"`, in
