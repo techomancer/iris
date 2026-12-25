@@ -495,12 +495,20 @@ pub(crate) fn triangle_quads(st: &RasterState, t: &Triangle, within: Option<(i32
             let qx1 = (tx + TILE - 1).min(x1);
             let qy1 = (ty + TILE - 1).min(y1);
             let mut qy = qy0;
+            // The edges step rather than recompute per quad: wrapping
+            // adds, so the values are the ones edges_at would give.
+            let estep = [t.dx[0] * 2, t.dx[1] * 2, t.dx[2] * 2];
+            // With one kept clip rectangle and no id test, owned() holds
+            // for every pixel the bounds admit (walk_bounds clamped to
+            // that rectangle and the plane), so the per-pixel test is
+            // skipped below.
+            let owned_all = st.clip_kept.min(4) == 1 && st.id_mask == 0;
 
             while qy <= qy1 {
                 let mut qx = qx0;
+                let mut e = t.edges_at(qx0 as i64, qy as i64);
 
                 while qx <= qx1 {
-                    let e = t.edges_at(qx as i64, qy as i64);
                     // The four pixels as lanes: the edge values, and the
                     // barycentrics for every pixel of the quad (the level
                     // of detail reads the undrawn ones).
@@ -517,12 +525,15 @@ pub(crate) fn triangle_quads(st: &RasterState, t: &Triangle, within: Option<(i32
                         let edges = all_in || (ei[0][i] >= t.need[0] && ei[1][i] >= t.need[1] && ei[2][i] >= t.need[2]);
                         cov |= ((inside && edges) as u8) << i;
                     }
-                    for i in 0..4usize {
-                        if cov & (1 << i) != 0 && !st.owned(st.ox.wrapping_add(qx + LANE_X[i] as i32), st.oy.wrapping_add(qy + LANE_Y[i] as i32)) {
-                            cov &= !(1 << i);
+                    if !owned_all {
+                        for i in 0..4usize {
+                            if cov & (1 << i) != 0 && !st.owned(st.ox.wrapping_add(qx + LANE_X[i] as i32), st.oy.wrapping_add(qy + LANE_Y[i] as i32)) {
+                                cov &= !(1 << i);
+                            }
                         }
                     }
                     if cov == 0 {
+                        e = [e[0] + estep[0], e[1] + estep[1], e[2] + estep[2]];
                         qx += 2;
                         continue;
                     }
@@ -563,6 +574,7 @@ pub(crate) fn triangle_quads(st: &RasterState, t: &Triangle, within: Option<(i32
                     if q.cov != 0 {
                         emit(&q);
                     }
+                    e = [e[0] + estep[0], e[1] + estep[1], e[2] + estep[2]];
                     qx += 2;
                 }
                 qy += 2;

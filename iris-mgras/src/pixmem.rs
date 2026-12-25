@@ -117,6 +117,29 @@ impl PixMem {
         self.words[i] = (self.words[i] & !(mask << shift)) | ((v & mask) << shift);
     }
 
+    /// Store `v` into `n` consecutive Wide pixels from `(x, y)`, which the
+    /// caller keeps inside one tile: a tile row's words are contiguous in
+    /// memory (`locate`), so the run is one slice fill.
+    #[inline]
+    pub fn put_span_wide(&mut self, b: &Buffer, x: u32, y: u32, n: u32, v: u64) {
+        debug_assert!(b.kind == Kind::Wide);
+        let (i, _, _) = b.locate(x, y);
+        self.words[i..i + n as usize].fill(v & WORD_MASK);
+    }
+
+    /// `put_span_wide` under a plane mask, for the masked stores put_in
+    /// merges into the old word — in u32, as put_in does (its cast drops
+    /// bits 35:32 of the old word before the merge).
+    #[inline]
+    pub fn put_span_wide_masked(&mut self, b: &Buffer, x: u32, y: u32, n: u32, v: u64, mask: u64) {
+        debug_assert!(b.kind == Kind::Wide);
+        let (i, _, _) = b.locate(x, y);
+        let (v, mask) = (v as u32, mask as u32);
+        for w in &mut self.words[i..i + n as usize] {
+            *w = (((*w as u32) & !mask) | (v & mask)) as u64;
+        }
+    }
+
     /// Row `y` of a buffer, pixels `0..out.len()`, as u32s.
     pub fn read_row(&self, b: &Buffer, y: u32, out: &mut [u32]) {
         match b.kind {

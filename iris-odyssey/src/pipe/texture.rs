@@ -778,24 +778,32 @@ pub(crate) fn gather_for(bytes: u8, field: u8, class: Class) -> GatherFn {
 /// weight (LINEAR), or the tap's index (NEAREST): the clamps act on the
 /// position here, the wraps on the index (addr()).
 #[inline(always)]
-fn pos(mut u: i64, l: u32, wrap: Wrap, linear: bool) -> (i64, u32) {
+fn pos<const W: u8>(mut u: i64, l: u32, linear: bool) -> (i64, u32) {
+    // W is `Wrap`'s repr discriminant (Repeat, ClampToEdge, Clamp,
+    // ClampToBorder): the caller matches the axis's wrap once, so the
+    // per-tap clamp is the one branch that remains.
     let whole = 1i64.wrapping_shl(l + 8);
     let last = (1i64 << l.min(62)) - 1;
 
     if linear {
-        u = match wrap {
-            Wrap::Repeat => u - 128,
-            Wrap::ClampToEdge => (u - 128).max(0).min(whole - 256),
-            Wrap::ClampToBorder => u.max(-128).min(whole + 128) - 128,
-            Wrap::Clamp => u.max(0).min(whole) - 128,
+        u = if W == 0 {
+            u - 128
+        } else if W == 1 {
+            (u - 128).max(0).min(whole - 256)
+        } else if W == 3 {
+            u.max(-128).min(whole + 128) - 128
+        } else {
+            u.max(0).min(whole) - 128
         };
         return (u >> 8, (u & 255) as u32);
     }
     let x = u >> 8;
-    let x = match wrap {
-        Wrap::Repeat => x,
-        Wrap::ClampToBorder => x.max(-1).min(last + 1),
-        _ => x.max(0).min(last),
+    let x = if W == 0 {
+        x
+    } else if W == 3 {
+        x.max(-1).min(last + 1)
+    } else {
+        x.max(0).min(last)
     };
     (x, 0)
 }
@@ -955,7 +963,13 @@ impl Unit<'_> {
             let wrap = r.wrap(a);
             for i in 0..4 {
                 if cov & (1 << i) != 0 {
-                    (t.at[a][i], t.w[a][i]) = pos(p[a][i] >> shift, size, wrap, linear);
+                    let u = p[a][i] >> shift;
+                    (t.at[a][i], t.w[a][i]) = match wrap {
+                        Wrap::Repeat => pos::<0>(u, size, linear),
+                        Wrap::ClampToEdge => pos::<1>(u, size, linear),
+                        Wrap::Clamp => pos::<2>(u, size, linear),
+                        Wrap::ClampToBorder => pos::<3>(u, size, linear),
+                    };
                 }
             }
         }
@@ -1027,8 +1041,8 @@ impl Unit<'_> {
         let repeat = [addr_for(Wrap::Repeat, 0), addr_for(Wrap::Repeat, 1)];
 
         for i in (0..4).filter(|i| cov & (1 << i) != 0) {
-            let (x, a) = pos(d[0][i], lv.wl, Wrap::Repeat, true);
-            let (y, b) = pos(d[1][i], lv.hl, Wrap::Repeat, true);
+            let (x, a) = pos::<0>(d[0][i], lv.wl, true);
+            let (y, b) = pos::<0>(d[1][i], lv.hl, true);
             let mut axes = [Axis::default(); 3];
             repeat[0](lv, x, 2, false, &mut axes[0]);
             repeat[1](lv, y, 2, false, &mut axes[1]);
