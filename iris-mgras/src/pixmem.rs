@@ -127,6 +127,17 @@ impl PixMem {
         self.words[i..i + n as usize].fill(v & WORD_MASK);
     }
 
+    /// `put_span_wide` under a 36-bit plane mask, for the masked stores
+    /// put_in36 merges into the old word in u64.
+    #[inline]
+    pub fn put_span_wide_merged(&mut self, b: &Buffer, x: u32, y: u32, n: u32, v: u64, mask: u64) {
+        debug_assert!(b.kind == Kind::Wide);
+        let (i, _, _) = b.locate(x, y);
+        for w in &mut self.words[i..i + n as usize] {
+            *w = ((*w & !mask) | (v & mask)) & WORD_MASK;
+        }
+    }
+
     /// `put_span_wide` under a plane mask, for the masked stores put_in
     /// merges into the old word — in u32, as put_in does (its cast drops
     /// bits 35:32 of the old word before the merge).
