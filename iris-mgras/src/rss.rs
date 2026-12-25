@@ -23,7 +23,7 @@
 //! (by PIO through the character registers, or by DMA).
 
 use super::fixed;
-use super::pixmem::{Buffer, Kind, PixMem};
+use super::pixmem::{Buffer, Kind, PixMem, WORD_MASK};
 use super::plain::{RegMap, Slot};
 use super::te1::{self, reg as te_reg, tex_env, Sampler, Te1, ITER_ONE, TEXMODE1_ENABLE};
 use serde::{Deserialize, Serialize};
@@ -2436,12 +2436,12 @@ impl Rss {
             fixed::deriv(dy(d[0], s), y, n, smp.ls),
             fixed::deriv(dy(d[1], t), y, n, smp.lt),
         );
-        let mode1 = self.reg(te_reg::TEXMODE1);
+        let mode1 = smp.mode1;
         let mut texel = smp.sample(&self.te, s, t, lambda);
         if mode1 & te1::TEXMODE1_LUT != 0 {
             texel = te1::tex_lut(mode1, &self.tex_lut, texel);
         }
-        tex_env(mode1, self.reg(te_reg::TXENV_RG), self.reg(te_reg::TXENV_B), rgba, texel)
+        tex_env(mode1, smp.env_rg, smp.env_b, rgba, texel)
     }
 
     /// The fog registers a primitive's fragments share, read once:
@@ -2759,7 +2759,7 @@ impl Rss {
         // A logic op other than copy reads the destination; copy (and no
         // op) store the value under the width mask put_in applies.
         let logic = pp1 & PP1_LOGIC_OP_ENABLE != 0;
-        if field == DRAW_CID || (logic && (pp1 >> 26) & 0xF != 3) || self.deep36() {
+        if field == DRAW_CID || (logic && (pp1 >> 26) & 0xF != 3) {
             return false;
         }
         if cid_match(self.reg(reg::PP1WINMODE)) != 0 || self.reg(reg::CLIP_MODE) != 0 {
@@ -2769,23 +2769,42 @@ impl Rss {
         if buf.kind != Kind::Wide || Pair::of(pp1).is_some() {
             return false;
         }
-        let ci = ci_pixtype(pp1);
-        let v0 = if ci { (b.color & 0xFFF) * 0x1001 } else { b.color };
-        // put_in's width mask under an enabled copy op (its MAX for
-        // pixel type 2, 24 bits otherwise; pair types never reach here).
-        let v = if logic && (pp1 >> 8) & 7 != 2 { v0 & 0xFF_FFFF } else { v0 } as u64;
-        // The plane masks put_in merges under, per buffer (back selects
-        // LSBSA/LSBSB): a full mask stores outright, any other merges.
-        let mask_of = |lsb: u32| -> u64 {
-            if (pp1 >> 8) & 7 == 2 {
-                lsb as u64
-            } else if ci {
-                (lsb & 0xFF_FFFF) as u64
+        // The stored value and plane masks, per buffer (back selects
+        // LSBSA/LSBSB): put_in's for ordinary modes, put_in36's 36-bit
+        // ones for deep36. `deep` picks the u64 merge in the span stores.
+        let deep = self.deep36();
+        let (v, mask_a, mask_b): (u64, u64, u64) = if deep {
+            let v = if self.reg(reg::FILLMODE) & FILL_FAST != 0 {
+                pack36([0, 1, 2].map(|k| self.reg(reg::FILL_COLOR_R + k) & 0xFFF))
             } else {
-                u64::MAX
-            }
+                rgb36_from8(b.color)
+            };
+            let m36 = |back: bool| {
+                (self.reg(if back { reg::COLORMASKLSBSB } else { reg::COLORMASKLSBSA }) as u64)
+                    | (((self.reg(reg::COLORMASKMSBS) & 0xF) as u64) << 32)
+            };
+            (v, m36(draws_b(field)), m36(true))
+        } else {
+            let ci = ci_pixtype(pp1);
+            let v0 = if ci { (b.color & 0xFFF) * 0x1001 } else { b.color };
+            // put_in's width mask under an enabled copy op (its MAX for
+            // pixel type 2, 24 bits otherwise; pair types never reach here).
+            let v = if logic && (pp1 >> 8) & 7 != 2 { v0 & 0xFF_FFFF } else { v0 } as u64;
+            let mask_of = |lsb: u32| -> u64 {
+                if (pp1 >> 8) & 7 == 2 {
+                    lsb as u64
+                } else if ci {
+                    (lsb & 0xFF_FFFF) as u64
+                } else {
+                    u64::MAX
+                }
+            };
+            (
+                v,
+                mask_of(if draws_b(field) { self.reg(reg::COLORMASKLSBSB) } else { self.reg(reg::COLORMASKLSBSA) }),
+                mask_of(self.reg(reg::COLORMASKLSBSB)),
+            )
         };
-        let mask_a = mask_of(if draws_b(field) { self.reg(reg::COLORMASKLSBSB) } else { self.reg(reg::COLORMASKLSBSA) });
         // The second buffer put() would also write (back=true there).
         let buf2 = if draws_a_and_b(field) && !(rgb12_pair(pp1) || ci_pixtype(pp1)) {
             match self.second_buffer() {
@@ -2798,7 +2817,6 @@ impl Rss {
         } else {
             None
         };
-        let mask_b = mask_of(self.reg(reg::COLORMASKLSBSB));
         // The whole block on screen: to_fb is monotonic per axis, so the
         // corners bound it.
         let (fx0, fy0) = self.block_px(b, 0, 0);
@@ -2817,13 +2835,25 @@ impl Rss {
             let mut rem = b.cols() as u32;
             while rem > 0 {
                 let seg = rem.min((tile_w - x % tile_w) as u32);
-                if mask_a >= 0xFFFF_FFFF {
+                if deep {
+                    if mask_a >= WORD_MASK {
+                        self.mem.put_span_wide(&buf, x as u32, y as u32, seg, v);
+                    } else {
+                        self.mem.put_span_wide_merged(&buf, x as u32, y as u32, seg, v, mask_a);
+                    }
+                } else if mask_a >= 0xFFFF_FFFF {
                     self.mem.put_span_wide(&buf, x as u32, y as u32, seg, v);
                 } else {
                     self.mem.put_span_wide_masked(&buf, x as u32, y as u32, seg, v, mask_a);
                 }
                 if let Some(b2) = &buf2 {
-                    if mask_b >= 0xFFFF_FFFF {
+                    if deep {
+                        if mask_b >= WORD_MASK {
+                            self.mem.put_span_wide(b2, x as u32, y as u32, seg, v);
+                        } else {
+                            self.mem.put_span_wide_merged(b2, x as u32, y as u32, seg, v, mask_b);
+                        }
+                    } else if mask_b >= 0xFFFF_FFFF {
                         self.mem.put_span_wide(b2, x as u32, y as u32, seg, v);
                     } else {
                         self.mem.put_span_wide_masked(b2, x as u32, y as u32, seg, v, mask_b);
@@ -2842,23 +2872,14 @@ impl Rss {
             g.fill(self, b);
             return;
         }
-        // 12:12:12 fast fills keep the fill colour's twelve bits.
         let pp1 = self.reg(reg::PP1FILLMODE);
-        if self.deep36() && !self.draws_overlay() && self.reg(reg::FILLMODE) & FILL_FAST != 0 {
-            let v = pack36([0, 1, 2].map(|k| self.reg(reg::FILL_COLOR_R + k) & 0xFFF));
-            for row in 0..b.rows() {
-                for col in 0..b.cols() {
-                    let (x, y) = self.block_px(b, col, row);
-                    self.put36(x, y, v);
-                }
-            }
+        // Row runs first: for the plain and masked cases fill_span covers
+        // (deep36 included) a memset beats the JIT's per-pixel loop.
+        if self.fill_span(b, pp1) {
             return;
         }
         #[cfg(feature = "gr4-jit")]
         if super::rss_jit::fill(self, b) {
-            return;
-        }
-        if self.fill_span(b, pp1) {
             return;
         }
         for row in 0..b.rows() {

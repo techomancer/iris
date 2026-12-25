@@ -400,6 +400,19 @@ impl Te1 {
         fixed::widen(v, d)
     }
 
+    /// A whole cell of `tn` nibbles at byte address `a / 2`, as one
+    /// little-endian word: cells are tn-aligned and never wrap TRAM (see
+    /// the JIT's texel fetch), so the nibbles are one load.
+    fn cell(&self, a: usize, tn: usize) -> u64 {
+        let b = &self.tram[a / 2..a / 2 + tn / 2];
+        match tn {
+            1 | 2 => b[0] as u64,
+            4 => u16::from_le_bytes(b[..2].try_into().unwrap()) as u64,
+            8 => u32::from_le_bytes(b[..4].try_into().unwrap()) as u64,
+            _ => u64::from_le_bytes(b[..8].try_into().unwrap()),
+        }
+    }
+
     /// A table write (TXMIPMAP, TXBORDER, DETAILSCALE) at `index`.
     pub fn table_write(&mut self, r: u32, index: u32, v: u32) {
         if let Some(k) = TABLE_REGS.iter().position(|&t| t == r) {
@@ -623,6 +636,9 @@ impl Te1 {
             border_pages,
             border_color,
             detail: self.detail(regs, size),
+            mode1: m1,
+            env_rg: regs[reg::TXENV_RG as usize],
+            env_b: regs[reg::TXENV_B as usize],
         }
     }
 
@@ -714,6 +730,11 @@ pub struct Sampler {
     pub border_color: [u32; 4],
     /// The detail texture (the JIT reads it by offset too).
     pub detail: Detail,
+    /// TEXMODE1 and the environment colour registers, for `tex_env`
+    /// (read once per primitive instead of per fragment).
+    pub mode1: u32,
+    pub env_rg: u32,
+    pub env_b: u32,
 }
 
 impl Sampler {
@@ -741,9 +762,11 @@ impl Sampler {
         } else {
             texel_addr(self.pages[level as usize & 15], w, h, s as usize, t as usize, tn)
         };
+        let cell = te.cell(a, tn);
         let mut c = [0u32; 4];
         for (k, o) in c.iter_mut().enumerate().take(nc) {
-            *o = te.component(a + comp_offset(sel, nc, k, d), d);
+            let v = (cell >> (4 * comp_offset(sel, nc, k, d))) & ((1u64 << (4 * d)) - 1);
+            *o = fixed::widen(v as u32, d);
         }
         c
     }

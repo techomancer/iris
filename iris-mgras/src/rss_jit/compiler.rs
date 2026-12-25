@@ -1175,7 +1175,55 @@ impl<'a> E<'a> {
                 let a = e.b.ins().iadd(e.ctx, o);
                 e.b.ins().load(I32, e.m, a, off!(gl.poly))
             });
+            // Plane values stepped across the row from their value at
+            // ilo, instead of a multiply per pixel: wrapping adds, so
+            // the values are the multiplied ones.
+            let di0 = e.b.ins().isub(ilo, xs_i);
+            let acc_c: [Variable; 4] = std::array::from_fn(|c| {
+                let m = e.b.ins().imul(cplanes[c][1], di0);
+                let v = e.b.ins().iadd(terms[c], m);
+                e.var(I32, v)
+            });
+            let di0_64 = e.b.ins().sextend(I64, di0);
+            let acc_t: [Variable; 3] = if k.tex.is_some() {
+                std::array::from_fn(|c| {
+                    let m = e.b.ins().imul(tplanes[c][1], di0_64);
+                    let v = e.b.ins().iadd(trows[c], m);
+                    e.var(I64, v)
+                })
+            } else {
+                std::array::from_fn(|_| {
+                    let z = e.i64c(0);
+                    e.var(I64, z)
+                })
+            };
+            let acc_z = {
+                let m = e.b.ins().imul(zp[1], di0_64);
+                let v = e.b.ins().iadd(zterm, m);
+                e.var(I64, v)
+            };
             e.for_range(ilo, ihi, |e, i, cont| {
+                let rgba: [Variable; 4] = std::array::from_fn(|c| {
+                    let v = e.get(acc_c[c]);
+                    e.var(I32, v)
+                });
+                let zv = e.get(acc_z);
+                // Advance now: every path from here continues the loop.
+                for c in 0..4 {
+                    let cur = e.get(acc_c[c]);
+                    let n = e.b.ins().iadd(cur, cplanes[c][1]);
+                    e.set(acc_c[c], n);
+                }
+                let tv: [Value; 3] = acc_t.map(|v| e.get(v));
+                if k.tex.is_some() {
+                    for c in 0..3 {
+                        let cur = e.get(acc_t[c]);
+                        let n = e.b.ins().iadd(cur, tplanes[c][1]);
+                        e.set(acc_t[c], n);
+                    }
+                }
+                let zn = e.b.ins().iadd(zv, zp[1]);
+                e.set(acc_z, zn);
                 if let Some(row) = row {
                     let im = e.b.ins().band_imm_s(i, 31);
                     let c31 = e.i32c(31);
@@ -1184,30 +1232,12 @@ impl<'a> E<'a> {
                     let bit = e.b.ins().band_imm_s(bit, 1);
                     e.need(bit, cont);
                 }
-                let di = e.b.ins().isub(i, xs_i);
-                let di64 = e.b.ins().sextend(I64, di);
-                let fixed_at = |e: &mut Self, p: &[Value; 3], row: Value| {
-                    let m = e.b.ins().imul(p[1], di);
-                    e.b.ins().iadd(row, m)
-                };
-                let rgba: Vec<Variable> = (0..4)
-                    .map(|c| {
-                        let v = fixed_at(e, &cplanes[c], terms[c]);
-                        e.var(I32, v)
-                    })
-                    .collect();
-                let rgba: [Variable; 4] = rgba.try_into().unwrap();
                 if k.tex.is_some() {
-                    let v: [Value; 3] = [0, 1, 2].map(|c| {
-                        let m = e.b.ins().imul(tplanes[c][1], di64);
-                        e.b.ins().iadd(trows[c], m)
-                    });
                     let d = [0, 1, 2].map(|c| [tplanes[c][1], tplanes[c][2]]);
-                    e.textured(v, d, rgba);
+                    e.textured(tv, d, rgba);
                 }
                 let mut c: [Value; 4] = rgba.map(|v| e.get(v));
-                let zm = e.b.ins().imul(zp[1], di64);
-                let z = e.b.ins().iadd(zterm, zm);
+                let z = zv;
                 if k.fog {
                     // `rss::fog_pair_offset`.
                     let odd = e.b.ins().band_imm_s(i, 1);
@@ -1245,6 +1275,12 @@ impl<'a> E<'a> {
         let pos0 = self.ld_rw(I32, off!(stipple_pos));
         let zero = self.i32c(0);
         let (pv, posv, kv) = (self.var(I32, p0), self.var(I32, pos0), self.var(I32, zero));
+        // Colour, texture and depth values stepped per pixel (advanced in
+        // the next block below, which every path through the loop meets),
+        // instead of a multiply by k per pixel.
+        let acc_c: [Variable; 4] = std::array::from_fn(|c| self.var(I32, cbase[c]));
+        let acc_t: [Variable; 3] = std::array::from_fn(|c| self.var(I64, tbase[c]));
+        let acc_z = self.var(I64, zbase);
         let head = self.b.create_block();
         let next = self.b.create_block();
         let exit = self.b.create_block();
@@ -1271,31 +1307,21 @@ impl<'a> E<'a> {
         let v = self.b.ins().iadd(qk, m);
         let v = self.b.ins().sshr_imm_s(v, 32);
         let q0 = self.sat_i32(v);
-        // Colours `base + step k`, k pixels along (12.16).
+        // Colours stepped from their bases, k pixels along (12.16).
         let kk = self.get(kv);
-        let rgba: Vec<Variable> = (0..4)
-            .map(|c| {
-                let m = self.b.ins().imul(cstep[c], kk);
-                let v = self.b.ins().iadd(cbase[c], m);
-                self.var(I32, v)
-            })
-            .collect();
-        let rgba: [Variable; 4] = rgba.try_into().unwrap();
+        let rgba: [Variable; 4] = std::array::from_fn(|c| {
+            let v = self.get(acc_c[c]);
+            self.var(I32, v)
+        });
         if k.tex.is_some() {
             // Steps along the line, none across it.
-            let k64 = self.b.ins().sextend(I64, kk);
-            let v: [Value; 3] = [0, 1, 2].map(|c| {
-                let m = self.b.ins().imul(tstep[c], k64);
-                self.b.ins().iadd(tbase[c], m)
-            });
+            let v: [Value; 3] = acc_t.map(|v| self.get(v));
             let zero = self.i64c(0);
             let d = [0, 1, 2].map(|c| [tstep[c], zero]);
             self.textured(v, d, rgba);
         }
         let mut c: [Value; 4] = rgba.map(|v| self.get(v));
-        let k64 = self.b.ins().sextend(I64, kk);
-        let zm = self.b.ins().imul(zstep, k64);
-        let z = self.b.ins().iadd(zbase, zm);
+        let z = self.get(acc_z);
         if k.fog {
             // `rss::fog_pair_offset` of the major coordinate, along the line.
             let odd = self.b.ins().band_imm_s(p, 1);
@@ -1325,6 +1351,19 @@ impl<'a> E<'a> {
         let kk = self.get(kv);
         let kk = self.b.ins().iadd_imm_s(kk, 1);
         self.set(kv, kk);
+        for c in 0..4 {
+            let cur = self.get(acc_c[c]);
+            let n = self.b.ins().iadd(cur, cstep[c]);
+            self.set(acc_c[c], n);
+        }
+        for c in 0..3 {
+            let cur = self.get(acc_t[c]);
+            let n = self.b.ins().iadd(cur, tstep[c]);
+            self.set(acc_t[c], n);
+        }
+        let cur = self.get(acc_z);
+        let zn = self.b.ins().iadd(cur, zstep);
+        self.set(acc_z, zn);
         self.b.ins().jump(head, &[]);
         self.b.seal_block(head);
         self.b.switch_to_block(exit);
