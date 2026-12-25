@@ -2077,6 +2077,46 @@ mod tests {
         );
     }
 
+    /// `read_block`/`write_block` throughput over a 16 MiB bank, in one
+    /// call and a page at a time (the DMA/cache-fill shapes).
+    /// `cargo test --release -p iris-mem --lib bench_block -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_block() {
+        use crate::traits::BusDevice;
+        let m = PpMemory::new(64);
+        let mib = 1usize << 20;
+        let mut buf = vec![0x1234_5678_9abc_def0u64; mib / 8];
+        let time = |f: &mut dyn FnMut()| {
+            f();
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let t0 = std::time::Instant::now();
+                f();
+                best = best.min(t0.elapsed().as_secs_f64());
+            }
+            best
+        };
+        for chunk in [mib, 4096usize] {
+            let n = mib / chunk;
+            let rd = time(&mut || {
+                for k in 0..n {
+                    m.read_block((k * chunk) as u64, &mut buf[..chunk / 8]);
+                }
+            });
+            let wr = time(&mut || {
+                for k in 0..n {
+                    m.write_block((k * chunk) as u64, &buf[..chunk / 8]);
+                }
+            });
+            eprintln!(
+                "bench_block chunk {chunk:>7}: read {:.2} GB/s, write {:.2} GB/s",
+                mib as f64 / rd / 1e9,
+                mib as f64 / wr / 1e9
+            );
+        }
+    }
+
     /// All mirrors of a page must share one generation counter — they are one
     /// physical page, so a write through any of them invalidates artifacts for
     /// all of them.
