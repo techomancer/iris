@@ -493,8 +493,9 @@ pub trait DmaClient: Send + Sync {
     /// Write `data`'s bytes to the DMA channel in one call. `eop_on_last`
     /// raises `eop` on the last byte of `data` only. Returns how many bytes
     /// were accepted (a NOT_ACTIVE unit is not accepted; an OVERFLOW or EOX
-    /// unit is) and the last accepted unit's status — or the refused unit's
-    /// NOT_ACTIVE status with a count of 0. Stops after an EOX or OVERFLOW
+    /// unit is) and the last unit's status. NOT_ACTIVE says that the unit
+    /// after the counted ones was refused, so it can come with a count above
+    /// 0: advance by the count first. Stops after an EOX or OVERFLOW
     /// unit, as the scalar loop's caller would pause there. The default is
     /// that loop; a channel that can copy a run under one lock overrides it.
     fn write_bulk(&self, data: &[u8], eop_on_last: bool) -> (usize, DmaStatus) {
