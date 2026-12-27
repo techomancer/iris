@@ -19,6 +19,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   key to continue"): it had moved to the serial console, and the screen looked frozen.
 - Indy and Indigo2 disk and Ethernet transfers move whole DMA runs instead of a byte at a time, and on hosts with few
   cores an unset `[graphics] threads` runs one fewer draw thread: both leave a small 2-core machine's cores for the guest.
+- O2: about one start in ten could fail with the screen black and the PROM blinking its light, depending on what
+  was configured: memory was taken for empty space. The Octane's memory had the same fault in waiting.
 
 ### Video capture
 
