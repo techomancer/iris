@@ -152,6 +152,7 @@ impl WriteForm {
     /// swaps is not known.
     pub fn swap_bytes(&self, px: &mut [u8]) {
         let unit = match self.kind {
+            WriteKind::Comps { comp_bytes: 1, .. } if self.bytes != 4 => return,
             WriteKind::Comps { comp_bytes, .. } if comp_bytes > 1 => comp_bytes as usize,
             _ => self.bytes as usize,
         };

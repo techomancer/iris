@@ -1,6 +1,6 @@
 use super::board::BoardSnapshot;
 #[cfg(test)]
-use super::board::{ODSY_HEIGHT, ODSY_WIDTH};
+use super::board::{ODSY_MAX_HEIGHT, ODSY_MAX_WIDTH};
 use super::display_fifo::DisplayFifoSnapshot;
 use super::interface::HostInterfaceSnapshot;
 use super::reader::DisplayRegsSnapshot;
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn state_bound_covers_the_fixed_board_working_sets() {
-        assert!(ODYSSEY_STATE_MAX_BYTES > ODSY_WIDTH as usize * ODSY_HEIGHT as usize);
+        assert!(ODYSSEY_STATE_MAX_BYTES > ODSY_MAX_WIDTH as usize * ODSY_MAX_HEIGHT as usize);
     }
 
     #[test]

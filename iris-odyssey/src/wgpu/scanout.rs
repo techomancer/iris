@@ -58,7 +58,7 @@ impl DisplaySlot {
             let show = &ctx.ids[id];
             let i = id * 8;
             d.ids[i] = show.buf as u32;
-            d.ids[i + 1] = show.rgb as u32;
+            d.ids[i + 1] = if show.direct { 2 } else { show.rgb as u32 };
             d.ids[i + 2] = show.keep;
             d.ids[i + 3] = show.down;
             d.ids[i + 4] = show.base;

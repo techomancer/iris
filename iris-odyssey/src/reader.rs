@@ -64,6 +64,21 @@ impl Default for DisplayRegs {
     }
 }
 
+/// Piecewise-linear index into the 1,536-entry gamma table (at `ODSY_GAMMA_BASE`)
+/// for a 12-bit channel value `v` (`0..4096`): 1:1 below `0x200`, 2:1 on
+/// `0x200..0x400`, and 4:1 on `0x400..0x1000`.
+#[inline(always)]
+pub(super) fn gamma12_index(v: u32) -> u32 {
+    let v = v & 0xfff;
+    if v < 0x200 {
+        v
+    } else if v < 0x400 {
+        v / 2 + 0x100
+    } else {
+        v / 4 + 0x200
+    }
+}
+
 impl DisplayRegs {
 
     /// The top eight bits of a lookup-RAM entry's ten-bit channels, as RGB.
@@ -80,15 +95,7 @@ impl DisplayRegs {
     /// that entry's channel at shift. Inferred: that the table applies to RGB
     /// pixels at all (the blank zeroes it to blacken the screen).
     pub fn gamma(&self, c: u32, shift: u32) -> u32 {
-        let v = (c << 4) | (c >> 4);
-        let t = if v < 0x200 {
-            v
-        } else if v < 0x400 {
-            v / 2 + 0x100
-        } else {
-            v / 4 + 0x200
-        };
-
+        let t = gamma12_index((c << 4) | (c >> 4));
         (self.lut[(ODSY_GAMMA_BASE + t) as usize] >> shift) & 0xff
     }
 

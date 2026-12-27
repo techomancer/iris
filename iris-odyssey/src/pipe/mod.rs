@@ -62,8 +62,9 @@ pub(crate) struct PipeDraw {
     pub gpu: *mut super::gpu_unit::GpuRaster,
     pub gpu_slot: Option<super::gpu_unit::Slot>,
     pub gpu_words: (u32, u32),
-    /// The draw's texture on the unit, when it textures.
-    pub gpu_tex: Option<Box<super::gpu_unit::TexSlot>>,
+    /// The draw's cached texture slot on the unit and its generation, when it
+    /// textures. Borrowed from the pinned `DrawState` held by `GlDrawJob`.
+    pub gpu_tex: Option<(&'static super::gpu_unit::TexSlot, u64)>,
 }
 
 impl PipeDraw {
@@ -122,6 +123,7 @@ impl PipeDraw {
         stipple: Option<&[u32; 32]>,
         background: Option<[f64; 4]>,
         gpu: Option<&mut super::gpu_unit::GpuRaster>,
+        cached_gpu_tex: Option<(&'static super::gpu_unit::TexSlot, u64)>,
     ) -> Result<PipeDraw, String> {
         // The draw's slot on the GPU unit; a draw into planes the kernels
         // cannot address takes the CPU path on a memory brought current.
@@ -161,7 +163,9 @@ impl PipeDraw {
             raster.pretest = None;
         }
 
-        let gpu_tex = (!gpu.is_null() && tex.regs.target() != texture::Target::None).then(|| Box::new(super::gpu_unit::TexSlot::new(tex.regs, tex.latch)));
+        let gpu_tex = (!gpu.is_null() && tex.regs.target() != texture::Target::None)
+            .then_some(cached_gpu_tex)
+            .flatten();
 
         Ok(PipeDraw {
             raster,

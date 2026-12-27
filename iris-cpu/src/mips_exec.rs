@@ -4384,6 +4384,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     /// preamble — an interrupt delivered by the preamble moves the PC — so
     /// this can never run an instruction against a stale translation.
     #[cfg(feature = "jitv2")]
+    #[inline(never)]
     fn step_int_pretranslated(&mut self, pre_pc: u64, t: TranslateResult) -> ExecStatus {
         step_preamble!(self);
         let pc = self.core.pc;
@@ -4903,6 +4904,8 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
 
     /// Handle an exception: update CP0 registers and jump to handler vector.
     /// Takes an ExecStatus with EXEC_IS_EXCEPTION set; extracts code and TLB-refill flag.
+    #[cold]
+    #[inline(never)]
     fn handle_exception(&mut self, status: ExecStatus) -> ExecStatus {
         // Clear LLBit on any exception
         self.cache.set_llbit(false);
@@ -9628,6 +9631,8 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     #[cfg(feature = "jitv2")]
     /// Synchronous compile-and-run for `jitv2_inline_compile = true`.
     /// Full rationale: clanker/jitv2/jit-v2-design.md §13.4.
+    #[cold]
+    #[inline(never)]
     fn jitv2_compile_inline(&mut self, req: crate::jitv2::CompileRequest, trigger: bool) -> ExecStatus {
         let page = unsafe { &mut *self.pcp };
         // Check arena growth BEFORE compiling — flush_from_cpu_thread

@@ -57,6 +57,9 @@ pub(super) mod intr {
     // FLAGS' low-water bit, the command-FIFO low-water interrupt (the kernel's flags decode names it as the low-water flag bit).
     pub const FIFO_LOW_WATER: u32 = 0x00000200;
 
+    // FLAGS bit 11: DMA completion latch (cleared before a kick, polled by diagnostics).
+    pub const DMA_DONE: u32 = 1 << 11;
+
     // Flags bit 25, raised as the level rises to the threshold the high mark gives.
     // MODEL CHOICE: the flag's meaning rests on its name alone, and its link to
     // 0x6b2 and its threshold and edge are UNKNOWN; no driver enables it, and the kernel's fatal-flag mask
@@ -150,6 +153,23 @@ pub(super) const ODSY_BUZZ_3: u64 = 0x1098;
 pub(super) const ODSY_BUZZ_4: u64 = 0x10a8;
 pub(super) const ODSY_BUZZ_5: u64 = 0x10b8;
 pub(super) const ODSY_BUZZ_6: u64 = 0x10c0;
+
+// Kernel-written board, flow-clear, scan and diagnostic registers (zeroed on reset).
+// 0x58 covers both 0x58 and 0x5c inside the configuration block (reg() aligns < 0x60 to 8 bytes).
+pub(super) const ODSY_BOARD_EXTRA: [u64; 12] = [
+    0x58,   // xbar interrupt config (0x58 / 0x5c)
+    0x105c, // interrupt header groups
+    0x1084, // flow-control clear
+    0x108c, // scan_config
+    0x109c, // scan_addr_hi
+    0x10a4, // scan_addr_lo
+    0x10ac, // scan_go
+    0x4014, // master_id_a
+    0x4044, // master_id_b
+    0x404c, // diag_addr_hi
+    0x4054, // diag_addr_lo
+    0x405c, // diag_mode
+];
 
 pub(super) mod swap {
     // The swap-control register bank, as the guest driver's buffer swap and vertical-retrace handler use it, interleaved with the Buzz registers above but ...
@@ -275,6 +295,7 @@ pub(super) mod reg {
     // The scissor and window clip box, 0x081d, two operands
     pub const CLIP_BOX: u32 = 0x081d; // 2 operands
     pub const WINDOW_ORIGIN: u32 = 0x0841; // 2 operands: x, y
+    pub const PIXEL_MAP_LUT: u32 = 0x0842; // 2 operands: table reference, format code
     pub const ID_COMPARE: u32 = 0x0840; // 2 operands: id-plane base, test
     pub const WINDOW_CLIP: u32 = 0x204b; // 8 operands: four rectangles
 }
@@ -341,8 +362,9 @@ pub(super) mod backend {
     pub const TAG_MASK: u32 = 0x3;
     pub const TAG_HEADER: u32 = 0x3;
 
-    // The back-end (PB&J) version, bits 2:0.
+    // The back-end (PB&J) version, bits 2:0, and no-option bit 10.
     pub const VERSION: u64 = 0x23380c;
+    pub const VERSION_NO_OPTION: u32 = 1 << 10;
 
     // Back-end entries 0x2000-0x2fff
     pub const CTL_BASE: u32 = 0x2000;
@@ -365,17 +387,20 @@ pub(super) mod dispmode {
     pub const GROUP_SHIFT: u32 = 4;
     pub const GROUP_MASK: u32 = 0x1f;
 
-    // Bits 11:9 of an RGB display mode follow the visual's channel width.
+    // Bits 12:9 of a display mode name the pixel format / channel width.
     pub const WIDTH_SHIFT: u32 = 9;
-    pub const WIDTH_MASK: u32 = 0x7;
-    pub const WIDTH_4: u32 = 4;
-    pub const WIDTH_5: u32 = 3;
+    pub const WIDTH_MASK: u32 = 0xf;
+    pub const WIDTH_4: u32 = 0xc;
+    pub const WIDTH_5: u32 = 0xb;
+    pub const WIDTH_10: u32 = 0x9;
+    pub const WIDTH_12: u32 = 0x6;
 }
 
 // Colour resolution at scanout.
-pub(super) const ODSY_GAMMA_GROUP: u32 = 26; // base 0x1a00: groups >= 26 are RGB
+pub(super) const ODSY_GAMMA_GROUP: u32 = 26; // base 0x1a00: groups >= 26 are TrueColor RGB through gamma
 pub(super) const ODSY_GAMMA_BASE: u32 = ODSY_GAMMA_GROUP * 256;
-pub(super) const ODSY_CMAP_UNVERIFIED_GROUP: u32 = 25; // base 0x1900, no software gamma
+pub(super) const ODSY_DIRECT_COLOR_GROUP: u32 = 25; // base 0x1900: DirectColor 24 per-channel lookup
+pub(super) const ODSY_DIRECT_COLOR_BASE: u32 = ODSY_DIRECT_COLOR_GROUP * 256;
 pub(super) const ODSY_DID_MAIN_SHIFT: u32 = 3;
 pub(super) const ODSY_DID_OVERLAY_MASK: u32 = 0x7;
 
@@ -386,7 +411,7 @@ pub(super) mod overlay {
     pub const MODE_ENABLE: u32 = 0x1;
     pub const MODE_GROUP_SHIFT: u32 = 3;
     pub const MODE_GROUP_MASK: u32 = 0x1f;
-    pub const MODE_KNOWN: u32 = 0xf9;
+    pub const MODE_KNOWN: u32 = 0xfb;
 }
 
 // The id-plane destination's drawing-mask buffers
@@ -406,8 +431,9 @@ pub(super) mod i2c {
     pub const OPT_STATUS_READ: u64 = 0x233a08;
 
     // Status bits this model computes at read time
+    pub const STATUS_NACK: u32 = 1 << 8;
     pub const STATUS_DONE: u32 = 1 << 9;
-    pub const STATUS_READY: u32 = 1 << 22;
+    pub const STATUS_BUSY: u32 = 1 << 22;
 }
 
 pub(super) mod cmd {
@@ -441,8 +467,10 @@ pub(super) mod cmd {
     pub const WINDOW_RESTORE: u32 = 0x90008116; // 0 operands
 }
 
-// The per-context USER command FIFO.
+// The per-context USER command FIFO, and the patch 4103/4104 command window.
 pub(super) const ODSY_USER_CMD_FIFO: u64 = 0x100000;
+pub(super) const ODSY_PATCH_CMD_FIFO: u64 = 0x120000;
+pub(super) const ODSY_PATCH_CMD_READ: u64 = 0x120004;
 
 pub(super) mod dma {
     // The page-table pixel/texture DMA descriptor.
@@ -764,7 +792,7 @@ pub(super) mod write {
     pub const DEPTH: u32 = 1 << 24;
     pub const COLOUR_SHIFT: u32 = 20;
     pub const COLOUR_MASK: u32 = 0xf;
-    pub const MASK_RESET: u32 = 0x01f00000;
+    pub const MASK_RESET: u32 = 0x01f00fff;
     pub const STENCIL_SHIFT: u32 = 12;
     pub const STENCIL_MASK: u32 = 0xff;
 
@@ -907,6 +935,8 @@ pub(super) mod tex {
     pub const MODE_1D: u32 = 1 << 3;
     pub const MODE_2D: u32 = 1 << 4;
     pub const MODE_3D: u32 = 1 << 5;
+    /// Block 0x005 bit 6: Mode 2 4096-entry pixel-map LUT in VRAM (block 0x042).
+    pub const MODE_PIXEL_MAP_LUT: u32 = 1 << 6;
     pub const COLOUR_TABLE_BLOCKS: u32 = 16;
     pub const COLOUR_TABLE_BLOCK_WORDS: u32 = 16;
     pub const TABLE3_BLOCKS: u32 = 16;
@@ -953,7 +983,8 @@ pub(super) mod pattern {
 pub(super) mod line {
     pub const STIPPLE_PATTERN: usize = 1; // the 32-bit rotated row
     pub const STIPPLE_CONTROL: usize = 2;
-    pub const STIPPLE_CONTROL_32: u32 = 0x30f;
+    pub const STIPPLE_X_MODE: u32 = 1 << 8;
+    pub const STIPPLE_OPAQUE: u32 = 1 << 9;
     pub const POINT_SIZE_MASK: u32 = 0xffffff;
     pub const POINT_SIZE_SCALE: f32 = 128.0;
 }

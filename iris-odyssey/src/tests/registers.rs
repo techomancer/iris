@@ -431,13 +431,11 @@ fn the_i2c_reset_poll_ends_on_its_first_read() {
     assert!(matches!(state(&mut s), 0 | 0xa));
 }
 
-/// The kernel's I2C register write to the optional port (device 0x1f,
-/// register 2, value 0x34). No downstream device is modelled, so DONE
-/// follows the last non-zero command word.
-///
-/// QEMU: i2c-opt-port-pll-register-write.
+/// The kernel's I2C register write to the clock part (0x58) sets busy on
+/// START, acknowledges each byte, and clears busy on STOP; an absent device
+/// (0x1f) sets NACK (bit 8) on START.
 #[test]
-fn an_i2c_register_write_reads_ready_and_done_after_each_command() {
+fn an_i2c_register_write_tracks_busy_ack_and_stop() {
     let (mut s, _) = board("v12");
     let push = |s: &mut Board, data: u32| {
         s.mmio_write(backend::SELECT, (backend_header(i2c::OPT_CMD_INDEX, 1) as u64) << 32 | data as u64, 8)
@@ -446,33 +444,89 @@ fn an_i2c_register_write_reads_ready_and_done_after_each_command() {
     push(&mut s, 0x4000);
     push(&mut s, 0);
     assert_eq!(reg_read(&mut s, i2c::OPT_CMD_READ), 0);
-    assert_eq!(reg_read(&mut s, i2c::OPT_STATUS_READ), 0x0040_0000, "ready, not done, with no command");
-    for data in [0x133e, 0x1202, 0x1234, 0x1834] {
+    assert_eq!(reg_read(&mut s, i2c::OPT_STATUS_READ), 0, "idle after force_idle clear");
+    // Present AMI clock part at 0x58 (address byte 0xb0): ACK + busy + done.
+    for data in [0x13b0, 0x1202, 0x1234] {
         push(&mut s, data);
-        assert_eq!(reg_read(&mut s, i2c::OPT_STATUS_READ), 0x0040_0200, "{data:#x}");
+        assert_eq!(
+            reg_read(&mut s, i2c::OPT_STATUS_READ),
+            i2c::STATUS_BUSY | i2c::STATUS_DONE,
+            "{data:#x}"
+        );
     }
+    // STOP clears busy and sets done.
+    push(&mut s, 0x0800);
+    assert_eq!(reg_read(&mut s, i2c::OPT_STATUS_READ), i2c::STATUS_DONE);
+    // Absent device 0x1f (address byte 0x3e) sets NACK (bit 8).
+    push(&mut s, 0x133e);
+    assert_eq!(
+        reg_read(&mut s, i2c::OPT_STATUS_READ),
+        i2c::STATUS_BUSY | i2c::STATUS_DONE | i2c::STATUS_NACK
+    );
 }
 
-/// Step 15 of the I2C register read is the command-register readback the
-/// driver composes its receive command from; the received byte is always
-/// zero since no downstream device answers.
-///
-/// QEMU: i2c-opt-port-ddc-register-read.
+/// Repeated-START readback on a present clock part (0x58 and 0x26) returns
+/// the previously written register byte in status bits 7:0 while busy stays
+/// set, and absent devices return zero with NACK.
 #[test]
-fn an_i2c_register_read_echoes_the_command_and_receives_zero() {
+fn an_i2c_register_read_echoes_the_command_and_reads_clock_registers() {
     let (mut s, _) = board("v12");
     let push = |s: &mut Board, data: u32| {
         s.mmio_write(backend::SELECT, (backend_header(i2c::OPT_CMD_INDEX, 1) as u64) << 32 | data as u64, 8)
     };
 
+    for (dev, reg_idx, val) in [(0x58u32, 3u32, 0x5au32), (0x26, 7, 0x9a)] {
+        // Write register.
+        push(&mut s, 0x4000);
+        push(&mut s, 0);
+        push(&mut s, 0x1300 | (dev << 1));
+        push(&mut s, 0x1200 | reg_idx);
+        push(&mut s, 0x1200 | val);
+        push(&mut s, 0x0800);
+        // Repeated-START read of the same register.
+        push(&mut s, 0x4000);
+        push(&mut s, 0);
+        push(&mut s, 0x1300 | (dev << 1));
+        push(&mut s, 0x1200 | reg_idx);
+        assert_eq!(reg_read(&mut s, i2c::OPT_CMD_READ), 0x1200 | reg_idx);
+        push(&mut s, 0x1300 | (dev << 1) | 1);
+        assert_eq!(reg_read(&mut s, i2c::OPT_STATUS_READ) & (i2c::STATUS_NACK | i2c::STATUS_DONE | i2c::STATUS_BUSY), i2c::STATUS_DONE | i2c::STATUS_BUSY);
+        push(&mut s, 0x0600);
+        let st = reg_read(&mut s, i2c::OPT_STATUS_READ);
+        assert_eq!(st & (i2c::STATUS_BUSY | i2c::STATUS_DONE), i2c::STATUS_BUSY | i2c::STATUS_DONE);
+        assert_eq!(st & 0xff, val, "dev {dev:#x} reg {reg_idx}");
+        push(&mut s, 0x0800);
+    }
+
+    // Absent device 0x1f returns 0 and NACKs START.
     push(&mut s, 0x4000);
     push(&mut s, 0);
     push(&mut s, 0x133f);
-    push(&mut s, 0x1205);
-    assert_eq!(reg_read(&mut s, i2c::OPT_CMD_READ), 0x1205);
+    assert_ne!(reg_read(&mut s, i2c::OPT_STATUS_READ) & i2c::STATUS_NACK, 0);
     push(&mut s, 0x0605);
-    assert_eq!(reg_read(&mut s, i2c::OPT_STATUS_READ), 0x0040_0200);
     assert_eq!(reg_read(&mut s, i2c::OPT_STATUS_READ) & 0xff, 0);
+}
+
+/// DAC test input 0x2601 drives comparator bits 6:4 of 0x26c0 (1 below
+/// threshold, 0 above) in {R=bit4, G=bit5, B=bit6} order; PB&J 0x2701
+/// reports bit 10 (no option card) alongside the version nibble.
+#[test]
+fn dac_test_input_drives_26c0_comparators_and_2701_sets_no_option() {
+    let (mut s, _) = board("v12");
+    assert_eq!(backend_readback(&mut s, 0x2701), 1 | backend::VERSION_NO_OPTION);
+
+    // Known diagnostic vectors (ignore/odsy video-sync-hooks.md).
+    for (input, expect_comp) in [
+        (0x0000_0000u32, 0x70u32), // {1,1,1}
+        (0xffff_fffc, 0x00),       // {0,0,0}
+        (0x0000_0ffc, 0x60),       // R full -> {0,1,1}
+        (0xffc0_0000, 0x50),       // G full -> {1,0,1}
+        (0x003f_f000, 0x30),       // B full -> {1,1,0}
+    ] {
+        backend_push(&mut s, backend_header(0x2601, 1));
+        backend_push(&mut s, input);
+        assert_eq!(backend_readback(&mut s, 0x26c0) & 0x70, expect_comp, "input {input:#010x}");
+    }
 }
 
 /// The kernel's back-end loads: headers opening a record of words, across
@@ -647,4 +701,67 @@ fn the_alpha_reference_field_is_a_fraction_of_4096() {
     cmd(&mut s, (crate::pipe::encode::GL_GEQUAL << 12) | 4095);
     let w = s.fragment_words().shader;
     assert!(w.alpha_func().test(fixed::alpha12(fixed::from_f64(1.0)), w.alpha_ref() as u32), "1.0 passes the top field");
+}
+
+#[test]
+fn buzz_a_boards_report_strap_nibble_zero_and_patch_fifo_window_works() {
+    let (mut v6, _) = board("v6");
+    assert_eq!((reg_read(&mut v6, MEMORY_CONFIG) >> 24) & 0xf, 0, "V6 (BUZZ A) strap nibble is 0");
+    let (mut v8, _) = board("v8");
+    assert_eq!((reg_read(&mut v8, MEMORY_CONFIG) >> 24) & 0xf, 0, "V8 (BUZZ A) strap nibble is 0");
+    let (mut v10, _) = board("v10");
+    assert_eq!((reg_read(&mut v10, MEMORY_CONFIG) >> 24) & 0xf, 1, "V10 (BUZZ B) strap nibble is 1");
+
+    // Patch 4103/4104 command window at +0x120000 feeds the command FIFO, and
+    // discarding reads at +0x120004 answer 0 without reporting unimplemented.
+    let (mut s, _) = board("v12");
+    s.mmio_write(crate::consts::ODSY_PATCH_CMD_FIFO, select(reg::ALPHA_FUNC) as u64, 4);
+    s.mmio_write(crate::consts::ODSY_PATCH_CMD_FIFO, 0x3800, 4);
+    assert_eq!(s.mmio_read(crate::consts::ODSY_PATCH_CMD_READ, 4), 0);
+    assert_eq!(s.fragment_words().shader.alpha_ref(), 0x800);
+    assert_eq!(s.diag.reported_addr_count.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[test]
+fn kernel_board_extra_registers_store_and_reset_silently() {
+    let (mut s, _) = board("v12");
+    for &offset in &crate::consts::ODSY_BOARD_EXTRA {
+        let addr = if offset == 0x58 { 0x5c } else { offset };
+        reg_write(&mut s, addr, 0x1234_5678);
+        assert_eq!(reg_read(&mut s, addr), 0x1234_5678, "offset {addr:#x}");
+    }
+    assert_eq!(s.diag.reported_addr_count.load(std::sync::atomic::Ordering::Relaxed), 0);
+    s.reset_registers();
+    for &offset in &crate::consts::ODSY_BOARD_EXTRA {
+        let addr = if offset == 0x58 { 0x5c } else { offset };
+        assert_eq!(reg_read(&mut s, addr), 0, "reset offset {addr:#x}");
+    }
+}
+
+#[test]
+fn texture_3d_mipmap_falls_back_to_level_0_and_colour_table_ignores_bit_18() {
+    use crate::pipe::texture::{Latch, TexRegs};
+
+    let mut r = TexRegs::default();
+    // 3D target (bit 5 of path), 16x16x16, LINEAR_MIPMAP_LINEAR (min = 5), max_lod = 4.0.
+    r.path = 1 << 5;
+    r.sampler[0] = (4 << 10) | (4 << 5) | 4;
+    r.sampler[4] = (5 << 5) | (6 << 23);
+    r.lod[3] = 4 << 8;
+    let l = Latch::of(&r);
+    assert_eq!(l.count, 1, "3D mipmap filter stays on level 0");
+    assert!(!l.lod, "3D textures compute no LOD");
+    assert_eq!(l.lod_scale[2], 0.0);
+
+    // Colour table: format 6 (RGBA) with image-step bit 18 set still enables both RGB and alpha.
+    r.sampler[4] = (6 << 23) | (6 << 20) | (1 << 18) | 1;
+    assert_eq!(r.colour_table(), (true, true));
+    assert_eq!(Latch::of(&r).unimplemented, 0);
+
+    // Format 1 (GL_ALPHA): alpha table only, RGB untouched, no unimplemented flag.
+    r.sampler[4] = (6 << 23) | (1 << 20) | 1;
+    assert_eq!(r.colour_table(), (false, true));
+    let l = Latch::of(&r);
+    assert!(l.post, "alpha-only colour table still enables post-filter");
+    assert_eq!(l.unimplemented, 0);
 }

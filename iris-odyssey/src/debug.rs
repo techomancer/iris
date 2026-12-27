@@ -24,8 +24,8 @@ use std::time::Duration;
 
 use super::board::{Board, ODSY_TEX_LEVELS};
 use super::consts::{
-    backend, cursor, dispmode, lut, overlay, ODSY_CMAP_UNVERIFIED_GROUP, ODSY_DID_MAIN_SHIFT,
-    ODSY_DID_OVERLAY_MASK, ODSY_GAMMA_GROUP,
+    backend, cursor, dispmode, lut, overlay, ODSY_DID_MAIN_SHIFT, ODSY_DID_OVERLAY_MASK,
+    ODSY_DIRECT_COLOR_GROUP, ODSY_GAMMA_GROUP,
 };
 use super::frame::Frame;
 use super::reader::DisplayRegs;
@@ -154,13 +154,17 @@ fn dispmode_text(mode: u32) -> String {
         let width = match (mode >> dispmode::WIDTH_SHIFT) & dispmode::WIDTH_MASK {
             dispmode::WIDTH_4 => "4-bit channels",
             dispmode::WIDTH_5 => "5-bit channels",
+            dispmode::WIDTH_10 => "10-bit channels",
+            dispmode::WIDTH_12 => "12-bit channels",
             _ => "8-bit channels",
         };
         format!("group {group} RGB through the gamma ramp, {width}")
+    } else if group == ODSY_DIRECT_COLOR_GROUP {
+        "group 25: DirectColor 24, lut[0x1900 + channel]".to_string()
     } else if group == 0 {
         "group 0: index, lut[word & 0xfff]".to_string()
     } else {
-        format!("group {group}: index, lut[{:#x} + (word & 0xff)]{}", group * 256, if group == ODSY_CMAP_UNVERIFIED_GROUP { " (unverified)" } else { "" })
+        format!("group {group}: index, lut[{:#x} + (word & 0xff)]", group * 256)
     }
 }
 

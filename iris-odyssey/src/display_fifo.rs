@@ -21,7 +21,7 @@
 use std::sync::Arc;
 
 use crate::devlog::LogModule;
-use super::board::{ODSY_HEIGHT, ODSY_WIDTH};
+use super::board::{ODSY_MAX_HEIGHT, ODSY_MAX_WIDTH};
 use super::consts::{backend, cursor, dispmode, i2c, lut, overlay, ODSY_BLANK_LINES, ODSY_CHANNEL_HEIGHT, ODSY_CHANNEL_WIDTH, ODSY_FRAME_CLOCKS, ODSY_LINE_CLOCKS, ODSY_PIXEL_CLOCK_HZ};
 use super::reader::{DisplayShared, SharedRegs};
 use super::registers::reg;
@@ -42,6 +42,9 @@ pub(super) struct DisplayFifo {
     /// registers as written through them.
     pub(super) two_wire: [TwoWire; 2],
     pub(super) clock: ClockParts,
+    /// Whether DAC test input 0x2601 has been written since reset; when set,
+    /// reading 0x26c0 reflects the 3-channel comparator in bits 6:4.
+    pub(super) dac_test_written: bool,
     /// The scan-out mode the channel-size entries set, and the display's
     /// shared state.
     pub scanout: Scanout,
@@ -55,16 +58,27 @@ pub(super) struct DisplayFifo {
 
 /// A two-wire port's transfer as its control words spell it. The kernel
 /// drives the bus a byte at a time: a word with start, transfer and send
-/// carries the address byte, one with transfer and send a data byte, and a
-/// stop or either force bit ends the transfer. A write to a device is its
-/// address, a register number, then that register's byte and its
-/// successors'.
-#[derive(Clone, Copy, Default)]
+/// carries the address byte, one with transfer and send a data byte, one
+/// with transfer and send clear receives a byte, and a stop or either force
+/// bit ends the transfer. A write to a device is its address, a register
+/// number, then that register's byte and its successors'; a repeated start
+/// with the read bit preserves the register pointer for master receive.
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct TwoWire {
-    /// The address byte of the transfer open, when it is a write.
+    /// The 7-bit address of the open transfer, if any.
     pub(super) address: Option<u8>,
-    /// The register the next data byte goes to.
+    /// True after a read START (address bit 0 set).
+    pub(super) reading: bool,
+    /// The register the next data byte writes or reads.
     pub(super) register: Option<u8>,
+    /// Status bit 22: bus busy (set on START, cleared on STOP/FORCE).
+    pub(super) busy: bool,
+    /// Status bit 9: last transfer or stop phase finished.
+    pub(super) done: bool,
+    /// Status bit 8: last sent byte was not acknowledged.
+    pub(super) nack: bool,
+    /// Status bits 7:0: last received byte.
+    pub(super) rx_data: u8,
 }
 
 impl TwoWire {
@@ -72,30 +86,102 @@ impl TwoWire {
     const TRANSFER: u32 = 1 << 9;
     const STOP: u32 = 1 << 11;
     const SEND: u32 = 1 << 12;
-    const FORCE: u32 = 1 << 13 | 1 << 14;
+    const FORCE_STOP: u32 = 1 << 13;
+    const FORCE_IDLE: u32 = 1 << 14;
 
-    /// Take a control word; a register byte it completes, as (device's
-    /// seven-bit address, register, value).
-    fn control(&mut self, word: u32) -> Option<(u8, u8, u8)> {
-        if word & Self::FORCE != 0 {
+    /// The status register word (bits 7:0 rx_data, 8 nack, 9 done, 13:10
+    /// idle state 0, 22 busy).
+    pub(super) fn status(&self) -> u32 {
+        (self.rx_data as u32)
+            | if self.nack { i2c::STATUS_NACK } else { 0 }
+            | if self.done { i2c::STATUS_DONE } else { 0 }
+            | if self.busy { i2c::STATUS_BUSY } else { 0 }
+    }
+
+    /// Take a control word and advance the two-wire controller against the
+    /// on-board clock parts.
+    fn control(&mut self, word: u32, clock: &mut ClockParts) {
+        if word & Self::FORCE_IDLE != 0 {
             *self = TwoWire::default();
-        } else if word & Self::TRANSFER != 0 && word & Self::SEND != 0 {
-            let byte = word as u8;
-            if word & Self::START != 0 {
-                *self = TwoWire { address: (byte & 1 == 0).then_some(byte), register: None };
-            } else if let Some(address) = self.address {
-                match self.register {
-                    None => self.register = Some(byte),
-                    Some(r) => {
-                        self.register = Some(r.wrapping_add(1));
-                        return Some((address >> 1, r, byte));
+            return;
+        }
+        if word & Self::FORCE_STOP != 0 {
+            *self = TwoWire { done: true, ..TwoWire::default() };
+            return;
+        }
+        if word == 0 {
+            self.busy = false;
+            self.done = false;
+            self.nack = false;
+            return;
+        }
+        if word & Self::TRANSFER != 0 {
+            if word & Self::SEND != 0 {
+                let byte = word as u8;
+                if word & Self::START != 0 {
+                    let addr7 = byte >> 1;
+                    let is_read = (byte & 1) != 0;
+                    let present = ClockParts::has_device(addr7);
+                    // Preserve the register pointer on a repeated-START read
+                    // to the same device; reset it for a new START.
+                    let register = if is_read && self.address == Some(addr7) {
+                        self.register
+                    } else {
+                        None
+                    };
+                    self.address = Some(addr7);
+                    self.reading = is_read;
+                    self.register = register;
+                    self.busy = true;
+                    self.done = true;
+                    self.nack = !present;
+                } else if let Some(addr7) = self.address {
+                    self.done = true;
+                    if self.reading || !ClockParts::has_device(addr7) {
+                        self.nack = true;
+                    } else {
+                        self.nack = false;
+                        match self.register {
+                            None => self.register = Some(byte),
+                            Some(r) => {
+                                clock.write(addr7, r, byte);
+                                self.register = Some(r.wrapping_add(1));
+                            }
+                        }
                     }
+                } else {
+                    self.done = true;
+                    self.nack = true;
+                }
+            } else {
+                // Master receive: read the selected register from a present
+                // clock part and advance the pointer.
+                self.done = true;
+                self.nack = false;
+                if let Some(addr7) = self.address.filter(|&a| self.reading && ClockParts::has_device(a)) {
+                    let r = self.register.unwrap_or(0);
+                    self.rx_data = clock.read(addr7, r);
+                    self.register = Some(r.wrapping_add(1));
+                } else {
+                    self.rx_data = 0;
                 }
             }
+            if word & Self::STOP != 0 {
+                self.address = None;
+                self.reading = false;
+                self.register = None;
+                self.busy = false;
+            }
         } else if word & Self::STOP != 0 {
-            *self = TwoWire::default();
+            self.address = None;
+            self.reading = false;
+            self.register = None;
+            self.busy = false;
+            self.done = true;
+            self.nack = false;
+        } else {
+            self.done = false;
         }
-        None
     }
 }
 
@@ -115,6 +201,19 @@ impl ClockParts {
     const ICS1523: u8 = 0x26;
     const AMI: u8 = 0x58;
     const REFERENCE_HZ: u64 = 12_000_000;
+
+    fn has_device(device: u8) -> bool {
+        matches!(device, Self::ICS1523 | Self::AMI)
+    }
+
+    fn read(&self, device: u8, register: u8) -> u8 {
+        let part = match device {
+            Self::ICS1523 => &self.ics,
+            Self::AMI => &self.ami,
+            _ => return 0,
+        };
+        part.get(register as usize).copied().unwrap_or(0)
+    }
 
     fn write(&mut self, device: u8, register: u8, value: u8) {
         let part = match device {
@@ -221,6 +320,7 @@ pub(super) fn backend_ctl_known(index: u32) -> bool {
     (0x2000..=0x247f).contains(&index)
         || (0x2481..=0x2483).contains(&index)
         || index == 0x2600
+        || index == 0x2601
         || index == 0x2680
         || index == 0x26c0
         || index == 0x2700
@@ -232,9 +332,12 @@ pub(super) fn backend_ctl_known(index: u32) -> bool {
         || index == 0x2b00
 }
 
-pub(super) fn i2c_status(command: u32) -> u32 {
-    i2c::STATUS_READY | if command != 0 { i2c::STATUS_DONE } else { 0 }
-}
+/// Back-end DAC test input (0x2601) and DAC control/comparator (0x26c0)
+/// slots relative to `backend::CTL_BASE`.
+const DAC_TEST_SLOT: usize = 0x601;
+const DAC_CTL_SLOT: usize = 0x6c0;
+const DAC_COMP_MASK: u32 = 0x70;
+const DAC_THRESHOLD: u32 = 0x200;
 
 impl DisplayFifo {
     pub fn new(shared: Arc<DisplayShared>) -> Self {
@@ -246,6 +349,7 @@ impl DisplayFifo {
             i2c_opt_cmd: 0,
             two_wire: Default::default(),
             clock: ClockParts::default(),
+            dac_test_written: false,
             scanout: Scanout::new(shared),
             overlay_mode_reported: false,
             cursor_reported: 0,
@@ -267,6 +371,7 @@ impl DisplayFifo {
         self.i2c_opt_cmd = 0;
         self.two_wire = Default::default();
         self.clock = ClockParts::default();
+        self.dac_test_written = false;
         self.overlay_mode_reported = false;
         self.cursor_reported = 0;
         self.word_reported = false;
@@ -278,13 +383,23 @@ impl DisplayFifo {
             return self.regs().cursor(i) as u64;
         }
         if let Some(i) = ctl_slot(addr, size) {
+            if i == DAC_CTL_SLOT && self.dac_test_written {
+                let d = self.ctl[DAC_TEST_SLOT];
+                let g = (d >> 22) & 0x3ff;
+                let b = (d >> 12) & 0x3ff;
+                let r = (d >> 2) & 0x3ff;
+                let comp = (((r < DAC_THRESHOLD) as u32) << 4)
+                    | (((g < DAC_THRESHOLD) as u32) << 5)
+                    | (((b < DAC_THRESHOLD) as u32) << 6);
+                return ((self.ctl[i] & !DAC_COMP_MASK) | comp) as u64;
+            }
             return self.ctl[i] as u64;
         }
         match reg(addr, size) {
             Some(i2c::MAIN_CMD_READ) => self.i2c_main_cmd as u64,
-            Some(i2c::MAIN_STATUS_READ) => i2c_status(self.i2c_main_cmd) as u64,
+            Some(i2c::MAIN_STATUS_READ) => self.two_wire[0].status() as u64,
             Some(i2c::OPT_CMD_READ) => self.i2c_opt_cmd as u64,
-            Some(i2c::OPT_STATUS_READ) => i2c_status(self.i2c_opt_cmd) as u64,
+            Some(i2c::OPT_STATUS_READ) => self.two_wire[1].status() as u64,
             _ => 0,
         }
     }
@@ -356,6 +471,7 @@ impl DisplayFifo {
         }
         match index {
             ODSY_CHANNEL_WIDTH | ODSY_CHANNEL_HEIGHT => self.channel_size(index, data),
+            0x2601 => self.dac_test_written = true,
             i2c::MAIN_CMD_INDEX => {
                 self.i2c_main_cmd = data;
                 self.two_wire_control(0, data);
@@ -364,9 +480,14 @@ impl DisplayFifo {
                 self.i2c_opt_cmd = data;
                 self.two_wire_control(1, data);
             }
-            // The timing generator's control: the kernel's mode load ends
-            // with a write here, after the tables and the clock.
-            vtg::CONTROL => self.retime(),
+            // The timing generator's control: step 6 of a mode load writes 1
+            // (reset set) before loading the tables; the final write clears
+            // bit 0 (0x1f0 / 0x232) to start the new timing.
+            vtg::CONTROL => {
+                if data & 1 == 0 {
+                    self.retime();
+                }
+            }
             _ => {
                 if !backend_ctl_known(index) {
                     self.report_word(data);
@@ -514,11 +635,9 @@ impl DisplayFifo {
     }
 
     /// A control word pushed to two-wire port `port`: follow the transfer,
-    /// and keep a clock part's register when one is written.
+    /// and update or read back a clock part's register.
     fn two_wire_control(&mut self, port: usize, word: u32) {
-        if let Some((device, register, value)) = self.two_wire[port].control(word) {
-            self.clock.write(device, register, value);
-        }
+        self.two_wire[port].control(word, &mut self.clock);
     }
 
     /// One of the display channel's two size entries. A zero is the guest
@@ -536,17 +655,17 @@ impl DisplayFifo {
         } else {
             height = data;
         }
-        if width > ODSY_WIDTH || height > ODSY_HEIGHT {
+        if width > ODSY_MAX_WIDTH || height > ODSY_MAX_HEIGHT {
             crate::dlog!(
                 LogModule::Odyssey,
                 "sgi-odyssey: display channel {}x{} is larger than the modeled {}x{} planes",
                 width,
                 height,
-                ODSY_WIDTH,
-                ODSY_HEIGHT
+                ODSY_MAX_WIDTH,
+                ODSY_MAX_HEIGHT
             );
-            width = width.min(ODSY_WIDTH);
-            height = height.min(ODSY_HEIGHT);
+            width = width.min(ODSY_MAX_WIDTH);
+            height = height.min(ODSY_MAX_HEIGHT);
         }
         if width != self.scanout.mode.width || height != self.scanout.mode.height {
             self.set_scanout_size(width, height);
@@ -561,10 +680,12 @@ pub(super) struct DisplayFifoSnapshot {
     count: u32,
     i2c_main_cmd: u32,
     i2c_opt_cmd: u32,
-    two_wire: [(Option<u8>, Option<u8>); 2],
+    two_wire: [TwoWire; 2],
     clock_ics: [u8; 8],
     clock_ami: [u8; 8],
     clock_last: Option<u8>,
+    #[serde(default)]
+    dac_test_written: bool,
     mode: ScanoutMode,
 }
 
@@ -605,10 +726,11 @@ impl DisplayFifo {
             count: self.count,
             i2c_main_cmd: self.i2c_main_cmd,
             i2c_opt_cmd: self.i2c_opt_cmd,
-            two_wire: self.two_wire.map(|wire| (wire.address, wire.register)),
+            two_wire: self.two_wire,
             clock_ics: self.clock.ics,
             clock_ami: self.clock.ami,
             clock_last: self.clock.last,
+            dac_test_written: self.dac_test_written,
             mode: self.scanout.mode,
         }
     }
@@ -620,12 +742,11 @@ impl DisplayFifo {
         self.count = snapshot.count;
         self.i2c_main_cmd = snapshot.i2c_main_cmd;
         self.i2c_opt_cmd = snapshot.i2c_opt_cmd;
-        self.two_wire = snapshot
-            .two_wire
-            .map(|(address, register)| TwoWire { address, register });
+        self.two_wire = snapshot.two_wire;
         self.clock.ics = snapshot.clock_ics;
         self.clock.ami = snapshot.clock_ami;
         self.clock.last = snapshot.clock_last;
+        self.dac_test_written = snapshot.dac_test_written;
         self.scanout.set_mode(&snapshot.mode);
         Ok(())
     }
@@ -702,8 +823,8 @@ mod timing_tests {
             write_register(&mut f, 0x58, register, value);
         }
         f.set_scanout_size(640, 480);
-        // Nothing changes until the kernel ends the load.
-        f.data(vtg::CONTROL, 1);
+        // Leaving reset (bit 0 clear) latches the loaded tables and clock.
+        f.data(vtg::CONTROL, 0x1f0);
         let t = f.scanout.mode.video_timing().unwrap();
         assert_eq!((t.h_total, t.v_total, t.pixel_clock_hz, t.vblank_lines, t.fields), (200, 525, 10_000_000, 45, 1));
         assert_eq!(t.refresh_mhz(), 95_238);
@@ -711,7 +832,11 @@ mod timing_tests {
         for (k, (repeats, at)) in [(20u32, 3u32), (240, 6), (25, 3), (240, 6)].into_iter().enumerate() {
             f.data(vtg::FRAME_TABLE + k as u32, repeats << 16 | at);
         }
+        // Holding reset (bit 0 set) does not latch the new tables yet.
         f.data(vtg::CONTROL, 1);
+        assert_eq!(f.scanout.mode.video_timing().unwrap().fields, 1);
+        // Leaving reset applies the 2-field stereo timing.
+        f.data(vtg::CONTROL, 0x1f0);
         let t = f.scanout.mode.video_timing().unwrap();
         assert_eq!((t.v_total, t.fields, t.vblank_lines), (525, 2, 22));
     }

@@ -88,7 +88,6 @@ impl Board {
     /// then only stores. colour says whether the draw writes colour at
     /// all.
     pub fn gl_report_refusals(&mut self, colour: bool) {
-        let index_mask = self.gl_write_mask & write::INDEX_MASK;
         let mask = (self.gl_write_mask >> write::COLOUR_SHIFT) & write::COLOUR_MASK;
         let buffers = self.draw_buffers();
 
@@ -100,10 +99,6 @@ impl Board {
                 self.gl_aux_refused("an RGBA draw");
             }
             return;
-        }
-        if index_mask != write::INDEX_MASK && !self.diag.gl_index_mask_logged {
-            self.diag.gl_index_mask_logged = true;
-            crate::dlog!(LogModule::Odyssey, "sgi-odyssey: index write mask {:#05x} is decoded but not applied", index_mask);
         }
         if mask != 0 && (buffers & !(1u32 << ODSY_AUX_OVERLAY_BUFFER)) != 0 && self.gl_to_aux() {
             self.gl_aux_refused("a GL id-byte write");
@@ -287,9 +282,13 @@ impl GlDrawJob {
         let xf = Transform { st: &job.state, depth_row: job.depth.row, divisor: job.depth.divisor, back_colours: d.back_colours };
         // SAFETY: the job holds its slot until it is given back.
         let st: &'static DrawState = unsafe { &*job.slot };
-        let tex = Unit { regs: &st.tex, latch: &st.latch, mem: job.pixels.obj };
+        let tex = Unit { regs: &st.tex, latch: &st.latch, mem: job.pixels.obj, index_mode: job.index };
+        #[cfg(feature = "wgpu")]
+        let cached_gpu_tex = Some((&*st.gpu_tex, st.tex_gen));
+        #[cfg(not(feature = "wgpu"))]
+        let cached_gpu_tex = None;
         let (ring, gpu) = (ctx.ring.as_ref(), ctx.gpu.as_deref_mut());
-        let Ok(mut p) = PipeDraw::new(&job.words, tex, job.pixels.state.mem, job.index, job.pixels.state.to_aux, xf.depth_range(), job.depth.slack, ring, fr.words_stipple.as_ref(), job.background, gpu) else {
+        let Ok(mut p) = PipeDraw::new(&job.words, tex, job.pixels.state.mem, job.index, job.pixels.state.to_aux, xf.depth_range(), job.depth.slack, ring, fr.words_stipple.as_ref(), job.background, gpu, cached_gpu_tex) else {
             return (d.line_phase, frame);
         };
         if p.ring.is_none() {
@@ -353,21 +352,32 @@ impl Board {
     /// words are finite and the fourth is not zero; otherwise the sign-only
     /// fallback divides by a constant.
     pub fn gl_depth_row(&mut self) -> DepthRow {
-        let scale = 2.0 * gl_cmd::DEPTH_S * self.gl_depth_scale();
         let mut block16 = [0.0f64; 4];
+        let mut finite = true;
+        let mut nonzero = false;
+        for k in 0..4usize {
+            block16[k] = f64::from(odyssey_f32(self.gl_block16[k]));
+            finite &= block16[k].is_finite();
+            nonzero |= block16[k] != 0.0;
+        }
+        let norm_w = finite && block16[3] != 0.0;
+        let scale = if norm_w {
+            2.0 * gl_cmd::DEPTH_S * self.gl_depth_scale()
+        } else {
+            2.0 * gl_cmd::DEPTH_S
+        };
         let mut row = [0.0f64; 4];
-        let mut divisor = true;
-
         for k in 0..4usize {
             row[k] = f64::from(odyssey_f32(self.gl_combined[8 + k])) / scale;
-            block16[k] = f64::from(odyssey_f32(self.gl_block16[k]));
-            divisor &= block16[k].is_finite();
         }
-        DepthRow {
-            row,
-            divisor: (divisor && block16[3] != 0.0).then(|| block16.map(|b| b / block16[3])),
-            slack: gl_cmd::DEPTH_SLACK,
-        }
+        let divisor = if norm_w {
+            Some(block16.map(|b| b / block16[3]))
+        } else if finite && nonzero {
+            Some(block16)
+        } else {
+            None
+        };
+        DepthRow { row, divisor, slack: gl_cmd::DEPTH_SLACK }
     }
 }
 

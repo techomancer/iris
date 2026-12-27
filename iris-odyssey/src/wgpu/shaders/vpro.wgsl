@@ -268,7 +268,7 @@ fn shade_pixel(pi: u32, si: u32, px: i32, py: i32, s: ShadeIn) -> Frag {
     let textured = (recs[pi].flags & TRI_TEXTURED) != 0u;
     var texel = vec4<i32>(0);
     if textured {
-        texel = sample_pixel(ru(pi, T_TEXSLOT), s.tc, s.tp, s.lambda);
+        texel = sample_pixel(ru(pi, T_TEXSLOT), s.tc, s.tp, s.lambda, (slots[si].flags & SLOT_RGBA) == 0u);
     }
 
     // The colour: the provoking vertex's, or interpolated by the

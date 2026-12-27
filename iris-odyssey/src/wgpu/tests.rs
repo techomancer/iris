@@ -435,7 +435,7 @@ fn draw(p: &mut Pair, d: &DrawState, smooth: bool, tris: &[Tri]) {
     let regs = d.tex.as_ref().map_or(&default_regs, |t| &t.0);
     let shader = ShaderState::of(&ShaderWords { mode: mode_word, alpha: alpha_word, ..Default::default() }, regs);
     let mem = p.cpu.ptr();
-    let unit = d.tex.as_ref().map(|t| Unit { regs: &t.0, latch: &t.1, mem });
+    let unit = d.tex.as_ref().map(|t| Unit { regs: &t.0, latch: &t.1, mem, index_mode: d.index });
     let tex_slot = d.tex.as_ref().map(|t| TexSlot::new(&t.0, &t.1));
     for t in tris {
         // The CPU walk and store.
@@ -449,7 +449,7 @@ fn draw(p: &mut Pair, d: &DrawState, smooth: bool, tris: &[Tri]) {
         });
         // The GPU record.
         if let Some((x0, y0, x1, y1)) = walk_bounds(&rst, &t.tri, None) {
-            p.gpu.push_tri(t, ox, oy, (x0 + ox, y0 + oy, x1 + ox, y1 + oy), d.steps, d.depth_range, gl_cmd::DEPTH_SLACK, mode_word, alpha_word, &slot, tex_slot.as_ref(), shader.specular);
+            p.gpu.push_tri(t, ox, oy, (x0 + ox, y0 + oy, x1 + ox, y1 + oy), d.steps, d.depth_range, gl_cmd::DEPTH_SLACK, mode_word, alpha_word, &slot, tex_slot.as_ref().map(|t| (t, 0)), shader.specular);
         }
     }
 }
@@ -936,4 +936,380 @@ fn scanout_composes_as_the_cpu_frame() {
             panic!("round {round}: {diffs} pixels differ, first at ({}, {}): cpu {a:#08x} gpu {b:#08x}", i % w, i / w);
         }
     }
+}
+
+/// 10-bit (RGB10) and 12-bit (RGB12/lanes) scanout feed full channel
+/// precision directly into the 1,536-entry gamma ramp, distinguishing
+/// sub-8-bit values that 8-bit truncation would collapse, identically on
+/// CPU (`Frame::compose`, `Frame::pixel`) and GPU (`VproScanout`).
+#[test]
+fn scanout_10bit_and_12bit_gamma_match_cpu_and_preserve_low_bits() {
+    use super::super::consts::{ODSY_DID_MAIN_SHIFT, ODSY_GAMMA_BASE, ODSY_GAMMA_GROUP};
+    use super::super::field::lanes_value;
+    use super::super::frame::{mode, pbj, Frame};
+    use super::super::reader::{gamma12_index, DisplayRegs};
+    use super::super::vram::Surface;
+    use super::scanout::VproScanout;
+
+    let Some(gpu) = gpu() else { return };
+    let mut rng = Lcg(901);
+    let mut p = Pair::new(&gpu, &mut rng, &RGBA_MODE);
+    let (buf, words) = p.gpu.vram_buffer();
+    let mut scan = VproScanout::new(&gpu, &buf, words).unwrap_or_else(|e| panic!("{e}"));
+
+    let mut regs = DisplayRegs::default();
+    regs.pbj[pbj::OVERLAY_BASE] = WID_BASE;
+    regs.pbj[pbj::PIXEL_BASE] = RGBA_MODE[0];
+    regs.pbj[pbj::WIDTH] = 32;
+    regs.pbj[pbj::HEIGHT] = 16;
+    regs.pbj[pbj::STRIDE] = 16;
+    regs.pbj[pbj::DEPTH] = 3; // 16-byte pixels
+    // Window 1: RGB10 at offset 0 (4 bytes); Window 2: RGB12 lanes at offset 0 (8 bytes).
+    regs.dispmode[1] = (2 << mode::FIELD_UNITS_SHIFT) | (mode::RGB10 << mode::FORMAT_SHIFT) | (ODSY_GAMMA_GROUP << 4);
+    regs.dispmode[2] = (4 << mode::FIELD_UNITS_SHIFT) | (mode::RGB12 << mode::FORMAT_SHIFT) | (ODSY_GAMMA_GROUP << 4);
+
+    // Distinct non-linear 1,536-entry gamma ramp where every entry has a unique
+    // (R, G, B) triple so sub-8-bit differences are directly observable.
+    for t in 0..0x600u32 {
+        let r = ((t * 7 + 13) & 0xff) << 22;
+        let g = ((t * 11 + 29) & 0xff) << 12;
+        let b = ((t * 17 + 43) & 0xff) << 2;
+        regs.lut[(ODSY_GAMMA_BASE + t) as usize] = r | g | b;
+    }
+
+    let fb = Surface::new(RGBA_MODE[0], 16, 4);
+    let wid = Surface::new(WID_BASE, 16, 1);
+    let mem = p.cpu.ptr();
+    // RGB10 pixels with identical top 8 bits (0) but distinct bottom 2 bits: 0, 1, 2, 3.
+    let rgb10_samples: [(u32, u32, u32); 4] = [(0, 1, 2), (1, 2, 3), (2, 3, 0), (0x3fd, 0x3fe, 0x3ff)];
+    for (x, &(r10, g10, b10)) in rgb10_samples.iter().enumerate() {
+        let packed = (r10 << 22) | (g10 << 12) | (b10 << 2) | 3;
+        mem.store(fb.offset(x as u32, 0), 4, packed as u64);
+        mem.store(wid.offset(x as u32, 0), 1, 1 << ODSY_DID_MAIN_SHIFT);
+    }
+    // RGB12 lane pixels covering all three piecewise ranges (<0x200, 0x200..0x400, >=0x400).
+    let rgb12_samples: [[u16; 4]; 4] = [
+        [0x000, 0x001, 0x002, 0xfff],
+        [0x003, 0x007, 0x1ff, 0xfff],
+        [0x200, 0x202, 0x3fe, 0xfff],
+        [0x400, 0x804, 0xffc, 0xfff],
+    ];
+    for (x, &lanes) in rgb12_samples.iter().enumerate() {
+        mem.store(fb.offset(x as u32, 1), 6, lanes_value(lanes));
+        mem.store(wid.offset(x as u32, 1), 1, 2 << ODSY_DID_MAIN_SHIFT);
+    }
+    p.gpu.write_words(0, p.cpu.words_mut());
+
+    let frame = Frame::snapshot(&regs, 0).expect("a frame");
+    let mut cpu_out = vec![0u32; 32 * 16];
+    frame.compose(mem, &regs, &mut cpu_out, 32, 16);
+    let mut gpu_out = vec![0u32; 32 * 16];
+    scan.run(&frame, &regs, 32, 16, &mut gpu_out).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(cpu_out, gpu_out, "CPU and GPU scanout disagree on RGB10/RGB12 gamma");
+
+    // Verify sub-8-bit channels actually reached distinct gamma ramp entries.
+    let expect_gamma = |r12: u32, g12: u32, b12: u32| {
+        let lr = regs.lut_rgb(ODSY_GAMMA_BASE + gamma12_index(r12)) & 0x00ff_0000;
+        let lg = regs.lut_rgb(ODSY_GAMMA_BASE + gamma12_index(g12)) & 0x0000_ff00;
+        let lb = regs.lut_rgb(ODSY_GAMMA_BASE + gamma12_index(b12)) & 0x0000_00ff;
+        lr | lg | lb
+    };
+    for (x, &(r10, g10, b10)) in rgb10_samples.iter().enumerate() {
+        let w10 = |c: u32| (c << 2) | (c >> 8);
+        let want = expect_gamma(w10(r10), w10(g10), w10(b10));
+        assert_eq!(cpu_out[x], want, "RGB10 pixel {x}");
+        assert_eq!(frame.pixel(mem, x as u32, 0), want, "RGB10 Frame::pixel {x}");
+    }
+    assert_ne!(cpu_out[0], cpu_out[1], "RGB10 low 2 bits must not collapse");
+    for (x, &lanes) in rgb12_samples.iter().enumerate() {
+        let want = expect_gamma(lanes[0] as u32, lanes[1] as u32, lanes[2] as u32);
+        assert_eq!(cpu_out[32 + x], want, "RGB12 pixel {x}");
+        assert_eq!(frame.pixel(mem, x as u32, 1), want, "RGB12 Frame::pixel {x}");
+    }
+    assert_ne!(cpu_out[32], cpu_out[33], "RGB12 low 4 bits must not collapse");
+}
+
+/// Zoomed `GL_COLOR_INDEX` draws sample a 2-byte `FIELD_ONE` (format index 10)
+/// scratch texture in colour-index mode (`index = true`), delivering the exact
+/// 12-bit index through `glIndexMask` identically on CPU and GPU.
+#[test]
+fn zoomed_color_index_texture_draw_matches_cpu() {
+    use super::super::consts::{tex, write};
+    use super::super::vram::Surface;
+
+    let Some(gpu) = gpu() else { return };
+    let mut rng = Lcg(902);
+    // 2-byte colour-index destination window (`index16`).
+    let pixel_mode = [RGBA_MODE[0], RGBA_MODE[1], 0x8_65d0, 0];
+    let mut p = Pair::new(&gpu, &mut rng, &pixel_mode);
+
+    // 4x4 class-17 index scratch texture at TEX_BASE_UNITS (2-byte pixels, pitch 2 tiles).
+    const TEX_BASE_UNITS: u32 = 0x2000;
+    let src_surf = Surface::new(TEX_BASE_UNITS, 2, 1);
+    let indices: [u32; 16] = [
+        0x000, 0x001, 0x0ff, 0x100, 0x123, 0x456, 0x789, 0xabc,
+        0xdef, 0xf00, 0x0f0, 0x00f, 0x807, 0x555, 0xaaa, 0xfff,
+    ];
+    for y in 0..4u32 {
+        for x in 0..4u32 {
+            p.cpu.ptr().store(src_surf.offset(x, y), 2, indices[(y * 4 + x) as usize] as u64);
+        }
+    }
+    p.gpu.write_words(0, p.cpu.words_mut());
+
+    // Format index 10 (L12 -> 2B FIELD_ONE), 2D 4x4 (log2=2,2), NEAREST, CLAMP_TO_EDGE, REPLACE.
+    let mut r = TexRegs::default();
+    r.path = tex::MODE_2D;
+    r.sampler[0] = (2 << 10) | (2 << 5);
+    r.sampler[4] = (2 << 23) | (1 << 12) | (1 << 10); // CLASS_LUMINANCE, clamp-to-edge, nearest
+    r.env[0] = 1; // ENV_REPLACE
+    r.levels[0] = TEX_BASE_UNITS;
+    r.levels[1] = (10 << 20) | 2; // format index 10, pitch 2
+    let l = Latch::of(&r);
+
+    // Draw a 3x zoomed quad (12x12) over window pixels (16..28, 16..28), first unmasked, then masked.
+    for (mask, y_off) in [(write::INDEX_MASK, 16.0f32), (0x807, 40.0f32)] {
+        let d = DrawState {
+            words: BackendWords { write_mask: mask, draw_mask: 3, ..Default::default() },
+            index: true,
+            tex: Some(Box::new((r.clone(), l.clone()))),
+            ..DrawState::plain()
+        };
+        let qv = |x: f32, y: f32, s: f32, t: f32| RasterVertex {
+            x: (x * 256.0) as i64,
+            y: (y * 256.0) as i64,
+            z: 0.5,
+            depth_w: 1.0,
+            inv_w: 1.0,
+            rgba: [0.0, 0.0, 0.0, 1.0],
+            tex: [s as f64, t as f64, 0.0, 1.0],
+            ..Default::default()
+        };
+        let (x0, y0, x1, y1) = (16.0, y_off, 28.0, y_off + 12.0);
+        let quad = [qv(x0, y0, 0.0, 0.0), qv(x1, y0, 1.0, 0.0), qv(x1, y1, 1.0, 1.0), qv(x0, y1, 0.0, 1.0)];
+        let tri_of = |a: RasterVertex, b: RasterVertex, c: RasterVertex| {
+            let v = [a, b, c];
+            let area = v[0].edge(&v[1], v[2].x, v[2].y);
+            Tri {
+                tri: Triangle::setup(v.map(|r| (r.x, r.y)), v.map(|r| r.z), v.map(|r| r.depth_w), area, true),
+                live: std::ptr::null(),
+                rgba12: [[0, 0, 0, fixed::MAX]; 3],
+                flat12: [0, 0, 0, fixed::MAX],
+                spec12: [[0; 3]; 3],
+                flat_spec12: [0; 3],
+                smooth: false,
+                tex: TriTex::setup(&v.map(|r| [r.tex[0], r.tex[1], 0.0, 1.0]), [false, false]),
+                inv_w: [1.0; 3],
+                clip: [[0.0; 6]; 3],
+                planes: false,
+            }
+        };
+        let t0 = tri_of(quad[0], quad[1], quad[2]);
+        let t1 = tri_of(quad[0], quad[2], quad[3]);
+        draw(&mut p, &d, false, &[t0, t1]);
+        // Check that unmasked pixels landed with the exact 12-bit source index.
+        if mask == write::INDEX_MASK {
+            let planes = p.planes();
+            for sy in 0..4usize {
+                for sx in 0..4usize {
+                    let px = p.ox + 16 + (sx * 3 + 1) as i32;
+                    let py = p.oy + 16 + (sy * 3 + 1) as i32;
+                    assert_eq!(planes.colour[0].load_word(px, py), Some(indices[sy * 4 + sx]), "zoomed index ({sx},{sy})");
+                }
+            }
+        }
+    }
+    p.check("zoomed COLOR_INDEX texture draw");
+}
+
+/// Mode 1 (`0x3e00`/`0x3e10`) and Mode 2 (`0x042` + `0x005` bit 6) pixel-map
+/// LUTs on `copy_block` (`0x2031`), plus `glIndexMask` (`0x052` bits 11:0) on
+/// both `copy_block` and `paint_pixel`, match bit-for-bit between CPU and GPU.
+#[test]
+fn pixel_map_luts_and_index_mask_match_cpu_and_gpu() {
+    use super::super::board::Board;
+    use super::super::clip::ClipRect;
+    use super::super::consts::{reg, tex, write};
+    use super::super::field::{Codec, Field, FIELD_FOUR, FIELD_INDEX};
+    use super::super::gfx_display::RasterUnit;
+    use super::super::vram::Surface;
+
+    if gpu().is_none() {
+        return;
+    }
+    let make_board = |unit: RasterUnit| -> Box<Board> {
+        let mut b = Board::new("v12", 11).unwrap();
+        b.allocate().unwrap();
+        if unit == RasterUnit::Wgpu {
+            b.enable_gpu(&iris_display::wgpu::GpuOptions::default()).unwrap();
+        }
+        b.win.clip_rect[0] = ClipRect { x0: 0, y0: 0, x1: 255, y1: 255 };
+        b.win.clip_kept = 1;
+        b.draw_mask = 1;
+        b
+    };
+
+    let mut cpu = make_board(RasterUnit::Cpu);
+    let mut wgpu_b = make_board(RasterUnit::Wgpu);
+
+    // Write Mode 2 4096-entry LUT at VRAM unit base 0x4000 (256x16x8B surface)
+    // using the exact texel bijection from ignore/odsy pixel-paths.md.
+    const LUT2_BASE: u32 = 0x4000;
+    const SRC_RGBA_BASE: u32 = 0x1000;
+    const SRC_IDX_BASE: u32 = 0x1800;
+    const DST_RGBA_BASE: u32 = 0x2000;
+    const DST_IDX_BASE: u32 = 0x2800;
+
+    let populate = |b: &mut Board| {
+        let mem = b.vram.ptr();
+        let lut_surf = Surface::new(LUT2_BASE, 16, 3);
+        for entry in 0..4096u32 {
+            let lanes12 = [
+                ((entry * 5 + 17) & 0xfff),
+                ((entry * 13 + 73) & 0xfff),
+                ((entry * 29 + 191) & 0xfff),
+                ((entry * 3 + 0x800) & 0xfff),
+            ];
+            for lane in 0..4u32 {
+                let tx = (((entry >> 7) & 0xf) << 4) | (((entry >> 2) & 7) << 1) | (lane & 1);
+                let tr = (((entry >> 5) & 3) << 2) | (((entry >> 11) & 1) << 1) | ((lane >> 1) & 1);
+                let tc = entry & 3;
+                mem.store(lut_surf.offset(tx, tr) + 2 * tc as u64, 2, ((lanes12[lane as usize] << 4) & 0xffff) as u64);
+            }
+        }
+        let src_rgba = Surface::new(SRC_RGBA_BASE, 2, 2);
+        let src_idx = Surface::new(SRC_IDX_BASE, 2, 1);
+        for y in 0..4u32 {
+            for x in 0..4u32 {
+                let i = y * 4 + x;
+                let rgba = ((i * 17) << 24) | (((i * 23 + 11) & 0xff) << 16) | (((i * 31 + 5) & 0xff) << 8) | ((i * 13 + 7) & 0xff);
+                mem.store(src_rgba.offset(x, y), 4, rgba as u64);
+                let idx = (i * 257 + 0x15) & 0xfff;
+                mem.store(src_idx.offset(x, y), 2, idx as u64);
+            }
+        }
+        // Seed destination index buffer with 0x5a5 so masked writes visibly preserve unmasked bits.
+        let dst_idx = Surface::new(DST_IDX_BASE, 2, 1);
+        for y in 0..8u32 {
+            for x in 0..8u32 {
+                mem.store(dst_idx.offset(x, y), 2, 0x5a5);
+            }
+        }
+        // Load Mode 1 256-entry colour table.
+        for i in 0..256usize {
+            let r12 = ((255 - i) as u32) << 4;
+            let g12 = (((i * 3 + 7) & 0xff) as u32) << 4;
+            let b12 = (((i ^ 0x5a) & 0xff) as u32) << 4;
+            let a12 = (((i + 0x40) & 0xff) as u32) << 4;
+            let t = b.tex_mut();
+            t.colour_table[0][i] = (r12 << 12) | g12;
+            t.colour_table[1][i] = (b12 << 12) | a12;
+        }
+    };
+    populate(&mut cpu);
+    populate(&mut wgpu_b);
+
+    let run_ops = |b: &mut Board| {
+        let do_copy = |b: &mut Board, ops: [u32; 8]| {
+            b.cmd.operand[..8].copy_from_slice(&ops);
+            b.copy_block();
+        };
+
+        // 1) Mode 1 (256-entry colour table) copy: RGBA8 memory -> RGBA8 memory, transform bit 27 set.
+        b.pixel_mode = [DST_RGBA_BASE, 2, 0x0800_24d0, 0];
+        b.tex_mut().sampler[4] = (6 << 20) | 1; // RGBA colour table enabled
+        do_copy(b, [
+            SRC_RGBA_BASE,
+            0,
+            (2 << 16) | 2,
+            (4 << 16) | 4,
+            (1 << 16) | (1 << 13) | 0x42, // 4B pixel, 4B field, RGBA8
+            DST_RGBA_BASE,
+            0,
+            (1 << 27) | (1 << 16) | (1 << 13) | 0x4b,
+        ]);
+        b.tex_mut().sampler[4] = 0;
+
+        // 2) Mode 2 (4096-entry 0x042 VRAM table): COLOR_INDEX scratch (0x08 / FIELD_ONE) -> RGBA8 at (8, 0).
+        b.pixel_map_lut = [LUT2_BASE, 6];
+        b.tex_mut().path = tex::MODE_PIXEL_MAP_LUT;
+        do_copy(b, [
+            SRC_IDX_BASE,
+            0,
+            (2 << 16) | 2,
+            (4 << 16) | 4,
+            0x08, // 2B pixel, 2B field, FIELD_ONE (class 17 index scratch)
+            DST_RGBA_BASE,
+            8,
+            (1 << 27) | (1 << 16) | (1 << 13) | 0x4b,
+        ]);
+
+        // 3) Mode 2 (4096-entry 0x042 VRAM table): COLOR_INDEX scratch (0x71 / FIELD_INDEX) -> 12-bit index drawable under glIndexMask = 0x807.
+        b.pixel_mode = [DST_IDX_BASE, 2, 0x0008_0400, 0]; // 2B index surface
+        b.draw_word = DST_IDX_BASE;
+        b.gl_write_mask = (b.gl_write_mask & !write::INDEX_MASK) | 0x807;
+        do_copy(b, [
+            SRC_IDX_BASE,
+            0,
+            (2 << 16) | 2,
+            (4 << 16) | 4,
+            0x71, // 2B pixel, 2B field, FIELD_INDEX
+            super::super::vram::DRAWABLE | 0x10,
+            0,
+            (1 << 27) | 0x01, // transform + WRITE_FORMAT_COLOR_INDEX
+        ]);
+
+        // 4) Raw COLOR_INDEX copy into index drawable at (4, 0) under glIndexMask = 0x0f0.
+        b.tex_mut().path = 0;
+        b.gl_write_mask = (b.gl_write_mask & !write::INDEX_MASK) | 0x0f0;
+        do_copy(b, [
+            SRC_IDX_BASE,
+            0,
+            (2 << 16) | 2,
+            (4 << 16) | 4,
+            0x71,
+            super::super::vram::DRAWABLE | 0x10,
+            4,
+            0x01, // raw index copy
+        ]);
+
+        // 5) paint_pixel into index drawable at (0..4, 4) under glIndexMask = 0xf03.
+        b.gl_write_mask = (b.gl_write_mask & !write::INDEX_MASK) | 0xf03;
+        for x in 0..4i64 {
+            b.paint_pixel(x, 4, 0xabc);
+        }
+        // Force a reg::PIXEL_MAP_LUT command write path check too.
+        b.cmd.operand[0] = 0x1234;
+        b.cmd.operand[1] = 6;
+        b.cmd_dispatch(reg::PIXEL_MAP_LUT);
+        assert_eq!(b.pixel_map_lut, [0x1234, 6]);
+    };
+
+    run_ops(&mut cpu);
+    run_ops(&mut wgpu_b);
+    wgpu_b.gpu_sync_for(Observation::Validation);
+
+    // Compare RGBA8 destination (Mode 1 at x=0..4, Mode 2 at x=8..12).
+    let dst_rgba = Surface::new(DST_RGBA_BASE, 2, 2);
+    let f_rgba = Field { at: 0, codec: Codec::Texel { bytes: 4, field: FIELD_FOUR } };
+    for y in 0..4u32 {
+        for x in (0..4u32).chain(8..12u32) {
+            let cw = f_rgba.load(cpu.vram.ptr().load(dst_rgba.offset(x, y), 4));
+            let gw = f_rgba.load(wgpu_b.vram.ptr().load(dst_rgba.offset(x, y), 4));
+            assert_eq!(cw, gw, "RGBA8 mismatch at ({x},{y}): cpu {cw:#010x} gpu {gw:#010x}");
+            assert_ne!(cw, 0, "expected non-zero LUT output at ({x},{y})");
+        }
+    }
+    // Compare 12-bit index destination (Mode 2 + mask at x=0..4 y=0..4, raw + mask at x=4..8 y=0..4, paint_pixel + mask at x=0..4 y=4).
+    let dst_idx = Surface::new(DST_IDX_BASE, 2, 1);
+    let f_idx = Field { at: 0, codec: Codec::Texel { bytes: 2, field: FIELD_INDEX } };
+    for y in 0..5u32 {
+        for x in 0..8u32 {
+            let cw = f_idx.load(cpu.vram.ptr().load(dst_idx.offset(x, y), 2));
+            let gw = f_idx.load(wgpu_b.vram.ptr().load(dst_idx.offset(x, y), 2));
+            assert_eq!(cw, gw, "index mismatch at ({x},{y}): cpu {cw:#05x} gpu {gw:#05x}");
+        }
+    }
+    // Verify paint_pixel masked 0xabc into seeded 0x5a5 under 0xf03 -> (0x5a5 & !0xf03) | (0xabc & 0xf03) = 0xaa4.
+    assert_eq!(f_idx.load(cpu.vram.ptr().load(dst_idx.offset(0, 4), 2)), (0x5a5 & !0xf03) | (0xabc & 0xf03));
 }

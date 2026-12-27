@@ -31,7 +31,7 @@ fn with_unit<R>(s: &mut Board, f: impl FnOnce(&Unit) -> R) -> R {
     let mem = s.vram.ptr();
     // SAFETY: issued above and released below.
     let d = unsafe { &*st };
-    let r = f(&Unit { regs: &d.tex, latch: &d.latch, mem });
+    let r = f(&Unit { regs: &d.tex, latch: &d.latch, mem, index_mode: false });
     unsafe { DrawState::release(st) };
     r
 }

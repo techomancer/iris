@@ -514,6 +514,9 @@ impl Board {
                 let n = t.offset.len();
                 t.offset.copy_from_slice(&op[..n]);
             }
+            reg::PIXEL_MAP_LUT => {
+                self.pixel_map_lut = [self.cmd.operand[0], self.cmd.operand[1]];
+            }
             reg::POST_FILTER_DEFAULT => {
                 self.cmd_unimplemented(tag);
             }
@@ -761,15 +764,15 @@ impl Board {
             reg::LINE_STIPPLE => {
                 let n = self.stream.line_stipple.len();
                 self.stream.line_stipple.copy_from_slice(&self.cmd.operand[..n]);
-                if self.stream.line_stipple[line::STIPPLE_CONTROL] != line::STIPPLE_CONTROL_32
-                    && (self.stream.line_stipple[line::STIPPLE_CONTROL] & !0xffu32) != 0
+                let ctrl = self.stream.line_stipple[line::STIPPLE_CONTROL];
+                if (ctrl & !(0xffu32 | line::STIPPLE_X_MODE | line::STIPPLE_OPAQUE)) != 0
                     && !self.diag.line_stipple_reported
                 {
                     self.diag.line_stipple_reported = true;
                     crate::dlog!(
                         LogModule::Odyssey,
                         "sgi-odyssey: line stipple control {:#x} has unclassified high bits",
-                        self.stream.line_stipple[line::STIPPLE_CONTROL]
+                        ctrl
                     );
                 }
             }

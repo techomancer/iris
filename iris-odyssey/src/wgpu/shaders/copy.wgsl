@@ -27,6 +27,14 @@ const COPY_SELECT_B: u32 = 128u;
 // A raw store under byte masks (the X server's window-id copies).
 const COPY_BYTE_MASKS: u32 = 256u;
 const COPY_SELECT_FRONT: u32 = 512u;
+// Mode 1 (256-entry 0x3e00/0x3e10) and Mode 2 (4096-entry 0x042 VRAM) LUTs.
+const COPY_LUT1_RGB: u32 = 1024u;
+const COPY_LUT1_ALPHA: u32 = 2048u;
+const COPY_LUT2: u32 = 4096u;
+const COPY_LUT2_SRC_INDEX: u32 = 8192u;
+const COPY_LUT2_DST_INDEX: u32 = 16384u;
+// Index-plane write enable (block 0x052 bits 11:0) on an index window.
+const COPY_INDEX_MASK: u32 = 32768u;
 
 const ID_COMPARE_ENABLE: u32 = 1u << 16u;
 const ID_COMPARE_MASK_SHIFT: u32 = 8u;
@@ -42,11 +50,13 @@ struct CopyOp {
     geo2: vec4<i32>,
     // clip rectangles kept, the id compare word, the byte mask low and high
     misc: vec4<u32>,
-    // the destination plane's width
+    // destination plane width, index mask, Mode 2 LUT VRAM byte base, pad
     misc2: vec4<u32>,
     clip: array<vec4<i32>, 4>,
     // scale and bias for R, G, B, A, signed 3.12: (sR, bR, sG, bG), (sB, bB, sA, bA)
     sb: array<vec4<i32>, 2>,
+    // Mode 1 256-entry colour table: 0..64 plane 0 (R[23:12]|G[11:0]), 64..128 plane 1 (B[23:12]|A[11:0])
+    colour_table: array<vec4<u32>, 128>,
 }
 
 @group(0) @binding(0) var<uniform> op: CopyOp;
@@ -151,6 +161,56 @@ fn filter_word(word: u32) -> u32 {
     return out;
 }
 
+// Mode 1 pixel-map LUT (256-entry colour table 0x3e00/0x3e10).
+fn lut1_entry(plane: u32, idx: u32) -> u32 {
+    let flat = plane * 256u + (idx & 0xffu);
+    return op.colour_table[flat >> 2u][flat & 3u];
+}
+
+fn lut1_word(w: u32, f: u32) -> u32 {
+    let rgb = (f & COPY_LUT1_RGB) != 0u;
+    let alpha = (f & COPY_LUT1_ALPHA) != 0u;
+    let r = select((w >> 24u) & 0xffu, ((lut1_entry(0u, w >> 24u) >> 12u) & 0xfffu) >> 4u, rgb);
+    let g = select((w >> 16u) & 0xffu, (lut1_entry(0u, w >> 16u) & 0xfffu) >> 4u, rgb);
+    let b = select((w >> 8u) & 0xffu, ((lut1_entry(1u, w >> 8u) >> 12u) & 0xfffu) >> 4u, rgb);
+    let a = select(w & 0xffu, (lut1_entry(1u, w) & 0xfffu) >> 4u, alpha);
+    return (r << 24u) | (g << 16u) | (b << 8u) | a;
+}
+
+// Mode 2 pixel-map LUT (4096-entry 256x16x8B VRAM table, block 0x042).
+fn lut2_lookup(entry: u32, lane: u32) -> u32 {
+    let idx = entry & 0xfffu;
+    let tx = (((idx >> 7u) & 0xfu) << 4u) | (((idx >> 2u) & 7u) << 1u) | (lane & 1u);
+    let tr = (((idx >> 5u) & 3u) << 2u) | (((idx >> 11u) & 1u) << 1u) | ((lane >> 1u) & 1u);
+    let tc = idx & 3u;
+    let tile = (tr >> 4u) * 16u + (tx >> 4u);
+    let addr = op.misc2.z + (((tile << 8u) | ((tr & 15u) << 4u) | (tx & 15u)) << 3u) + 2u * tc;
+    let half = vram_load(addr, 2u);
+    return (half >> 4u) & 0xfffu;
+}
+
+fn lut2_word(w: u32, f: u32) -> u32 {
+    if (f & COPY_LUT2_SRC_INDEX) != 0u {
+        let idx = w & 0xfffu;
+        if (f & COPY_LUT2_DST_INDEX) != 0u {
+            return lut2_lookup(idx, 0u);
+        }
+        let r = lut2_lookup(idx, 0u) >> 4u;
+        let g = lut2_lookup(idx, 1u) >> 4u;
+        let b = lut2_lookup(idx, 2u) >> 4u;
+        let a = lut2_lookup(idx, 3u) >> 4u;
+        return (r << 24u) | (g << 16u) | (b << 8u) | a;
+    }
+    var out = 0u;
+    for (var lane = 0u; lane < 4u; lane++) {
+        let ch = (w >> (24u - 8u * lane)) & 0xffu;
+        let idx = (ch << 4u) | (ch >> 4u);
+        let v8 = lut2_lookup(idx, lane) >> 4u;
+        out |= v8 << (24u - 8u * lane);
+    }
+    return out;
+}
+
 @compute @workgroup_size(64)
 fn gather(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = u32(op.geo.x);
@@ -210,6 +270,10 @@ fn scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
             let m = vec2<u32>(op.misc.z, op.misc.w);
             let old = vram_load64(a, n);
             vram_store64(a, n, (old & ~m) | (r & m));
+        } else if (f & COPY_INDEX_MASK) != 0u {
+            let m = vec2<u32>(op.misc2.y, 0u);
+            let old = vram_load64(a, n);
+            vram_store64(a, n, (old & ~m) | (r & m));
         } else {
             vram_store64(a, n, r);
         }
@@ -218,6 +282,20 @@ fn scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
     var word = r.x;
     if (f & COPY_FILTER) != 0u {
         word = filter_word(word);
+    }
+    if (f & COPY_LUT2) != 0u {
+        word = lut2_word(word, f);
+    } else if (f & (COPY_LUT1_RGB | COPY_LUT1_ALPHA)) != 0u {
+        word = lut1_word(word, f);
+    }
+    if (f & COPY_INDEX_MASK) != 0u {
+        let old = view_load(d, x, y);
+        if !old.ok {
+            return;
+        }
+        let im = op.misc2.y;
+        view_store(d, x, y, (old.v & ~im) | (word & im));
+        return;
     }
     view_store(d, x, y, word);
 }

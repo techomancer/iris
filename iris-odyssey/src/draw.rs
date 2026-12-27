@@ -7,7 +7,7 @@
 use super::depth_word::word_for_fraction;
 use super::pipe::backend::{widen8, BackendState, DestMem};
 use super::view::{Kind, MAX_DIM};
-use super::field::{Codec, Layout};
+use super::field::{Codec, Layout, FIELD_INDEX};
 use super::vram::Format;
 use super::bits::{be16, be32};
 use crate::devlog::LogModule;
@@ -89,7 +89,8 @@ impl Board {
     }
 
     /// Store field b of the destination. A byte field (the window-id
-    /// buffer's id and overlay bytes) is stored under the plane mask.
+    /// buffer's id and overlay bytes) is stored under the plane mask; a
+    /// colour-index field honours block 0x052 bits 11:0 (`glIndexMask`).
     pub fn buffer_store(&mut self, b: u32, x: i64, y: i64, word: u32) {
         if self.gpu_blit_buffers(1 << (b & 1), x, y, word, None, u32::MAX, 0) {
             return;
@@ -101,6 +102,15 @@ impl Board {
                 rows.store1(x as i32, y as i32, (old & !mask) | (word as u8 & mask));
             }
             return;
+        }
+        if matches!(rows.v.kind, Kind::Coded(Codec::Texel { field: FIELD_INDEX, .. })) {
+            let im = self.gl_write_mask & write::INDEX_MASK;
+            if im != write::INDEX_MASK {
+                if let Some(old) = rows.load_word(x as i32, y as i32) {
+                    rows.store_word(x as i32, y as i32, (old & !im) | (word & im));
+                }
+                return;
+            }
         }
         rows.store_word(x as i32, y as i32, word);
     }
@@ -294,13 +304,18 @@ impl Board {
             return true;
         };
         let plane_mask = (self.plane_write_mask >> ODSY_PLANE_MASK_SHIFT) as u8;
+        let index_mask = self.gl_write_mask & write::INDEX_MASK;
         self.raster.run_now(|ctx| {
             let g = ctx.gpu.as_mut().expect("the unit");
             for b in 0..ODSY_BUFFERS {
                 if buffers & (1u32 << b) == 0 {
                     continue;
                 }
-                let mask = if planes.colour[b as usize].v.kind == Kind::Byte { plane_mask as u32 } else { u32::MAX };
+                let mask = match planes.colour[b as usize].v.kind {
+                    Kind::Byte => plane_mask as u32,
+                    Kind::Coded(Codec::Texel { field: FIELD_INDEX, .. }) if index_mask != write::INDEX_MASK => index_mask,
+                    _ => u32::MAX,
+                };
                 let key = super::gpu_unit::BlitKey { mask, op: op.map_or(0, |o| 0x100 | o as u32), and, or, ..super::gpu_unit::BlitKey::store(b, mask) };
                 g.blit_pixel(&slot, &key, x as i32, y as i32, pixel);
                 mirror_byte_store(&planes.colour[b as usize], x, y, pixel, &key);
@@ -1166,7 +1181,8 @@ impl Board {
                     continue;
                 }
                 for (pair, half) in px.as_chunks_mut::<2>().0.iter_mut().zip(&halves[..comps]) {
-                    pair.copy_from_slice(&half.to_be_bytes());
+                    let h = if self.image.swap { half.swap_bytes() } else { *half };
+                    pair.copy_from_slice(&h.to_be_bytes());
                 }
                 let row = self.image.cur_y;
 

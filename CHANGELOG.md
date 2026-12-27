@@ -157,6 +157,21 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 ### Graphics
 
+- VPro direct DMA uploads of 16-bit packed textures such as `GL_RGB5_A1` / `GL_UNSIGNED_SHORT_5_5_5_1` now land
+  with the right packing instead of being dropped, fixing black walls and corrupted textures in `ioquake3` with
+  pre-baked lightmaps. Octane, Fuel, Tezro and the other VPro machines.
+- VPro graphics alignment with latest hardware findings: DirectColor 24 scanout (`0x1900`), Mode 1 (`0x3e00`/`0x3e10`)
+  and Mode 2 (`0x042` 4096-entry) pixel-map LUTs on copies, `glIndexMask` on image writes and copies, zoomed
+  `GL_COLOR_INDEX` draws, full 10-/12-bit gamma scanout and resolutions up to 2048×2048 (including 1920×1200 modes),
+  full PB&J I2C controller state and clock-part readback, PB&J `0x2701` no-option status and `0x2601`→`0x26c0` DAC
+  comparator, the patch 4103/4104 command window (`+0x120000`), BUZZ A (`v6`/`v8`) clock-part strap nibble, single-retrace
+  gating on two-field modes, 3D mipmap fallback to level 0, and post-filter texture colour-table format decoding —
+  all with CPU and wgpu parity. Octane, Fuel, Tezro and the other VPro machines.
+- VPro GPU-rasterized 3D workloads and MIPS JIT v2 page transitions are faster (about 22–29% lower render-thread
+  frame time in `ioquake3` on Octane VPro with `--raster wgpu`). Octane and other VPro / JIT v2 machines.
+- Fixed a race on VPro `--raster wgpu` where a waiting MMIO read or write could enter `GpuRaster::flush` while the
+  board thread was still finishing its slice, causing wrong texture bindings and dropped quads in `ioquake3` and other
+  GL apps. Octane, Fuel, Tezro and the other VPro machines.
 - IMPACT block fills and VPro drawing are faster on small hosts: fills store whole tile rows at once instead of a
   pixel at a time, and the VPro raster setup does less work per quad. Octane, Indigo2 and the other IMPACT/VPro machines.
 - IMPACT textured drawing is faster in both the raster JIT and the interpreter: the JIT steps its colour and

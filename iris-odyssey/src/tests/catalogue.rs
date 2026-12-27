@@ -117,8 +117,8 @@ fn each_profile_presents_its_own_identity_and_memory_word() {
     for (product, identity, memory) in [
         ("v12", IDENTITY_DEFAULT, 0xa100_0000),
         ("v10", IDENTITY_DEFAULT, 0x0100_0000),
-        ("v8", 0x2c01_3047, 0xa100_0000),
-        ("v6", 0x2c01_3047, 0x0100_0000),
+        ("v8", 0x2c01_3047, 0xa000_0000),
+        ("v6", 0x2c01_3047, 0x0000_0000),
     ] {
         let (mut s, _) = board(product);
         assert_eq!(reg_read(&mut s, IDENTITY), identity, "{product}");
@@ -151,9 +151,9 @@ fn the_v12_memory_word_decodes_to_four_banks_and_latency_three() {
 fn every_profile_answers_back_end_version_one_and_ignores_a_write() {
     for product in ["v12", "v10", "v8", "v6"] {
         let (mut s, _) = board(product);
-        assert_eq!(s.mmio_read(backend::VERSION, 4), 1, "{product}");
+        assert_eq!(s.mmio_read(backend::VERSION, 4), (1 | backend::VERSION_NO_OPTION) as u64, "{product}");
         s.mmio_write(backend::VERSION, 0, 4);
-        assert_eq!(s.mmio_read(backend::VERSION, 4), 1, "{product}");
+        assert_eq!(s.mmio_read(backend::VERSION, 4), (1 | backend::VERSION_NO_OPTION) as u64, "{product}");
     }
 }
 

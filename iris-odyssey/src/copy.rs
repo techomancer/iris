@@ -54,15 +54,15 @@
 //! address is not tested: the X server's window moves copy outside the clip
 //! rectangles in force (traced), as screen-to-screen copies do.
 
-use super::gpu_unit::{CopyOp, CopySelect, CopyWindow};
+use super::gpu_unit::{CopyLut, CopyOp, CopySelect, CopyWindow};
 use super::pipe::backend::{widen8, DestMem};
 use super::pipe::ring::BackQuad;
 use super::bits::sextract32;
 use super::board::Board;
-use super::consts::{tex, ODSY_DID_MAIN_SHIFT, ODSY_PLANE_MASK_SHIFT};
+use super::consts::{tex, write, ODSY_DID_MAIN_SHIFT, ODSY_PLANE_MASK_SHIFT};
 use super::field::{Codec, Field, Layout, FIELD_FOUR, FIELD_INDEX, FIELD_ONE, FIELD_PACKED, FIELD_TWO};
 use super::view::{Rows, View, MAX_DIM};
-use super::vram::{Format, Surface, ADDR_MASK, DRAWABLE, PITCH_MASK};
+use super::vram::{Format, Surface, VramPtr, ADDR_MASK, DRAWABLE, PITCH_MASK, UNIT};
 
 /// One rectangle of a copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,28 +92,35 @@ const WRITE_FORMAT_MASK: u32 = 0x1f;
 const WRITE_FORMAT_COLOR_INDEX: u32 = 1;
 /// Word 7 bit 27.
 const COPY_TRANSFORM: u32 = 1 << 27;
-/// Word 7's write format RGBA (bits 4:0) and its type US_4_4_4_4 (bits 8:5).
+/// Word 7's write formats for RGBA-family packed types (bits 4:0) and packed type codes (bits 8:5).
 const WRITE_FORMAT_RGBA: u32 = 0xb;
+const WRITE_FORMAT_ABGR: u32 = 0xc;
+const WRITE_FORMAT_BGRA_REV: u32 = 0x10;
+const WRITE_FORMAT_BGRA: u32 = 0x11;
 const WRITE_TYPE_SHIFT: u32 = 5;
 const WRITE_TYPE_MASK: u32 = 0xf;
 const WRITE_TYPE_US_4444: u32 = 6;
+const WRITE_TYPE_US_5551: u32 = 7;
+const WRITE_TYPE_UI_10_10_10_2: u32 = 8;
 
 /// How the board stores into a colour field of `bytes` bytes, by the write
 /// format and type in the low bits of `word` (a copy's word 7, a DMA
 /// header's control word), where they name the packing whole: a colour
-/// index, or RGBA as 4:4:4:4 in 2 bytes. The library picks the write pair
-/// from the destination's pixel class (`ignore/odsy`,
-/// devices/buzz/pixel-paths.md, the host-to-board table), so it names the
-/// field as the window holds it. The selected pixel mode can belong to
-/// another window by then (traced, Icon Catalog on a 12-bit visual): the X
-/// server puts its 8-bit tab strip with a 4:4:4:4 window's mode still
-/// selected, and its scroll copies (read 4:4:4:4, write RGBA/US_4_4_4_4)
-/// come with an index mode selected. None leaves the packing to the mode.
+/// index, 4:4:4:4 or 5:5:5:1 in 2 bytes, or 10:10:10:2 in 4 bytes. The
+/// library picks the write pair from the destination's pixel class
+/// (`ignore/odsy`, devices/buzz/pixel-paths.md, the host-to-board table), so
+/// it names the field as the window or texture level holds it. The selected
+/// pixel mode can belong to another window or level by then (traced: Icon
+/// Catalog on a 12-bit visual; ioquake3's direct-DMA RGB5_A1 baked pages).
+/// None leaves the packing to the mode.
 pub(super) fn write_codec(bytes: u8, word: u32) -> Option<Codec> {
     let (format, kind) = (word & WRITE_FORMAT_MASK, (word >> WRITE_TYPE_SHIFT) & WRITE_TYPE_MASK);
+    let rgba_order = matches!(format, WRITE_FORMAT_RGBA | WRITE_FORMAT_ABGR | WRITE_FORMAT_BGRA_REV | WRITE_FORMAT_BGRA);
     match (bytes, format, kind) {
         (2 | 4, WRITE_FORMAT_COLOR_INDEX, _) => Some(Codec::Texel { bytes, field: FIELD_INDEX }),
-        (2, WRITE_FORMAT_RGBA, WRITE_TYPE_US_4444) => Some(Codec::Texel { bytes: 2, field: FIELD_FOUR }),
+        (2, _, WRITE_TYPE_US_4444) if rgba_order => Some(Codec::Texel { bytes: 2, field: FIELD_FOUR }),
+        (2, _, WRITE_TYPE_US_5551) if rgba_order => Some(Codec::Texel { bytes: 2, field: FIELD_PACKED }),
+        (4, _, WRITE_TYPE_UI_10_10_10_2) if rgba_order => Some(Codec::Texel { bytes: 4, field: FIELD_PACKED }),
         _ => None,
     }
 }
@@ -197,6 +204,7 @@ pub(super) fn source_codec(bytes: u8, format: u32) -> Codec {
         (2, 0, 1) => Codec::Texel { bytes: 2, field: FIELD_ONE },
         (2, 1, 0) => Codec::Texel { bytes: 2, field: FIELD_TWO },
         (2, 1, 1) => Codec::Texel { bytes: 2, field: FIELD_PACKED },
+        (2, 1, 14) => Codec::Texel { bytes: 2, field: FIELD_INDEX },
         (4, 2, 5) => Codec::Texel { bytes: 4, field: FIELD_TWO },
         (8.., _, _) => Codec::Lanes,
         (b, _, _) => Codec::Texel { bytes: b, field: FIELD_FOUR },
@@ -249,7 +257,7 @@ impl Board {
         // Word 7's write pair, where it names the packing, over the mode's
         // (write_codec); the window-id buffer's bytes stay whole.
         let dst_codec = match write_codec(dst.bytes, c.w[7]) {
-            Some(w) if !whole_wid && !c.transform() => w,
+            Some(w) if !whole_wid && (!c.transform() || c.write_format() == WRITE_FORMAT_COLOR_INDEX) => w,
             _ => dst_codec,
         };
         let mem = self.vram.ptr();
@@ -259,15 +267,31 @@ impl Board {
         };
         let src_base = if src.drawable { self.read_word & ADDR_MASK } else { src.base };
         let dst_base = if dst.drawable { self.draw_word & ADDR_MASK } else { dst.base };
+        // Mode 2 pixel-map LUT (4096-entry 256x16x8B VRAM table, block 0x042 +
+        // block 0x005 bit 6) and Mode 1 pixel-map LUT (256-entry 0x3e00/0x3e10
+        // colour table, sampler word 4 bit 0).
+        let lut2 = c.transform()
+            && (self.tex_regs().path & tex::MODE_PIXEL_MAP_LUT) != 0
+            && self.pixel_map_lut[1] == 6;
+        let (ct_rgb, ct_alpha) = self.tex_regs().colour_table();
+        let lut1 = c.transform() && !lut2 && (ct_rgb || ct_alpha);
         // A drawable source holds its colour as its window's display mode
-        // says; memory as the copy's format byte names.
+        // says; memory as the copy's format byte names. Under a Mode 2 LUT on a
+        // 2-byte one-component index scratch object, read raw 16-bit indices
+        // rather than luminance.
         let src_codec = |at: u8| {
             let named = source_codec(src.bytes, src.format);
-            if !src.drawable {
-                return named;
+            let c = if !src.drawable {
+                named
+            } else {
+                let (x, y) = ((src.x as i32).wrapping_add(self.win.read_origin[0]), (src.y as i32).wrapping_add(self.win.read_origin[1]));
+                self.drawable_codec(x, y, at).filter(|c| codec_bytes(*c) == src.bytes).unwrap_or(named)
+            };
+            if lut2 && c == (Codec::Texel { bytes: 2, field: FIELD_ONE }) {
+                Codec::Texel { bytes: 2, field: FIELD_INDEX }
+            } else {
+                c
             }
-            let (x, y) = ((src.x as i32).wrapping_add(self.win.read_origin[0]), (src.y as i32).wrapping_add(self.win.read_origin[1]));
-            self.drawable_codec(x, y, at).filter(|c| codec_bytes(*c) == src.bytes).unwrap_or(named)
         };
         let from = side_rows(&src, src_codec(src.at), src_base);
         // A drawable source's front is the buffer its window shows, as a
@@ -302,9 +326,30 @@ impl Board {
             let b = self.draw_buffers();
             [if b & 1 != 0 { m } else { 0 }, if b & 2 != 0 { m } else { 0 }]
         });
+        let dst_is_index = matches!(dst_codec, Codec::Texel { field: FIELD_INDEX, .. });
+        let index_mask = (dst.drawable && dst_is_index)
+            .then_some(self.gl_write_mask & write::INDEX_MASK)
+            .filter(|&m| m != write::INDEX_MASK);
         let filter = {
             let sb = &self.tex_regs().scale_bias;
             (0..4).any(|c| sb[c * 2] != tex::SCALE_BIAS_ONE || sb[c * 2 + 1] != 0)
+        };
+        let lut2_src_index = matches!(src_codec(src.at), Codec::Texel { field: FIELD_INDEX, .. });
+        let lut2_base_units = self.pixel_map_lut[0] & ADDR_MASK;
+        let lut = if lut2 {
+            Some(CopyLut::Table4096 {
+                base: (lut2_base_units as u64 * UNIT) as u32,
+                src_index: lut2_src_index,
+                dst_index: dst_is_index,
+            })
+        } else if lut1 {
+            Some(CopyLut::Table256 {
+                rgb: ct_rgb,
+                alpha: ct_alpha,
+                table: Box::new(self.tex_regs().colour_table),
+            })
+        } else {
+            None
         };
         // A colour index is not a colour. The X server tiles a colour-index
         // root window by copying a seed block across the screen with read
@@ -330,6 +375,7 @@ impl Board {
         // that read the byte differently.
         let one_component = Codec::Texel { bytes: 2, field: FIELD_ONE };
         let index = !filter
+            && lut.is_none()
             && !c.transform()
             && c.write_format() == WRITE_FORMAT_COLOR_INDEX
             && c.same_width()
@@ -342,13 +388,13 @@ impl Board {
         // It needs the decoded words, so it is never a raw move.
         let fragment = self.image.active && dst.drawable && self.image.fragment.is_some();
         // Bytes move as they are when both sides hold a word the same way.
-        let raw = !fragment && (index || (src_codec(src.at) == dst_codec && !filter));
+        let raw = !fragment && lut.is_none() && (index || (src_codec(src.at) == dst_codec && !filter));
 
         if gpu {
             // The unit copies within its own memory, in order with the
             // records and with no readback, when it can take the copy.
             if !fragment {
-                let op = self.copy_op(&c, &src, &dst, &from, ab.as_ref(), &to, (ox, oy), (dx0, dy0), (mirror_x, mirror_y), raw, byte_masks, filter);
+                let op = self.copy_op(&c, &src, &dst, &from, ab.as_ref(), &to, (ox, oy), (dx0, dy0), (mirror_x, mirror_y), raw, byte_masks, index_mask, filter, lut);
                 match self.raster.run_now(|ctx| ctx.gpu.as_mut().expect("the unit").copy(&op)) {
                     Ok(()) => return,
                     Err(error) => {
@@ -381,6 +427,14 @@ impl Board {
                 region(&f[0], sx, sy);
                 region(&f[1], sx, sy);
             }
+            if lut2 {
+                let tbl = View::colour(&Surface::new(lut2_base_units, 16, 3), Field { at: 0, codec: Codec::Lanes }, 16);
+                self.raster.run_now(|ctx| {
+                    if let Some(g) = &mut ctx.gpu {
+                        let _ = g.read_back_view(&tbl, 0, 0, 255, 15, super::gpu_unit::Observation::CopySource);
+                    }
+                });
+            }
             region(&to, (dst.x as i32).wrapping_add(dx0), (dst.y as i32).wrapping_add(dy0));
         }
         // The whole source first, so an overlapping copy reads what was there.
@@ -404,6 +458,15 @@ impl Board {
         }
         if filter && !raw {
             self.copy_post_filter(&mut words, !src.drawable);
+        }
+        if !raw {
+            match &lut {
+                Some(CopyLut::Table256 { rgb, alpha, table }) => apply_lut1(table, *rgb, *alpha, &mut words),
+                Some(CopyLut::Table4096 { src_index, dst_index, .. }) => {
+                    apply_lut2(mem, lut2_base_units, *src_index, *dst_index, &mut words);
+                }
+                None => {}
+            }
         }
         for y in 0..h {
             let row = if mirror_y { h - 1 - y } else { y };
@@ -435,7 +498,16 @@ impl Board {
                     let v = to.load_raw(px, py);
                     to.store_raw(px, py, (v & !mask) | (raws[i] & mask));
                 } else if raw {
-                    to.store_raw(px, py, raws[i]);
+                    if let Some(im) = index_mask {
+                        let m = im as u64;
+                        let v = to.load_raw(px, py);
+                        to.store_raw(px, py, (v & !m) | (raws[i] & m));
+                    } else {
+                        to.store_raw(px, py, raws[i]);
+                    }
+                } else if let Some(im) = index_mask {
+                    let v = to.load_word(px, py).unwrap_or(0);
+                    to.store_word(px, py, (v & !im) | (words[i] & im));
                 } else {
                     to.store_word(px, py, words[i]);
                 }
@@ -447,7 +519,7 @@ impl Board {
     /// views, the per-pixel buffer choice, the masks, the filter's words and
     /// the destination window's tests.
     #[allow(clippy::too_many_arguments, reason = "the copy's decoded sides")]
-    fn copy_op(&mut self, c: &CopyOperands, src: &Side, dst: &Side, from: &Rows, ab: Option<&[Rows; 2]>, to: &Rows, (ox, oy): (i32, i32), (dx0, dy0): (i32, i32), mirror: (bool, bool), raw: bool, byte_masks: Option<[u8; 2]>, filter: bool) -> CopyOp {
+    fn copy_op(&mut self, c: &CopyOperands, src: &Side, dst: &Side, from: &Rows, ab: Option<&[Rows; 2]>, to: &Rows, (ox, oy): (i32, i32), (dx0, dy0): (i32, i32), mirror: (bool, bool), raw: bool, byte_masks: Option<[u8; 2]>, index_mask: Option<u32>, filter: bool, lut: Option<CopyLut>) -> CopyOp {
         let did = DestMem::of(self.vram_ptr(), &self.dest_views()).did.v;
         let (views, select) = match ab {
             None => ([from.v, from.v], CopySelect::Fixed(0)),
@@ -486,7 +558,9 @@ impl Board {
             mirror,
             raw,
             byte_mask,
+            index_mask,
             filter,
+            lut,
             window,
         }
     }
@@ -539,6 +613,58 @@ impl Board {
                 let v = if c == 3 && bias >= tex::SCALE_BIAS_ONE as i64 { 255 } else { ((x * scale + 255 * bias).clamp(0, 255 * 4096) + 2048) >> 12 };
 
                 out = (out & !(0xff << shift)) | ((v as u32) << shift);
+            }
+            *word = out;
+        }
+    }
+}
+
+/// Mode 1 pixel-map LUT (256-entry colour table `0x3e00`/`0x3e10`): each
+/// enabled 8-bit channel indexes the table and narrows its 12-bit result to 8.
+fn apply_lut1(table: &[[u32; 256]; 2], rgb: bool, alpha: bool, words: &mut [u32]) {
+    for word in words.iter_mut() {
+        let w = *word;
+        let r = if rgb { ((table[0][(w >> 24) as usize & 0xff] >> 12) & 0xfff) >> 4 } else { (w >> 24) & 0xff };
+        let g = if rgb { (table[0][(w >> 16) as usize & 0xff] & 0xfff) >> 4 } else { (w >> 16) & 0xff };
+        let b = if rgb { ((table[1][(w >> 8) as usize & 0xff] >> 12) & 0xfff) >> 4 } else { (w >> 8) & 0xff };
+        let a = if alpha { (table[1][w as usize & 0xff] & 0xfff) >> 4 } else { w & 0xff };
+        *word = (r << 24) | (g << 16) | (b << 8) | a;
+    }
+}
+
+/// Mode 2 pixel-map LUT (4096-entry 256x16x8B VRAM table, block 0x042):
+/// texel x of row r holds lane `2*(r&1) + (x&1)` of entry
+/// `2048*((r>>1)&1) + 128*(x>>4) + 32*(r>>2) + 4*((x>>1)&7) + c` in halfword c.
+fn apply_lut2(mem: VramPtr, base_units: u32, src_index: bool, dst_index: bool, words: &mut [u32]) {
+    let table = Surface::new(base_units, 16, 3);
+    let lookup = |entry: u32, lane: u32| -> u32 {
+        let idx = entry & 0xfff;
+        let tx = (((idx >> 7) & 0xf) << 4) | (((idx >> 2) & 7) << 1) | (lane & 1);
+        let tr = (((idx >> 5) & 3) << 2) | (((idx >> 11) & 1) << 1) | ((lane >> 1) & 1);
+        let tc = idx & 3;
+        let half = mem.load(table.offset(tx, tr) + 2 * tc as u64, 2) as u32;
+        (half >> 4) & 0xfff
+    };
+    for word in words.iter_mut() {
+        let w = *word;
+        if src_index {
+            let idx = w & 0xfff;
+            *word = if dst_index {
+                lookup(idx, 0)
+            } else {
+                let r = lookup(idx, 0) >> 4;
+                let g = lookup(idx, 1) >> 4;
+                let b = lookup(idx, 2) >> 4;
+                let a = lookup(idx, 3) >> 4;
+                (r << 24) | (g << 16) | (b << 8) | a
+            };
+        } else {
+            let mut out = 0u32;
+            for lane in 0..4u32 {
+                let ch = (w >> (24 - 8 * lane)) & 0xff;
+                let idx = (ch << 4) | (ch >> 4);
+                let v8 = lookup(idx, lane) >> 4;
+                out |= v8 << (24 - 8 * lane);
             }
             *word = out;
         }

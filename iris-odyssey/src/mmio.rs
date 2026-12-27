@@ -10,11 +10,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use super::board::Board;
 use super::consts::{
-    backend, cmd, ctx, flctl, host, i2c, intr, mem, nic, route, stats, swap, ODSY_BUZZ_1,
-    ODSY_BUZZ_2, ODSY_BUZZ_3, ODSY_BUZZ_4, ODSY_BUZZ_5, ODSY_BUZZ_6, ODSY_CONTROL,
+    backend, cmd, ctx, flctl, host, i2c, intr, mem, nic, route, stats, swap, ODSY_BOARD_EXTRA,
+    ODSY_BUZZ_1, ODSY_BUZZ_2, ODSY_BUZZ_3, ODSY_BUZZ_4, ODSY_BUZZ_5, ODSY_BUZZ_6, ODSY_CONTROL,
     ODSY_DISPLAYED_BUFFER, ODSY_ERROR_ADDR_LOWER, ODSY_ERROR_ADDR_UPPER, ODSY_ERROR_COMMAND,
-    ODSY_IDENTITY, ODSY_INT_DEST_LOWER, ODSY_INT_DEST_UPPER, ODSY_RESET_CONTROL, ODSY_STATUS,
-    ODSY_STATUS0, ODSY_SW_TOKEN, ODSY_USER_CMD_FIFO, ODSY_XT_REQ_TIMEOUT, ODSY_BLOCK_END,
+    ODSY_IDENTITY, ODSY_INT_DEST_LOWER, ODSY_INT_DEST_UPPER, ODSY_PATCH_CMD_FIFO,
+    ODSY_PATCH_CMD_READ, ODSY_RESET_CONTROL, ODSY_STATUS, ODSY_STATUS0, ODSY_SW_TOKEN,
+    ODSY_USER_CMD_FIFO, ODSY_XT_REQ_TIMEOUT, ODSY_BLOCK_END,
 };
 use super::display_fifo::{display_fifo_access, DisplayFifo};
 use super::fifo::CommandFifo;
@@ -44,9 +45,9 @@ impl Board {
             self.cmd_fifo_write(value, size);
             return;
         }
-        if addr == ODSY_USER_CMD_FIFO {
-            // The user-mapped command FIFO has the kernel port's grammar but
-            // never carries the self-test preamble, so it skips the tracker.
+        if addr == ODSY_USER_CMD_FIFO || addr == ODSY_PATCH_CMD_FIFO {
+            // The user-mapped command FIFOs (+0x100000 and patch 4103/4104
+            // +0x120000) have the kernel port's grammar without the self-test.
             self.cmd.from_kernel = false;
             self.cmd_fifo_write(value, size);
             return;
@@ -78,6 +79,11 @@ impl Board {
             Some(ODSY_BUZZ_4) => self.widget.buzz[3] = value as u32,
             Some(ODSY_BUZZ_5) => self.widget.buzz[4] = value as u32,
             Some(ODSY_BUZZ_6) => self.widget.buzz[5] = value as u32,
+            Some(r) if ODSY_BOARD_EXTRA.contains(&r) => {
+                if let Some(idx) = ODSY_BOARD_EXTRA.iter().position(|&x| x == r) {
+                    self.widget.board_extra[idx] = value as u32;
+                }
+            }
             Some(nic::PROM | nic::KERNEL) => self.nic_slot(value as u32),
             Some(host::WRITE_ADDR_UPPER) => {
                 self.query_cancel();
@@ -143,7 +149,7 @@ impl Board {
 }
 
 pub(super) fn fifo_port(addr: u64) -> bool {
-    addr == ODSY_USER_CMD_FIFO || addr == cmd::FIFO
+    addr == ODSY_USER_CMD_FIFO || addr == cmd::FIFO || addr == ODSY_PATCH_CMD_FIFO
 }
 
 /// The stores that join the command stream: the two command-FIFO ports, and
@@ -216,6 +222,8 @@ pub(super) fn access_waits(addr: u64, size: u32, write: bool) -> bool {
             | swap::CONTROL
             | swap::CONTROL_COMPANION
             | ODSY_DISPLAYED_BUFFER
+            // Read-and-discard bus flush issued after FIFO tag writes; never stalls the pipeline.
+            | ODSY_PATCH_CMD_READ
     )
 }
 
@@ -633,7 +641,11 @@ impl BoardLocks {
             return Some(v);
         }
         if access_waits(addr, size, false) && !level_word(addr, size) && self.fifo.running.load(std::sync::atomic::Ordering::SeqCst) {
-            if self.fifo.pending() {
+            // Check `pending` before `slice`: the board's thread sets `slice`
+            // before retiring stores and clears it only after `work_step` (including
+            // `gpu_upload_tick`) releases the board, so checking in this order
+            // keeps the processor out while the board's thread still holds it.
+            if self.fifo.pending() || self.fifo.slice.load(std::sync::atomic::Ordering::SeqCst) {
                 self.fifo.hurry();
                 self.refusals.note(Refusal::ReadFifo, addr, size);
                 return None;
@@ -682,7 +694,8 @@ impl BoardLocks {
         }
         // Classified once: a command store goes straight to the FIFO.
         if command_store(addr, size) {
-            if self.fifo.full_for(size) {
+            // SAFETY: `cpu` holds `self.submit`, serialising all producers.
+            if unsafe { self.fifo.full_for_exclusive(size) } {
                 self.fifo.hurry();
                 self.refusals.note(Refusal::StoreFull, addr, size);
                 return false;
@@ -694,15 +707,18 @@ impl BoardLocks {
             // The room check read the ring's own view and `submit`
             // serialises the producers, so with the board's thread running
             // the push goes in; `write_command` waits only if it did not.
-            let running = self.fifo.running.load(std::sync::atomic::Ordering::SeqCst);
-            if !running || !self.fifo.push(&self.front, addr, value, size) {
+            let running = self.fifo.running.load(std::sync::atomic::Ordering::Acquire);
+            if !running || !unsafe { self.fifo.push_exclusive(&self.front, addr, value, size) } {
                 debug_assert!(!running, "the ring refused a store its room check allowed");
                 self.write_command(cpu, addr, value, size);
             }
             return true;
         }
         // A store that waits for the work, as a waiting read does.
-        if access_waits(addr, size, true) && self.fifo.running.load(std::sync::atomic::Ordering::SeqCst) && self.fifo.pending() {
+        if access_waits(addr, size, true)
+            && self.fifo.running.load(std::sync::atomic::Ordering::SeqCst)
+            && (self.fifo.pending() || self.fifo.slice.load(std::sync::atomic::Ordering::SeqCst))
+        {
             self.fifo.hurry();
             self.refusals.note(Refusal::StoreWaits, addr, size);
             return false;
@@ -715,11 +731,12 @@ impl BoardLocks {
     /// A command store the caller has classified, holding `submit`: it joins
     /// the FIFO for the board's thread, else, with no thread, runs here.
     fn write_command(&self, cpu: crate::locks::SpinGuard<'_, ()>, addr: u64, value: u64, size: u32) {
-        while self.fifo.running.load(std::sync::atomic::Ordering::SeqCst) {
+        while self.fifo.running.load(std::sync::atomic::Ordering::Acquire) {
             // Not for the processor's bus path (`bus_write` answers a
             // refused push busy): this spin takes no interrupts. A caller
             // off the bus waits for room, behind the board's thread.
-            if self.fifo.push(&self.front, addr, value, size) {
+            // SAFETY: `cpu` holds `self.submit`, serialising all producers.
+            if unsafe { self.fifo.push_exclusive(&self.front, addr, value, size) } {
                 return;
             }
             std::thread::yield_now();
