@@ -2586,6 +2586,9 @@ impl Saveable for Hpc3 {
             save_pdma_channel(&c.lock())
         }).collect();
         tbl.insert("pdma_channels".into(), toml::Value::Array(chans));
+        if let Some(hal2) = &self.hal2 {
+            tbl.insert("hal2".into(), hal2.save_state());
+        }
 
         toml::Value::Table(tbl)
     }
@@ -2611,6 +2614,9 @@ impl Saveable for Hpc3 {
                 if i >= self.pdma_channels.len() { break; }
                 load_pdma_channel(&mut self.pdma_channels[i].lock(), cv);
             }
+        }
+        if let (Some(hal2), Some(saved)) = (&self.hal2, get_field(v, "hal2")) {
+            hal2.load_state(saved)?;
         }
         Ok(())
     }
@@ -2698,6 +2704,10 @@ mod tests {
     const SAMPLED: [usize; 4] = [0, 8, 10, 11];
 
     fn hpc3_for_test() -> Hpc3 {
+        hpc3_with_sound(false)
+    }
+
+    fn hpc3_with_sound(sound: bool) -> Hpc3 {
         let tm = Arc::new(TimerManager::new());
         Hpc3::with_net(
             Arc::new(Mutex::new(Eeprom93c56::new())),
@@ -2705,7 +2715,7 @@ mod tests {
             true,
             Arc::new(AtomicU64::new(0)),
             NetworkConfig::default(),
-            true,
+            !sound,
             AudioConfig::default(),
             // Empty path: nothing on disk to load, and nothing written back.
             String::new(),
@@ -2714,6 +2724,15 @@ mod tests {
             Hpc3::new_scsi_buses(true),
             &tm,
         )
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_audio_chips_registers() {
+        let programmed = hpc3_with_sound(true);
+        programmed.hal2().unwrap().write(crate::dev::hal2::HAL2_IDR0, 0x1234);
+        let restored = hpc3_with_sound(true);
+        restored.load_state(&programmed.save_state()).unwrap();
+        assert_eq!(restored.hal2().unwrap().read(crate::dev::hal2::HAL2_IDR0).data, 0x1234);
     }
 
     /// Bus address of a register in PBUS DMA channel 1 (Codec A).

@@ -17,6 +17,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
+- Indy and Indigo2: sound still works after a snapshot is loaded. Snapshots saved before this load as they did, without it.
 - On an Octane with a VPro, the PROM's menu comes back on the screen after a failed start ("Unable to boot; press any
   key to continue"): it had moved to the serial console, and the screen looked frozen.
 - Indy and Indigo2 disk and Ethernet transfers move whole DMA runs instead of a byte at a time, and on hosts with few

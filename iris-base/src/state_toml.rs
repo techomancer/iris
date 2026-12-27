@@ -188,6 +188,10 @@ pub fn field_u32s<const N: usize>(table: &Value, key: &str) -> Result<[u32; N], 
     field_list(table, key, toml_u32)
 }
 
+pub fn field_u16s<const N: usize>(table: &Value, key: &str) -> Result<[u16; N], String> {
+    field_list(table, key, toml_u16)
+}
+
 pub fn field_u8s<const N: usize>(table: &Value, key: &str) -> Result<[u8; N], String> {
     field_list(table, key, toml_u8)
 }
