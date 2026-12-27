@@ -27,6 +27,7 @@ const TAGS: &[(&str, bool)] = &[
     ("video", false), // the video input of the part above it
     ("audio", false), // the audio output of the part above it
     ("keyboard", false),
+    ("av", false), // the O2's audio/video option slot
 ];
 
 const BARE: u8 = 3;

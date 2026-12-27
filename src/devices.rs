@@ -30,6 +30,8 @@ pub enum DeviceModel {
     XioBoard(crate::dev::xio_pci::Kind),
     /// The OCTANE Personal Video board, in an XIO slot.
     PersonalVideo,
+    /// The O2's Analog A/V board (`dev::mace_video`).
+    AnalogAv,
     /// A DEC 21154 PCI-to-PCI bridge in a slot, with one slot behind it.
     PciBridge,
     Ice1724,
@@ -138,6 +140,7 @@ pub const DEVICE_TYPES: &[DeviceTypeSpec] = &[
     DeviceTypeSpec { name: "pci_cage", family: DeviceFamily::Cage, keys: &[], parse: |_, _| Ok(DeviceModel::XioBoard(Kind::Cage)), slots: Some(|_, at, s| pci_bus_slots(s, &at.pci(0).to_string(), "PCI module", CAGE_SLOTS)) },
     DeviceTypeSpec { name: "pci_shoehorn", family: DeviceFamily::Xio, keys: &[], parse: |_, _| Ok(DeviceModel::XioBoard(Kind::Shoehorn)), slots: Some(|_, at, s| pci_bus_slots(s, &at.pci(0).to_string(), "PCI shoehorn", SHOEHORN_SLOTS)) },
     DeviceTypeSpec { name: crate::dev::evo::NAME, family: DeviceFamily::Xio, keys: &[], parse: |_, _| Ok(DeviceModel::PersonalVideo), slots: Some(|_, at, s| open_slot(s, &format!("{at}/video"), &[DeviceFamily::Video], &[])) },
+    DeviceTypeSpec { name: crate::dev::mace_video::NAME, family: DeviceFamily::AvBoard, keys: &[], parse: |_, _| Ok(DeviceModel::AnalogAv), slots: Some(|_, at, s| open_slot(s, &format!("{at}/video"), &[DeviceFamily::Video], &[])) },
     // One slot behind it, device 0, where iris has always put a card.
     DeviceTypeSpec { name: "pci_bridge", family: DeviceFamily::Pci, keys: &[], parse: |_, _| Ok(DeviceModel::PciBridge), slots: Some(|_, at, s| pci_bus_slots(s, &at.pci(0).to_string(), "pci bridge", &[(0, MachineSlotKind::PCI_SLOT, None)])) },
     DeviceTypeSpec { name: "ice1724", family: DeviceFamily::Pci, keys: &[], parse: |_, _| Ok(DeviceModel::Ice1724), slots: Some(|_, at, s| open_slot(s, &format!("{at}/audio"), &[DeviceFamily::Audio], &[])) },
@@ -245,6 +248,7 @@ impl DeviceModel {
             DeviceModel::Nvme(_) => "nvme",
             DeviceModel::XioBoard(kind) => kind.name(),
             DeviceModel::PersonalVideo => crate::dev::evo::NAME,
+            DeviceModel::AnalogAv => crate::dev::mace_video::NAME,
             DeviceModel::PciBridge => "pci_bridge",
             DeviceModel::Ice1724 => "ice1724",
             DeviceModel::Qla2200 => "qla2200",
@@ -318,7 +322,7 @@ impl DeviceModel {
             DeviceModel::Net(d) => changed(d, keys),
             DeviceModel::Camera(d) => changed(d, keys),
             DeviceModel::Audio(d) => changed(d, keys),
-            DeviceModel::XioBoard(_) | DeviceModel::PersonalVideo | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty | DeviceModel::Keyboard => toml::Table::new(),
+            DeviceModel::XioBoard(_) | DeviceModel::PersonalVideo | DeviceModel::AnalogAv | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty | DeviceModel::Keyboard => toml::Table::new(),
         }
     }
 }

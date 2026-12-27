@@ -16,6 +16,8 @@ pub mod mec;
 pub mod mace;
 pub mod mace_audio;
 pub mod mace_isa;
+pub mod mace_vchan;
+pub mod mace_video;
 pub use iris_crime as crime;
 pub mod battery_clock;
 pub mod ds1685;

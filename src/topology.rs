@@ -28,6 +28,8 @@ pub enum DeviceFamily {
     Serial,
     /// The host end of an Ethernet port.
     Net,
+    /// The O2's audio/video option board.
+    AvBoard,
     /// The picture at a video input.
     Video,
     /// The host output of a sound chip.
@@ -48,6 +50,7 @@ impl DeviceFamily {
             DeviceFamily::Virtio => "virtio devices",
             DeviceFamily::Serial => "serial devices",
             DeviceFamily::Net => "network backends",
+            DeviceFamily::AvBoard => "an a/v board",
             DeviceFamily::Video => "cameras",
             DeviceFamily::Audio => "audio backends",
             DeviceFamily::Empty => "nothing",
