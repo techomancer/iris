@@ -129,6 +129,9 @@ catalogue! {
     /// The Octane's Personal Video board: board and DMA chip registers and
     /// its I2C chips.
     Evo "evo" &[],
+    /// The O2's video: MACE's video channels and I2C controller, and the
+    /// Analog A/V board's chips.
+    Mvp "mvp" &[],
     /// The Octane's HEART: processor-interface register accesses (not
     /// counter reads), interrupt vectors raised and lowered, and bus
     /// accesses nothing answers.

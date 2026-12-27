@@ -12,6 +12,7 @@ use crate::dev::crime::Crime;
 use crate::dev::crime_mem::O2Memory;
 use crate::dev::ds1687::MaceRtc;
 use crate::dev::mace_audio::{AudioIo, MaceAudio};
+use crate::dev::mace_video::MaceVideo;
 use crate::dev::mace_isa::*;
 use crate::dev::mace_pci::MacePci;
 use crate::dev::mace_ps2::MacePs2;
@@ -47,6 +48,8 @@ pub struct Mace {
     pub sdma: MaceSerialDma,
     /// The audio interface and its AD1843 (dev/mace_audio.rs).
     pub audio: MaceAudio,
+    /// The video channels, their I2C bus and the A/V slot (dev/mace_video.rs).
+    pub video: Arc<MaceVideo>,
     /// The Ethernet. Its frames go nowhere until `attach` (`[o2] net`).
     pub mec: Arc<Mec>,
 }
@@ -57,7 +60,9 @@ impl Mace {
     /// console UART while driven by PIO, serial DMA) through the ISA block.
     pub fn new(ram: Arc<O2Memory>, crime: Arc<Crime>, ust: Arc<MaceUst>, pci: &'static crate::pci::IntxRouting, tm: &Arc<crate::hptimer::TimerManager>) -> Self {
         let isa = Arc::new(MaceIsa::new(crime.clone()));
+        let video = MaceVideo::new(ram.clone(), ust.clone());
         let mace = Self {
+            video,
             isa,
             regs: Stub::new("mace"),
             pci: MacePci::new(pci, crime.clone(), ram.clone()),
@@ -73,6 +78,7 @@ impl Mace {
             mec: Arc::new(Mec::new(ram.clone())),
             ram,
         };
+        mace.video.connect_irq([0, 1, 2].map(|n| crate::irq::IrqLine::new(crime.clone(), n)));
         mace.mec.connect_irq(crate::irq::IrqLine::new(crime, IP32_MEC_CRIME_INT));
         mace.ps2.connect_irq(mace.isa.clone());
         mace.audio.connect_irq(mace.isa.clone());
@@ -108,7 +114,7 @@ impl Mace {
     pub fn devices(&self) -> Vec<&dyn crate::traits::Device> {
         vec![
             &*self.pci, &*self.ust, &self.rtc, &self.ps2, &self.id, &*self.com0, &*self.com1, &self.sdma,
-            &self.audio, &*self.mec, &*self.isa,
+            &self.audio, &*self.video, &*self.mec, &*self.isa,
         ]
     }
 
@@ -264,7 +270,7 @@ impl Saveable for Mace {
 
 impl Mace {
     /// The blocks with state, in load order.
-    fn blocks(&self) -> [(&'static str, &dyn Saveable); 12] {
+    fn blocks(&self) -> [(&'static str, &dyn Saveable); 13] {
         [
             ("ust", &*self.ust),
             ("regs", &self.regs),
@@ -276,6 +282,7 @@ impl Mace {
             ("com1", &*self.com1),
             ("sdma", &self.sdma),
             ("audio", &self.audio),
+            ("video", &*self.video),
             ("mec", &*self.mec),
             ("isa", &*self.isa),
         ]
@@ -359,6 +366,9 @@ impl BusDevice for Mace {
         if Self::in_mec(a) {
             return BusDevice::read32(&*self.mec, addr);
         }
+        if MaceVideo::contains(a) {
+            return BusRead32::ok(self.video.read32(a));
+        }
         if let Some(n) = Self::audio_msc_slot(a) {
             let v = self.audio.msc_ust(n);
             return BusRead32::ok(if addr & 4 == 0 { (v >> 32) as u32 } else { v as u32 });
@@ -403,6 +413,9 @@ impl BusDevice for Mace {
         let a = addr as u32;
         if Self::in_mec(a) {
             return BusDevice::read64(&*self.mec, addr);
+        }
+        if MaceVideo::contains(a) {
+            return BusRead64::ok(self.video.read(a));
         }
         if let Some(n) = Self::audio_msc_slot(a) {
             return BusRead64::ok(self.audio.msc_ust(n));
@@ -528,6 +541,10 @@ impl BusDevice for Mace {
         if Self::in_mec(a) {
             return BusDevice::write32(&*self.mec, addr, val);
         }
+        if MaceVideo::contains(a) {
+            self.video.write32(a, val);
+            return BUS_OK;
+        }
         if let Some(n) = Self::audio_msc_slot(a) {
             let v = self.audio.msc_ust(n);
             let v = if addr & 4 == 0 { (v & 0xffff_ffff) | (val as u64) << 32 } else { (v & !0xffff_ffff) | val as u64 };
@@ -579,6 +596,10 @@ impl BusDevice for Mace {
         let a = addr as u32;
         if Self::in_mec(a) {
             return BusDevice::write64(&*self.mec, addr, val);
+        }
+        if MaceVideo::contains(a) {
+            self.video.write(a, val);
+            return BUS_OK;
         }
         if let Some(n) = Self::audio_msc_slot(a) {
             self.audio.set_msc_ust(n, val);

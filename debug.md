@@ -735,6 +735,7 @@ its SCSI controllers answer to `scsi`/`cow` and `scsi1`/`cow1` as described unde
 | `isa status` | MACE ISA interrupts |
 | `pci status` / `pci config <slot>` | The PCI bus (on the O2 with MACE's registers; the Octane has it too) / a function's configuration space |
 | `mec status` | MACE Ethernet: rings, receive buffers, frame counts |
+| `mvp status` | MACE video: the board in the A/V slot, and each channel's registers |
 | `sdma status` | MACE serial DMA |
 | `maceps2 status` / `maceps2 traffic` | PS/2 ports / recent bytes each way; the `ps2` commands under [hardware devices](#hardware-devices) drive its keyboard and mouse |
 | `com0 status\|output [bytes]\|type <text>` / `com1 ...` | The two serial ports' 16550s: registers and counts / the last bytes sent (default 2000) / queue text as received input (`\r`, `\n` escapes) |
