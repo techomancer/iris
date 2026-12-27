@@ -8086,6 +8086,8 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         // WAIT graduates: PC moves to the next instruction before the stall.
         let status = self.handle_exec_complete();
 
+        #[cfg(all(feature = "idle-pause", not(feature = "ci_clock")))]
+        const SPIN_BEFORE_NAP_NS: u64 = 5_000;
         let stall_start = std::time::Instant::now();
         let mut issued: u64 = 0;
         loop {
@@ -8138,6 +8140,11 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
                 // Paced time, not instructions: the status bars' MIPS
                 // (`CyclesPtr::retired`) leaves it out.
                 self.core.hot.parked_cycles = self.core.hot.parked_cycles.wrapping_add(delta);
+            }
+            #[cfg(all(feature = "idle-pause", not(feature = "ci_clock")))]
+            if elapsed_ns > SPIN_BEFORE_NAP_NS && self.core.parking.enabled() {
+                crate::idle_park::nap_in_wait(&mut self.core);
+                continue;
             }
             std::hint::spin_loop();
         }

@@ -2333,6 +2333,35 @@ mod tests {
         assert_eq!(cycles.retired(), before, "a stall retires nothing");
     }
 
+    #[cfg(all(feature = "idle-pause", not(feature = "ci_clock")))]
+    #[test]
+    fn test_wait_sleeps_on_the_host_until_an_interrupt() {
+        let (mut exec, _) = create_executor();
+        exec.core.pc = 0xFFFF_FFFF_8000_1000;
+        exec.core.cp0_status |= crate::mips_core::STATUS_IE | crate::mips_core::CAUSE_IP2;
+        exec.core.cp0_status &= !(crate::mips_core::STATUS_EXL | crate::mips_core::STATUS_ERL);
+
+        struct Irq(*const std::sync::atomic::AtomicU64);
+        unsafe impl Send for Irq {}
+        let irq = Irq(exec.interrupts_ptr());
+        let parking = exec.core.parking.clone();
+        let device = std::thread::spawn(move || {
+            let irq = irq;
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            // SAFETY: the executor outlives this thread, which is joined below.
+            unsafe { &*irq.0 }.fetch_or(crate::mips_core::CAUSE_IP2 as u64, std::sync::atomic::Ordering::SeqCst);
+            parking.wake();
+        });
+        let wait_instr = (OP_COP0 << 26) | (RS_TLB << 21) | FUNCT_WAIT;
+        let stalled = std::time::Instant::now();
+        assert_eq!(exec.exec(wait_instr), EXEC_COMPLETE);
+        let stalled = stalled.elapsed().as_nanos() as u64;
+        device.join().unwrap();
+
+        let slept = exec.core.parking.stats.sleep_ns.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(slept > stalled / 2, "slept {slept} ns of a {stalled} ns stall");
+    }
+
     /// A soft reset must escape the stall even when interrupts are enabled but
     /// nothing is pending — otherwise a reset could not break into an idle
     /// guest.

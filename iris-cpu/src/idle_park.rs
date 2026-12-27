@@ -137,6 +137,24 @@ const PARK_WARMUP: Duration = Duration::from_secs(60);
 /// and a 4-CPU boot's rc phase took 88 s against 35 s.
 const SHARED_LOOP_BYTES: u64 = 2048;
 
+/// Sleep in a `WAIT` whose interrupts are enabled until a line wakes the CPU,
+/// at most [`SLICE_NS`]. `WAIT` is the guest saying that it is idle, so
+/// nothing has to be learned first.
+pub fn nap_in_wait(core: &mut MipsCore) {
+    core.parking.register(core.cpu_id);
+    // Announced before the last look at the lines, as in `park`.
+    announce_parked(core);
+    let word = core.hot.interrupts.load(Ordering::SeqCst);
+    let host_wants_cpu = word & (HOST_PARK_BIT | crate::mips_exec::SOFT_RESET_BIT) != 0;
+    let line_wakes_cpu = (core.cp0_cause | word as u32) & core.cp0_status & CAUSE_IP_MASK != 0;
+    if !host_wants_cpu && !line_wakes_cpu {
+        let asleep = Instant::now();
+        std::thread::park_timeout(Duration::from_nanos(SLICE_NS));
+        core.parking.stats.sleep_ns.fetch_add(asleep.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+    clear_parked(core);
+}
+
 fn announce_parked(core: &MipsCore) {
     core.parking.parked.fetch_or(Parking::bit(core.cpu_id), Ordering::SeqCst);
 }
