@@ -83,7 +83,7 @@ pub enum Window {
     /// that layer through unless the window is `opaque` (inferred). `bank` is the
     /// overlay buffer its swaps last showed.
     Layer { base: u32, planes: u8, opaque: bool, bank: u8 },
-    /// A table word of zero: an ID the server cleared. Shown black.
+    /// A layer's table word of zero: an ID the server cleared. Not shown.
     Cleared,
     /// A kind the model does not decode, counted by reason. Shown black (a
     /// main-plane window) or not shown (a layer).
@@ -494,7 +494,8 @@ impl Tables {
         }
         let Some(w) = entry else { return Window::Textport };
         if w == 0 {
-            return Window::Cleared;
+            // The X server leaves the ID of its 30-bit TrueColor visual without entry or mode bits (seen under IRIX 6.5's NEdit).
+            return Window::Direct { bank };
         }
         let (base, field) = (DisplayIdEntry::COLOUR_MAP_BASE.get(w), DisplayIdEntry::INDEX_PLANES.get(w));
         let within = |n: usize| base as usize + n <= ENTRIES;
@@ -736,8 +737,10 @@ mod tests {
         assert_eq!(t.snapshot().window(21), Window::Direct { bank: 1 }, "a swap names the buffer shown");
         assert!(!t.snapshot().is_default());
         t.load_did(2, 0);
-        assert_eq!(t.snapshot().window(2), Window::Cleared, "a word of zero is an ID the server cleared");
-        assert!(t.describe().contains("7 display-ID entries (1 cleared, 1 not decoded: 1 Luminance)"), "{}", t.describe());
+        assert_eq!(t.snapshot().window(2), Window::Direct { bank: 0 }, "no entry and no mode bits: the 30-bit TrueColor visual");
+        t.load_did(70, 0);
+        assert_eq!(t.snapshot().window(70), Window::Cleared, "an overlay's word of zero is an ID the server cleared");
+        assert!(t.describe().contains("8 display-ID entries (1 cleared, 1 not decoded: 1 Luminance)"), "{}", t.describe());
     }
 
     /// A mode word that says RGB makes the window direct colour, whatever the

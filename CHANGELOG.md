@@ -26,6 +26,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - On hosts with few cores (such as a desktop i3), an idle window costs less: the wgpu window no longer re-uploads
   the whole picture at every heartbeat just to refresh the status bar, headless runs no longer draw a status bar
   nobody sees, and screenshots copy only the rows they save.
+- Onyx2: windows on the 30-bit TrueColor visual, such as NEdit's, are no longer black.
 
 ### Video capture
 
