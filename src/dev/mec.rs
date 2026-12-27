@@ -621,11 +621,9 @@ impl Mec {
                      hx(&frame[..6.min(frame.len())]), hx(&frame[6.min(frame.len())..12.min(frame.len())]));
     }
 
-    /// Whether the receive filter takes a frame to `dst`.
-    fn accepts(s: &State, dst: &[u8]) -> bool {
-        if dst.len() < 6 {
-            return false;
-        }
+    /// Whether the receive filter takes `frame`.
+    fn accepts(s: &State, frame: &[u8]) -> bool {
+        let Some(dst) = frame.get(..6) else { return false };
         let filter = s.mac_control & bits::MAC_FILTER_MASK;
         if filter == bits::MAC_FILTER_PROMISC {
             return true;
@@ -638,7 +636,7 @@ impl Mec {
             return filter == bits::MAC_FILTER_MATCHMULTI || filter == bits::MAC_FILTER_ALLMULTI;
         }
         let station = s.station.to_be_bytes();
-        dst[..6] == station[2..8]
+        *dst == station[2..8]
     }
 
     /// Take frames from the backend into the buffers the driver has handed
@@ -1019,5 +1017,24 @@ mod tests {
         m.write64(reg::INT_STATUS, bits::INT_RX_THRESHOLD);
         assert!(!m.interrupting() && !irq.level());
         assert_eq!(m.counts().1, 1);
+    }
+
+    /// An ARP request reaches a station that takes no multicasts.
+    #[test]
+    fn a_broadcast_passes_the_station_filter() {
+        let (m, ram) = mec();
+        let (link, _tx_cons, mut rx_prod) = crate::net::Link::loopback();
+        m.attach(link);
+        m.write64(reg::STATION, 0x0800_6912_3456);
+        let buf = 0x4000usize;
+        m.write64(reg::MCL_RX_FIFO, RAM_BASE as u64 + buf as u64);
+        m.write64(reg::DMA_CONTROL, bits::DMA_RX_DMA_ENABLE);
+        let mut arp_request = vec![0xff; 6];
+        arp_request.extend_from_slice(&[2, 0, 0xde, 0xad, 0xbe, 0xef, 0x08, 0x06]);
+        arp_request.resize(MIN_FRAME, 0);
+        rx_prod.push(arp_request).unwrap();
+        m.poll();
+        let stat = u64::from_be_bytes(get(&ram, buf, 8).try_into().unwrap());
+        assert_eq!(stat & (bits::RXSTAT_RECEIVED | bits::RXSTAT_BCAST), bits::RXSTAT_RECEIVED | bits::RXSTAT_BCAST);
     }
 }
