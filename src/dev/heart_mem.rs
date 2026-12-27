@@ -130,8 +130,12 @@ impl Placement {
 }
 
 /// What nothing claims answers until the machine sets its own default: a
-/// bus error.
-struct NoMemory;
+/// bus error. Not zero-sized: the decode table tells devices apart by address,
+/// and an empty one can share its address with a bank's view.
+#[derive(Default)]
+struct NoMemory {
+    _pad: u8,
+}
 
 impl BusDevice for NoMemory {
     fn read8(&self, _: u64) -> BusRead8 { BusRead8::err() }
@@ -191,7 +195,7 @@ impl HeartRam {
         // Back to back from RAM_BASE is where the PROM leaves them.
         let window = if RAM_BASE + size.iter().sum::<u64>() > WINDOW_SIZE { LARGE_WINDOW_SIZE } else { WINDOW_SIZE };
         let phys = Physical::with_window(banks, window);
-        phys.set_default(Arc::new(NoMemory), "bus error");
+        phys.set_default(Arc::new(NoMemory::default()), "bus error");
         let m = Self { phys, size, index, desc: Placement::default() };
         m.rebuild();
         Ok(m)
