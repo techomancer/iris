@@ -9,7 +9,7 @@ use super::bits::{be32, be64};
 use crate::devlog::LogModule;
 use super::board::{Board, ODSY_CMD_OPERANDS_MAX};
 use super::consts::{
-    clip, cmd_arity, dma, gl_cmd, image, mode, query, route, tex, write,
+    clip, cmd_arity, dma, gl_cmd, image, intr, mode, query, route, tex, write,
     ODSY_DEPTH24_MAX, ODSY_DRAW_WORD_STATE, ODSY_F32_ONE, ODSY_F32_SCALE_16, ODSY_F32_SCALE_32,
     ODSY_F32_SCALE_8, ODSY_GAMMA_GROUP,
 };
@@ -115,6 +115,8 @@ impl Board {
     pub fn dma_done(&mut self) {
         let mut f = self.front.lock();
         crate::pf_instant!(crate::perfetto::events::ODSY_DMA_DONE);
+        f.intr_flags |= intr::DMA_DONE;
+        f.update_irq();
         if f.routed() {
             f.deliver_routed(route::VECTOR_DMA_SHIFT, "DMA-done", true);
         }
@@ -158,7 +160,10 @@ impl Board {
     /// form (dma_draw_sentinel_short()) is window-tested.
     pub fn dma_put(&mut self, to: &Rows, x: i64, y: i64, src: &[u8], code: u32) {
         let pixel = self.decode_pixel(code, src).unwrap_or(0);
-        let index = code_is_index(code);
+        self.dma_put_word(to, x, y, pixel, code_is_index(code));
+    }
+
+    fn dma_put_word(&mut self, to: &Rows, x: i64, y: i64, pixel: u32, index: bool) {
         let word = if index { pixel } else { (pixel & !0xffu32) | 0xff };
         let word = self.image_transfer(word, index);
         #[cfg(feature = "wgpu")]
@@ -218,30 +223,33 @@ impl Board {
             ((hdr[dma::HDR_ORIGIN] & 0xffff) as i32).wrapping_add(self.win.read_origin[0]),
             ((hdr[dma::HDR_ORIGIN] >> 16) as i32).wrapping_add(self.win.read_origin[1]),
         );
-        // A luminance or luminance-alpha texture uploaded by address with
-        // no level selected names 2-byte fields with format byte 0, which
-        // would read as four 4-bit components; the source's bytes are the
-        // field's (traced: buttonfly's texture font, word 4 0x80001000 and
-        // code 0x48 into a format-0xb level; glprim's 256x256 LUMINANCE
-        // and INTENSITY textures, code 0x42 into a format-4 level). Packed
-        // as 4/4/4/4, a clear texel's alpha came back 0xf0 and every glyph
-        // drew as a box. The board model's packing check (feature
-        // vprodiag, Board::check_level_packing) found the luminance case.
-        let one_or_two = if read || drawable || bytes != 2 {
+        // A texture uploaded by address with no level selected sends word 4
+        // format byte 0, which source_codec() would read as four equal
+        // components. Packed write types (5:5:5:1, 4:4:4:4, 10:10:10:2) and
+        // colour indices name their destination packing in word 7
+        // (copy::write_codec); unexpanded luminance, intensity, alpha and
+        // luminance-alpha (word 7 bit 9 clear) keep their 1- or 2-channel
+        // layout (traced: buttonfly's font 0x48, glprim's LUMINANCE 0x42,
+        // ioquake3's RGB5_A1 baked pages 0xeb).
+        let write_named = if read || drawable {
             None
         } else {
-            match hdr[dma::HDR_CONTROL] & image::CODE_MASK {
-                image::CODE_LUM => Some(super::field::FIELD_ONE),
-                image::CODE_LUM_ALPHA => Some(super::field::FIELD_TWO),
-                _ => None,
-            }
+            let ctl = hdr[dma::HDR_CONTROL];
+            let expand = ctl & (1 << 9) != 0;
+            let format = ctl & 0x1f;
+            super::copy::write_codec(bytes, ctl).or_else(|| {
+                if expand {
+                    return None;
+                }
+                match (bytes, format) {
+                    (2, 2 | 3 | 7) => Some(super::field::Codec::Texel { bytes: 2, field: super::field::FIELD_ONE }),
+                    (2 | 4, 8) => Some(super::field::Codec::Texel { bytes, field: super::field::FIELD_TWO }),
+                    _ => None,
+                }
+            })
         };
         let codec = |at: u8| {
-            let named = if let Some(field) = one_or_two {
-                super::field::Codec::Texel { bytes: 2, field }
-            } else {
-                super::copy::source_codec(bytes, fmt & 0xff)
-            };
+            let named = write_named.unwrap_or_else(|| super::copy::source_codec(bytes, fmt & 0xff));
             if drawable && read {
                 return self.drawable_codec(origin.0, origin.1, at).filter(|c| super::copy::codec_bytes(*c) == bytes).unwrap_or(named);
             }
@@ -357,12 +365,15 @@ impl Board {
         let h = if hdr[dma::HDR_SIZE] >> 16 != 0 { hdr[dma::HDR_SIZE] >> 16 } else { 0x10000 };
         let skip = hdr[dma::HDR_SKIP];
         let rowbytes = hdr[dma::HDR_ROWBYTES] & dma::ROWBYTES_MASK;
-        let bpp = DMA_BPP[((hdr[dma::HDR_CONTROL] >> dma::BPP_SHIFT) & dma::BPP_MASK) as usize] as u32;
-        let comps = texel12_components(hdr[dma::HDR_CONTROL] & image::CODE_MASK);
+        let control = hdr[dma::HDR_CONTROL];
+        let bpp = DMA_BPP[((control >> dma::BPP_SHIFT) & dma::BPP_MASK) as usize] as u32;
+        let write_code = control & write::CODE_MASK;
+        let swap = control & image::HEADER_SWAP != 0;
+        let comps = texel12_components(control & image::CODE_MASK);
         // A 12-bit texture source into a scratch surface: a byte or two a component.
         let texel12 = obj.is_some() && comps != 0 && (bpp == comps || bpp == 2 * comps);
         // An 8-bit luminance-alpha source into a scratch surface, two bytes a pixel.
-        let lum_alpha = obj.is_some() && bpp == 2 && (hdr[dma::HDR_CONTROL] & image::CODE_MASK) == image::CODE_LUM_ALPHA;
+        let lum_alpha = obj.is_some() && bpp == 2 && (control & image::CODE_MASK) == image::CODE_LUM_ALPHA;
         let raw = obj.is_some() && dma_raw(hdr, bpp);
         let mut payload: u64 = 0;
         let mut pos: u64 = 0;
@@ -371,8 +382,14 @@ impl Board {
         // A 16-bit colour index, two bytes a pixel: the X server's PutImage
         // of a colour-index image (traced: LightWave's software-drawn
         // viewports, into the screen with an index pixel mode selected).
-        let ci16 = bpp == 2 && (hdr[dma::HDR_CONTROL] & image::CODE_MASK) == image::CODE_CI16;
-        if bpp != 4 && bpp != 3 && bpp != 1 && !texel12 && !lum_alpha && !raw && !ci16 {
+        let ci16 = bpp == 2 && (control & image::CODE_MASK) == image::CODE_CI16;
+        // Any pixel format in the library's write table (packed types such as
+        // 5_5_5_1, 4_4_4_4, 5_6_5, 10_10_10_2, BGRA, or GL_UNPACK_SWAP_BYTES)
+        // whose pixel width matches the header's bpp.
+        let form = (!raw && (!texel12 || swap) && (swap || write_code > image::CODE_MASK || pixel_bytes(control & image::CODE_MASK) != bpp))
+            .then(|| write_form(write_code).filter(|f| f.bytes == bpp))
+            .flatten();
+        if bpp != 4 && bpp != 3 && bpp != 1 && !texel12 && !lum_alpha && !raw && !ci16 && form.is_none() {
             if !self.diag.dma_bpp_reported {
                 self.diag.dma_bpp_reported = true;
                 crate::dlog!(
@@ -384,8 +401,8 @@ impl Board {
             }
             return;
         }
-        let code = if texel12 || raw {
-            hdr[dma::HDR_CONTROL] & image::CODE_MASK
+        let code = if texel12 || raw || form.is_some() {
+            control & image::CODE_MASK
         } else {
             self.dma_code(hdr, bpp)
         };
@@ -440,6 +457,23 @@ impl Board {
                         let n = (bpp as usize).min(8);
                         let top = guest_value(&px[..n]) << (8 * (8 - n));
                         to.store_raw(ox, oy, top.checked_shr(8 * (8 - to.v.len())).unwrap_or(0));
+                        continue;
+                    }
+                    if let Some(ref f) = form {
+                        let word = if swap {
+                            let mut buf = [0u8; 16];
+                            let n = (bpp as usize).min(buf.len());
+                            buf[..n].copy_from_slice(&px[..n]);
+                            f.swap_bytes(&mut buf[..n]);
+                            f.decode(&buf[..n])
+                        } else {
+                            f.decode(px)
+                        };
+                        if obj.is_some() {
+                            to.store_word(ox, oy, word);
+                        } else {
+                            self.dma_put_word(&to, ox as i64, oy as i64, word, f.is_index());
+                        }
                         continue;
                     }
                     if let (true, Some(())) = (texel12, obj) {
@@ -646,6 +680,7 @@ impl Board {
             out += rowbytes as u64;
         }
 
+        let swap = hdr[dma::HDR_CONTROL] & image::HEADER_SWAP != 0;
         for r in 0..h {
             for c in 0..w {
                 let off = ((r as u64) * (rowbytes as u64) + (c as u64) * (psize as u64)) as usize;
@@ -668,8 +703,18 @@ impl Board {
                     }
                     continue;
                 }
-                let rgba = form.as_ref().expect("a form when not depth or stencil").decode(src);
-                self.paint_pixel(px, py, rgba);
+                let f = form.as_ref().expect("a form when not depth or stencil");
+                let rgba = if swap {
+                    let mut buf = [0u8; 16];
+                    let n = (f.bytes as usize).min(buf.len());
+                    buf[..n].copy_from_slice(&src[..n]);
+                    f.swap_bytes(&mut buf);
+                    f.decode(&buf[..n])
+                } else {
+                    f.decode(src)
+                };
+                let word = self.image_transfer(rgba, f.is_index());
+                self.paint_pixel(px, py, word);
             }
         }
     }

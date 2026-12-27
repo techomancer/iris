@@ -45,7 +45,7 @@
 use super::consts::{cfifo, intr, ODSY_WORK_QUEUE_MAX};
 use super::interface::HostInterface;
 use super::worker::GAP;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Relaxed, SeqCst}};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release, SeqCst}};
 use std::thread::JoinHandle;
 
 use crossbeam_utils::CachePadded;
@@ -96,7 +96,7 @@ pub(super) fn store_words(size: u32) -> u32 {
 }
 
 /// The most stores the board's thread takes out of the FIFO at a time.
-pub(super) const RUN_MAX: usize = 32;
+pub(super) const RUN_MAX: usize = 128;
 
 /// Stores the board's thread has looked at and is running (`take_run`).
 pub(super) struct Run {
@@ -118,28 +118,34 @@ impl Run {
 /// The stores the host ring holds: it keeps one slot empty.
 pub(super) const RING_STORES: u32 = ODSY_WORK_QUEUE_MAX - 1;
 
-/// The counts the processor's pushes raise and the board's thread's
-/// retirements lower.
-struct Levels {
-    /// The level: FIFO words pushed and not yet taken out.
-    words: AtomicU32,
-    /// Stores pushed and not yet taken out.
-    stores: AtomicU32,
-    /// Positions in the stream of stores: how many have ever been pushed,
-    /// and how many the board has run (retired or abandoned). A swap arm
-    /// notes the first; the GPU raster unit publishes how far behind the
-    /// second its submissions reach (`DisplayShared::covered`).
-    pushed: AtomicU64,
-    retired: AtomicU64,
+/// Monotonic counts updated only by producers, kept on a cache line the
+/// board's thread never writes.
+struct ProducerCounts {
+    /// Total FIFO words ever pushed.
+    words: AtomicU64,
+    /// Total stores ever pushed (stream position after the last one).
+    stores: AtomicU64,
+}
+
+/// Monotonic counts updated only by the consumer (`retire`/`clear`), kept on
+/// a cache line producers never write.
+struct ConsumerCounts {
+    /// Total FIFO words ever retired or abandoned.
+    words: AtomicU64,
+    /// Total stores ever retired or abandoned.
+    stores: AtomicU64,
 }
 
 pub(super) struct CommandFifo {
     ring: Box<CommandRing>,
     /// Serialises the consumers' accounting against reset's clear. The
-    /// producers need no lock of their own: the ring's spinlock orders them.
+    /// producers need no lock of their own: the ring's spinlock (or the
+    /// caller's `submit` lock for `push_exclusive`) orders them.
     pop: Mutex<()>,
-    /// What both sides count, on a line of its own.
-    levels: CachePadded<Levels>,
+    /// Producer-written monotonic counters, isolated from the consumer.
+    producer: CachePadded<ProducerCounts>,
+    /// Consumer-written monotonic counters, isolated from producers.
+    consumer: CachePadded<ConsumerCounts>,
     /// The threshold for status bit 15 and flag 25 from `0x6b2`, in words
     /// (a model choice: the register's role is unknown); zero until set up. This
     /// and `running` are read on every store and written rarely, so each has
@@ -193,7 +199,8 @@ impl Default for CommandFifo {
             // place because the ring is too big for the stack.
             ring: unsafe { Box::new_zeroed().assume_init() },
             pop: Mutex::new(()),
-            levels: CachePadded::new(Levels { words: AtomicU32::new(0), stores: AtomicU32::new(0), pushed: AtomicU64::new(0), retired: AtomicU64::new(0) }),
+            producer: CachePadded::new(ProducerCounts { words: AtomicU64::new(0), stores: AtomicU64::new(0) }),
+            consumer: CachePadded::new(ConsumerCounts { words: AtomicU64::new(0), stores: AtomicU64::new(0) }),
             threshold_6b2: CachePadded::new(AtomicU32::new(0)),
             running: CachePadded::new(AtomicBool::new(false)),
             asleep: CachePadded::new(AtomicBool::new(false)),
@@ -229,7 +236,12 @@ impl CommandFifo {
 
     /// The FIFO words waiting in the host ring, unclamped.
     pub fn queued_words(&self) -> u32 {
-        self.levels.words.load(SeqCst)
+        // Read consumer first, then producer: producer >= consumer always, so
+        // the difference never underflows or reads spuriously zero while work
+        // waits.
+        let r = self.consumer.words.load(Acquire);
+        let p = self.producer.words.load(Acquire);
+        p.saturating_sub(r) as u32
     }
 
     /// Whether the host ring has room for another store.
@@ -240,24 +252,35 @@ impl CommandFifo {
         self.stores() < RING_STORES && self.ring.has_space()
     }
 
+    /// Whether the host ring has room, using the producer's cached head.
+    ///
+    /// # Safety
+    /// The caller must hold exclusive producer access.
+    #[inline]
+    unsafe fn has_room_exclusive(&self) -> bool {
+        self.stores() < RING_STORES && unsafe { self.ring.has_space_exclusive() }
+    }
+
     /// The stores waiting.
     pub fn stores(&self) -> u32 {
-        self.levels.stores.load(SeqCst)
+        let r = self.consumer.stores.load(Acquire);
+        let p = self.producer.stores.load(Acquire);
+        p.saturating_sub(r) as u32
     }
 
     pub fn pending(&self) -> bool {
-        self.level() != 0
+        self.queued_words() != 0
     }
 
     /// Stores ever pushed: the position in the stream after the last one.
     pub fn pushed(&self) -> u64 {
-        self.levels.pushed.load(SeqCst)
+        self.producer.stores.load(Acquire)
     }
 
     /// Stores the board has run or abandoned: the position in the stream
     /// its state reflects.
     pub fn retired(&self) -> u64 {
-        self.levels.retired.load(SeqCst)
+        self.consumer.stores.load(Acquire)
     }
 
     /// Whether the level is at or above the model's high-water threshold.
@@ -276,8 +299,18 @@ impl CommandFifo {
     /// the board's thread runs, so it must wait for room. With two
     /// processors the room it sees can go to the other one's store first;
     /// `push` then refuses, and the store is not lost.
-    pub fn full_for(&self, size: u32) -> bool {
+    #[allow(dead_code)]
+    pub fn full_for(&self, _size: u32) -> bool {
         self.running.load(SeqCst) && !self.has_room()
+    }
+
+    /// Like [`full_for`], for a caller holding exclusive producer access.
+    ///
+    /// # Safety
+    /// The caller must hold exclusive producer access.
+    #[inline]
+    pub unsafe fn full_for_exclusive(&self, _size: u32) -> bool {
+        self.running.load(Acquire) && !unsafe { self.has_room_exclusive() }
     }
 
     /// The processor waits for the board's thread to run what is queued, as
@@ -351,37 +384,72 @@ impl CommandFifo {
         // Count the store before the ring shows it. The board's thread can
         // take it and retire it the moment it is in the ring, and a retire
         // must find every store it takes already counted, or the level falls
-        // below zero. Until the push lands the counts are a store high,
-        // which reads as a store still waiting, never as one gone.
-        self.levels.stores.fetch_add(1, SeqCst);
-        let before = self.levels.words.fetch_add(words, SeqCst);
+        // below zero.
+        let prev_words = self.producer.words.fetch_add(words as u64, Release);
+        self.producer.stores.fetch_add(1, Release);
         if !self.ring.try_push(q.entry(), q.value) {
-            // has_room reads the ring's own view and `submit` serialises
-            // the producers, so this should not happen; if it does, the
-            // store is refused (answered busy on the bus, pushed again by
-            // `write_command` off it). Nothing took it out, so its counts
-            // come back off.
-            self.levels.words.fetch_sub(words, SeqCst);
-            self.levels.stores.fetch_sub(1, SeqCst);
+            self.producer.words.fetch_sub(words as u64, Release);
+            self.producer.stores.fetch_sub(1, Release);
             return false;
         }
-        self.levels.pushed.fetch_add(1, SeqCst);
         #[cfg(test)]
         if let Some(consumer) = self.test_after_ring_push.lock().take() {
             consumer(self, front);
         }
-        let after = before + words;
-        let mark = self.threshold_6b2.load(SeqCst);
-        if mark != 0 && before < mark && after >= mark {
-            // Reaching the model's 0x6b2 threshold raises flag 25, whatever
-            // the enable mask says.
-            let mut f = front.lock();
-            f.intr_flags |= intr::FIFO_HIGH_WATER;
-            crate::pf_instant!(crate::perfetto::events::ODSY_CFIFO_HIGH_WATER, after);
-            f.update_irq();
-        }
+        self.check_high_water(front, prev_words, words);
         self.wake();
         true
+    }
+
+    /// Queue a store when the caller already holds exclusive producer access
+    /// (`BoardLocks::submit`), avoiding the redundant inner spinlock and
+    /// atomic RMWs on the producer counters.
+    ///
+    /// # Safety
+    /// The caller must hold exclusive producer access (no concurrent pushers).
+    #[inline]
+    pub unsafe fn push_exclusive(&self, front: &Mutex<HostInterface>, addr: u64, value: u64, size: u32) -> bool {
+        let words = store_words(size);
+        if !unsafe { self.has_room_exclusive() } {
+            #[cfg(test)]
+            self.test_refused.fetch_add(1, SeqCst);
+            return false;
+        }
+        let q = QueuedStore { value, addr: addr as u32, size: size as u8 };
+        let prev_words = self.producer.words.load(Relaxed);
+        let prev_stores = self.producer.stores.load(Relaxed);
+        self.producer.words.store(prev_words + words as u64, Release);
+        self.producer.stores.store(prev_stores + 1, Release);
+        if !unsafe { self.ring.try_push_exclusive(q.entry(), q.value) } {
+            self.producer.words.store(prev_words, Release);
+            self.producer.stores.store(prev_stores, Release);
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(consumer) = self.test_after_ring_push.lock().take() {
+            consumer(self, front);
+        }
+        self.check_high_water(front, prev_words, words);
+        self.wake();
+        true
+    }
+
+    #[inline]
+    fn check_high_water(&self, front: &Mutex<HostInterface>, prev_words: u64, words: u32) {
+        let mark = self.threshold_6b2.load(Relaxed);
+        if mark != 0 {
+            let retired = self.consumer.words.load(Acquire);
+            let before = prev_words.saturating_sub(retired) as u32;
+            let after = before + words;
+            if before < mark && after >= mark {
+                // Reaching the model's 0x6b2 threshold raises flag 25, whatever
+                // the enable mask says.
+                let mut f = front.lock();
+                f.intr_flags |= intr::FIFO_HIGH_WATER;
+                crate::pf_instant!(crate::perfetto::events::ODSY_CFIFO_HIGH_WATER, after);
+                f.update_irq();
+            }
+        }
     }
 
     /// Look at the oldest waiting stores, up to `RUN_MAX`, without taking
@@ -413,38 +481,51 @@ impl CommandFifo {
         let words: u32 = ran.iter().map(QueuedStore::words).sum();
         let _c = self.pop.lock();
         self.ring.consume_n_at(0, n);
-        self.levels.retired.fetch_add(n as u64, SeqCst);
         // Publish the head with the run, so the room the counts below give
         // back is room the ring shows a producer too (has_room).
         self.ring.flush_head();
-        if self.levels.words.load(SeqCst) < cfifo::LOW_WATER + words {
+        let prev_words = self.consumer.words.load(Relaxed);
+        let prev_stores = self.consumer.stores.load(Relaxed);
+        let cur_level = self.producer.words.load(Acquire).saturating_sub(prev_words) as u32;
+        if cur_level < cfifo::LOW_WATER + words {
             let mut f = front.lock();
-            let before = self.levels.words.fetch_sub(words, SeqCst);
+            let before = self.producer.words.load(Acquire).saturating_sub(prev_words) as u32;
             debug_assert!(before >= words, "the level counts every store before the ring shows it (push)");
-            if before >= cfifo::LOW_WATER && before - words < cfifo::LOW_WATER {
+            let after = before.saturating_sub(words);
+            if before >= cfifo::LOW_WATER && after < cfifo::LOW_WATER {
                 // Traced when the flag latches, not on every crossing with it
                 // already set (hundreds of thousands a second under GL).
                 if f.intr_flags & intr::FIFO_LOW_WATER == 0 {
-                    crate::pf_instant!(crate::perfetto::events::ODSY_CFIFO_LOW_WATER, before - words);
+                    crate::pf_instant!(crate::perfetto::events::ODSY_CFIFO_LOW_WATER, after);
                 }
                 f.intr_flags |= intr::FIFO_LOW_WATER;
                 f.update_irq();
             }
+            self.consumer.words.store(prev_words + words as u64, SeqCst);
+            self.consumer.stores.store(prev_stores + n as u64, SeqCst);
         } else {
-            self.levels.words.fetch_sub(words, SeqCst);
+            self.consumer.words.store(prev_words + words as u64, Release);
+            self.consumer.stores.store(prev_stores + n as u64, Release);
         }
-        self.levels.stores.fetch_sub(n as u32, SeqCst);
     }
 
     /// Abandon every waiting store.
     pub fn clear(&self) {
         let _c = self.pop.lock();
+        let mut words = 0u64;
+        let mut stores = 0u64;
         while let Some((addr, value)) = self.ring.peek() {
             self.ring.consume();
             let q = QueuedStore::from_entry(addr, value);
-            self.levels.words.fetch_sub(q.words(), SeqCst);
-            self.levels.stores.fetch_sub(1, SeqCst);
-            self.levels.retired.fetch_add(1, SeqCst);
+            words += q.words() as u64;
+            stores += 1;
+        }
+        self.ring.flush_head();
+        if stores != 0 {
+            let cw = self.consumer.words.load(Relaxed) + words;
+            let cs = self.consumer.stores.load(Relaxed) + stores;
+            self.consumer.words.store(cw, SeqCst);
+            self.consumer.stores.store(cs, SeqCst);
         }
     }
 

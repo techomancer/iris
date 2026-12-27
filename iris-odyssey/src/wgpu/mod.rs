@@ -32,7 +32,7 @@ use iris_display::wgpu::{library, ArchShaders, Batch, BatchPipelines, Fragment, 
 
 use super::consts::{dispmode, write, ODSY_DID_MAIN_SHIFT};
 use super::field::Codec;
-use super::gpu_unit::{BlitKey, BlitView, CopyOp, CopySelect, LineWords, Observation};
+use super::gpu_unit::{BlitKey, BlitView, CopyLut, CopyOp, CopySelect, LineWords, Observation};
 use super::pipe::backend::{ClearDraw, DestMem};
 use super::pipe::ring::BackQuad;
 use super::pipe::setup::Tri;
@@ -170,8 +170,8 @@ const BLIT_CONST: u32 = 4;
 const STAGE_WORDS: usize = 1 << 20;
 
 /// Pixels the copy kernel's scratch holds (two words each): a larger copy
-/// stays on the CPU.
-const COPY_SCRATCH_PIXELS: u32 = 1 << 21;
+/// stays on the CPU. Covers up to 2048 x 2048.
+const COPY_SCRATCH_PIXELS: u32 = 1 << 22;
 // Copy flags (shaders/copy.wgsl).
 const COPY_MIRROR_X: u32 = 1;
 const COPY_MIRROR_Y: u32 = 2;
@@ -183,6 +183,12 @@ const COPY_SELECT_PIXEL: u32 = 64;
 const COPY_SELECT_B: u32 = 128;
 const COPY_BYTE_MASKS: u32 = 256;
 const COPY_SELECT_FRONT: u32 = 512;
+const COPY_LUT1_RGB: u32 = 1024;
+const COPY_LUT1_ALPHA: u32 = 2048;
+const COPY_LUT2: u32 = 4096;
+const COPY_LUT2_SRC_INDEX: u32 = 8192;
+const COPY_LUT2_DST_INDEX: u32 = 16384;
+const COPY_INDEX_MASK: u32 = 32768;
 
 /// How long a batch stays open with the board busy before `tick` submits it.
 const MAX_OPEN: std::time::Duration = std::time::Duration::from_millis(4);
@@ -542,14 +548,16 @@ struct CopyUniform {
     geo2: [i32; 4],
     /// clip rectangles kept, the id compare word, the byte mask low and high
     misc: [u32; 4],
-    /// the destination plane's width
+    /// destination plane width, index mask, Mode 2 LUT VRAM byte base, pad
     misc2: [u32; 4],
     clip: [[i32; 4]; 4],
     /// scale and bias pairs: (sR, bR, sG, bG), (sB, bB, sA, bA)
     sb: [[i32; 4]; 2],
+    /// Mode 1 256-entry colour table (plane 0 then plane 1, packed as vec4s).
+    colour_table: [[u32; 4]; 128],
 }
 
-const _: () = assert!(size_of::<CopyUniform>() == 224);
+const _: () = assert!(size_of::<CopyUniform>() == 224 + 2048);
 
 impl CopyUniform {
     fn of(op: &CopyOp) -> Result<CopyUniform, Unsupported> {
@@ -580,6 +588,41 @@ impl CopyUniform {
             (clip, clip_kept, id_compare, width) = (w.clip, w.clip_kept, w.id_compare, w.width);
             did = pack_view(&w.did)?;
         }
+        let index_mask = if let Some(im) = op.index_mask {
+            flags |= COPY_INDEX_MASK;
+            im
+        } else {
+            0
+        };
+        let mut lut2_base = 0u32;
+        let mut colour_table = [[0u32; 4]; 128];
+        if let Some(lut) = &op.lut {
+            match lut {
+                CopyLut::Table256 { rgb, alpha, table } => {
+                    if *rgb {
+                        flags |= COPY_LUT1_RGB;
+                    }
+                    if *alpha {
+                        flags |= COPY_LUT1_ALPHA;
+                    }
+                    for plane in 0..2 {
+                        for chunk in 0..64 {
+                            colour_table[plane * 64 + chunk].copy_from_slice(&table[plane][chunk * 4..chunk * 4 + 4]);
+                        }
+                    }
+                }
+                CopyLut::Table4096 { base, src_index, dst_index } => {
+                    flags |= COPY_LUT2;
+                    if *src_index {
+                        flags |= COPY_LUT2_SRC_INDEX;
+                    }
+                    if *dst_index {
+                        flags |= COPY_LUT2_DST_INDEX;
+                    }
+                    lut2_base = *base;
+                }
+            }
+        }
         let mask = op.byte_mask.unwrap_or(0);
         Ok(CopyUniform {
             src_a: pack_view(&op.src[0])?,
@@ -589,9 +632,10 @@ impl CopyUniform {
             geo: [op.size.0 as i32, op.size.1 as i32, op.src_xy.0, op.src_xy.1],
             geo2: [op.dst_xy.0, op.dst_xy.1, flags as i32, displayed as i32],
             misc: [clip_kept, id_compare, mask as u32, (mask >> 32) as u32],
-            misc2: [width, 0, 0, 0],
+            misc2: [width, index_mask, lut2_base, 0],
             clip,
             sb,
+            colour_table,
         })
     }
 }
@@ -804,6 +848,8 @@ pub(crate) struct GpuRaster {
     region: Option<(super::view::View, i32, i32, i32, i32)>,
     /// The slot last issued in this batch and its index.
     last: Option<(Slot, u32)>,
+    /// The texture slot generation last issued in this batch and its index.
+    last_tex: Option<(u64, u32)>,
     pending: Option<wgpu::SubmissionIndex>,
     /// When the open batch took its first record or blit pixel; None while
     /// it is empty. `tick` submits a batch that has been open too long.
@@ -945,6 +991,7 @@ impl GpuRaster {
             frags: None,
             region: None,
             last: None,
+            last_tex: None,
             pending: None,
             opened: None,
             stream_now: 0,
@@ -1381,7 +1428,7 @@ impl GpuRaster {
     /// texture slot the kernel textures it; `specular` adds the separate
     /// specular colour after.
     #[allow(clippy::too_many_arguments, reason = "the record's sources")]
-    pub fn push_tri(&mut self, t: &Tri, ox: i32, oy: i32, bounds: (i32, i32, i32, i32), steps: i64, depth_range: [f64; 2], depth_slack: f64, mode: u32, alpha: u32, slot: &Slot, tex: Option<&TexSlot>, specular: bool) {
+    pub fn push_tri(&mut self, t: &Tri, ox: i32, oy: i32, bounds: (i32, i32, i32, i32), steps: i64, depth_range: [f64; 2], depth_slack: f64, mode: u32, alpha: u32, slot: &Slot, tex: Option<(&TexSlot, u64)>, specular: bool) {
         let r = Rec::tri(t, ox, oy, bounds, steps, depth_range, depth_slack, mode, alpha, tex.is_some(), specular);
         self.push_with_tex(r, slot, tex);
     }
@@ -1390,7 +1437,7 @@ impl GpuRaster {
     /// record with the line's own words where a triangle keeps its edges.
     /// `bounds` is the plane box its pixels can reach.
     #[allow(clippy::too_many_arguments, reason = "the record's sources")]
-    pub fn push_line(&mut self, t: &Tri, l: &LineWords, ox: i32, oy: i32, bounds: (i32, i32, i32, i32), steps: i64, depth_range: [f64; 2], depth_slack: f64, mode: u32, alpha: u32, slot: &Slot, tex: Option<&TexSlot>, specular: bool) {
+    pub fn push_line(&mut self, t: &Tri, l: &LineWords, ox: i32, oy: i32, bounds: (i32, i32, i32, i32), steps: i64, depth_range: [f64; 2], depth_slack: f64, mode: u32, alpha: u32, slot: &Slot, tex: Option<(&TexSlot, u64)>, specular: bool) {
         let mut r = Rec::tri(t, ox, oy, bounds, steps, depth_range, depth_slack, mode, alpha, tex.is_some(), specular);
         r.kind = REC_LINE;
         if l.x_major {
@@ -1409,11 +1456,21 @@ impl GpuRaster {
         self.push_with_tex(r, slot, tex);
     }
 
-    /// The batch's index for texture slot `t`, or Full.
-    fn tex_index(&mut self, t: &TexSlot) -> Result<u32, Full> {
+    /// The batch's index for texture slot `t` (with generation `gen`), or Full.
+    fn tex_index(&mut self, t: &TexSlot, gen: u64) -> Result<u32, Full> {
+        if gen != 0 {
+            if let Some((last_gen, i)) = self.last_tex {
+                if last_gen == gen {
+                    return Ok(i);
+                }
+            }
+        }
         let h = t.hash();
         if let Some(&i) = self.tex_map.get(&h) {
             if self.tex_slots[i as usize] == *t {
+                if gen != 0 {
+                    self.last_tex = Some((gen, i));
+                }
                 return Ok(i);
             }
         }
@@ -1423,18 +1480,21 @@ impl GpuRaster {
         self.tex_slots.push(*t);
         let i = self.tex_slots.len() as u32 - 1;
         self.tex_map.insert(h, i);
+        if gen != 0 {
+            self.last_tex = Some((gen, i));
+        }
         Ok(i)
     }
 
     /// `push` with the record's texture slot resolved in the same batch.
-    fn push_with_tex(&mut self, mut r: Rec, s: &Slot, tex: Option<&TexSlot>) {
+    fn push_with_tex(&mut self, mut r: Rec, s: &Slot, tex: Option<(&TexSlot, u64)>) {
         if self.fault().is_some() {
             return;
         }
         self.end_pending();
         loop {
             let ok = match tex {
-                Some(t) => match self.tex_index(t) {
+                Some((t, gen)) => match self.tex_index(t, gen) {
                     Ok(i) => {
                         r.w[T_TEXSLOT] = i;
                         true
@@ -1701,6 +1761,7 @@ impl GpuRaster {
             self.pending = Some(sub);
         }
         self.last = None;
+        self.last_tex = None;
         self.opened = None;
         // Everything recorded from the stores retired by the last tick is
         // now submitted; the display may latch flips armed after them.

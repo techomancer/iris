@@ -8,6 +8,8 @@
 //! the state it was issued under.
 
 use super::texture::{Latch, TexRegs};
+#[cfg(feature = "wgpu")]
+use super::texture::Target;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Slots: more than the draws the queue holds at once, so a free one is
@@ -18,6 +20,11 @@ pub(crate) const SLOTS: usize = 64;
 pub(crate) struct DrawState {
     pub tex: TexRegs,
     pub latch: Latch,
+    /// Cached GPU texture slot, rebuilt alongside `latch` when `dirty`.
+    #[cfg(feature = "wgpu")]
+    pub gpu_tex: Box<super::super::gpu_unit::TexSlot>,
+    /// Monotonic generation bumped whenever `latch` is rebuilt; 0 = unset.
+    pub tex_gen: u64,
     /// The registers changed since the last latch.
     pub dirty: bool,
     /// Draw jobs holding the slot.
@@ -38,6 +45,7 @@ impl DrawState {
 pub(crate) struct Slots {
     slot: *mut DrawState,
     cur: usize,
+    next_gen: u64,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -64,9 +72,23 @@ unsafe impl Sync for Slots {}
 impl Default for Slots {
     fn default() -> Self {
         let slots: Box<[DrawState]> = (0..SLOTS)
-            .map(|_| DrawState { tex: TexRegs::default(), latch: Latch::default(), dirty: true, users: AtomicU32::new(0) })
+            .map(|_| {
+                let tex = TexRegs::default();
+                let latch = Latch::default();
+                #[cfg(feature = "wgpu")]
+                let gpu_tex = Box::new(super::super::gpu_unit::TexSlot::new(&tex, &latch));
+                DrawState {
+                    tex,
+                    latch,
+                    #[cfg(feature = "wgpu")]
+                    gpu_tex,
+                    tex_gen: 0,
+                    dirty: true,
+                    users: AtomicU32::new(0),
+                }
+            })
             .collect();
-        Slots { slot: Box::into_raw(slots).cast(), cur: 0 }
+        Slots { slot: Box::into_raw(slots).cast(), cur: 0, next_gen: 0 }
     }
 }
 
@@ -97,6 +119,11 @@ impl Slots {
             if j != self.cur && s.users.load(Ordering::Acquire) == 0 {
                 s.tex.clone_from(&cur.tex);
                 s.latch.clone_from(&cur.latch);
+                #[cfg(feature = "wgpu")]
+                if !cur.dirty {
+                    *s.gpu_tex = *cur.gpu_tex;
+                }
+                s.tex_gen = cur.tex_gen;
                 s.dirty = cur.dirty;
                 self.cur = j;
                 return true;
@@ -189,6 +216,12 @@ impl Slots {
         state.dirty = dirty;
         if !dirty {
             state.latch = Latch::of(&state.tex);
+            #[cfg(feature = "wgpu")]
+            if state.tex.target() != Target::None {
+                *state.gpu_tex = super::super::gpu_unit::TexSlot::new(&state.tex, &state.latch);
+            }
+            state.tex_gen = 1;
+            slots.next_gen = 1;
         }
         *self = slots;
     }
@@ -202,6 +235,12 @@ impl Slots {
         let s = unsafe { &mut *self.slot.add(self.cur) };
         if s.dirty {
             s.latch = Latch::of(&s.tex);
+            #[cfg(feature = "wgpu")]
+            if s.tex.target() != Target::None {
+                *s.gpu_tex = super::super::gpu_unit::TexSlot::new(&s.tex, &s.latch);
+            }
+            self.next_gen = self.next_gen.wrapping_add(1).max(1);
+            s.tex_gen = self.next_gen;
             s.dirty = false;
         }
         s.users.fetch_add(1, Ordering::AcqRel);

@@ -216,13 +216,15 @@ fn a_waiting_bus_read_is_busy_until_the_board_thread_has_run_the_stores() {
 /// more stores join the queue after the run was taken.
 #[test]
 fn a_run_retires_with_the_levels_of_one_by_one() {
+    const INITIAL: usize = RUN_MAX + 38;
+    const JOINED: usize = 10;
     fn queue(s: &mut Board) {
-        for _ in 0..70 {
+        for _ in 0..INITIAL {
             s.mmio_write(consts::cmd::FIFO, 0, 8);
         }
     }
     fn join(s: &mut Board) {
-        for _ in 0..10 {
+        for _ in 0..JOINED {
             s.mmio_write(consts::cmd::FIFO, 0, 8);
         }
     }
@@ -240,7 +242,7 @@ fn a_run_retires_with_the_levels_of_one_by_one() {
     run.fifo.take_run(&mut taken);
     assert_eq!(taken.stores().len(), RUN_MAX, "a full run");
     join(&mut run);
-    assert_eq!(run.fifo.stores(), 80);
+    assert_eq!(run.fifo.stores(), (INITIAL + JOINED) as u32);
     run.fifo.retire(&run.front, &taken, RUN_MAX);
 
     assert_eq!(run.fifo.stores(), one.fifo.stores());
@@ -981,4 +983,26 @@ fn a_refused_command_push_retries_behind_the_board_thread() {
     h.fifo.test_words.store(0, SeqCst);
     h.work_stop();
     assert_eq!(h.fifo.level(), 0);
+}
+
+/// While the board's thread is still inside its slice (after retiring the last
+/// FIFO store, e.g. during `gpu_upload_tick`), waiting bus reads and writes
+/// must still be refused busy so the processor never touches `Board` or
+/// `GpuRaster` concurrently with the board's thread.
+#[test]
+fn waiting_bus_accesses_stay_busy_while_slice_is_active_after_retire() {
+    let (h, _rec) = threaded_board();
+    assert!(!h.fifo.pending());
+    // Simulate the post-retire window inside `work_run` (`pending() == false`,
+    // `slice == true`, as during `gpu_upload_tick`).
+    h.fifo.slice.store(true, SeqCst);
+    assert_eq!(h.bus_read(cfifo::SELFTEST, 4), None, "waiting read must refuse while slice is active");
+    assert!(!h.bus_write(ODSY_BUZZ_1, 0, 4), "waiting write must refuse while slice is active");
+    // The +0x120004 read-and-discard flush port is a front register and never waits.
+    assert_eq!(h.bus_read(consts::ODSY_PATCH_CMD_READ, 4), Some(0));
+    h.fifo.slice.store(false, SeqCst);
+    assert_eq!(h.bus_read(cfifo::SELFTEST, 4), Some(0));
+    assert!(h.bus_write(ODSY_BUZZ_1, 0x1234, 4));
+    assert_eq!(h.bus_read(ODSY_BUZZ_1, 4), Some(0x1234));
+    h.work_stop();
 }

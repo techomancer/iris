@@ -49,6 +49,26 @@ fn cursor_rgb(word: u32) -> u32 {
     return (((word >> 22u) & 0xffu) << 16u) | (((word >> 12u) & 0xffu) << 8u) | ((word >> 2u) & 0xffu);
 }
 
+// Piecewise-linear index into the 1,536-entry gamma table at 0x1a00 for a
+// 12-bit channel value (reader.rs gamma12_index).
+fn gamma12_index(v_in: u32) -> u32 {
+    let v = v_in & 0xfffu;
+    if v < 0x200u {
+        return v;
+    }
+    if v < 0x400u {
+        return (v >> 1u) + 0x100u;
+    }
+    return (v >> 2u) + 0x200u;
+}
+
+fn gamma12_rgb(r12: u32, g12: u32, b12: u32) -> u32 {
+    let r = disp.rgb[0x1a00u + gamma12_index(r12)] & 0x00ff0000u;
+    let g = disp.rgb[0x1a00u + gamma12_index(g12)] & 0x0000ff00u;
+    let b = disp.rgb[0x1a00u + gamma12_index(b12)] & 0x000000ffu;
+    return r | g | b;
+}
+
 fn scanout_pixel(x: u32, y: u32) -> u32 {
     let fb_base = disp.head[0];
     let fb_pitch = disp.head[1];
@@ -69,15 +89,38 @@ fn scanout_pixel(x: u32, y: u32) -> u32 {
         let field = disp.ids[i + 6u + buf];
         let at = field >> 24u;
         if at + 2u <= fb_bytes {
-            let word = load_kind(p + at, field & 0xffffffu);
-            if disp.ids[i + 1u] != 0u {
-                let keep = disp.ids[i + 2u];
-                let down = disp.ids[i + 3u];
-                let r = ((((word >> 24u) & keep) | ((word >> 24u) >> down))) & 0xffu;
-                let g = (((((word >> 16u) & 0xffu) & keep) | (((word >> 16u) & 0xffu) >> down))) & 0xffu;
-                let b = (((((word >> 8u) & 0xffu) & keep) | (((word >> 8u) & 0xffu) >> down))) & 0xffu;
-                rgb = disp.gamma[r] | disp.gamma[256u + g] | disp.gamma[512u + b];
+            let fkind = field & 0xffffffu;
+            let mode = disp.ids[i + 1u];
+            if mode == 2u {
+                let word = load_kind(p + at, fkind);
+                let r = disp.rgb[0x1900u + ((word >> 24u) & 0xffu)] & 0x00ff0000u;
+                let g = disp.rgb[0x1900u + ((word >> 16u) & 0xffu)] & 0x0000ff00u;
+                let b = disp.rgb[0x1900u + ((word >> 8u) & 0xffu)] & 0x000000ffu;
+                rgb = r | g | b;
+            } else if mode != 0u {
+                if (fkind & 0xffu) == KIND_LANES {
+                    let raw = vram_load64(p + at, 6u);
+                    let r12 = (raw.y >> 4u) & 0xfffu;
+                    let g12 = ((raw.y << 8u) | (raw.x >> 24u)) & 0xfffu;
+                    let b12 = (raw.x >> 12u) & 0xfffu;
+                    rgb = gamma12_rgb(r12, g12, b12);
+                } else if fkind == (KIND_TEXEL | (4u << 8u) | (FIELD_PACKED << 16u)) {
+                    let raw = vram_load(p + at, 4u);
+                    let r10 = (raw >> 22u) & 0x3ffu;
+                    let g10 = (raw >> 12u) & 0x3ffu;
+                    let b10 = (raw >> 2u) & 0x3ffu;
+                    rgb = gamma12_rgb((r10 << 2u) | (r10 >> 8u), (g10 << 2u) | (g10 >> 8u), (b10 << 2u) | (b10 >> 8u));
+                } else {
+                    let word = load_kind(p + at, fkind);
+                    let keep = disp.ids[i + 2u];
+                    let down = disp.ids[i + 3u];
+                    let r = ((((word >> 24u) & keep) | ((word >> 24u) >> down))) & 0xffu;
+                    let g = (((((word >> 16u) & 0xffu) & keep) | (((word >> 16u) & 0xffu) >> down))) & 0xffu;
+                    let b = (((((word >> 8u) & 0xffu) & keep) | (((word >> 8u) & 0xffu) >> down))) & 0xffu;
+                    rgb = disp.gamma[r] | disp.gamma[256u + g] | disp.gamma[512u + b];
+                }
             } else {
+                let word = load_kind(p + at, fkind);
                 rgb = disp.rgb[(disp.ids[i + 4u] + (word & disp.ids[i + 5u])) & 8191u];
             }
         }

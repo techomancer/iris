@@ -173,6 +173,52 @@ impl<const DEPTH: usize, const HEADS: usize> GFifo<DEPTH, HEADS> {
         (tail.wrapping_add(1) & Self::MASK) != self.slowest_head(tail)
     }
 
+    /// Like [`has_space`], consulting the producer's cached `shadow_head` first
+    /// so the consumer's `head` cache line is only read when the ring appears
+    /// full.
+    ///
+    /// # Safety
+    /// The caller must hold exclusive producer access (no concurrent pushers).
+    #[inline]
+    pub unsafe fn has_space_exclusive(&self) -> bool {
+        let tail = self.tail.load(Ordering::Relaxed);
+        let next_tail = tail.wrapping_add(1) & Self::MASK;
+        let mut cached_head = self.shadow_head.get();
+        if next_tail == cached_head {
+            cached_head = self.slowest_head(tail);
+            self.shadow_head.set(cached_head);
+            if next_tail == cached_head {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Like [`try_push`], skipping the internal producer spinlock when an
+    /// outer lock already serialises producers.
+    ///
+    /// # Safety
+    /// The caller must hold exclusive producer access (no concurrent pushers).
+    #[inline]
+    pub unsafe fn try_push_exclusive(&self, addr: u32, val: u64) -> bool {
+        let tail = self.tail.load(Ordering::Relaxed);
+        let next_tail = tail.wrapping_add(1) & Self::MASK;
+        let mut cached_head = self.shadow_head.get();
+        if next_tail == cached_head {
+            cached_head = self.slowest_head(tail);
+            self.shadow_head.set(cached_head);
+            if next_tail == cached_head {
+                return false;
+            }
+        }
+        // SAFETY: caller holds exclusive producer access and slot is free.
+        unsafe {
+            self.slot(tail).write(addr, val);
+        }
+        self.tail.store(next_tail, Ordering::Release);
+        true
+    }
+
     /// Capacity in entries (one slot is always kept empty).
     pub const DEPTH: usize = DEPTH;
 

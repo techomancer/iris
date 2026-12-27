@@ -23,7 +23,7 @@
 use super::fixed;
 use super::super::bits::sextract32;
 use super::super::consts::tex;
-use super::super::field::{texel_storage, texel_unpack, value_len, FIELD_FOUR, FIELD_ONE, FIELD_PACKED, FIELD_TWO};
+use super::super::field::{texel_storage, texel_unpack, value_len, FIELD_FOUR, FIELD_INDEX, FIELD_ONE, FIELD_PACKED, FIELD_TWO};
 use super::super::vram::VramPtr;
 use super::lanes;
 use fearless_simd::{dispatch, Simd};
@@ -285,12 +285,14 @@ impl TexRegs {
         self.sampler[6] & (1 << 24) != 0
     }
 
-    /// Word 4 bit 0 with bits 22:18 20 or 24: a colour table looked up after
-    /// filtering, and with 24 its alpha table too (INFERRED from the draws
-    /// that send these while the tables are loaded).
+    /// Word 4 bit 0 enables the post-filter colour table; bits 22:20 name its
+    /// internal format independently of bit 18 (the image-step flag):
+    /// 0 (unset/RGBA), 1 (ALPHA), 2 (LUMINANCE), 3 (LUMINANCE_ALPHA),
+    /// 4 (INTENSITY), 5 (RGB), 6 (RGBA). Returns `(rgb, alpha)`.
     pub fn colour_table(&self) -> (bool, bool) {
         let on = self.sampler[4] & 1 != 0;
-        (on, on && (self.sampler[4] >> 18) & 0x1f == 24)
+        let fmt = (self.sampler[4] >> 20) & 7;
+        (on && fmt != 1, on && matches!(fmt, 0 | 1 | 3 | 4 | 6))
     }
 
     /// Words 5 and 6 bits 23:0: the border colour, four 12-bit channels R,
@@ -368,7 +370,7 @@ impl TexRegs {
         if self.offset != [0; 3] {
             u |= OFFSET;
         }
-        if !matches!((w4 >> 18) & 0x1f, 0 | 20 | 24 | 25) {
+        if (w4 & (1 << 19)) != 0 || ((w4 >> 20) & 7) == 7 {
             u |= CONTEXT;
         }
         u
@@ -481,12 +483,14 @@ impl Latch {
         // (TexRegs::stored_border()).
         let inset = if border { 16 } else { 0 };
 
-        // The chain: one level unless a mipmap filter and a positive
+        // The chain: one level unless a 1D/2D mipmap filter and a positive
         // maximum LOD, then down to the terminal level or the maximum LOD.
-        let terminal = if three { log2[0].max(log2[1]).max(log2[2]) } else { log2[0].max(log2[1]) };
+        // 3D textures do not support mipmapping and always sample level 0.
+        let mip = min.mipmap() && !three;
+        let terminal = log2[0].max(log2[1]);
         l.min_lod = r.lod(2);
-        l.max_lod = if min.mipmap() { r.lod(3) } else { 15 << 8 };
-        l.count = if min.mipmap() && l.max_lod > 0 { terminal.min(((l.max_lod + 255) >> 8) as u32) + 1 } else { 1 };
+        l.max_lod = if mip { r.lod(3) } else { 15 << 8 };
+        l.count = if mip && l.max_lod > 0 { terminal.min(((l.max_lod + 255) >> 8) as u32) + 1 } else { 1 };
 
         let storage = |w1: u32, u: &mut u32| {
             texel_storage((w1 >> 20) & 0x3f).unwrap_or_else(|| {
@@ -580,7 +584,8 @@ impl Latch {
             l.detail_scale = [(log2[0] + k) as f32, (log2[1] + k) as f32].map(|e| e.exp2() * 256.0);
         }
         // Lambda decides the filter or the level where there is a choice.
-        l.lod = min.mipmap() || min.linear() != (mag != Mag::Nearest) || mag.detail();
+        // 3D textures have no LOD calculation or mipmapping.
+        l.lod = !three && (mip || min.linear() != (mag != Mag::Nearest) || mag.detail());
         l.mag_below = if mag.detail() {
             if min.nearest_level() { 128 } else { 0 }
         } else if mag != Mag::Nearest && matches!(min, Min::NearestMipNearest | Min::NearestMipLinear) {
@@ -589,7 +594,7 @@ impl Latch {
             0
         };
         let bias = |b: i32| (b as f32 / tex::LOD_ONE as f32).exp2();
-        l.lod_scale = [bias(r.lod(0)), if target == Target::OneD { 0.0 } else { bias(r.lod(1)) }, if three { 1.0 } else { 0.0 }];
+        l.lod_scale = [bias(r.lod(0)), if target == Target::OneD { 0.0 } else { bias(r.lod(1)) }, 0.0];
         l.scale = log2.map(|e| (e as f32).exp2() * 256.0);
         // Words 1 to 3 bits 16:0: each axis's maximum clamp in whole
         // texels, taken under CLAMP alone.
@@ -604,7 +609,8 @@ impl Latch {
         let wrap_t = if target == Target::OneD { Wrap::ClampToEdge } else { r.wrap(1) };
         l.addr = [addr_for(r.wrap(0), 0), addr_for(wrap_t, 1), addr_for(r.wrap(2), 2)];
         let sb = &r.scale_bias;
-        l.post = r.colour_table().0
+        let (ct_rgb, ct_alpha) = r.colour_table();
+        l.post = ct_rgb || ct_alpha
             || (0..4).any(|k| sextract32(sb[k * 2], 0, tex::SCALE_BIAS_BITS) != tex::SCALE_BIAS_ONE as i32 || sextract32(sb[k * 2 + 1], 0, tex::SCALE_BIAS_BITS) != 0);
         l
     }
@@ -745,6 +751,31 @@ unsafe fn gather<const BYTES: u8, const FIELD: u8, const CLASS: u32>(mem: VramPt
     }
 }
 
+/// Gather 2-byte colour-index texels (format index 4/10, FIELD_ONE or
+/// FIELD_INDEX) for zoomed `GL_COLOR_INDEX` draws in colour-index mode:
+/// encode each 12-bit index in green (bits 11:8) and blue (bits 7:0),
+/// matching `gl_index_rgba` and `backend::index_of`.
+unsafe fn gather_index2(mem: VramPtr, base: u64, xs: &Axis, ys: &Axis, zs: &Axis, border: &[u32; 4], out: *mut [u32; 4]) {
+    for z in 0..zs.n as usize {
+        for y in 0..ys.n as usize {
+            let row = base.wrapping_add(zs.off[z]).wrapping_add(ys.off[y]);
+            let edge = (zs.outside >> z | ys.outside >> y) & 1 != 0;
+            for x in 0..xs.n as usize {
+                let t = if edge || (xs.outside >> x) & 1 != 0 {
+                    *border
+                } else {
+                    let idx = mem.load(row.wrapping_add(xs.off[x]), 2) as u32 & 0xfff;
+                    let hi = (idx >> 8) & 0xf;
+                    let lo = idx & 0xff;
+                    [0, (hi << 4) | (hi >> 4), (lo << 4) | (lo >> 4), 0xfff]
+                };
+                // SAFETY: the window holds WIN x WIN x WIN_SLICES texels.
+                unsafe { out.add((z * WIN + y) * WIN + x).write(t) };
+            }
+        }
+    }
+}
+
 /// The gather function for a level's storage (texel bytes and field) and
 /// the texture's class. A storage the table has no row for reads as four
 /// 8-bit components (the latch reports it).
@@ -845,6 +876,9 @@ pub(crate) struct Unit<'a> {
     pub regs: &'a TexRegs,
     pub latch: &'a Latch,
     pub mem: VramPtr,
+    /// True when drawing in colour-index mode (zoomed `GL_COLOR_INDEX` draws
+    /// from a 2-byte `FIELD_ONE`/`FIELD_INDEX` scratch object).
+    pub index_mode: bool,
 }
 
 /// A quad's taps on one level, as lanes per axis: each pixel's first tap's
@@ -1029,8 +1063,13 @@ impl Unit<'_> {
                 axes[a].n = 1;
             }
         }
+        let gather = if self.index_mode && lv.bpp == 1 && (lv.field == FIELD_ONE || lv.field == FIELD_INDEX) {
+            gather_index2 as GatherFn
+        } else {
+            lv.gather
+        };
         // SAFETY: win holds a window (the callers' Win).
-        unsafe { (lv.gather)(self.mem, lv.addr, &axes[0], &axes[1], &axes[2], &l.border, win) };
+        unsafe { gather(self.mem, lv.addr, &axes[0], &axes[1], &axes[2], &l.border, win) };
     }
 
     /// The detail image at each covered pixel's position, LINEAR and
@@ -1091,14 +1130,16 @@ impl Unit<'_> {
                 c[k] = ((c[k] as i64 * scale >> 12) + (bias << 12)).clamp(0, fixed::MAX as i64) as i32;
             }
         }
-        let (on, alpha) = r.colour_table();
-        if !on {
+        let (rgb, alpha) = r.colour_table();
+        if !rgb && !alpha {
             return;
         }
         let index = |v: i32| ((v as i64 * 255 + (1 << 23)) >> 24).clamp(0, 255) as usize;
-        for k in 0..3 {
-            let word = r.colour_table[(k == 2) as usize][index(c[k])];
-            c[k] = fixed::field12_full(if k == 1 { word } else { word >> 12 });
+        if rgb {
+            for k in 0..3 {
+                let word = r.colour_table[(k == 2) as usize][index(c[k])];
+                c[k] = fixed::field12_full(if k == 1 { word } else { word >> 12 });
+            }
         }
         if alpha {
             c[3] = fixed::field12_full(r.colour_table[1][index(c[3])]);

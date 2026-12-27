@@ -541,11 +541,17 @@ fn the_display_channel_size_sets_the_scanout_mode() {
     assert_eq!(size(&s), (1024, 768));
     assert_eq!(shown(&mut s, 5, 5), 0x112233);
 
-    // Larger than the modelled planes: kept to them.
+    // Larger video formats up to 2048x2048 (such as 1920x1200) are kept verbatim.
     backend(&mut s, 0x3000_0000 | 0x2802 << 14 | 2);
-    backend(&mut s, 1600);
+    backend(&mut s, 1920);
     backend(&mut s, 1200);
-    assert_eq!(size(&s), (1280, 1024));
+    assert_eq!(size(&s), (1920, 1200));
+
+    // Larger than the 2048x2048 modelled planes: kept to them.
+    backend(&mut s, 0x3000_0000 | 0x2802 << 14 | 2);
+    backend(&mut s, 2560);
+    backend(&mut s, 2160);
+    assert_eq!(size(&s), (2048, 2048));
 
     backend_entry(&mut s, ODSY_CHANNEL_HEIGHT, 720);
     s.reset();

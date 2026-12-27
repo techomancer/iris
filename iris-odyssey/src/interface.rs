@@ -22,8 +22,8 @@ use crate::devlog::LogModule;
 use super::consts::{
     cfifo, flctl, intr, route, status0, swap, ODSY_CONTROL, ODSY_DISPLAYED_BUFFER,
     ODSY_ERROR_ADDR_LOWER, ODSY_ERROR_ADDR_UPPER, ODSY_ERROR_COMMAND, ODSY_IDENTITY,
-    ODSY_INT_DEST_LOWER, ODSY_INT_DEST_UPPER, ODSY_INT_DEST_WIDGET_BITS, ODSY_STATUS, ODSY_STATUS0,
-    ODSY_SW_TOKEN, ODSY_XT_REQ_TIMEOUT, ODSY_BLOCK_END,
+    ODSY_INT_DEST_LOWER, ODSY_INT_DEST_UPPER, ODSY_INT_DEST_WIDGET_BITS, ODSY_PATCH_CMD_READ,
+    ODSY_STATUS, ODSY_STATUS0, ODSY_SW_TOKEN, ODSY_XT_REQ_TIMEOUT, ODSY_BLOCK_END,
 };
 use super::display_fifo::display_fifo_access;
 use super::fifo::CommandFifo;
@@ -448,6 +448,8 @@ impl HostInterface {
             Some(swap::CONTROL_COMPANION) => value = self.swap_control_companion as u64,
             // The buffer the last latched swap put on screen (retrace()).
             Some(ODSY_DISPLAYED_BUFFER) => value = self.displayed_buffer as u64,
+            // Read-and-discard flush port in the +0x120000 user window.
+            Some(ODSY_PATCH_CMD_READ) => value = 0,
             Some(route::DEST_UPPER | route::DEST_LOWER | route::VECTORS) => {
                 crate::dlog!(LogModule::Odyssey, "sgi-odyssey: read of the write-only register at {:#x}", addr);
             }
@@ -552,7 +554,7 @@ impl HostInterface {
                 self.route_vectors = value as u32;
                 self.deliver_held_flag();
             }
-            Some(ODSY_IDENTITY | ODSY_STATUS | ODSY_ERROR_ADDR_UPPER | ODSY_ERROR_ADDR_LOWER) => {
+            Some(ODSY_IDENTITY | ODSY_STATUS | ODSY_ERROR_ADDR_UPPER | ODSY_ERROR_ADDR_LOWER | ODSY_PATCH_CMD_READ) => {
                 crate::dlog!(LogModule::Odyssey, "sgi-odyssey: write of {:#x} to the read-only register at {:#x}", value, addr);
             }
             _ => unreachable!("odyssey_front_register() admits only these"),

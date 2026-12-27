@@ -456,7 +456,7 @@ impl Draw<'_> {
             // The unit walks, textures and shades what its kernels cover; a
             // fogged triangle, or one across a user plane, is shaded here and
             // its quads stored by the unit (emit()).
-            let tex = p.gpu_tex.as_deref().filter(|_| self.textured);
+            let tex = p.gpu_tex.filter(|_| self.textured);
             let simple = !p.shader.fog && !planes && (tex.is_some() || !self.textured);
             if simple {
                 if let Some((x0, y0, x1, y1)) = super::raster::walk_bounds(&rst, &ts.tri, Some((px0, py0, px1, py1))) {

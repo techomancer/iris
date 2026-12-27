@@ -57,9 +57,13 @@ pub(super) const ODSY_GL_PROGRAM_REPORTS: u32 = 16;
 pub(super) const ODSY_GL_PROGRAM_ENTRIES: u32 = 2048;
 pub(super) const ODSY_GL_WINDOW_ENTRIES: u32 = 0xc7;
 
-/// The one modeled mode: the desktop target size.
+/// The default boot mode (1280x1024) and the maximum modelled display size
+/// (2048x2048, matching the GPU scanout and batch grid and covering 1920x1200
+/// video formats).
 pub(super) const ODSY_WIDTH: u32 = 1280;
 pub(super) const ODSY_HEIGHT: u32 = 1024;
+pub(super) const ODSY_MAX_WIDTH: u32 = 2048;
+pub(super) const ODSY_MAX_HEIGHT: u32 = 2048;
 
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct OpenVertex {
@@ -92,7 +96,6 @@ pub(super) struct Reports {
     pub gl_rect_depth_logged: bool,
     pub gl_rect_stencil_logged: bool,
     pub gl_rect_pattern_logged: bool,
-    pub gl_index_mask_logged: bool,
     pub gl_program_logged: [u32; (ODSY_GL_PROGRAM_REPORTS * 3) as usize],
     pub gl_program_logged_count: u32,
     pub gl_program_mem_reported: bool,
@@ -264,6 +267,7 @@ pub(super) struct Widget {
     pub ctx_shadow_addr_upper: u32,
     pub ctx_shadow_addr_lower: u32,
     pub buzz: [u32; 6],
+    pub board_extra: [u32; 12],
     pub nic: u32,
     // Command-FIFO self-test.
     pub selftest_progress: u32,
@@ -411,6 +415,8 @@ pub(super) struct Board {
     /// The pixel mode, block 0x017, as last written: origin, stride,
     /// status, coarse-Z origin. Every drawing's destination.
     pub pixel_mode: [u32; 4],
+    /// Block 0x042 (0x00010842): Mode 2 4096-entry pixel-map LUT (table reference, format code).
+    pub pixel_map_lut: [u32; 2],
     /// Board::dest_views() for the words it was built from.
     pub dest_cache: std::cell::Cell<Option<([u32; 6], super::view::DestViews)>>,
     /// Board::gpu_dest_slot() for the destination, clip list and id test
@@ -557,6 +563,7 @@ impl Default for Board {
                 ctx_shadow_addr_upper: 0,
                 ctx_shadow_addr_lower: 0,
                 buzz: [0; 6],
+                board_extra: [0; 12],
                 nic: 0,
                 selftest_progress: 0,
                 cfifo_selftest_ready: false,
@@ -580,7 +587,6 @@ impl Default for Board {
                 gl_rect_depth_logged: false,
                 gl_rect_stencil_logged: false,
                 gl_rect_pattern_logged: false,
-                gl_index_mask_logged: false,
                 gl_program_logged: [0; (ODSY_GL_PROGRAM_REPORTS * 3) as usize],
                 gl_program_logged_count: 0,
                 gl_program_mem_reported: false,
@@ -611,6 +617,7 @@ impl Default for Board {
             dest_base: 0,
             vram: Default::default(),
             pixel_mode: [0; 4],
+            pixel_map_lut: [0; 2],
             dest_cache: Default::default(),
             slot_cache: Default::default(),
             slots: Default::default(),
@@ -845,12 +852,15 @@ impl Board {
         if self.widget.cas_latency != 2 && self.widget.cas_latency != 3 {
             return Err(format!("sgi-odyssey cas-latency must be 2 or 3, not {}", self.widget.cas_latency));
         }
+        // The strap nibble (bits 27:24) selects the clock part: 0 for BUZZ A
+        // (V6/V8, ICS1523 at 0x26), 1 for BUZZ B (V10/V12, AMI at 0x58).
+        let strap_nibble = if self.widget.revision >= 9 { config::COPY_FIELD } else { 0 };
         // The outstanding-operation count and the data-FIFO level, which the
         // driver waits to reach zero, stay zero: neither is modeled.
         self.widget.memory_config = code << config::SIZE_SHIFT
             | (if self.widget.memory_banks == 4 { config::FOUR_BANKS } else { 0 })
             | (if self.widget.cas_latency == 2 { config::LATENCY_2 } else { 0 })
-            | config::COPY_FIELD;
+            | strap_nibble;
         Ok(())
     }
 
@@ -907,6 +917,7 @@ impl Board {
         self.widget.ctx_shadow_addr_upper = 0;
         self.widget.ctx_shadow_addr_lower = 0;
         self.widget.buzz = [0; 6];
+        self.widget.board_extra = [0; 12];
         self.draw_mask = ODSY_DRAW_MASK_RESET;
         self.draw_word = 0;
         self.read_word = 0;
@@ -967,6 +978,7 @@ impl Board {
         self.plane_write_mask = 0;
         self.dest_base = 0;
         self.pixel_mode = [0; 4];
+        self.pixel_map_lut = [0; 2];
         self.diag.obj_full_reported = false;
         self.diag.obj_forget_reported = false;
         self.diag.board_oob_reported = false;
@@ -984,9 +996,9 @@ impl Board {
         self.stream.line_stipple[1] = 0xffff;
         self.stream.line_stipple[2] = 0;
         // No polygon is open; Board::reset clears the marks themselves.
-        self.stream.poly_row_lo = ODSY_HEIGHT;
+        self.stream.poly_row_lo = ODSY_MAX_HEIGHT;
         self.stream.poly_row_hi = 0;
-        self.stream.poly_col_lo = ODSY_WIDTH;
+        self.stream.poly_col_lo = ODSY_MAX_WIDTH;
         // Primitive assembly starts over: identity matrices, white, no
         // primitive open (a reset can land inside one). Its viewport starts
         // empty: nothing is drawn until the client's combined matrix arrives.
@@ -1043,7 +1055,6 @@ impl Board {
         self.diag.gl_rect_depth_logged = false;
         self.diag.gl_rect_stencil_logged = false;
         self.diag.gl_rect_pattern_logged = false;
-        self.diag.gl_index_mask_logged = false;
         // Lighting out of reset. The hardware's values are unknown; the model
         // starts at GL's initial material, light-model ambient, normal and
         // colour, zero light colours and vectors (the library loads every light
@@ -1249,7 +1260,7 @@ impl Board {
         // The board's memory, at the size the strap reports.
         self.vram = super::vram::Vram::new((self.widget.memory_size.max(32) as u64) << 20);
 
-        let pixels = ODSY_WIDTH as u64 * ODSY_HEIGHT as u64;
+        let pixels = ODSY_MAX_WIDTH as u64 * ODSY_MAX_HEIGHT as u64;
         self.stream.poly_marks = vec![0u8; pixels as usize];
 
         // The display reads board memory through a pointer that lives as
@@ -1399,6 +1410,8 @@ pub(super) struct BoardSnapshot {
     read_word: u32,
     dest_base: u32,
     pixel_mode: [u32; 4],
+    #[serde(default)]
+    pixel_map_lut: [u32; 2],
     slots: Vec<u8>,
     tex: TexState,
     dma_seq: u64,
@@ -1663,6 +1676,7 @@ impl BoardSnapshot {
             read_word: board.read_word,
             dest_base: board.dest_base,
             pixel_mode: board.pixel_mode,
+            pixel_map_lut: board.pixel_map_lut,
             slots: board.slots.snapshot_bytes()?,
             tex: board.tex.clone(),
             dma_seq: board.dma_seq,
@@ -1829,24 +1843,24 @@ impl BoardSnapshot {
                 self.image.group_painted, self.image.group_len
             ));
         }
-        let expected_marks = ODSY_WIDTH as usize * ODSY_HEIGHT as usize;
+        let expected_marks = ODSY_MAX_WIDTH as usize * ODSY_MAX_HEIGHT as usize;
         if self.stream.poly_marks.len() != expected_marks {
             return Err(format!(
                 "VPro polygon marks have {} entries, expected {expected_marks}",
                 self.stream.poly_marks.len()
             ));
         }
-        if self.stream.poly_row_lo > ODSY_HEIGHT
-            || self.stream.poly_row_hi > ODSY_HEIGHT
-            || self.stream.poly_col_lo > ODSY_WIDTH
+        if self.stream.poly_row_lo > ODSY_MAX_HEIGHT
+            || self.stream.poly_row_hi > ODSY_MAX_HEIGHT
+            || self.stream.poly_col_lo > ODSY_MAX_WIDTH
         {
             return Err(format!(
                 "VPro polygon bounds ({}, {}) from column {} exceed {}x{}",
                 self.stream.poly_row_lo,
                 self.stream.poly_row_hi,
                 self.stream.poly_col_lo,
-                ODSY_WIDTH,
-                ODSY_HEIGHT
+                ODSY_MAX_WIDTH,
+                ODSY_MAX_HEIGHT
             ));
         }
         let polygon_floats = (self.assembly.polygon.count as usize)
@@ -1890,6 +1904,7 @@ impl Board {
         self.read_word = snapshot.read_word;
         self.dest_base = snapshot.dest_base;
         self.pixel_mode = snapshot.pixel_mode;
+        self.pixel_map_lut = snapshot.pixel_map_lut;
         self.slots.apply_snapshot(slot_tex, slot_dirty);
         self.tex = snapshot.tex;
         self.dma_seq = snapshot.dma_seq;

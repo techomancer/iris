@@ -510,7 +510,7 @@ impl Draw<'_> {
         if let (Some((lt, inv)), true, true) = (&aliased, stipple.as_ref().is_none_or(|s| !s.enabled), visible) {
             let p = self.pipe;
             let rst = &p.raster;
-            let tex = p.gpu_tex.as_deref().filter(|_| self.textured);
+            let tex = p.gpu_tex.filter(|_| self.textured);
             let gpu = self.pipe.gpu_unit().filter(|_| !p.shader.fog && (!user_clip || self.xf.user_planes() == 0) && (tex.is_some() || !self.textured) && rst.depth32);
             let ring = match (self.live, p.ring.as_ref().filter(|_| p.shade)) {
                 (Some(live), Some(ring)) if gpu.is_none() && p.gpu.is_null() => Some((live, ring)),

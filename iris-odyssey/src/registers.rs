@@ -10,10 +10,10 @@ use std::sync::atomic::Ordering;
 use super::board::{Board, ODSY_UNIMP_REPORTS};
 use super::consts::{
     backend, cfifo, config, ctx, flctl, host, i2c, intr, lut, mem, nic, route, stats, swap,
-    ODSY_BLOCK_END, ODSY_BUZZ_1, ODSY_BUZZ_2, ODSY_BUZZ_3, ODSY_BUZZ_4, ODSY_BUZZ_5, ODSY_BUZZ_6,
-    ODSY_DISPLAYED_BUFFER, ODSY_F32_ONE, ODSY_F32_POINT_EIGHT, ODSY_F32_POINT_TWO,
-    ODSY_MANUFACTURER, ODSY_PART, ODSY_RESET_CONTROL, ODSY_STATUS0, ODSY_SW_TOKEN,
-    ODSY_UNIMP_WRITE,
+    ODSY_BLOCK_END, ODSY_BOARD_EXTRA, ODSY_BUZZ_1, ODSY_BUZZ_2, ODSY_BUZZ_3, ODSY_BUZZ_4,
+    ODSY_BUZZ_5, ODSY_BUZZ_6, ODSY_DISPLAYED_BUFFER, ODSY_F32_ONE, ODSY_F32_POINT_EIGHT,
+    ODSY_F32_POINT_TWO, ODSY_MANUFACTURER, ODSY_PART, ODSY_PATCH_CMD_READ, ODSY_RESET_CONTROL,
+    ODSY_STATUS0, ODSY_SW_TOKEN, ODSY_UNIMP_WRITE,
 };
 use super::display_fifo::display_fifo_access;
 use super::interface::front_register;
@@ -138,7 +138,9 @@ pub(super) fn reg(addr: u64, size: u32) -> Option<u64> {
         | ctx::SHADOW_ADDR_LOWER
         | ODSY_RESET_CONTROL
         | mem::CONTROL
-        | backend::VERSION => Some(addr),
+        | backend::VERSION
+        | ODSY_PATCH_CMD_READ => Some(addr),
+        a if ODSY_BOARD_EXTRA.contains(&a) => Some(a),
         _ => None,
     }
 }
@@ -235,8 +237,13 @@ impl Board {
             Some(ODSY_BUZZ_4) => value = self.widget.buzz[3] as u64,
             Some(ODSY_BUZZ_5) => value = self.widget.buzz[4] as u64,
             Some(ODSY_BUZZ_6) => value = self.widget.buzz[5] as u64,
+            Some(r) if ODSY_BOARD_EXTRA.contains(&r) => {
+                if let Some(idx) = ODSY_BOARD_EXTRA.iter().position(|&x| x == r) {
+                    value = self.widget.board_extra[idx] as u64;
+                }
+            }
             Some(nic::PROM | nic::KERNEL) => value = self.widget.nic as u64,
-            Some(backend::VERSION) => value = (self.widget.backend_version & 7) as u64,
+            Some(backend::VERSION) => value = ((self.widget.backend_version & 7) | backend::VERSION_NO_OPTION) as u64,
             Some(host::WRITE_ADDR_UPPER
             | host::WRITE_ADDR_LOWER
             | stats::ADDR_UPPER

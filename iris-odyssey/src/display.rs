@@ -4,7 +4,7 @@
 use super::pipe::backend::DestMem;
 use super::board::Board;
 use super::consts::{
-    dispmode, lut, overlay, ODSY_CMAP_UNVERIFIED_GROUP, ODSY_DID_MAIN_SHIFT,
+    dispmode, lut, overlay, ODSY_DID_MAIN_SHIFT, ODSY_DIRECT_COLOR_GROUP,
     ODSY_GAMMA_GROUP, ODSY_INDEX_MASK,
 };
 use super::reader::{DisplayRegs, DisplayShared, ScanoutReader};
@@ -138,11 +138,13 @@ impl Head for Scan {
     /// The retrace: the host interface latches the swaps armed and raises
     /// the retrace source. The frame composed after the blank reads the
     /// buffer this latch displays, so nothing is captured before it.
-    fn vblank_start(&self, _field: u32, _t_ns: u64) {
+    fn vblank_start(&self, field: u32, _t_ns: u64) {
         self.state.trace.flush(false);
         let mut reader = self.display.reader.lock();
         reader.attach(&self.state.shared);
-        reader.retrace();
+        if field == 0 {
+            reader.retrace();
+        }
         // The retrace runs at the rate of the mode the guest loaded (its
         // frame and line tables at its clock part's frequency).
         if let Some(timing) = reader.mode.video_timing() {
@@ -213,16 +215,16 @@ impl Board {
 pub(super) struct IdShow {
     /// The displayed colour buffer, 0 or 1.
     pub buf: usize,
-    /// Whether the plane word is RGB through the gamma table.
+    /// Whether the plane word is RGB (through the gamma ramp, or DirectColor 24).
     pub rgb: bool,
+    /// DirectColor 24 (group 25, LUT 0x1900..=0x19ff per channel, no second gamma pass).
+    pub direct: bool,
     /// An RGB mode's channel fold: (c & keep) | (c >> down).
     pub keep: u32,
     pub down: u32,
     /// An index mode: lut entry = base + (word & mask).
     pub base: u32,
     pub mask: u32,
-    /// The mode is colour map group 25, reported once when shown.
-    pub unverified: bool,
 }
 
 /// Everything a row's resolve reads outside the planes, gathered once from a
@@ -270,10 +272,13 @@ impl ResolveCtx {
                     dispmode::WIDTH_5 => (0xf8, 5),
                     _ => (0xff, 8),
                 };
+            } else if group == ODSY_DIRECT_COLOR_GROUP {
+                show.rgb = true;
+                show.direct = true;
+                (show.keep, show.down) = (0xff, 8);
             } else if group != 0 {
                 show.base = 256 * group;
                 show.mask = 0xff;
-                show.unverified = group == ODSY_CMAP_UNVERIFIED_GROUP;
             } else {
                 show.mask = ODSY_INDEX_MASK;
             }

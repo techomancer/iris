@@ -27,9 +27,9 @@
 
 use super::display::{IdShow, ResolveCtx};
 use super::field::{lanes_from, texel_unpack, word_of, Codec, Field, Layout, FIELD_FOUR, FIELD_INDEX, FIELD_PACKED, PIXEL_FMT_B};
-use super::reader::DisplayRegs;
+use super::reader::{gamma12_index, DisplayRegs};
 use super::vram::{Format, Surface, VramPtr, TILE, UNIT};
-use super::consts::{dispmode, lut, ODSY_DID_MAIN_SHIFT, ODSY_DID_OVERLAY_MASK};
+use super::consts::{dispmode, lut, ODSY_DID_MAIN_SHIFT, ODSY_DID_OVERLAY_MASK, ODSY_DIRECT_COLOR_BASE, ODSY_GAMMA_BASE};
 
 /// The PB&J scan-out entries of the backend register file, in the order the
 /// frame-buffer set-up writes them (traced in IRIS, `ignore/odsy/docs/measured.md`
@@ -108,9 +108,10 @@ pub(super) struct Frame {
     pub(super) ctx: ResolveCtx,
     /// Per main window id, how its shown field is read (`compose`).
     plans: [Plan; dispmode::COUNT as usize],
-    /// The gamma table with each RGB mode's channel fold (`FOLDS`) applied:
-    /// [fold][red, green, blue][channel byte], in the output's order.
-    gamma: Box<[[[u32; 256]; 3]; 3]>,
+    /// The gamma table with each RGB mode's channel fold (`FOLDS`) applied
+    /// (`0..3`), plus DirectColor 24 (`3`, per-channel lookup in `0x1900..=0x19ff`):
+    /// [table][red, green, blue][channel byte], in the output's order.
+    gamma: Box<[[[u32; 256]; 3]; 4]>,
     /// The lookup RAM's colours, in the output's order.
     lut: Box<[u32; lut::SIZE as usize]>,
     /// Whether `compose` writes the screen's order, 0xAABBGGRR with alpha
@@ -174,6 +175,20 @@ fn value(words: &[u64], b: u64, n: u32) -> u64 {
     if n == 8 { w } else { w.wrapping_shr(shift) & ((1u64 << (8 * n)) - 1) }
 }
 
+/// Combine three 12-bit channels looked up directly in the 1,536-entry gamma
+/// table (`ODSY_GAMMA_BASE`..`ODSY_GAMMA_BASE + 0x600`) of `lut`.
+#[inline(always)]
+fn gamma12_combine(lut: &[u32; lut::SIZE as usize], r12: u32, g12: u32, b12: u32, abgr: bool) -> u32 {
+    let lr = lut[(ODSY_GAMMA_BASE + gamma12_index(r12)) as usize];
+    let lg = lut[(ODSY_GAMMA_BASE + gamma12_index(g12)) as usize];
+    let lb = lut[(ODSY_GAMMA_BASE + gamma12_index(b12)) as usize];
+    if abgr {
+        0xff00_0000 | (lr & 0x0000_00ff) | (lg & 0x0000_ff00) | (lb & 0x00ff_0000)
+    } else {
+        (lr & 0x00ff_0000) | (lg & 0x0000_ff00) | (lb & 0x0000_00ff)
+    }
+}
+
 /// The colour of pixel i of a tile row whose pixels are 1 << LOG2 bytes
 /// (LOG2 0: the frame's own size), read as codec K and shown RGB or through
 /// the lookup RAM.
@@ -181,6 +196,19 @@ fn value(words: &[u64], b: u64, n: u32) -> u64 {
 fn colour<const K: u32, const RGB: bool, const LOG2: u32>(f: &Frame, p: &Plan, words: &[u64], i: usize) -> u32 {
     let log2 = if LOG2 == 0 { f.fb.bpp_log2 as u32 } else { LOG2 };
     let b = ((i as u64) << log2) + p.at;
+    // 10-bit (RGB10) and 12-bit (RGB12/lanes) TrueColor modes feed their full
+    // channel precision directly into the 1,536-entry gamma ramp.
+    if RGB && p.table != 3 {
+        if K == K_RGB10 {
+            let raw = value(words, b, 4) as u32;
+            let w10 = |c: u32| (c << 2) | (c >> 8);
+            return gamma12_combine(&f.lut, w10((raw >> 22) & 0x3ff), w10((raw >> 12) & 0x3ff), w10((raw >> 2) & 0x3ff), f.abgr);
+        }
+        if K == K_LANES {
+            let raw = value(words, b, 6);
+            return gamma12_combine(&f.lut, ((raw >> 36) & 0xfff) as u32, ((raw >> 24) & 0xfff) as u32, ((raw >> 12) & 0xfff) as u32, f.abgr);
+        }
+    }
     let word = match K {
         K_RGB4 => texel_unpack(value(words, b, 2), 2, FIELD_FOUR),
         K_RGB5 => texel_unpack(value(words, b, 2), 2, FIELD_PACKED),
@@ -255,7 +283,11 @@ impl Plan {
         } as usize;
         let size = if (1..=4).contains(&log2) { log2 as usize } else { 0 };
         let rgb = show.rgb as usize;
-        let table = FOLDS.iter().position(|&f| f == (show.keep, show.down)).unwrap_or(0);
+        let table = if show.direct {
+            3
+        } else {
+            FOLDS.iter().position(|&f| f == (show.keep, show.down)).unwrap_or(0)
+        };
         Plan { span: SPANS[size][k][rgb], one: ONES[size][k][rgb], at: field.at as u64, table, base: show.base, mask: show.mask, field }
     }
 }
@@ -289,8 +321,8 @@ impl Frame {
             let show = &ctx.ids[id];
             Plan::of(fields[id][show.buf & 1], show, fb.bpp_log2)
         });
-        let mut gamma = Box::new([[[0u32; 256]; 3]; 3]);
-        for (t, &(keep, down)) in gamma.iter_mut().zip(&FOLDS) {
+        let mut gamma = Box::new([[[0u32; 256]; 3]; 4]);
+        for (t, &(keep, down)) in gamma[..3].iter_mut().zip(&FOLDS) {
             for c in 0..256u32 {
                 let folded = ((c & keep) | (c >> down)) as usize & 0xff;
                 for ch in 0..3 {
@@ -299,6 +331,15 @@ impl Frame {
                     let v = ctx.gamma[ch][folded];
                     t[ch][c as usize] = if abgr { to_screen(v) } else { v };
                 }
+            }
+        }
+        // DirectColor 24 (group 25): each 8-bit channel indexes lut[0x1900 + c]
+        // independently, with no second gamma pass.
+        for c in 0..256usize {
+            let entry = ctx.rgb[ODSY_DIRECT_COLOR_BASE as usize + c];
+            let chans = [entry & 0x00ff_0000, entry & 0x0000_ff00, entry & 0x0000_00ff];
+            for ch in 0..3 {
+                gamma[3][ch][c] = if abgr { to_screen(chans[ch]) } else { chans[ch] };
             }
         }
         Some(Frame {
@@ -440,12 +481,33 @@ impl Frame {
         if field.at as u32 + 2 > self.fb.bytes_per_pixel() {
             return 0;
         }
-        let word = field_word(mem, p, &field);
-        if show.rgb {
-            let [red, green, blue] = &*self.ctx.gamma;
-            let f = |c: u32| ((c & show.keep) | (c >> show.down)) as usize & 0xff;
-            red[f(word >> 24)] | green[f((word >> 16) & 0xff)] | blue[f((word >> 8) & 0xff)]
+        if show.direct {
+            let word = field_word(mem, p, &field);
+            let base = ODSY_DIRECT_COLOR_BASE as usize;
+            let r = self.ctx.rgb[base + ((word >> 24) as usize & 0xff)] & 0x00ff_0000;
+            let g = self.ctx.rgb[base + ((word >> 16) as usize & 0xff)] & 0x0000_ff00;
+            let b = self.ctx.rgb[base + ((word >> 8) as usize & 0xff)] & 0x0000_00ff;
+            r | g | b
+        } else if show.rgb {
+            match field.codec {
+                Codec::Texel { bytes: 4, field: FIELD_PACKED } => {
+                    let raw = mem.load(p + field.at as u64, 4) as u32;
+                    let w10 = |c: u32| (c << 2) | (c >> 8);
+                    gamma12_combine(&self.ctx.rgb, w10((raw >> 22) & 0x3ff), w10((raw >> 12) & 0x3ff), w10((raw >> 2) & 0x3ff), false)
+                }
+                Codec::Lanes => {
+                    let raw = mem.load(p + field.at as u64, 6);
+                    gamma12_combine(&self.ctx.rgb, ((raw >> 36) & 0xfff) as u32, ((raw >> 24) & 0xfff) as u32, ((raw >> 12) & 0xfff) as u32, false)
+                }
+                _ => {
+                    let word = field_word(mem, p, &field);
+                    let [red, green, blue] = &*self.ctx.gamma;
+                    let f = |c: u32| ((c & show.keep) | (c >> show.down)) as usize & 0xff;
+                    red[f(word >> 24)] | green[f((word >> 16) & 0xff)] | blue[f((word >> 8) & 0xff)]
+                }
+            }
         } else {
+            let word = field_word(mem, p, &field);
             self.ctx.rgb[(show.base + (word & show.mask)) as usize & (lut::SIZE as usize - 1)]
         }
     }
@@ -725,5 +787,39 @@ mod tests {
         assert!(!shows(0, store_key(0x8000 * UNIT, 2, 4), low, window));
         assert!(shows(0, store_key(0x100 * UNIT + 256, 2, 4), high, window));
         assert!(shows(0, store_key(0x2000 * UNIT, 2, 1), 1, window));
+    }
+
+    #[test]
+    fn direct_color_24_looks_up_each_channel_in_group_25() {
+        let mut regs = DisplayRegs::default();
+        regs.pbj[pbj::OVERLAY_BASE] = 0x2000;
+        regs.pbj[pbj::PIXEL_BASE] = 0x100;
+        regs.pbj[pbj::WIDTH] = 32;
+        regs.pbj[pbj::HEIGHT] = 16;
+        regs.pbj[pbj::STRIDE] = 2;
+        regs.pbj[pbj::DEPTH] = 3;
+        // Mode id 13 (DirectColor 24): pixel_format 0xa (RGB8), cmap group 0x19 (25).
+        regs.dispmode[1] = 0x00521590;
+        // Load distinct per-channel entries in group 25 (0x1900..=0x19ff);
+        // 10-bit channels packed as (R << 22) | (G << 12) | (B << 2).
+        let pack10 = |r: u32, g: u32, b: u32| (r << 22) | (g << 12) | (b << 2);
+        regs.lut[0x1900 + 0x11] = pack10(0xaa, 0x00, 0x00);
+        regs.lut[0x1900 + 0x22] = pack10(0x00, 0xbb, 0x00);
+        regs.lut[0x1900 + 0x33] = pack10(0x00, 0x00, 0xcc);
+        // Alpha byte 0x44 must not be used as an index.
+        regs.lut[0x1900 + 0x44] = pack10(0xff, 0xff, 0xff);
+
+        let mut m = Vram::new(1 << 20);
+        let fb = Surface::new(0x100, 2, 4);
+        let wid = Surface::new(0x2000, 2, 1);
+        let mem = m.ptr();
+        mem.store(fb.offset(3, 2) + 4, 4, 0x11_22_33_44);
+        mem.store(wid.offset(3, 2), 1, 1 << ODSY_DID_MAIN_SHIFT);
+
+        let frame = Frame::snapshot(&regs, 0).unwrap();
+        assert_eq!(frame.pixel(mem, 3, 2), 0xaa_bb_cc);
+        let mut out = vec![0u32; 32 * 16];
+        frame.compose(mem, &regs, &mut out, 32, 16);
+        assert_eq!(out[2 * 32 + 3], 0xaa_bb_cc);
     }
 }

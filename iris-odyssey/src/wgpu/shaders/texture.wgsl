@@ -327,8 +327,16 @@ fn axis_tap(lv: TexLevel, axis: u32, x_in: i32, wrap: u32, border: bool) -> Tap 
 }
 
 // The texel at byte address a of a level, as 12-bit components of the
-// cls.
-fn texel_at(lv: TexLevel, cls: u32, a: u32) -> vec4<u32> {
+// cls. In colour-index mode, a 2-byte FIELD_ONE/FIELD_INDEX level holds
+// 12-bit indices encoded into green (11:8) and blue (7:0) to match
+// gl_index_rgba and backend::index_of.
+fn texel_at(lv: TexLevel, cls: u32, a: u32, index_mode: bool) -> vec4<u32> {
+    if index_mode && lv.bytes == 2u && (lv.field == FIELD_ONE || lv.field == FIELD_INDEX) {
+        let idx = texel_load(a, 2u) & 0xfffu;
+        let hi = (idx >> 8u) & 0xfu;
+        let lo = idx & 0xffu;
+        return vec4<u32>(0u, (hi << 4u) | (hi >> 4u), (lo << 4u) | (lo >> 4u), 0xfffu);
+    }
     var w: u32;
     if lv.bytes >= 8u {
         w = word_of_lanes(texel_load64(a, 6u));
@@ -349,7 +357,7 @@ fn texel_at(lv: TexLevel, cls: u32, a: u32) -> vec4<u32> {
 // A pixel's texel from level lv at first taps `at` with weights w: LINEAR
 // over 2 (4, 8 for a volume) taps or NEAREST; 12-bit components with 16
 // fraction bits.
-fn filter_level(ti: u32, lv: TexLevel, cls: u32, axes: u32, at: vec3<i32>, w: vec3<u32>, linear: bool, wraps: vec3<u32>, border: bool) -> vec4<u32> {
+fn filter_level(ti: u32, lv: TexLevel, cls: u32, axes: u32, at: vec3<i32>, w: vec3<u32>, linear: bool, wraps: vec3<u32>, border: bool, index_mode: bool) -> vec4<u32> {
     let three = axes == 3u;
     let bc = vec4<u32>(tex_slots[ti].border[0], tex_slots[ti].border[1], tex_slots[ti].border[2], tex_slots[ti].border[3]);
     let nx = select(1u, 2u, linear);
@@ -383,7 +391,7 @@ fn filter_level(ti: u32, lv: TexLevel, cls: u32, axes: u32, at: vec3<i32>, w: ve
         let wy = select(select(256u - b, b, y == 1u), 256u, ny == 1u);
         var c = bc;
         if !(tz.outside || ty.outside || tx.outside) {
-            c = texel_at(lv, cls, lv.addr + tz.off + ty.off + tx.off);
+            c = texel_at(lv, cls, lv.addr + tz.off + ty.off + tx.off, index_mode);
         }
         acc += c * (wx * wy);
         if t + 1u == nx * ny && nz == 2u {
@@ -441,13 +449,12 @@ fn tex_post(ti: u32, c_in: vec4<i32>) -> vec4<i32> {
             c[k] = clamp(v + (bias << 12u), 0, FIXED_ONE - 1);
         }
     }
-    if (tex_slots[ti].flags & TEX_TABLE) == 0u {
-        return c;
-    }
-    for (var k = 0u; k < 3u; k++) {
-        let idx = table_index(c[k]);
-        let word = tex_slots[ti].colour_table[select(0u, 256u, k == 2u) + idx];
-        c[k] = field12_full(select(word >> 12u, word, k == 1u));
+    if (tex_slots[ti].flags & TEX_TABLE) != 0u {
+        for (var k = 0u; k < 3u; k++) {
+            let idx = table_index(c[k]);
+            let word = tex_slots[ti].colour_table[select(0u, 256u, k == 2u) + idx];
+            c[k] = field12_full(select(word >> 12u, word, k == 1u));
+        }
     }
     if (tex_slots[ti].flags & TEX_TABLE_ALPHA) != 0u {
         c.w = field12_full(tex_slots[ti].colour_table[256u + table_index(c.w)]);
@@ -528,7 +535,7 @@ fn tex_lambda_quad(ti: u32, q: TexQuad) -> i32 {
 // Sample one pixel whose texture coordinates are tc, whose position is
 // p_in (tex_position()) and whose quad's level of detail is lambda_in
 // (tex_lambda()): the texel in 12.12.
-fn sample_pixel(ti: u32, tc: vec4<f32>, p_in: vec3<i32>, lambda_in: i32) -> vec4<i32> {
+fn sample_pixel(ti: u32, tc: vec4<f32>, p_in: vec3<i32>, lambda_in: i32, index_mode: bool) -> vec4<i32> {
     let axes = tex_slots[ti].axes;
     var p = p_in;
     let has_lod = (tex_slots[ti].flags & TEX_LOD) != 0u;
@@ -568,9 +575,9 @@ fn sample_pixel(ti: u32, tc: vec4<f32>, p_in: vec3<i32>, lambda_in: i32) -> vec4
     let l0 = tex_slots[ti].levels[0];
     // This pixel's taps on a level: the base position shifted down to the
     // level, through pos().
-    var acc = level_sample(ti, first, l0, cls, p, linear, wraps, three);
+    var acc = level_sample(ti, first, l0, cls, p, linear, wraps, three, index_mode);
     if frac != 0u {
-        let other = level_sample(ti, second, l0, cls, p, linear, wraps, three);
+        let other = level_sample(ti, second, l0, cls, p, linear, wraps, three, index_mode);
         for (var k = 0u; k < 4u; k++) {
             acc[k] = blend8(acc[k], other[k], frac);
         }
@@ -582,7 +589,7 @@ fn sample_pixel(ti: u32, tc: vec4<f32>, p_in: vec3<i32>, lambda_in: i32) -> vec4
         let lv = tex_slots[ti].detail;
         let px = pos(d[0], lv.wl, WRAP_REPEAT, true);
         let py = pos(d[1], lv.hl, WRAP_REPEAT, true);
-        let dt = filter_level(ti, lv, cls, 2u, vec3<i32>(px.at, py.at, 0), vec3<u32>(px.w, py.w, 0u), true, vec3<u32>(WRAP_REPEAT, WRAP_REPEAT, WRAP_REPEAT), false);
+        let dt = filter_level(ti, lv, cls, 2u, vec3<i32>(px.at, py.at, 0), vec3<u32>(px.w, py.w, 0u), true, vec3<u32>(WRAP_REPEAT, WRAP_REPEAT, WRAP_REPEAT), false, false);
         let weight = detail_weight(ti, lambda);
         let add = (tex_slots[ti].sampler0 & 0x80000000u) == 0u;
         for (var k = 0u; k < 4u; k++) {
@@ -607,7 +614,7 @@ fn sample_pixel(ti: u32, tc: vec4<f32>, p_in: vec3<i32>, lambda_in: i32) -> vec4
 }
 
 // Level `li` at pixel i's base position.
-fn level_sample(ti: u32, li: u32, l0: TexLevel, cls: u32, p: vec3<i32>, linear: bool, wraps: vec3<u32>, three: bool) -> vec4<u32> {
+fn level_sample(ti: u32, li: u32, l0: TexLevel, cls: u32, p: vec3<i32>, linear: bool, wraps: vec3<u32>, three: bool, index_mode: bool) -> vec4<u32> {
     let lv = tex_slots[ti].levels[li];
     let n = select(select(2u, 1u, tex_slots[ti].axes == 1u), 3u, three);
     var at = vec3<i32>(0);
@@ -619,7 +626,7 @@ fn level_sample(ti: u32, li: u32, l0: TexLevel, cls: u32, p: vec3<i32>, linear: 
         at[a] = r.at;
         w[a] = r.w;
     }
-    return filter_level(ti, lv, cls, tex_slots[ti].axes, at, w, linear, wraps, (tex_slots[ti].flags & TEX_STORED_BORDER) != 0u);
+    return filter_level(ti, lv, cls, tex_slots[ti].axes, at, w, linear, wraps, (tex_slots[ti].flags & TEX_STORED_BORDER) != 0u, index_mode);
 }
 
 // fixed::mul: two colours' product, 4096.0 times 4096.0 is 4096.0.

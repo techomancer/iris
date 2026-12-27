@@ -675,3 +675,85 @@ fn an_eight_byte_level_over_lanes_is_the_same_packing() {
 
     assert_eq!((s.diag.packing.checked, s.diag.packing.mismatch_count), (1, 0));
 }
+
+/// Direct-DMA upload of packed 5:5:5:1 texels (GL_RGBA,
+/// GL_UNSIGNED_SHORT_5_5_5_1, control code 0xeb at 2 bytes/pixel, word 4
+/// 0x80001000) into an unselected RGB5_A1 texture level: what ioquake3's
+/// pre-lit wall baker sends for 512x512 and 256x256 mip levels while an
+/// earlier 4-byte 1x1 texture is still selected. The DMA decodes the
+/// packed 5:5:5:1 words and stores them in FIELD_PACKED so level format
+/// index 13 agrees and every 5-bit channel round-trips intact.
+#[test]
+fn a_packed_5551_texture_dma_upload_lands_in_field_packed() {
+    let (mut s, _, ram) = board_with_ram();
+    // An unrelated 4-byte scratch texture stays selected, as in ioquake3.
+    object_destination(&mut s);
+    // Four big-endian 5:5:5:1 texels: red/opaque, green/opaque, blue/transparent, mid-grey/opaque.
+    let raw: [u16; 4] = [
+        (31 << 11) | 1,
+        (31 << 6) | 1,
+        (31 << 1),
+        (16 << 11) | (8 << 6) | (4 << 1) | 1,
+    ];
+    let bytes: Vec<u8> = raw.iter().flat_map(|w| w.to_be_bytes()).collect();
+    ram.put(PAGE_B, &bytes);
+    put_table(&ram, TABLE, [0x213800, 0, 32, 1 << 16 | 4, 0x8000_1000, 0, 8, 0x3200_00eb], &[pte(PAGE_B, 8)]);
+
+    descriptor(&mut s, TABLE);
+    tex_level(&mut s, 0, 0x213800, 0x00d0_0020);
+    s.gpu_sync();
+
+    let packed = Codec::Texel { bytes: 2, field: crate::field::FIELD_PACKED };
+    let word = |x| mem_word(&s, 0x213800, 32, 1, packed, x, 0);
+    assert_eq!(word(0), 0xff00_00ff);
+    assert_eq!(word(1), 0x00ff_00ff);
+    assert_eq!(word(2), 0x0000_ff00);
+    // 16 -> 0x84, 8 -> 0x42, 4 -> 0x21, 1 -> 0xff
+    assert_eq!(word(3), 0x8442_21ff);
+    assert!(!s.diag.dma_bpp_reported);
+    assert!(!s.diag.dma_code_reported);
+    #[cfg(feature = "vprodiag")]
+    assert_eq!((s.diag.packing.checked, s.diag.packing.mismatch_count), (1, 0));
+}
+
+/// Direct-DMA uploads of packed 4:4:4:4 (0xcb), 10:10:10:2 (0x10b), 5:6:5
+/// (0x149 into RGBA8) and byte-swapped 5:5:5:1 (0x4eb) decode through the
+/// write table and pick the matching destination field packing.
+#[test]
+fn packed_and_swapped_texture_dma_uploads_decode_and_pack() {
+    let (mut s, _, ram) = board_with_ram();
+    colour_destination(&mut s);
+
+    // 4:4:4:4 (0xcb) into 2-byte FIELD_FOUR (format index 12).
+    ram.put(PAGE_A, &[0xf0, 0x84]);
+    put_table(&ram, TABLE, [0x220000, 0, 16, 1 << 16 | 1, 0x8000_1000, 0, 2, 0x3200_00cb], &[pte(PAGE_A, 2)]);
+    descriptor(&mut s, TABLE);
+    tex_level(&mut s, 0, 0x220000, 0x00c0_0010);
+    assert_eq!(mem_word(&s, 0x220000, 16, 1, Codec::Texel { bytes: 2, field: crate::field::FIELD_FOUR }, 0, 0), 0xff00_8844);
+
+    // 10:10:10:2 (0x10b) into 4-byte FIELD_PACKED (format index 18).
+    let p10 = (0x3ffu32 << 22) | (0x200u32 << 12) | (0x000u32 << 2) | 3;
+    ram.put(PAGE_A, &p10.to_be_bytes());
+    put_table(&ram, TABLE, [0x224000, 0, 16, 1 << 16 | 1, 0x8001_3000, 0, 4, 0x3201_010b], &[pte(PAGE_A, 4)]);
+    descriptor(&mut s, TABLE);
+    tex_level(&mut s, 1, 0x224000, 0x4120_0010);
+    assert_eq!(mem_word(&s, 0x224000, 16, 2, Codec::Texel { bytes: 4, field: crate::field::FIELD_PACKED }, 0, 0), 0xff80_00ff);
+
+    // 5:6:5 (0x149) into 4-byte RGBA8 (format index 17).
+    ram.put(PAGE_A, &0xf800u16.to_be_bytes());
+    put_table(&ram, TABLE, [0x228000, 0, 16, 1 << 16 | 1, 0x8001_3000, 0, 2, 0x3200_0149], &[pte(PAGE_A, 2)]);
+    descriptor(&mut s, TABLE);
+    tex_level(&mut s, 2, 0x228000, 0x4110_0010);
+    assert_eq!(mem_word(&s, 0x228000, 16, 2, Codec::Texel { bytes: 4, field: crate::field::FIELD_FOUR }, 0, 0), 0xff00_00ff);
+
+    // Byte-swapped 5:5:5:1 (bit 10 set: 0x4eb) into 2-byte FIELD_PACKED.
+    let swapped = ((31u16 << 11) | 1).to_le_bytes();
+    ram.put(PAGE_A, &swapped);
+    put_table(&ram, TABLE, [0x22c000, 0, 16, 1 << 16 | 1, 0x8000_1000, 0, 2, 0x3200_04eb], &[pte(PAGE_A, 2)]);
+    descriptor(&mut s, TABLE);
+    tex_level(&mut s, 3, 0x22c000, 0x00d0_0010);
+    assert_eq!(mem_word(&s, 0x22c000, 16, 1, Codec::Texel { bytes: 2, field: crate::field::FIELD_PACKED }, 0, 0), 0xff00_00ff);
+
+    #[cfg(feature = "vprodiag")]
+    assert_eq!((s.diag.packing.checked, s.diag.packing.mismatch_count), (4, 0));
+}

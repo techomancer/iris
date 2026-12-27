@@ -96,10 +96,20 @@ impl BlitKey {
 }
 
 
+/// A pixel-map lookup table applied on a copy (`copy.rs` `Board::copy_block`).
+#[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "wgpu"), allow(dead_code, reason = "made only with the unit"))]
+pub(crate) enum CopyLut {
+    /// Mode 1: 256-entry colour table (`0x3e00`/`0x3e10`), `(rgb, alpha)`.
+    Table256 { rgb: bool, alpha: bool, table: Box<[[u32; 256]; 2]> },
+    /// Mode 2: 4096-entry VRAM table (block `0x042`), byte base in VRAM.
+    Table4096 { base: u32, src_index: bool, dst_index: bool },
+}
+
 /// A copy (block 0x2031) as the GPU unit takes it (`copy.rs`
 /// `Board::copy_block`, `GpuRaster::copy`): the views, the rectangles, and
 /// what the copy does to each pixel on the way.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 #[cfg_attr(not(feature = "wgpu"), allow(dead_code, reason = "made only with the unit"))]
 pub(crate) struct CopyOp {
     /// The source's A and B views (both the one view where it has one).
@@ -117,9 +127,13 @@ pub(crate) struct CopyOp {
     /// A raw store under this mask of the field's bytes (as they lie in
     /// a 64-bit load, the lowest address highest).
     pub byte_mask: Option<u64>,
+    /// Index-plane write enable (block 0x052 bits 11:0) for an index window.
+    pub index_mask: Option<u32>,
     /// Scale and bias pairs for R, G, B, A, signed 3.12, and whether the
     /// source bytes are read as signed.
     pub filter: Option<([i32; 8], bool)>,
+    /// Pixel-map lookup table (Mode 1 `0x3e00`/`0x3e10` or Mode 2 `0x042`).
+    pub lut: Option<CopyLut>,
     /// The destination is a window: its pixels pass these tests.
     pub window: Option<CopyWindow>,
 }
@@ -166,12 +180,6 @@ mod stub {
     #[derive(Clone, Copy, Debug)]
     pub(crate) enum TexSlot {}
 
-    impl TexSlot {
-        pub fn new(_r: &super::super::pipe::texture::TexRegs, _l: &super::super::pipe::texture::Latch) -> TexSlot {
-            unreachable!("built without the wgpu feature")
-        }
-    }
-
     /// A plane the kernels cannot address (here: no kernels at all).
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct Unsupported(pub String);
@@ -190,12 +198,12 @@ mod stub {
         }
 
         #[allow(clippy::too_many_arguments, reason = "the record's sources")]
-        pub fn push_tri(&mut self, _t: &Tri, _ox: i32, _oy: i32, _bounds: (i32, i32, i32, i32), _steps: i64, _depth_range: [f64; 2], _depth_slack: f64, _mode: u32, _alpha: u32, _slot: &Slot, _tex: Option<&TexSlot>, _specular: bool) {
+        pub fn push_tri(&mut self, _t: &Tri, _ox: i32, _oy: i32, _bounds: (i32, i32, i32, i32), _steps: i64, _depth_range: [f64; 2], _depth_slack: f64, _mode: u32, _alpha: u32, _slot: &Slot, _tex: Option<(&TexSlot, u64)>, _specular: bool) {
             match *self {}
         }
 
         #[allow(clippy::too_many_arguments, reason = "the record's sources")]
-        pub fn push_line(&mut self, _t: &Tri, _l: &super::LineWords, _ox: i32, _oy: i32, _bounds: (i32, i32, i32, i32), _steps: i64, _depth_range: [f64; 2], _depth_slack: f64, _mode: u32, _alpha: u32, _slot: &Slot, _tex: Option<&TexSlot>, _specular: bool) {
+        pub fn push_line(&mut self, _t: &Tri, _l: &super::LineWords, _ox: i32, _oy: i32, _bounds: (i32, i32, i32, i32), _steps: i64, _depth_range: [f64; 2], _depth_slack: f64, _mode: u32, _alpha: u32, _slot: &Slot, _tex: Option<(&TexSlot, u64)>, _specular: bool) {
             match *self {}
         }
 
