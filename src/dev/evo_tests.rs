@@ -343,7 +343,7 @@ fn a_running_board_captures_its_input_and_interrupts() {
     assert_eq!(seen, 0xb);
     assert!(heart.take().contains(&(10, true)));
     assert_eq!(memory.peek(0x8_0000, 4), [128, 235, 128, 235], "the first bar, white, in bus order");
-    assert_eq!(b.card().decoder.st.lock().regs[SAA7111_STATUS as usize], 0x20, "locked at 60 Hz");
+    assert_eq!(b.card().decoder.get(SAA7111_STATUS), 0x20, "locked at 60 Hz");
 }
 
 /// The registers IRIX writes for each timing put the picture's own first

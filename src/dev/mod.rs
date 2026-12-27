@@ -83,6 +83,7 @@ pub mod sgi_nvram;
 pub mod testdev;
 #[cfg_attr(any(target_os = "ios", target_os = "android"), path = "ultra64_none.rs")]
 pub mod ultra64;
+pub mod video_board;
 pub mod vino;
 pub mod virtio;
 pub mod wd33c93a;
