@@ -42,7 +42,7 @@ pub(crate) fn with_machine<M: 'static, R: Send + 'static>(
 const MIB: u64 = 1 << 20;
 const ALIAS: u64 = 8 << 10;
 
-struct Absent;
+struct Absent { _pad: u8 }
 impl BusDevice for Absent {}
 
 /// Reads one byte everywhere.
@@ -57,7 +57,7 @@ impl BusDevice for Byte {
 /// at the boot window, decoded as an IP27 or IP35 node by `shift`.
 fn node(mib: u64, seed: u64, flash: Option<u8>, shift: u32) -> Arc<NodeDecode<()>> {
     let phys = Physical::with_window(vec![RamBank::new(mib as usize)], 2 << shift);
-    phys.set_default(Arc::new(Absent), "absent");
+    phys.set_default(Arc::new(Absent { _pad: 0 }), "absent");
     for page in (0..mib * MIB).step_by(4096) {
         phys.banks()[0].write64(page, seed);
     }
@@ -145,7 +145,7 @@ fn no_bus_error_shows_mid_remap() {
 fn the_boot_flash_fills_only_what_no_bank_covers() {
     const PAGE: u64 = 4096;
     let phys = Physical::with_window(vec![RamBank::new(512)], 2 << hub::NODE_SHIFT);
-    phys.set_default(Arc::new(Absent), "absent");
+    phys.set_default(Arc::new(Absent { _pad: 0 }), "absent");
     phys.banks()[0].write64(RESET_WINDOW, 7);
     // The bank ends one page into a three-page flash window.
     let banks = vec![BankMapping { base: 0, end: RESET_WINDOW + PAGE, bank: 0, src: 0 }].into();

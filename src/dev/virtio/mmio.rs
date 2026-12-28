@@ -359,10 +359,10 @@ mod tests {
         use crate::ppmem::devmap::SLOT_SHIFT;
         use crate::ppmem::MappedMemory;
 
-        struct Absent;
+        struct Absent { _pad: u8 }
         impl BusDevice for Absent {}
         let phys = Physical::new(vec![crate::physical::RamBank::new(1)]);
-        phys.set_default(Arc::new(Absent), "nothing");
+        phys.set_default(Arc::new(Absent { _pad: 0 }), "nothing");
         phys.fill_slots(0x30_0000 >> SLOT_SHIFT, 0x10_0000 >> SLOT_SHIFT, phys.bank_view(0, 0x30_0000));
         let port = MemPort::new();
         let waker = Waker::new();
