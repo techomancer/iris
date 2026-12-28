@@ -909,7 +909,8 @@ pub struct MipsCore {
     /// the reference that separates a deliberate ack (`write_c0_compare(
     /// read_c0_count())` -- Compare *equals* what was read) from a deadline
     /// we simply overran (Compare differs from it, yet already lies behind
-    /// the freshly materialized Count). See `write_cp0` reg 11.
+    /// the freshly materialized Count). A missed deadline that was delivered
+    /// takes its place. See `write_cp0` reg 11.
     pub(crate) count_last_guest_read: u32,
     /// A Count write also sets `count_last_guest_read`, so a Compare written
     /// a few instructions after it, against the value written, is measured
@@ -2115,6 +2116,9 @@ impl MipsCore {
                         self.cpu_id,
                         &self.parking,
                     );
+                    // Owed once: the same Compare written again, with no read
+                    // of Count between, is the acknowledgement (case 1).
+                    self.count_last_guest_read = compare_u32;
                 }
 
                 // Cases 2 and 4 are deadlines: they set the clock's rate.
@@ -2915,6 +2919,23 @@ mod ip7_ticket_tests {
             core.hot.interrupts.load(Ordering::SeqCst) as u32 & CAUSE_IP7, 0,
             "a deadline between the last read and Count is owed across a wrap"
         );
+    }
+
+    /// IRIX 4.0.5 acknowledges the match at each wrap of Count by writing the
+    /// same Compare again, and does not read Count.
+    #[test]
+    fn a_missed_deadline_is_owed_once() {
+        let ip7 = |c: &MipsCore| c.hot.interrupts.load(Ordering::SeqCst) as u32 & CAUSE_IP7 != 0;
+        let mut core = core_past_its_compare();
+        core.write_cp0(9, 0xFFFF_FF00);
+        advance_count(&mut core, 1_000_000);
+        core.count_last_guest_read = 0xFFFF_FF80;
+        core.write_cp0(11, 0);
+        assert!(ip7(&core), "the first write finds the deadline missed");
+        core.write_cp0(11, 0);
+        assert!(!ip7(&core), "the second is its acknowledgement");
+        core.write_cp0(11, 0x10);
+        assert!(ip7(&core), "a later deadline that Count has passed is still owed");
     }
 
     /// With `count_write_samples`, a Count write is the reference a later
