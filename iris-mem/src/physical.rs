@@ -327,6 +327,12 @@ pub struct Physical {
 
 }
 
+/// The table tells devices apart by address, and a zero-sized one can share
+/// its address with whatever is allocated next to it.
+fn assert_has_own_address(dev: &dyn BusDevice, name: &str) {
+    assert_ne!(std::mem::size_of_val(dev), 0, "physical: device \"{name}\" is zero-sized");
+}
+
 // Safety: the table's pointers point at devices this bus or its machine keeps
 // alive for as long as the bus is used, every device is Send + Sync, and the
 // window state follows `PpMemSpace`'s CPU-thread contract.
@@ -406,6 +412,7 @@ impl Physical {
     /// Keep `dev` alive and named, once however often it is mapped: its
     /// table entry, for a remap that places it with [`Self::fill_slots`].
     pub fn keep(&self, dev: Arc<dyn BusDevice>, name: &str) -> Entry {
+        assert_has_own_address(&*dev, name);
         let p: Entry = Arc::as_ptr(&dev);
         let mut d = self.devices.lock().unwrap();
         if !d.iter().any(|(k, _)| entry_eq(Arc::as_ptr(k), p)) {
@@ -1166,6 +1173,14 @@ mod tests {
         let phys = banked(1);
         let (a, b, c): (Entry, Entry, Entry) = (&phys.unmapped_ram, &phys.black_hole, &phys.error_bus);
         assert!(!entry_eq(a, b) && !entry_eq(a, c) && !entry_eq(b, c));
+    }
+
+    #[test]
+    #[should_panic(expected = "device \"nothing\" is zero-sized")]
+    fn a_zero_sized_device_is_refused() {
+        struct Nothing;
+        impl BusDevice for Nothing {}
+        Physical::new(vec![]).set_default(Arc::new(Nothing), "nothing");
     }
 
     #[test]
