@@ -74,11 +74,11 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
-use crate::config::{CameraDevice, VinoSource, VinoStandard};
+use crate::config::CameraDevice;
 use crate::dev::bridge::{Bridge, RawFlash, PIN_WIRING};
-use crate::dev::camera::CameraSource;
-use crate::dev::i2c::{BusBusy, I2cBus, I2cTarget};
+use crate::dev::i2c::{BusBusy, I2cBus};
 use crate::dev::pcf8584::{self, Pcf8584};
+use crate::dev::video_board::{self, Input, RegisterChip, SAA7111, SAA7111_STATUS, SAA7185, SOURCE_LINGER, SOURCE_START};
 use crate::dev::w1;
 use crate::dev::w1::sgi::{board_record_part, BoardRecord};
 use crate::devlog::LogModule;
@@ -86,7 +86,7 @@ use crate::dlog;
 use crate::pci::{PciDma, PciHost};
 use crate::snapshot::{field, field_bytes, field_u64_vec, field_u8, StateTable};
 use crate::traits::{BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, Device, Resettable, Saveable, BUS_OK};
-use crate::video_source::{BlackSource, Field, TestPatternSource, VideoSource, VideoStandard};
+use crate::video_source::{Field, VideoSource, VideoStandard};
 use crate::xtalk::Upstream;
 
 /// The device type's name in a config.
@@ -135,98 +135,6 @@ use vgi1::{Scale, Vgi1};
 
 /// Bridge interrupt pins of the VGI1s.
 const VGI1_PINS: [u8; 2] = [4, 5];
-/// How long the source stays open after the last channel is done with it, so
-/// a camera is on only while something captures.
-const SOURCE_LINGER: Duration = Duration::from_secs(5);
-/// How long the first field waits for a source to have a picture: long enough
-/// for a camera to start, so that a capture of one frame is not a black one.
-const SOURCE_START: Duration = Duration::from_secs(5);
-
-/// An I2C chip that is a file of byte registers: a write's first byte is the
-/// register, and it moves on with each byte after.
-struct RegisterChip {
-    addr7: u8,
-    st: Mutex<ChipState>,
-}
-
-struct ChipState {
-    regs: [u8; 256],
-    at: u8,
-    /// The next byte written is the register number.
-    selecting: bool,
-}
-
-impl RegisterChip {
-    fn new(addr7: u8) -> Arc<Self> {
-        Arc::new(Self { addr7, st: Mutex::new(ChipState { regs: [0; 256], at: 0, selecting: false }) })
-    }
-
-    fn set(&self, reg: u8, val: u8) {
-        self.st.lock().regs[reg as usize] = val;
-    }
-
-    fn reset(&self) {
-        *self.st.lock() = ChipState { regs: [0; 256], at: 0, selecting: false };
-    }
-}
-
-impl I2cTarget for RegisterChip {
-    fn claims(&self, addr7: u8) -> bool {
-        addr7 == self.addr7
-    }
-
-    fn answers_general_call(&self) -> bool {
-        false
-    }
-
-    fn start(&self, _addr7: u8, recv: bool) -> bool {
-        self.st.lock().selecting = !recv;
-        true
-    }
-
-    fn send(&self, byte: u8) -> bool {
-        let mut st = self.st.lock();
-        if std::mem::take(&mut st.selecting) {
-            st.at = byte;
-        } else {
-            let at = st.at;
-            dlog!(LogModule::Evo, "evo: i2c {:#x} register {at:#x} = {byte:#x}", self.addr7);
-            st.regs[at as usize] = byte;
-            st.at = at.wrapping_add(1);
-        }
-        true
-    }
-
-    fn recv(&self) -> u8 {
-        let mut st = self.st.lock();
-        let at = st.at;
-        st.at = at.wrapping_add(1);
-        st.regs[at as usize]
-    }
-}
-
-impl Saveable for RegisterChip {
-    fn save_state(&self) -> toml::Value {
-        let st = self.st.lock();
-        StateTable::new().u8s("regs", &st.regs).u8("at", st.at).u8("selecting", st.selecting as u8).build()
-    }
-
-    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
-        let regs = field_bytes(v, "regs")?.try_into().map_err(|_| "regs: not 256 registers".to_string())?;
-        *self.st.lock() = ChipState { regs, at: field_u8(v, "at")?, selecting: field_u8(v, "selecting")? != 0 };
-        Ok(())
-    }
-}
-
-/// The SAA7111 video decoder and its status register: bit 6 set is no
-/// horizontal lock, bit 5 a 60 Hz field rate.
-const SAA7111: u8 = 0x24;
-const SAA7111_STATUS: u8 = 0x1f;
-const SAA7111_UNLOCKED: u8 = 1 << 6;
-const SAA7111_60HZ: u8 = 1 << 5;
-/// The SAA7185 video encoder.
-const SAA7185: u8 = 0x44;
-
 struct State {
     /// The board's registers as written, by offset / 16.
     board: Vec<u32>,
@@ -284,41 +192,6 @@ impl State {
     }
 }
 
-/// The picture at the board's video inputs.
-struct Input {
-    camera: CameraDevice,
-    standard: VideoStandard,
-}
-
-impl Input {
-    fn new(camera: CameraDevice) -> Self {
-        let standard = match camera.standard {
-            VinoStandard::Ntsc => VideoStandard::Ntsc,
-            VinoStandard::Pal => VideoStandard::Pal,
-        };
-        Self { camera, standard }
-    }
-
-    /// A field as the decoder samples it, at 13.5 MHz.
-    fn field_size(standard: VideoStandard) -> (u32, u32) {
-        (720, standard.field_size().1)
-    }
-
-    fn open(&self) -> Box<dyn VideoSource> {
-        let size = Self::field_size(self.standard);
-        let (source, index) = self.camera.end().expect("the config was checked");
-        match source {
-            VinoSource::Camera => match CameraSource::with_field_size(self.standard, index, size, self.camera.fit) {
-                Ok(c) => return Box::new(c),
-                Err(e) => eprintln!("{NAME}: camera {index} unavailable ({e}); the picture stays black"),
-            },
-            VinoSource::TestPattern => return Box::new(TestPatternSource::with_field_size(self.standard, size)),
-            VinoSource::Black | VinoSource::Off => {}
-        }
-        Box::new(BlackSource::with_field_size(self.standard, size))
-    }
-}
-
 /// The Bridge as the board's chips reach it.
 struct Host {
     bridge: std::sync::Weak<Bridge>,
@@ -369,7 +242,7 @@ fn decode(addr: u64) -> Target {
 
 impl EvoCard {
     fn new(input: Option<Input>) -> Self {
-        let (decoder, encoder) = (RegisterChip::new(SAA7111), RegisterChip::new(SAA7185));
+        let (decoder, encoder) = (RegisterChip::new(SAA7111, LogModule::Evo), RegisterChip::new(SAA7185, LogModule::Evo));
         let mut bus = I2cBus::new();
         bus.add(decoder.clone());
         bus.add(encoder.clone());
@@ -490,7 +363,7 @@ impl EvoCard {
             let source = source.get_or_insert_with(|| {
                 dlog!(LogModule::Evo, "evo: video source opened");
                 opened = Instant::now();
-                self.input.as_ref().map_or_else(|| Box::new(BlackSource::with_field_size(VideoStandard::Ntsc, Input::field_size(VideoStandard::Ntsc))) as _, Input::open)
+                self.input.as_ref().map_or_else(|| video_board::black(VideoStandard::Ntsc), |i| i.open(NAME))
             });
             if !source.ready() && opened.elapsed() < SOURCE_START {
                 std::thread::sleep(Duration::from_millis(10));
@@ -613,11 +486,7 @@ impl Resettable for EvoCard {
         self.i2c.power_on();
         self.decoder.reset();
         self.encoder.reset();
-        self.decoder.set(SAA7111_STATUS, match &self.input {
-            None => SAA7111_UNLOCKED,
-            Some(Input { standard: VideoStandard::Ntsc, .. }) => SAA7111_60HZ,
-            Some(Input { standard: VideoStandard::Pal, .. }) => 0,
-        });
+        self.decoder.set(SAA7111_STATUS, Input::decoder_status(self.input.as_ref()));
         self.drive_interrupts();
     }
 }

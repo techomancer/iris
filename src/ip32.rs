@@ -764,8 +764,8 @@ impl Ip32Bus {
         use crate::traits::Resettable;
         self.crime.regs.power_on();
         let m = &self.mace;
-        let devices: [&dyn Resettable; 8] =
-            [&*m.ust, &m.rtc, &m.ps2, &m.id, &*m.com0, &*m.com1, &m.sdma, &*m.isa];
+        let devices: [&dyn Resettable; 9] =
+            [&*m.ust, &m.rtc, &m.ps2, &m.id, &*m.com0, &*m.com1, &m.sdma, &*m.video, &*m.isa];
         for d in devices {
             d.power_on();
         }

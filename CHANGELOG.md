@@ -16,10 +16,13 @@ hashes are given where a change is easiest to understand by reading the commit.
 ### Machines
 
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
+- O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
 - On an Octane with a VPro, the PROM's menu comes back on the screen after a failed start ("Unable to boot; press any
   key to continue"): it had moved to the serial console, and the screen looked frozen.
 - Indy and Indigo2 disk and Ethernet transfers move whole DMA runs instead of a byte at a time, and on hosts with few
   cores an unset `[graphics] threads` runs one fewer draw thread: both leave a small 2-core machine's cores for the guest.
+- O2: about one start in ten could fail with the screen black and the PROM blinking its light, depending on what
+  was configured: memory was taken for empty space. The Octane's memory had the same fault in waiting.
 
 ### Video capture
 
@@ -30,6 +33,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS: a camera that delivers BT.709, as HD ones do, has the right colours in the guest.
 - Octane: the Personal Video board (`type = "personal_video"`). IRIX's `vidtomem` and `videoin` capture a host
   camera or test pattern through it; video out is not there yet.
+- O2: the Analog A/V board (`type = "av1"`, `at = "av"`), with the same capture in IRIX and the same limits.
 - `camera` devices take `fit = "letterbox"` to keep a 16:9 camera's shape.
 - On the Indy, camera detection follows the digital input connection. IRIX capture clients can share one IndyCam field and record at multiple frame sizes.
 

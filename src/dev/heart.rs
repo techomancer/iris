@@ -438,6 +438,17 @@ impl Heart {
             self.onewire_refresh(&mut r);
             return Some(r.onewire_control);
         }
+        // Support split 32-bit reads of the HEART counter.
+        // The guest is big-endian.
+        if size == 4 && (off == COUNTER || off == COUNTER + 4) {
+            let count = r.counter(self.clock.now());
+
+            return Some(if off == COUNTER {
+                count >> 32
+            } else {
+                count & 0xffff_ffff
+            });
+        }
         if size == 8 {
             let v = match off {
                 0x00 => Some(r.mode),
@@ -1303,5 +1314,17 @@ mod tests {
         assert_eq!(rq(&dst.heart, 0x10000), 0b101);
         dst.step_us(8);
         assert_eq!(dst.heart.counter(), count + 100, "it runs on from there, one tick each 80 ns");
+    }
+
+    #[test]
+    fn counter_supports_split_32bit_reads() {
+        let f = heart();
+        let h = &f.heart;
+
+        f.clock.step(((1u64 << 32) + 42) * COUNT_NS);
+
+        assert_eq!(h.piu_read(COUNTER, 8), Some(0x1_0000_002a));
+        assert_eq!(h.piu_read(COUNTER, 4), Some(1));
+        assert_eq!(h.piu_read(COUNTER + 4, 4), Some(42));
     }
 }

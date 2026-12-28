@@ -157,6 +157,7 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
     crate::topology::fixed_slot(s, "mace", "mace", &[]);
     crate::topology::open_slot(s, "mace/ethernet", &[crate::topology::DeviceFamily::Net], &["ethernet"]);
     crate::topology::open_slot(s, "mace/audio", &[crate::topology::DeviceFamily::Audio], &["audio"]);
+    crate::topology::open_slot(s, "mace/av", &[crate::topology::DeviceFamily::AvBoard], &["av"]);
 }
 
 
@@ -205,6 +206,13 @@ impl O2Machine {
         // MACE audio plays through the host unless audio is off.
         if !cfg.no_audio {
             bus.mace.audio.enable_output(cfg.audio());
+        }
+        if let Some((_, at)) = resolved.placed().find(|(d, _)| matches!(d.device, crate::devices::DeviceModel::AnalogAv)) {
+            let camera = match resolved.port(&format!("{at}/video")).map(|(_, d)| &d.device) {
+                Some(crate::devices::DeviceModel::Camera(c)) => Some(c.clone()),
+                _ => None,
+            };
+            bus.mace.video.install_board(camera);
         }
         if let Some(d) = attached.daynaports.first() {
             return Err(format!("{}: kind = \"daynaport\" is not available on the O2", crate::config::scsi_label(d.controller, d.id)));
@@ -449,6 +457,7 @@ impl O2Machine {
         self.run_uarts(true);
         self.pump.start();
         self.bus.mace.mec.start();
+        self.bus.mace.video.start();
         // CI mode: the harness starts the CPU (`iris-ci start`).
         if self.ci_serial.is_none() {
             self.cpu.clone().as_device().start();
@@ -464,6 +473,7 @@ impl O2Machine {
         self.paused.store(true, Ordering::SeqCst);
         self.pump.stop();
         self.bus.mace.mec.stop();
+        self.bus.mace.video.stop();
         // The guest clock points into this machine's CPU core.
         #[cfg(feature = "perfetto")]
         crate::perfetto::set_guest_cycles(None);
@@ -501,6 +511,7 @@ impl O2Machine {
         self.run_uarts(true);
         self.pump.start();
         self.bus.mace.mec.start();
+        self.bus.mace.video.start();
     }
 
     /// The console UARTs' receive-timeout timers follow the machine.
@@ -641,6 +652,7 @@ impl Drop for O2Machine {
         self.display.head.stop();
         self.pump.stop();
         self.bus.mace.mec.stop();
+        self.bus.mace.video.stop();
         crate::workstation::flush_on_drop(self);
         self.monitor.shutdown();
         // The rendering engine's thread runs from construction and holds the bus.

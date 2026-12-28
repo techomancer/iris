@@ -34,6 +34,10 @@ use super::{FrameReporter, Shared, publish_frame};
 // Substrings in a V4L2 card name that identify non-capture auxiliary nodes.
 const NAME_DENYLIST: &[&str] = &["overview", "metadata", "statistics"];
 
+/// How long to wait for a stream's first frame, and for each one after it.
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
+
 fn pixel_format(fourcc: FourCC) -> Option<PixelFormat> {
     Some(match &fourcc.repr {
         b"YUYV" => PixelFormat::Yuyv,
@@ -214,7 +218,10 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
             }
         };
 
-        stream.set_timeout(Duration::from_millis(500));
+        // A webcam can take well over a second to send its first frame (a
+        // Logitech MX Brio: 0.7 to 1.5 s). Reopening it sooner restarts that wait.
+        stream.set_timeout(FIRST_FRAME_TIMEOUT);
+        let mut started = false;
 
         // Reset open_attempts on a successful stream start.
         open_attempts = 0;
@@ -240,6 +247,10 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
             }
             Err(e) => report.bad_frame(&e),
         };
+        if !started {
+            started = true;
+            stream.set_timeout(FRAME_TIMEOUT);
+        }
         } // inner frame loop
     } // outer reopen loop
 }

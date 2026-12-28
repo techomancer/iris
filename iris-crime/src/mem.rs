@@ -132,8 +132,13 @@ pub enum Decode {
 
 /// What a bus made by [`O2Memory`] alone answers where no memory is: reads
 /// as zero, writes as a bus error, as the O2's bus does. A machine replaces
-/// it with its own, which also logs.
-struct NoMemory;
+/// it with its own, which also logs. Not zero-sized: the decode table tells
+/// devices apart by address, and an empty one shares its address with whatever
+/// the allocator puts next to it (a bank's view, and then RAM is not there).
+#[derive(Default)]
+struct NoMemory {
+    _pad: u8,
+}
 
 impl BusDevice for NoMemory {
     fn read8(&self, _: u64) -> BusRead8 { BusRead8::ok(0) }
@@ -228,7 +233,7 @@ impl O2Memory {
             total += size[i] as usize;
         }
         let phys = Physical::new(banks);
-        phys.set_default(Arc::new(NoMemory), "no memory");
+        phys.set_default(Arc::new(NoMemory::default()), "no memory");
         let m = Self {
             phys,
             size,
@@ -871,6 +876,13 @@ pub fn all_fittings() -> Vec<Vec<u32>> {
 mod tests {
     use super::*;
     use crate::traits::BUS_OK;
+
+    /// The table knows devices by address, so what answers for no memory must
+    /// have one of its own.
+    #[test]
+    fn no_memory_has_an_address() {
+        assert_ne!(std::mem::size_of::<NoMemory>(), 0);
+    }
 
     /// The CPU's window shows each byte where the decode puts it: both banks
     /// at RAM_BASE, the first 256 MB again from 0, and the mapped bitmap the
