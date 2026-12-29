@@ -65,6 +65,10 @@ pub trait GfxDisplay: Send + Sync {
     /// Boards that always compose into `rgba` ignore it.
     fn set_capture(&self, _on: bool) {}
 
+    /// Give every frame to `tap` too, composed on the CPU
+    /// (`HeadHandle::set_tap`). False where the board has no such path.
+    fn set_tap(&self, _tap: Option<Box<dyn crate::display::FrameTap>>) -> bool { false }
+
     /// The hardware cursor as the guest has set it, read live from the
     /// board's registers (not the last composed frame).
     fn hw_cursor(&self) -> Option<HwCursor> { None }

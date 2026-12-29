@@ -1054,7 +1054,7 @@ path  = "cdrom4.iso"
 # [[devices]]               # the Indy's IndyCam; no entry, no camera
 # type     = "camera"
 # at       = "video"
-# backend  = "webcam:0"     # host camera N, "webcam:NAME" (macOS), "test_pattern" or "black"
+# backend  = "webcam:0"     # host camera N, "webcam:NAME" or "syphon:App/Server" (macOS), "test_pattern" or "black"
 # standard = "ntsc"         # or "pal"
 
 # [[devices]]               # host sound; no entry plays to the host, type = "none" discards it

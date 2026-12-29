@@ -57,6 +57,7 @@ pub mod field {
     pub const VINO_SOURCE: &str = "settings.video-in.source";
     pub const VINO_STANDARD: &str = "settings.video-in.standard";
     pub const VINO_CAMERA: &str = "settings.video-in.camera";
+    pub const VINO_SYPHON: &str = "settings.video-in.syphon";
     pub const AFFINITY: &str = "settings.performance.affinity";
     pub const CPU_CORE: &str = "settings.performance.cpu-core";
     pub const REX3_CORE: &str = "settings.performance.rex3-core";
@@ -407,7 +408,7 @@ pub fn action_for(id: &str, value: Value, disk_keys: &[u8], forwards: &[ForwardR
         field::PROFILE, field::CPU, field::CPUS, field::PROM, field::BUILTIN_PROM, field::NVRAM, field::NVEEPROM,
         field::BANKS, field::MEMORY, field::BOARD, field::HEADS, field::RESOLUTION, field::GPU_RASTER, field::DISKS, field::NET_MODE, field::NAT_SUBNET,
         field::PCAP_INTERFACE, field::FORWARDS, field::TOML, field::VINO_SOURCE, field::VINO_STANDARD,
-        field::VINO_CAMERA, field::AFFINITY, field::CPU_CORE, field::REX3_CORE, field::REFRESH_CORE,
+        field::VINO_CAMERA, field::VINO_SYPHON, field::AFFINITY, field::CPU_CORE, field::REX3_CORE, field::REFRESH_CORE,
         field::JIT_THREADS_AUTO, field::JIT_THREADS, field::JIT_INTRUN, field::JIT_CACHE, field::JIT_CACHE_DIR, field::VNC_LISTEN,
         field::VNC_FPS, field::VNC_PASSWORD, field::NFS_ENABLE, field::NFS_DIR, field::NFS_VERSION, field::NFS_PCAP_IP,
         field::RTC_AT, field::RTC_RESET, field::TFTP_DIR, field::RSH_DIR,
@@ -863,9 +864,23 @@ impl SettingsController {
         // Video in: the Indy's VINO input.
         if p == MachineProfile::IndyIp24 {
             let vino = cfg.vino();
-            let src = match vino.source {
+            let mut sources = vec![
+                t!("config-vino-source-off"),
+                t!("config-vino-source-test"),
+                t!("config-vino-source-camera"),
+                t!("config-vino-source-black"),
+            ];
+            let syphon = match &vino.source {
+                VinoSource::Syphon(name) => Some(name.clone()),
+                _ => None,
+            };
+            if syphon.is_some() || iris::dev::camera::SYPHON {
+                sources.push(t!("config-vino-source-syphon"));
+            }
+            let src = match &vino.source {
+                VinoSource::Syphon(_) => VINO_SOURCES.len(),
                 VinoSource::NamedCamera(_) => 2,
-                ref s => VINO_SOURCES.iter().position(|v| v == s).unwrap_or(0),
+                s => VINO_SOURCES.iter().position(|v| v == s).unwrap_or(0),
             };
             let mut f = vec![
                 Field {
@@ -873,12 +888,7 @@ impl SettingsController {
                     label: t!("config-vino-source"),
                     help: None,
                     kind: FieldKind::Choice {
-                        options: vec![
-                            t!("config-vino-source-off"),
-                            t!("config-vino-source-test"),
-                            t!("config-vino-source-camera"),
-                            t!("config-vino-source-black"),
-                        ],
+                        options: sources,
                         selected: src,
                     },
                     enabled: at_power_on(),
@@ -909,6 +919,15 @@ impl SettingsController {
                     label: t!("config-vino-camera-name"),
                     help: None,
                     kind: FieldKind::Text { value: name.clone(), placeholder: String::new(), error: None },
+                    enabled: at_power_on(),
+                });
+            }
+            if let Some(value) = syphon {
+                f.push(Field {
+                    id: field::VINO_SYPHON,
+                    label: t!("config-vino-syphon"),
+                    help: Some(t!("config-vino-syphon-help")),
+                    kind: FieldKind::Text { value, placeholder: "App/Server".into(), error: None },
                     enabled: at_power_on(),
                 });
             }
@@ -1495,6 +1514,13 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
         },
         (field::VINO_SOURCE, Value::Index(i)) => match VINO_SOURCES.get(i) {
             Some(v) => edit_vino(cfg, |c| c.source = v.clone()),
+            None if iris::dev::camera::SYPHON && i == VINO_SOURCES.len() && !matches!(cfg.vino().source, VinoSource::Syphon(_)) => {
+                // The first server there is that is not our own output; else
+                // a name to be edited.
+                let servers = iris::dev::camera::syphon_servers();
+                let name = servers.into_iter().find(|s| !s.starts_with("IRIS/") && !s.starts_with('/')).unwrap_or_else(|| "App/Server".into());
+                edit_vino(cfg, |c| c.source = VinoSource::Syphon(name))
+            }
             None => false,
         },
         (field::VINO_STANDARD, Value::Index(i)) => edit_vino(cfg, |c| c.standard = if i == 1 { VinoStandard::Pal } else { VinoStandard::Ntsc }),
@@ -1505,6 +1531,10 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
                 // Only there do cameras have names; the config is refused elsewhere.
                 Err(_) => cfg!(target_os = "macos") && edit_vino(cfg, |c| c.source = VinoSource::NamedCamera(name.into())),
             }
+        }
+        (field::VINO_SYPHON, Value::Text(t)) => {
+            let name = t.trim();
+            iris::dev::camera::SYPHON && !name.is_empty() && !name.starts_with('/') && edit_vino(cfg, |c| c.source = VinoSource::Syphon(name.into()))
         }
         (field::VINO_CAMERA, Value::Number(n)) => edit_vino(cfg, |c| c.camera_index = n.round().clamp(0.0, 15.0) as _),
         (field::AFFINITY, Value::Bool(b)) => set_num(&mut cfg.perf.thread_affinity, b),
@@ -1790,6 +1820,15 @@ mod tests {
         }
         assert!(c.sections(&cfg, false).into_iter().flat_map(|s| s.fields)
             .any(|f| f.id == field::VINO_SOURCE && matches!(f.kind, FieldKind::Choice { selected: 2, .. })));
+        assert_eq!(set(&mut c, &mut cfg, field::VINO_SYPHON, Value::Text("App/Main".into())), iris::dev::camera::SYPHON);
+        if iris::dev::camera::SYPHON {
+            assert!(!set(&mut c, &mut cfg, field::VINO_SYPHON, Value::Text(" /Main".into())), "no application");
+            assert!(set(&mut c, &mut cfg, field::VINO_SYPHON, Value::Text(" VDMX/Main ".into())));
+            assert_eq!(cfg.vino().source, VinoSource::Syphon("VDMX/Main".into()));
+            let shown: Vec<_> = c.sections(&cfg, false).into_iter().flat_map(|s| s.fields).collect();
+            assert!(shown.iter().any(|f| f.id == field::VINO_SYPHON));
+            assert!(shown.iter().any(|f| f.id == field::VINO_SOURCE && f.kind.choice_label().as_deref() == Some("Syphon")));
+        }
         assert!(set(&mut c, &mut cfg, field::AFFINITY, Value::Bool(true)));
         assert!(set(&mut c, &mut cfg, field::REX3_CORE, Value::Number(3.0)));
         assert_eq!(cfg.perf.rex3_core, Some(3));

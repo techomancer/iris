@@ -300,6 +300,10 @@ impl crate::gfx_display::GfxDisplay for Display {
     fn renderer_slot(&self) -> &Mutex<Option<Box<dyn Renderer>>> { self.head.renderer_slot() }
     fn screen(&self) -> &Mutex<Screen> { self.head.screen() }
     fn request_screenshot(&self) { self.head.request_screenshot(); }
+    fn set_tap(&self, tap: Option<Box<dyn iris_display::display::FrameTap>>) -> bool {
+        self.head.set_tap(tap);
+        true
+    }
     fn screenshot_pending(&self) -> bool { self.head.screenshot_pending() }
     fn cycles(&self) -> CyclesPtr { self.status.cycles() }
     fn request_frame(&self) { self.head.request_frame(); }

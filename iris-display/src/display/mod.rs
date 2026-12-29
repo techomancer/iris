@@ -303,6 +303,15 @@ impl Tickets {
     }
 }
 
+/// Takes a head's finished frames besides its window.
+pub trait FrameTap: Send {
+    /// The picture, `width` x `height` of 0xAABBGGRR in rows of `stride`,
+    /// without overlay or status bar; `new`: it changed since the last call.
+    /// Called on the refresh thread for every new frame and, while nothing
+    /// changes, every [`HEARTBEAT_NS`] or so: keep it short.
+    fn frame(&mut self, pixels: &[u32], stride: usize, width: usize, height: usize, new: bool);
+}
+
 /// What the rest of the emulator holds of a head: the screen, the renderer
 /// slot, and the requests. The refresh thread serves all of them.
 pub struct HeadHandle {
@@ -311,6 +320,7 @@ pub struct HeadHandle {
     head: Mutex<Option<Weak<dyn Head>>>,
     screen: Mutex<Screen>,
     renderer: Mutex<Option<Box<dyn Renderer>>>,
+    tap: Mutex<Option<Box<dyn FrameTap>>>,
     stop: DisplayStop,
     status: Mutex<Arc<MachineStatus>>,
     /// The status bar under this head's picture, drawn here for every
@@ -388,6 +398,12 @@ impl HeadHandle {
 
     pub fn display_stop(&self) -> &DisplayStop { &self.stop }
 
+    /// Give every frame to `tap` too. With one, no frame is asked for on the
+    /// window's GPU; one a board draws there all the same does not come to it.
+    pub fn set_tap(&self, tap: Option<Box<dyn FrameTap>>) {
+        *self.tap.lock() = tap;
+    }
+
     /// The picture changed. From any thread.
     pub fn damage(&self) {
         // Drawing paths call this per primitive: the load keeps the line
@@ -408,7 +424,7 @@ impl HeadHandle {
         Want {
             readback,
             #[cfg(feature = "wgpu")]
-            gpu: if readback { None } else { self.renderer.lock().as_ref().and_then(|r| r.gpu()) },
+            gpu: if readback || self.tap.lock().is_some() { None } else { self.renderer.lock().as_ref().and_then(|r| r.gpu()) },
         }
     }
 
@@ -665,6 +681,7 @@ impl Refresh {
             head: Mutex::new(None),
             screen: Mutex::new(Screen::new()),
             renderer: Mutex::new(None),
+            tap: Mutex::new(None),
             stop: DisplayStop::default(),
             status: Mutex::new(status),
             bar: Mutex::new(StatusBar::new()),
@@ -1104,6 +1121,11 @@ impl Slot {
             self.rgba_current = true;
         }
         screen.status_bar_only = !new_frame && self.shown;
+        if self.cpu_frame {
+            if let Some(tap) = h.tap.lock().as_mut() {
+                tap.frame(&screen.fb_rgb, FB_STRIDE, size.0, size.1, new_frame);
+            }
+        }
 
         if let Some(r) = renderer.as_mut() {
             // Taken once per presented frame: it clears the activity

@@ -602,3 +602,30 @@ fn the_thread_keeps_the_refresh_rate() {
     println!("{rate:.2} retraces a second");
     assert!((59.0..61.0).contains(&rate), "{rate:.2} retraces a second");
 }
+
+#[test]
+fn a_tap_gets_new_frames_and_the_heartbeat() {
+    struct Tap(Log);
+    impl FrameTap for Tap {
+        fn frame(&mut self, pixels: &[u32], stride: usize, w: usize, h: usize, new: bool) {
+            assert_eq!(stride, FB_STRIDE);
+            self.0.lock().push(format!("tap {w}x{h} {:x} {new}", pixels[0]));
+        }
+    }
+    let rig = Rig::new();
+    let (_head, handle) = rig.head("a");
+    let taps = Log::default();
+    handle.set_tap(Some(Box::new(Tap(taps.clone()))));
+    handle.start();
+    rig.run(300_000_000);
+    let seen = std::mem::take(&mut *taps.lock());
+    assert_eq!(seen[0], "tap 4x2 ff000001 true");
+    assert!(seen.len() >= 2 && seen[1..].iter().all(|s| s == "tap 4x2 ff000001 false"), "{seen:?}");
+    handle.damage();
+    rig.run(20_000_000);
+    assert!(taps.lock().contains(&"tap 4x2 ff000001 true".to_string()));
+    handle.set_tap(None);
+    taps.lock().clear();
+    rig.run(300_000_000);
+    assert!(taps.lock().is_empty());
+}

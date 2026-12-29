@@ -54,6 +54,10 @@ mod backend;
 #[path = "camera_none.rs"]
 mod backend;
 
+#[cfg(all(feature = "syphon", target_os = "macos"))]
+#[path = "camera_syphon.rs"]
+mod syphon;
+
 // ─── Shared frame slot ───────────────────────────────────────────────────────
 
 pub(crate) struct Shared {
@@ -119,6 +123,17 @@ fn number_in(name: &str, all: &[String]) -> Result<u32, String> {
     })
 }
 
+/// Whether this build takes pictures through Syphon.
+pub const SYPHON: bool = cfg!(all(feature = "syphon", target_os = "macos"));
+
+/// The Syphon servers there are now, as `App/Server`.
+pub fn syphon_servers() -> Vec<String> {
+    #[cfg(all(feature = "syphon", target_os = "macos"))]
+    return iris_syphon::servers();
+    #[cfg(not(all(feature = "syphon", target_os = "macos")))]
+    Vec::new()
+}
+
 // ─── CameraSource ────────────────────────────────────────────────────────────
 
 pub struct CameraSource {
@@ -145,6 +160,29 @@ impl CameraSource {
     }
 
     pub fn with_field_size(standard: VideoStandard, camera_index: u32, size: (u32, u32), fit: Fit) -> Result<Self, String> {
+        Self::capture(standard, size, fit, move |shared, w, h, running| backend::capture_loop(shared, w, h, camera_index, running))
+    }
+
+    /// The picture of the Syphon server `name` (`App/Server`), black while
+    /// there is none.
+    pub fn syphon(standard: VideoStandard, name: &str, size: (u32, u32), fit: Fit) -> Result<Self, String> {
+        #[cfg(all(feature = "syphon", target_os = "macos"))]
+        {
+            let name = name.to_string();
+            let c = Self::capture(standard, size, fit, move |shared, w, h, running| syphon::capture_loop(shared, w, h, &name, running))?;
+            // A server may never come: black is a picture meanwhile.
+            c.shared.lock().frame_count = 1;
+            Ok(c)
+        }
+        #[cfg(not(all(feature = "syphon", target_os = "macos")))]
+        {
+            let _ = (standard, name, size, fit);
+            Err("this build has no Syphon".into())
+        }
+    }
+
+    fn capture(standard: VideoStandard, size: (u32, u32), fit: Fit,
+               run: impl FnOnce(Arc<Mutex<Shared>>, u32, u32, Arc<AtomicBool>) + Send + 'static) -> Result<Self, String> {
         let (field_w, field_h) = size;
         let frame_w = field_w;
         let frame_h = field_h * 2;
@@ -166,7 +204,7 @@ impl CameraSource {
 
         let worker = thread::Builder::new()
             .name("iris-camera".into())
-            .spawn(move || backend::capture_loop(s2, frame_w, frame_h, camera_index, r2))
+            .spawn(move || run(s2, frame_w, frame_h, r2))
             .map_err(|e| format!("camera worker spawn failed: {}", e))?;
 
         Ok(Self { standard, size, shared, running, worker: Some(worker), black: black_field(field_w, field_h) })

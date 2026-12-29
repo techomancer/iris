@@ -163,6 +163,10 @@ impl Input {
                     Err(e) => eprintln!("{board}: {e}; the picture stays black"),
                 }
             }
+            VinoSource::Syphon(name) => match CameraSource::syphon(self.standard, &name, size, self.camera.fit) {
+                Ok(c) => return Box::new(c),
+                Err(e) => eprintln!("{board}: Syphon server {name}: {e}; the picture stays black"),
+            },
             VinoSource::TestPattern => return Box::new(TestPatternSource::with_field_size(self.standard, size)),
             VinoSource::Black | VinoSource::Off => {}
         }

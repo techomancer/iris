@@ -257,6 +257,7 @@ pub mod registry;
 pub use iris_base::thread_affinity;
 pub mod perf_monitor;
 pub mod ci;
+pub mod syphon_out;
 pub mod video_source;
 pub mod ultra_proto;
 pub mod crash_diag;
