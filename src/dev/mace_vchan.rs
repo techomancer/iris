@@ -49,6 +49,8 @@ const DESC_VALID: u64 = 1 << 2;
 pub const TILE_WIDTH: usize = 512;
 const TILE_LINES: usize = 128;
 const PAGE: usize = 0x1_0000;
+/// The page number in a page list entry; bit 15 is a valid flag.
+const PAGE_NUMBER: u16 = 0x7fff;
 
 /// A field on its way to memory: the double-buffered registers and the page
 /// list as they stood when it began.
@@ -481,8 +483,10 @@ impl Buffer<'_> {
 
     fn put(&self, page: usize, at: usize, bytes: &[u8], ram: &mut RamWindow) -> bool {
         let Some(&page) = self.pages.get(page).filter(|&&p| p != 0) else { return false };
-        // A page that is not memory takes the bytes, as the bus does.
-        if let Some(p) = ram.dma_offset(((page as usize) << 16 | at) as u32) {
+        // IRIX marks a tile's entry valid in bit 15, as in CRIME's tile
+        // tables; the page number is the rest. A page that is not memory
+        // takes the bytes, as the bus does.
+        if let Some(p) = ram.dma_offset((((page & PAGE_NUMBER) as usize) << 16 | at) as u32) {
             ram.write(p, bytes);
         }
         true
