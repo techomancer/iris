@@ -92,6 +92,14 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
                                             ALL_FORMATS);
     let mut cam = match Camera::new(CameraIndex::Index(camera_index), req) {
         Ok(c) => c,
+        // A virtual camera may have only formats nokhwa does not know (BGRA);
+        // the system converts those itself.
+        #[cfg(target_os = "macos")]
+        Err(e) => {
+            eprintln!("camera: nokhwa cannot open camera {camera_index} ({e}); asking the system to convert its picture");
+            return super::avf::capture_loop(shared, frame_w, frame_h, camera_index, running);
+        }
+        #[cfg(not(target_os = "macos"))]
         Err(e) => {
             eprintln!("camera: open failed: {} — falling back to black source", e);
             return;

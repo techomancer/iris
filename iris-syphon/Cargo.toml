@@ -1,0 +1,10 @@
+[package]
+name = "iris-syphon"
+version = "0.1.0"
+edition = "2021"
+description = "Video frames to and from other macOS applications through Syphon"
+license = "BSD-3-Clause"
+publish = false
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"

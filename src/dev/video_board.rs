@@ -8,7 +8,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 
 use crate::config::{CameraDevice, VinoSource, VinoStandard};
-use crate::dev::camera::CameraSource;
+use crate::dev::camera::{camera_number, CameraSource};
 use crate::dev::i2c::I2cTarget;
 use crate::devlog::LogModule;
 use crate::dlog;
@@ -156,6 +156,16 @@ impl Input {
             VinoSource::Camera => match CameraSource::with_field_size(self.standard, index, size, self.camera.fit) {
                 Ok(c) => return Box::new(c),
                 Err(e) => eprintln!("{board}: camera {index} unavailable ({e}); the picture stays black"),
+            },
+            VinoSource::NamedCamera(name) => {
+                match camera_number(&name).and_then(|n| CameraSource::with_field_size(self.standard, n, size, self.camera.fit)) {
+                    Ok(c) => return Box::new(c),
+                    Err(e) => eprintln!("{board}: {e}; the picture stays black"),
+                }
+            }
+            VinoSource::Syphon(name) => match CameraSource::syphon(self.standard, &name, size, self.camera.fit) {
+                Ok(c) => return Box::new(c),
+                Err(e) => eprintln!("{board}: Syphon server {name}: {e}; the picture stays black"),
             },
             VinoSource::TestPattern => return Box::new(TestPatternSource::with_field_size(self.standard, size)),
             VinoSource::Black | VinoSource::Off => {}

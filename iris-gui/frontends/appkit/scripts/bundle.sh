@@ -9,7 +9,7 @@
 #
 # Options:
 #   --features LIST    iris-gui-appkit features
-#                      (default: bundled,lightning,jitv2,idle-pause,hostgl)
+#                      (default: bundled,lightning,jitv2,idle-pause,hostgl,syphon)
 #   --version V        the version (default: dev.<commit>)
 #   --short-version V  CFBundleShortVersionString (default: --version)
 #   --build-version V  CFBundleVersion (default: --version)
@@ -34,7 +34,7 @@
 # Then: open dist/IRIS.app
 source "$(dirname "$0")/../../../../scripts/dist/lib.sh"
 
-FEATURES="bundled,lightning,jitv2,idle-pause,hostgl"
+FEATURES="bundled,lightning,jitv2,idle-pause,hostgl,syphon"
 ARCH_SEL=universal
 BUNDLE_ID="io.techomancer.iris.appkit"
 IDENTITY="${CODESIGN_IDENTITY:--}"
@@ -127,6 +127,7 @@ cp "$BINARY" "$APP/Contents/MacOS/iris-appkit"
 chmod 755 "$APP/Contents/MacOS/iris-appkit"
 cp iris-gui/assets/icons/icon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp LICENSE LICENSE-libchdman-rs.txt LICENSE-rusty-backup-crates.txt "$APP/Contents/Resources/"
+cp third_party/syphon/License.txt "$APP/Contents/Resources/LICENSE-Syphon.txt"
 [ -z "$PROFILE" ] || cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
 
 APPSTORE_KEYS=""

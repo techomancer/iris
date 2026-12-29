@@ -1,5 +1,5 @@
 [workspace]
-members = ["iris-env", "iris-base", "iris-mem", "iris-cpu", "iris-display", "iris-gr2", "iris-kona", "iris-crime", "iris-mgras", "iris-odyssey", "iris-ng1", "iris-gui", "iris-time", "iris-hostcall", "iris-checks", "iris-prom", "iris-gui/frontends/appkit", "iris-gui/frontends/uikit", "iris-gui/frontends/android", "iris-gui/frontends/gtk4", "iris-gui/frontends/win32"]
+members = ["iris-env", "iris-base", "iris-mem", "iris-cpu", "iris-display", "iris-gr2", "iris-kona", "iris-crime", "iris-mgras", "iris-odyssey", "iris-ng1", "iris-gui", "iris-time", "iris-hostcall", "iris-syphon", "iris-checks", "iris-prom", "iris-gui/frontends/appkit", "iris-gui/frontends/uikit", "iris-gui/frontends/android", "iris-gui/frontends/gtk4", "iris-gui/frontends/win32"]
 # iris-hostgl is built only through `--features hostgl`, never by a plain or
 # `--workspace` build: it links the host's OpenGL (OpenGL.framework, libGL), which hosts
 # such as RISC-V boards do not have.
@@ -97,6 +97,9 @@ tlbvmap = ["iris-cpu/tlbvmap"]
 # or when stdin is not a terminal, the console reads plain lines. On by default;
 # `--no-default-features` drops the dependency.
 lineedit = ["dep:rustyline"]
+# Syphon on macOS (iris-syphon): another application's picture at a video
+# input, and the screen for others to take. Does nothing on other hosts.
+syphon = ["dep:iris-syphon"]
 # `iris --tui`: the configuration builder in the terminal.
 tui = ["dep:ratatui"]
 # CD-ROM media served over HTTP(S) with Range requests (src/http_disk.rs): a
@@ -326,6 +329,7 @@ bitfield = "0.19"
 # Host sound: our own crate, in this tree with a workspace of its own.
 iris-audio = { path = "iris-audio" }
 iris-time = { path = "iris-time" }
+iris-syphon = { path = "iris-syphon", optional = true }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0"
 toml = "1.0.3"
@@ -397,9 +401,10 @@ libchdman-rs = { version = "0.289.2", features = ["prebuilt"] }
 winit = { version = "0.30", features = ["android-native-activity"] }
 libchdman-rs = { version = "0.289.2", default-features = false }
 
-# The iPad and iPhone camera (src/dev/camera_avf.rs). `--cfg iris_camera_avf`
-# builds that backend on a Mac too, to test it against a real camera.
-[target.'cfg(any(target_os = "ios", all(target_os = "macos", iris_camera_avf)))'.dependencies]
+# src/dev/camera_avf.rs: the iPad and iPhone camera, and on a Mac the cameras
+# nokhwa cannot read. `--cfg iris_camera_avf` makes it the Mac's only backend,
+# to test the iPad's against a real camera.
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-av-foundation = "0.3"

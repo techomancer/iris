@@ -260,6 +260,7 @@ VINO video input and the IndyCam.
 | [iphone-duo-is-two-sizes-of-one-scene.md](macos/iphone-duo-is-two-sizes-of-one-scene.md) | howto | The Duo resizes the one scene between its screens; what was checked, and how to capture the inner screen |
 | [the-ios-camera-is-its-own-avfoundation-backend.md](video/the-ios-camera-is-its-own-avfoundation-backend.md) | howto | iOS captures through `camera_avf.rs`, not nokhwa; `--cfg iris_camera_avf` runs it on a Mac; front camera seen on an iPhone |
 | [the-android-camera-is-camera2-through-the-ndk.md](video/the-android-camera-is-camera2-through-the-ndk.md) | howto | Android captures through `camera_ndk.rs`; what Kotlin reports, who has the camera, rotation, levels; checked on an emulator only |
+| [hd-video-is-a-host-call.md](video/hd-video-is-a-host-call.md) | design | HD input bypasses the video boards: host call 3001 latches a frame per grab and copies it in strips the TLB can hold |
 | [indycam-cdmc-register-map.md](video/indycam-cdmc-register-map.md) | design | IndyCam CDMC register map and power-on defaults |
 | [indycam-end-to-end-capture.md](video/indycam-end-to-end-capture.md) | history | IndyCam end-to-end capture on iris — campaign notes |
 | [vino-attach-via-sysid-bit4.md](video/vino-attach-via-sysid-bit4.md) | rule | IRIX vino driver attach gated on SYSID bit 4 — set it |
@@ -557,6 +558,7 @@ Host performance: idle parking, thread parking, GFIFO, benchmarks.
 | [rex3-processor-must-park-when-idle.md](perf/rex3-processor-must-park-when-idle.md) | rule | The REX3-Processor thread must park when the gfifo is idle |
 | [shadow-cache-r4400-r5000.md](perf/shadow-cache-r4400-r5000.md) | design | Shadow cache for R4400/R5000: what it is for, what it costs |
 | [window-presents-only-what-changed.md](perf/window-presents-only-what-changed.md) | rule | The window presents only what changed: an unchanged picture is not uploaded or composed again, the mip chain is rebuilt only when the picture changes and only when the window minifies it, and IMPACT's mark test walks the VC3 window-ID runs |
+| [syphon-needs-the-main-run-loop.md](macos/syphon-needs-the-main-run-loop.md) | design | `iris-syphon` compiles Syphon's core alone and fills the IOSurfaces itself; servers are only discovered while the main thread's run loop runs, so examples test it and unit tests cannot; row 0 is the bottom |
 | [frame-length-waits-end-late.md](macos/frame-length-waits-end-late.md) | rule | On macOS a timed park of a frame ends about 3.6 ms late, so the refresh ran at 52 Hz; a thread that keeps a schedule calls `thread_affinity::keep_time` (time-constraint policy; a QoS class does not help) |
 | [windows-timer-waits-round-to-the-system-tick.md](perf/windows-timer-waits-round-to-the-system-tick.md) | rule | On Windows a timed park rounds up to the 15.6 ms system tick (the guest clock ran at 64-80 Hz, glquake looked hung after a timedemo); the hptimer waits on a high-resolution waitable timer, plans around its 0.5 ms grid, and raises the process timer resolution; never pace below the tick with park_timeout or wait_timeout |
 

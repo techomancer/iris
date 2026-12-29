@@ -97,6 +97,8 @@ fn build_machine(cfg: MachineConfig) -> Result<Box<dyn Workstation>, String> {
     if !has_services {
         Machine::register_host_services();
     }
+    #[cfg(feature = "hostcall")]
+    crate::host_video::register(&shown);
     machine.monitor().set_config(shown);
     Ok(machine)
 }

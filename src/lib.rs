@@ -187,6 +187,8 @@ pub use iris_mem::ppmem;
 pub mod memory_map;
 pub mod machine;
 pub mod workstation;
+#[cfg(feature = "hostcall")]
+pub mod host_video;
 /// The SGI O2 (IP32): its bus and devices -- see `docs/o2-ip32.md` (and, for how it was built, `clanker/devices/ip32-o2-bringup-log.md`).
 /// Not yet wired into `Physical`; `ip32_machine` drives the CPU against it.
 pub mod ip32;
@@ -257,6 +259,7 @@ pub mod registry;
 pub use iris_base::thread_affinity;
 pub mod perf_monitor;
 pub mod ci;
+pub mod syphon_out;
 pub mod video_source;
 pub mod ultra_proto;
 pub mod crash_diag;

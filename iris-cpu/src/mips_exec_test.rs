@@ -5293,6 +5293,26 @@ mod tests {
         assert_eq!(s & EXEC_IS_EXCEPTION, 0);
         assert_eq!((exec.core.read_gpr(2), exec.core.read_gpr(7)), (10, 0));
 
+        // Bytes written come back in their order, whether whole doublewords
+        // (an aligned start) or not.
+        struct Count;
+        impl iris_hostcall::Service for Count {
+            fn call(&mut self, mem: &mut dyn iris_hostcall::GuestMemory, args: &[u64; 8]) -> iris_hostcall::Reply {
+                let bytes: Vec<u8> = (1..=args[1] as u8).collect();
+                mem.write(args[0], &bytes).map_or_else(Into::into, |_| iris_hostcall::Reply::Ok(args[1], 0))
+            }
+        }
+        iris_hostcall::register(3008, Box::new(Count));
+        for (at, len, words) in [(0x0010_0000, 12, [0x0102_0304, 0x0506_0708, 0x090A_0B0C]), (0x0010_0104, 8, [0x0102_0304, 0x0506_0708, 0])] {
+            set_call(&mut exec, &[at as u64, len]);
+            exec.core.write_gpr(4, 3008);
+            assert_eq!(exec.exec(syscall) & EXEC_IS_EXCEPTION, 0);
+            assert_eq!((exec.core.read_gpr(2), exec.core.read_gpr(7)), (len, 0));
+            for (i, w) in words.iter().enumerate() {
+                assert_eq!(mem.get_word(at + i as u64 * 4), *w, "word {i} at {at:#x}");
+            }
+        }
+
         // A kernel address is refused, not read: the need-page answer, a3 = 1.
         set_call(&mut exec, &[iris_hostcall::SelfTest::SUM, 0xFFFF_FFFF_8000_0000, 4]);
         let s = exec.exec(syscall);

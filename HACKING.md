@@ -744,7 +744,9 @@ frame for every board. On macOS it has the time-constraint scheduling policy
    when the picture changed (`HeadHandle::damage`, or `Head::changed` for a
    board that finds out by looking).
 5. **present** through the renderer in the head's slot, then screenshots
-   and frame requests.
+   and frame requests. A `FrameTap` (`HeadHandle::set_tap`) is given the
+   same CPU-composed frame just before; Syphon output (`src/syphon_out.rs`)
+   is one.
 
 The rate is the guest's timing or what the thread manages, whichever is
 slower. A retrace the thread reaches late (a compose that took longer than

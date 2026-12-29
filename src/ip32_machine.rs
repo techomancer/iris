@@ -239,7 +239,9 @@ impl O2Machine {
         // The Ethernet on the NAT gateway `[network]` describes (`mode =
         // "off"` leaves it unplugged; validate refuses pcap here for now).
         let (mut nat, mut frames) = (None, None);
-        let net = crate::net::GatewayConfig::from_network(&cfg.network());
+        let mut net = crate::net::GatewayConfig::from_network(&cfg.network());
+        let windows = cfg.graphics.syphon.then(crate::syphon_out::Windows::new);
+        net.windows = windows.clone();
         if let Some(link) = crate::net::Link::with_gateway(net.clone())? {
             if net.mode == crate::config::NetMode::Stream {
                 eprintln!("iris: O2 Ethernet on {}", link.describe());
@@ -313,6 +315,9 @@ impl O2Machine {
         let display = Arc::new(O2Display::new(bus.clone(), status.clone(), paused.clone()));
         let head: Arc<dyn crate::display::Head> = display.clone();
         display.head.attach(Arc::downgrade(&head));
+        if let Some(windows) = windows {
+            display.head.set_tap(crate::syphon_out::tap(windows));
+        }
         // The shared monitor, as the other machines have it: the CPU's
         // commands (registers, breakpoints, memory) and the O2's devices'.
         let monitor = crate::monitor::Monitor::new();

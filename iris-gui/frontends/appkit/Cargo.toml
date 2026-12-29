@@ -29,6 +29,7 @@ appstore = ["bundled", "iris-gui-core/appstore"]
 lightning = ["iris/lightning"]
 jitv2 = ["iris/jitv2"]
 idle-pause = ["iris/idle-pause"]
+syphon = ["iris/syphon"]
 hostgl = ["iris/hostgl", "iris/hostcall"]
 
 [dependencies]

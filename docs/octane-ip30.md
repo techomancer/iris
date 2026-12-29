@@ -151,7 +151,7 @@ A `camera` entry at the board's `video` slot is what its inputs see:
 [[devices]]
 type = "camera"
 at = "slot_b/video"
-backend = "webcam:0"     # host camera 0; or "test_pattern", "black"
+backend = "webcam:0"     # host camera 0; or "syphon:App/Server" (macOS), "test_pattern", "black"
 standard = "ntsc"        # or "pal"
 fit = "letterbox"        # keep a 16:9 picture's shape; the default stretches it
 ```
@@ -168,6 +168,9 @@ videoin                         # live, in a window
 Node 2 is the analog input. Nodes 0 and 1, the digital ones, show the same
 picture. Every packing SGI documents for the board works, as do zoom and
 clipping. With a PAL source, set the board's timing to 625 lines in IRIX too.
+
+On macOS, `[graphics] syphon = true` publishes the Octane's screen to other
+applications; see [o2-ip32.md](o2-ip32.md#syphon-video-to-and-from-other-mac-applications).
 
 Not modelled: video out, capturing the screen (its node shows the camera), and
 the input's brightness, contrast and colour controls.

@@ -31,6 +31,9 @@ use crate::video_source::{Field, FieldParity, VideoSource, VideoStandard};
 #[path = "camera_format.rs"]
 pub(crate) mod format;
 
+#[path = "camera_whole.rs"]
+mod whole;
+
 #[path = "camera_handheld.rs"]
 pub mod handheld;
 
@@ -43,12 +46,22 @@ mod backend;
 #[cfg(any(target_os = "ios", all(target_os = "macos", iris_camera_avf)))]
 #[path = "camera_avf.rs"]
 mod backend;
+/// On a Mac, the cameras nokhwa cannot read, and every camera's name.
+#[cfg(all(target_os = "macos", not(iris_camera_avf)))]
+#[path = "camera_avf.rs"]
+mod avf;
+#[cfg(all(target_os = "macos", iris_camera_avf))]
+use backend as avf;
 #[cfg(target_os = "android")]
 #[path = "camera_ndk.rs"]
 mod backend;
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows", target_os = "ios", target_os = "android")))]
 #[path = "camera_none.rs"]
 mod backend;
+
+#[cfg(all(feature = "syphon", target_os = "macos"))]
+#[path = "camera_syphon.rs"]
+mod syphon;
 
 // ─── Shared frame slot ───────────────────────────────────────────────────────
 
@@ -67,6 +80,10 @@ pub(crate) struct Shared {
     /// The camera's Y'CbCr is BT.709, as HD video is; the fields we hand out
     /// are BT.601. The backend sets it if the host says so.
     pub bt709: bool,
+    /// Whole frames are wanted, not fields: R, G, B, A bytes, in the newest
+    /// of `whole`.
+    pub progressive: bool,
+    pub whole: Option<Arc<Vec<u8>>>,
 }
 
 /// How a camera's picture goes into the 4:3 frame of a broadcast standard.
@@ -98,6 +115,34 @@ impl Fit {
     }
 }
 
+/// Whether this build takes pictures through Syphon.
+pub const SYPHON: bool = cfg!(all(feature = "syphon", target_os = "macos"));
+
+/// The Syphon servers there are now, as `App/Server`.
+pub fn syphon_servers() -> Vec<String> {
+    #[cfg(all(feature = "syphon", target_os = "macos"))]
+    return iris_syphon::servers();
+    #[cfg(not(all(feature = "syphon", target_os = "macos")))]
+    Vec::new()
+}
+
+/// The number of the host camera called `name`, whatever its case.
+pub fn camera_number(name: &str) -> Result<u32, String> {
+    #[cfg(target_os = "macos")]
+    return number_in(name, &avf::names());
+    #[cfg(not(target_os = "macos"))]
+    Err(format!("camera {name}: cameras have names only on macOS; give its number"))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn number_in(name: &str, all: &[String]) -> Result<u32, String> {
+    let same = |n: &String| n.to_lowercase() == name.to_lowercase();
+    all.iter().position(same).map(|i| i as u32).ok_or_else(|| {
+        let list: Vec<String> = all.iter().enumerate().map(|(i, n)| format!("{i} {n}")).collect();
+        format!("no camera {name}; there are: {}", if list.is_empty() { "none".into() } else { list.join(", ") })
+    })
+}
+
 // ─── CameraSource ────────────────────────────────────────────────────────────
 
 pub struct CameraSource {
@@ -124,6 +169,29 @@ impl CameraSource {
     }
 
     pub fn with_field_size(standard: VideoStandard, camera_index: u32, size: (u32, u32), fit: Fit) -> Result<Self, String> {
+        Self::capture(standard, size, fit, false, move |shared, w, h, running| backend::capture_loop(shared, w, h, camera_index, running))
+    }
+
+    /// The picture of the Syphon server `name` (`App/Server`), black while
+    /// there is none.
+    pub fn syphon(standard: VideoStandard, name: &str, size: (u32, u32), fit: Fit) -> Result<Self, String> {
+        #[cfg(all(feature = "syphon", target_os = "macos"))]
+        {
+            let name = name.to_string();
+            let c = Self::capture(standard, size, fit, false, move |shared, w, h, running| syphon::capture_loop(shared, w, h, &name, running))?;
+            // A server may never come: black is a picture meanwhile.
+            c.shared.lock().frame_count = 1;
+            Ok(c)
+        }
+        #[cfg(not(all(feature = "syphon", target_os = "macos")))]
+        {
+            let _ = (standard, name, size, fit);
+            Err("this build has no Syphon".into())
+        }
+    }
+
+    fn capture(standard: VideoStandard, size: (u32, u32), fit: Fit, progressive: bool,
+               run: impl FnOnce(Arc<Mutex<Shared>>, u32, u32, Arc<AtomicBool>) + Send + 'static) -> Result<Self, String> {
         let (field_w, field_h) = size;
         let frame_w = field_w;
         let frame_h = field_h * 2;
@@ -138,6 +206,8 @@ impl CameraSource {
             error:       None,
             fit,
             bt709: false,
+            progressive,
+            whole: None,
         }));
         let s2 = shared.clone();
         let running = Arc::new(AtomicBool::new(true));
@@ -145,7 +215,7 @@ impl CameraSource {
 
         let worker = thread::Builder::new()
             .name("iris-camera".into())
-            .spawn(move || backend::capture_loop(s2, frame_w, frame_h, camera_index, r2))
+            .spawn(move || run(s2, frame_w, frame_h, r2))
             .map_err(|e| format!("camera worker spawn failed: {}", e))?;
 
         Ok(Self { standard, size, shared, running, worker: Some(worker), black: black_field(field_w, field_h) })
@@ -153,6 +223,35 @@ impl CameraSource {
 }
 
 impl CameraSource {
+    /// Whole frames of `w`x`h` square pixels, for [`frame`](Self::frame), in
+    /// place of a broadcast standard's fields. The picture keeps its shape.
+    /// Never waits: a camera that is not there is an [`error`](Self::error).
+    #[cfg(feature = "hostcall")]
+    pub fn progressive(source: &crate::config::VinoSource, index: u32, w: u32, h: u32) -> Result<Self, String> {
+        use crate::config::VinoSource;
+        let (std, size, fit) = (VideoStandard::Ntsc, (w, h / 2), Fit::Letterbox);
+        match source.clone() {
+            VinoSource::Camera => Self::capture(std, size, fit, true, move |s, w, h, run| backend::capture_loop(s, w, h, index, run)),
+            VinoSource::NamedCamera(name) => Self::capture(std, size, fit, true, move |s, w, h, run| match camera_number(&name) {
+                Ok(n) => backend::capture_loop(s, w, h, n, run),
+                Err(e) => {
+                    eprintln!("camera: {e}");
+                    s.lock().error = Some(e);
+                }
+            }),
+            #[cfg(all(feature = "syphon", target_os = "macos"))]
+            VinoSource::Syphon(name) => Self::capture(std, size, fit, true, move |s, w, h, run| syphon::capture_loop(s, w, h, &name, run)),
+            other => Err(format!("{other:?} has no whole frames")),
+        }
+    }
+
+    /// The newest whole frame and its number, once there is one.
+    #[cfg(feature = "hostcall")]
+    pub fn frame(&self) -> Option<(u64, Arc<Vec<u8>>)> {
+        let s = self.shared.lock();
+        s.whole.clone().map(|f| (s.frame_count, f))
+    }
+
     /// Why no picture will come, when the backend has said so (no permission,
     /// no such camera). `None` does not promise one: not every backend reports.
     pub fn error(&self) -> Option<String> {
@@ -378,7 +477,10 @@ fn writable(spare: &mut Option<Arc<[u8]>>, len: usize) -> Arc<[u8]> {
 /// publish them.
 pub(crate) fn publish_frame(shared: &Mutex<Shared>, f: &format::YuyvFrame,
                             frame_w: u32, frame_h: u32) -> u64 {
-    let (fit, bt709) = { let s = shared.lock(); (s.fit, s.bt709) };
+    let (fit, bt709, progressive) = { let s = shared.lock(); (s.fit, s.bt709, s.progressive) };
+    if progressive {
+        return whole::publish(shared, &whole::yuyv_to_argb(&f.data, bt709 && !f.was_jpeg), f.width, f.height, frame_w, frame_h);
+    }
     let (x, y, w, h) = fit.area(f.width, f.height, frame_w, frame_h);
     PUBLISH.with(|p| {
         let Publish { picture, spare } = &mut *p.borrow_mut();
@@ -399,6 +501,15 @@ pub(crate) fn publish_frame(shared: &Mutex<Shared>, f: &format::YuyvFrame,
         s.frame_count += 1;
         s.frame_count
     })
+}
+
+/// [`publish_frame`] for a picture of 0xAARRGGBB pixels.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn publish_argb(shared: &Mutex<Shared>, pixels: &[u32], w: u32, h: u32, frame_w: u32, frame_h: u32) -> u64 {
+    if shared.lock().progressive {
+        return whole::publish(shared, pixels, w, h, frame_w, frame_h);
+    }
+    publish_frame(shared, &format::argb_to_yuyv(pixels, w, h), frame_w, frame_h)
 }
 
 /// Put `picture`, which covers `area` (x, y, width, height) of a
@@ -457,6 +568,14 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_is_found_by_its_name() {
+        let all = ["FaceTime HD Camera", "mimoLive Virtual Camera"].map(String::from);
+        assert_eq!(number_in("mimolive virtual camera", &all), Ok(1));
+        assert_eq!(number_in("OBS", &all).unwrap_err(), "no camera OBS; there are: 0 FaceTime HD Camera, 1 mimoLive Virtual Camera");
+        assert!(number_in("OBS", &[]).unwrap_err().ends_with("none"));
+    }
+
+    #[test]
     fn black_field_is_neutral_uyvy() {
         let b = black_field(2, 1);
         assert_eq!(&b[..], &[128, 16, 128, 16]);
@@ -507,7 +626,7 @@ mod tests {
     fn publishing_reuses_fields_nobody_holds() {
         let shared = Mutex::new(Shared {
             even: None, odd: None, next_due: Instant::now(), next_parity: FieldParity::Even,
-            frame_count: 0, capture_res: None, error: None, fit: Fit::Stretch, bt709: false,
+            frame_count: 0, capture_res: None, error: None, fit: Fit::Stretch, bt709: false, progressive: false, whole: None,
         });
         let grey = [128, 128, 128, 128].repeat(2);
         let f = format::to_yuyv(format::PixelFormat::Yuyv, 2, 2, None, &grey).unwrap();
@@ -588,7 +707,7 @@ mod tests {
         for (bt709, luma) in [(false, 63), (true, 81)] {
             let shared = Mutex::new(Shared {
                 even: None, odd: None, next_due: Instant::now(), next_parity: FieldParity::Even,
-                frame_count: 0, capture_res: None, error: None, fit: Fit::Stretch, bt709,
+                frame_count: 0, capture_res: None, error: None, fit: Fit::Stretch, bt709, progressive: false, whole: None,
             });
             let red = [63, 102, 63, 240].repeat(2);
             let f = format::to_yuyv(format::PixelFormat::Yuyv, 2, 2, None, &red).unwrap();

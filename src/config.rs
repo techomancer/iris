@@ -402,6 +402,8 @@ pub struct NetworkConfig {
     pub rx_hold: bool,
     /// The peer for `NetMode::Stream`, as `tcp:IP:PORT` or `unix:PATH`.
     pub stream: Option<String>,
+    /// Set by a machine that publishes the guest's windows (`[graphics] syphon`).
+    pub windows: Option<std::sync::Arc<crate::syphon_out::Windows>>,
 }
 
 impl Default for NetworkConfig {
@@ -417,6 +419,7 @@ impl Default for NetworkConfig {
             rsh_dir: None,
             rx_hold: true,
             stream: None,
+            windows: None,
             mac: DEFAULT_MAC,
         }
     }
@@ -524,8 +527,13 @@ pub enum VinoSource {
     /// Live host camera capture (`webcam:N`).
     /// First run on macOS triggers the camera permission dialog.
     Camera,
+    /// The host camera of this name (`webcam:NAME`; macOS).
+    NamedCamera(String),
     /// SMPTE-style colour bars + animated luma ramp.  No host capture needed.
     TestPattern,
+    /// Another macOS application's picture through Syphon, as `App/Server`
+    /// (`syphon:App/Server`; the `syphon` feature).
+    Syphon(String),
     /// Solid black field.  Useful when you want IRIX video drivers to attach
     /// but don't want any host camera permission prompt or test pattern.
     Black,
@@ -556,7 +564,7 @@ impl Default for VinoStandard {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CameraDevice {
-    /// `webcam:N` (host camera N), `test_pattern` or `black`.
+    /// `webcam:N` (host camera N), `webcam:NAME` (macOS), `syphon:App/Server`, `test_pattern` or `black`.
     #[serde(default = "webcam")]
     pub backend: String,
     /// Field rate (60 or 50 Hz) and field size.
@@ -580,8 +588,13 @@ impl CameraDevice {
             "test_pattern" => Ok((VinoSource::TestPattern, 0)),
             "black" => Ok((VinoSource::Black, 0)),
             b => match crate::backend::split(b)? {
-                ("webcam", n) => n.parse().map(|n| (VinoSource::Camera, n)).map_err(|_| format!("backend {b}: the camera number is not a number")),
-                (kind, _) => Err(format!("backend \"{b}\": no source {kind}; the sources are webcam:N, test_pattern and black")),
+                ("webcam", n) => Ok(match n.parse() {
+                    Ok(n) => (VinoSource::Camera, n),
+                    Err(_) => (VinoSource::NamedCamera(n.into()), 0),
+                }),
+                ("syphon", name) if name.starts_with('/') => Err(format!("backend {b}: name the application, as in syphon:App or syphon:App/Server")),
+                ("syphon", name) => Ok((VinoSource::Syphon(name.into()), 0)),
+                (kind, _) => Err(format!("backend \"{b}\": no source {kind}; the sources are webcam:N, webcam:NAME, syphon:App/Server, test_pattern and black")),
             },
         }
     }
@@ -1154,6 +1167,11 @@ pub struct GraphicsSection {
     /// `dx12` or `gl`.
     #[serde(default = "default_gpu_backend")]
     pub gpu_backend: String,
+    /// Give the screen, and the windows the guest's `syphonwin` names, to
+    /// other macOS applications through Syphon (the `syphon` feature; the O2
+    /// and Newport drawn on the CPU).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub syphon: bool,
 }
 
 /// What draws the host window (`renderer`, `--renderer`). `wgpu` in a build
@@ -1205,6 +1223,7 @@ impl Default for GraphicsSection {
             raster: RasterUnit::Cpu,
             gpu_present: None,
             gpu_backend: default_gpu_backend(),
+            syphon: false,
         }
     }
 }
@@ -3153,10 +3172,10 @@ impl MachineConfig {
     /// Whether `raster = "auto"` means the GPU for this machine, where the
     /// front end can show a GPU raster's frames: every board in it that has
     /// a GPU raster is an IMPACT or a VPro. Newport stays on the CPU, which
-    /// is as fast for its 2D work.
+    /// is as fast for its 2D work, and so does a screen that Syphon takes.
     pub fn auto_raster_prefers_gpu(&self) -> bool {
         let boards = self.gpu_raster_boards();
-        self.graphics.raster == RasterUnit::Auto && !boards.is_empty() && boards.iter().all(|b| b.is_impact() || b.is_vpro())
+        self.graphics.raster == RasterUnit::Auto && !self.graphics.syphon && !boards.is_empty() && boards.iter().all(|b| b.is_impact() || b.is_vpro())
     }
 
     /// The configured boards whose raster can run on the GPU (Newport,
@@ -3645,6 +3664,15 @@ impl MachineConfig {
         if self.graphics.raster == RasterUnit::Wgpu && !cfg!(feature = "wgpu") {
             return Err("graphics.raster = \"wgpu\" needs a build with the wgpu feature".into());
         }
+        if self.graphics.syphon {
+            let newport = self.gpu_raster_boards().contains(&GraphicsBoard::Newport);
+            if !matches!(self.machine.profile, MachineProfile::O2Ip32 | MachineProfile::OctaneIp30) && !newport {
+                return Err("graphics.syphon: only the O2's, the Octane's and Newport's screens can be published".into());
+            }
+            if self.graphics.raster == RasterUnit::Wgpu {
+                return Err("graphics.syphon needs the screen drawn on the CPU: graphics.raster = \"cpu\" or \"auto\"".into());
+            }
+        }
         if !["auto", "vulkan", "metal", "dx12", "gl"].contains(&self.graphics.gpu_backend.as_str()) {
             return Err(format!("graphics.gpu_backend {:?} must be auto, vulkan, metal, dx12 or gl", self.graphics.gpu_backend));
         }
@@ -3716,6 +3744,7 @@ impl MachineConfig {
             rsh_dir:      self.network.rsh_dir.as_ref().map(std::path::PathBuf::from),
             rx_hold:      self.network.rx_hold.unwrap_or(true),
             stream:       arg.filter(|_| mode == NetMode::Stream).map(String::from),
+            windows:      None,
         }
     }
 
@@ -3750,7 +3779,9 @@ impl MachineConfig {
     pub fn set_vino(&mut self, vino: VinoConfig) {
         let backend = match vino.source {
             VinoSource::Camera => format!("webcam:{}", vino.camera_index),
+            VinoSource::NamedCamera(name) => format!("webcam:{name}"),
             VinoSource::TestPattern => "test_pattern".into(),
+            VinoSource::Syphon(name) => format!("syphon:{name}"),
             VinoSource::Black => "black".into(),
             VinoSource::Off => return self.set_port_device("video", None),
         };
@@ -4495,6 +4526,29 @@ mod export_tests {
         } else {
             assert!(cfg.validate().unwrap_err().contains("wgpu feature"));
         }
+    }
+
+    #[test]
+    fn syphon_is_a_camera_and_an_output() {
+        let toml = |s: &str| MachineConfig::from_toml_str(s).map_err(|e| e.to_string());
+        let camera = |b: &str| toml(&format!("[machine]\nprofile = \"indy_ip24\"\n[[devices]]\ntype = \"camera\"\nat = \"video\"\nbackend = \"{b}\"\n"));
+        let mut cfg = camera("syphon:VDMX/Main out: 1").unwrap();
+        assert_eq!(cfg.vino().source, VinoSource::Syphon("VDMX/Main out: 1".into()));
+        // What the settings page does to it keeps the name.
+        cfg.set_vino(VinoConfig { standard: VinoStandard::Pal, ..cfg.vino() });
+        assert_eq!(cfg.vino().source, VinoSource::Syphon("VDMX/Main out: 1".into()));
+        assert!(camera("syphon:/Main").is_err() && camera("syphon:").is_err());
+
+        let out = |profile: &str, more: &str| toml(&format!("[machine]\nprofile = \"{profile}\"\n[graphics]\nsyphon = true\n{more}")).and_then(|c| c.validate().map_err(|e| e.to_string()));
+        assert_eq!(out("indy_ip24", ""), Ok(()));
+        assert_eq!(out("o2_ip32", ""), Ok(()));
+        assert_eq!(out("octane_ip30", ""), Ok(()));
+        assert!(out("tezro_ip53", "").unwrap_err().contains("only the O2's"));
+        // An Octane's `auto` is the GPU otherwise.
+        let mut octane = toml("[machine]\nprofile = \"octane_ip30\"\n[graphics]\nraster = \"auto\"\n").unwrap();
+        assert!(octane.auto_raster_prefers_gpu());
+        octane.graphics.syphon = true;
+        assert!(!octane.auto_raster_prefers_gpu());
     }
 
     #[test]
@@ -5582,7 +5636,10 @@ newport_mode = \"readback\"
         let cam = "[[devices]]\ntype = \"camera\"\nat = \"video\"\n";
         assert!(at("o2_ip32", cam).unwrap_err().contains("has no slot video"), "the O2 models no video input");
         assert!(at("indigo2_ip22", cam).unwrap_err().contains("has no slot video"), "nor does the Indigo2");
-        assert!(MachineConfig::from_toml_str("[[devices]]\ntype = \"camera\"\nbackend = \"webcam:x\"\n").is_err());
+        let mut named = MachineConfig::from_toml_str("[[devices]]\ntype = \"camera\"\nat = \"video\"\nbackend = \"webcam:My Camera: 2\"\n").unwrap();
+        named.set_vino(named.vino());
+        assert_eq!(named.vino().source, VinoSource::NamedCamera("My Camera: 2".into()));
+        assert!(MachineConfig::from_toml_str("[[devices]]\ntype = \"camera\"\nbackend = \"webcam:\"\n").is_err());
     }
 
     /// A sound chip's host output is an `audio` entry at its `audio` port; an ICE1724 card brings a port of its own.
