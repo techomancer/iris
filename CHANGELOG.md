@@ -22,6 +22,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS: virtual cameras that give only BGRA pictures (mimoLive's) work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
 - Programs written for IRIS can take the video input's picture in whole frames of up to 2048x2048 (host call 3001), beyond what the video boards give, and publish their own through Syphon.
 - `tools/irix/o2fx`: live video effects for the O2, with a Motif panel, OSC control and Syphon output.
+- O2, Octane and Indy: the video input's source can be changed while the machine runs, from the Mac app's toolbar, the monitor (`video-source`) or `o2fx`.
 - O2: video captured straight into OpenGL buffers (Digital Media pbuffers) is no longer black.
 - macOS: every machine's display refreshes at its own rate again; a 60 Hz one ran at about 52 Hz, and double-buffered programs with it.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.

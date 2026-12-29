@@ -330,7 +330,7 @@ help-info-title = Camera and networking
 help-how-to-use = How to use it
 help-privacy = Privacy
 help-camera-heading = 📷 Camera
-help-camera-body = IRIS emulates the IndyCam video input. When you choose a host camera as the video source, its live picture becomes the Indy's camera input.
+help-camera-body = IRIS emulates the video input of the Indy, the O2 and the Octane. When you choose a host camera as the video source, its live picture is what the machine's video input receives.
 help-camera-usage =
     • Help > Test camera shows a live preview while a machine is running.
     • To use it in IRIX, set the video input source to Camera on the Video input tab, boot IRIX, and run an IndyCam program such as vino or cam.

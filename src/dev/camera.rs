@@ -126,6 +126,14 @@ pub fn syphon_servers() -> Vec<String> {
     Vec::new()
 }
 
+/// The host cameras by name, in the order of their numbers; only macOS tells.
+pub fn camera_names() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    return avf::names();
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
 /// The number of the host camera called `name`, whatever its case.
 pub fn camera_number(name: &str) -> Result<u32, String> {
     #[cfg(target_os = "macos")]

@@ -28,6 +28,7 @@ const ITEMS: &[&str] = &[
     tb::INSERT_DISC,
     tb::DISC,
     tb::CAPTURE,
+    tb::VIDEO_SOURCE,
     tb::BROWSE_FILES,
     tb::DUPLICATE,
     tb::DELETE,
@@ -173,11 +174,14 @@ fn make_item(mtm: MainThreadMarker, id: &NSString) -> Option<Retained<NSToolbarI
     // A graceful power action with its forced version in a menu beside it
     // (Shut Down / Power Off, Restart / Reset), as VMware has them.
     let forced = commands::toolbar_menu(&key);
-    let item: Retained<NSToolbarItem> = if forced.is_empty() {
+    let item: Retained<NSToolbarItem> = if forced.is_empty() && key != tb::VIDEO_SOURCE {
         NSToolbarItem::initWithItemIdentifier(mtm.alloc(), id)
     } else {
         let m = objc2_app_kit::NSMenuToolbarItem::initWithItemIdentifier(mtm.alloc(), id);
         let menu = objc2_app_kit::NSMenu::new(mtm);
+        if key == tb::VIDEO_SOURCE {
+            menu.setDelegate(Some(ProtocolObject::from_ref(&*video_delegate(mtm))));
+        }
         if let Some(held) = commands::held(&key) {
             menu.setDelegate(Some(ProtocolObject::from_ref(&*hold_delegate(mtm, held))));
         }
@@ -206,7 +210,7 @@ fn make_item(mtm: MainThreadMarker, id: &NSString) -> Option<Retained<NSToolbarI
     unsafe {
         item.setTarget(Some(&t));
         // With no action of its own, a click anywhere on it opens the menu.
-        if key != tb::DISPLAY_SIZE {
+        if key != tb::DISPLAY_SIZE && key != tb::VIDEO_SOURCE {
             item.setAction(Some(sel!(act:)));
         }
     }
@@ -237,6 +241,55 @@ define_class!(
         }
     }
 );
+
+define_class!(
+    /// The video source menu, filled as it opens: applications and cameras
+    /// come and go.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "IRISVideoSourceDelegate"]
+    pub struct VideoDelegate;
+
+    unsafe impl NSObjectProtocol for VideoDelegate {}
+
+    unsafe impl NSMenuDelegate for VideoDelegate {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn needs_update(&self, menu: &NSMenu) {
+            menu.removeAllItems();
+            let Some((entries, on)) = commands::video_menu() else { return };
+            for (i, e) in entries.iter().enumerate() {
+                let it = crate::menu::command_item(self.mtm(), &e.label, &e.id);
+                if i == on {
+                    it.setState(objc2_app_kit::NSControlStateValueOn);
+                }
+                menu.addItem(&it);
+            }
+            // Choosing what is on opens it again; say so.
+            menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(self.mtm()));
+            let again = crate::menu::command_item(self.mtm(), &t!("tb-video-reconnect"), &entries[on].id);
+            again.setToolTip(Some(&ns(&t!("tb-video-reconnect-tip"))));
+            menu.addItem(&again);
+            // The button takes the first entry of a menu that was empty for its
+            // own title, and hides it.
+            for it in menu.itemArray().iter() {
+                it.setHidden(false);
+            }
+        }
+    }
+);
+
+/// The delegate of the video source menu, kept: a menu does not retain its own.
+fn video_delegate(mtm: MainThreadMarker) -> Retained<VideoDelegate> {
+    thread_local!(static KEPT: std::cell::OnceCell<Retained<VideoDelegate>> = const { std::cell::OnceCell::new() });
+    KEPT.with(|k| {
+        k.get_or_init(|| {
+            let this = mtm.alloc::<VideoDelegate>().set_ivars(());
+            // SAFETY: NSObject's plain init.
+            unsafe { msg_send![super(this), init] }
+        })
+        .clone()
+    })
+}
 
 /// The delegate of a held button's menu, kept: a menu does not retain its own.
 fn hold_delegate(mtm: MainThreadMarker, held: &'static str) -> Retained<HoldDelegate> {

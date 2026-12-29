@@ -31,3 +31,11 @@ the O2's 5-bit dithered colours; a covered GL window also loses those pixels,
 so trails pick up the covering window. `o2fx` draws in a pbuffer and reads
 that back.
 MIPSpro `cc` runs `.s` files through cpp, so their comments are `/* */`, not `#`.
+
+**Changing the source.** `src/video_switch.rs`: each user of the input holds a
+`Switch`, `set` turns every live one, and the user reopens at its next field or
+grab. The old source is dropped on a thread of its own because a camera's drop
+joins its capture thread. The new camera may open before the old one is closed;
+AVFoundation allows that. mimoLive's camera extension can hang on one picture
+or send none, for every client: opening it again did not help, restarting
+mimoLive did.

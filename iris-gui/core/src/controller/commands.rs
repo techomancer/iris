@@ -102,6 +102,7 @@ pub fn tip(id: &str, keys: &KeyMap) -> Option<Tip> {
         tb::DUPLICATE => (Icon::Duplicate, t!("tb-duplicate"), None),
         tb::DELETE => (Icon::Delete, t!("tb-delete"), None),
         tb::DISC => (Icon::InsertDisc, t!("tb-disc"), None),
+        tb::VIDEO_SOURCE => (Icon::Camera, t!("tb-video-source"), None),
         tb::CAPTURE => (Icon::InputCapture, t!("tb-capture"), Some(Command::CaptureInput)),
         _ => return None,
     };
@@ -129,6 +130,26 @@ pub fn toolbar_menu(id: &str) -> Vec<MenuEntry> {
         ],
         _ => Vec::new(),
     }
+}
+
+/// The video source button's menu now, and which entry is on: the cameras,
+/// the other applications' pictures, the test pattern and black. None for a
+/// machine with no video input.
+pub fn video_menu() -> Option<(Vec<MenuEntry>, usize)> {
+    use iris::video_switch::{choices, Kind};
+    let (all, on) = choices();
+    let entry = |c: iris::video_switch::Choice| MenuEntry {
+        id: format!("{}{}", super::ids::item::VIDEO_SOURCE, c.backend),
+        label: match c.kind {
+            Kind::Camera => c.name,
+            Kind::Syphon => t!("tb-video-syphon", name = c.name.trim_end_matches('/')),
+            Kind::TestPattern => t!("config-vino-source-test"),
+            Kind::Black => t!("config-vino-source-black"),
+        },
+        tooltip: None,
+        enabled: Enabled::Yes,
+    };
+    on.map(|on| (all.into_iter().map(entry).collect(), on))
 }
 
 /// What pressing and holding the toolbar button `id` runs, as holding a
@@ -393,6 +414,9 @@ impl AppController {
         if id == tb::DISC {
             return self.command_enabled(tb::INSERT_DISC);
         }
+        if id == tb::VIDEO_SOURCE || id.starts_with(item::VIDEO_SOURCE) {
+            return self.command_enabled(tb::SERIAL_CONSOLE);
+        }
         if let Some(name) = id.strip_prefix(item::START_MACHINE) {
             // The running machine is started already; another waits for it to stop.
             return match (self.session().is_running(), self.selected() == Some(name)) {
@@ -543,6 +567,12 @@ impl AppController {
             r.effects = fx;
             return r;
         }
+        if let Some(backend) = id.strip_prefix(item::VIDEO_SOURCE) {
+            if let Err(e) = iris::video_switch::set(backend) {
+                r.effects.push(Effect::Toast(e));
+            }
+            return r;
+        }
         if id == tb::DISC {
             r.shell = Some(ShellCommand::DiscMenu);
             return r;
@@ -643,7 +673,7 @@ mod tests {
         for id in [
             tb::SHOW_LIBRARY, tb::POWER_ON, tb::SHUT_DOWN_GUEST, tb::POWER_OFF, tb::RESTART, tb::SAVE_STATE,
             tb::SAVED_STATES, tb::SCREENSHOT, tb::INSERT_DISC, tb::BROWSE_FILES, tb::DETACH_DISPLAY,
-            tb::FULL_SCREEN, tb::SERIAL_CONSOLE, tb::MACHINE_SETTINGS,
+            tb::FULL_SCREEN, tb::SERIAL_CONSOLE, tb::MACHINE_SETTINGS, tb::VIDEO_SOURCE,
         ] {
             let t = tip(id, &keys).unwrap_or_else(|| panic!("{id}"));
             assert!(!t.tooltip.is_empty());

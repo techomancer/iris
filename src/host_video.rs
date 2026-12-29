@@ -9,7 +9,7 @@
 //!
 //! | operation | arguments | result |
 //! |---|---|---|
-//! | [`VERSION`] | | 1 |
+//! | [`VERSION`] | | 2 |
 //! | [`GRAB`] | width, height, a frame's number or 0 | the newest frame's number, the one given if there is no newer, 0 before the first |
 //! | [`ROWS`] | the frame's number, first row, rows, address | the rows copied: R, G, B, A bytes, the top row first |
 //!
@@ -26,6 +26,15 @@
 //! A program should ask for few enough rows at once that their pages fit the
 //! TLB, and touch those pages first: every page that is not there costs a
 //! need-page answer and the call over again.
+//!
+//! The source is changed for the whole machine, the board too
+//! ([`crate::video_switch`]):
+//!
+//! | operation | arguments | result |
+//! |---|---|---|
+//! | [`SOURCE`] | a number from 1, or 0 | that source is on, or with 0 the one after what was; its number |
+//! | [`SOURCE_NAMED`] | address and length of a `backend` | that source is on; its number |
+//! | [`SOURCE_NAME`] | a number from 1, or 0 for the one that is on, address, size | its number; its `backend` is written there with a 0 after it, cut to fit |
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,14 +44,17 @@ use parking_lot::Mutex;
 
 use crate::config::{CameraDevice, MachineConfig, VinoSource};
 use crate::dev::camera::CameraSource;
-use crate::devices::DeviceModel;
 use crate::syphon_out::Picture;
+use crate::video_switch::{self, Switch};
 
 pub const VERSION: u64 = 0;
 pub const GRAB: u64 = 1;
 pub const ROWS: u64 = 2;
 pub const PUT: u64 = 3;
 pub const SHOW: u64 = 4;
+pub const SOURCE: u64 = 5;
+pub const SOURCE_NAMED: u64 = 6;
+pub const SOURCE_NAME: u64 = 7;
 
 const EIO: u64 = 5;
 const EAGAIN: u64 = 11;
@@ -63,6 +75,9 @@ enum Source {
 struct Open {
     source: Source,
     size: (u32, u32),
+    /// Where the switch was.
+    turn: u64,
+    began: Instant,
     asked: Instant,
 }
 
@@ -105,7 +120,7 @@ struct HostVideo {
     out: Arc<Mutex<Option<Out>>>,
     /// The picture being put together, top row first, and its size.
     next: (Vec<u32>, (u64, u64)),
-    camera: Option<CameraDevice>,
+    switch: Option<Arc<Switch>>,
     open: Arc<Mutex<Option<Open>>>,
     held: Option<Held>,
     /// Sources opened and frames given so far.
@@ -115,21 +130,18 @@ struct HostVideo {
 
 /// Answer the call with the first `camera` of `cfg` from now on.
 pub fn register(cfg: &MachineConfig) {
-    let camera = cfg.devices.iter().find_map(|d| match &d.device {
-        DeviceModel::Camera(c) => Some(c.clone()),
-        _ => None,
-    });
-    iris_hostcall::register(iris_hostcall::VIDEO, Box::new(HostVideo::new(camera)));
+    iris_hostcall::register(iris_hostcall::VIDEO, Box::new(HostVideo::new(cfg.any_camera().cloned())));
 }
 
 impl HostVideo {
     fn new(camera: Option<CameraDevice>) -> Self {
-        Self { out: Arc::default(), next: Default::default(), camera, open: Arc::default(), held: None, opened: 0, given: 0 }
+        Self { out: Arc::default(), next: Default::default(), switch: camera.map(Switch::new), open: Arc::default(), held: None, opened: 0, given: 0 }
     }
 
     /// Open the source, and close it once it is no longer asked for.
     fn start(&mut self, w: u32, h: u32) -> Result<(), u64> {
-        let (source, index) = self.camera.as_ref().ok_or(ENODEV)?.end().map_err(|_| EINVAL)?;
+        let (turn, camera) = self.switch.as_ref().ok_or(ENODEV)?.now();
+        let (source, index) = camera.end().map_err(|_| EINVAL)?;
         let source = match source {
             VinoSource::TestPattern => Source::Pattern(Instant::now()),
             VinoSource::Black | VinoSource::Off => Source::Black,
@@ -138,7 +150,7 @@ impl HostVideo {
                 EIO
             })?),
         };
-        let old = self.open.lock().replace(Open { source, size: (w, h), asked: Instant::now() });
+        let old = self.open.lock().replace(Open { source, size: (w, h), turn, began: Instant::now(), asked: Instant::now() });
         self.opened += 1;
         keep(&self.open, old, |o| o.asked.elapsed() >= IDLE).map_err(|_| EIO)?;
         Ok(())
@@ -149,7 +161,8 @@ impl HostVideo {
             return Err(EINVAL);
         }
         let size = (w as u32, h as u32);
-        if self.open.lock().as_ref().map(|o| o.size) != Some(size) {
+        let turn = self.switch.as_ref().ok_or(ENODEV)?.turn();
+        if self.open.lock().as_ref().map(|o| (o.size, o.turn)) != Some((size, turn)) {
             self.start(size.0, size.1)?;
         }
         let mut open = self.open.lock();
@@ -157,18 +170,21 @@ impl HostVideo {
         o.asked = Instant::now();
         let held = self.held.as_ref().filter(|h| h.size == size && h.from.0 == self.opened);
         let fresh = |n: u64| held.is_none_or(|h| h.from.1 != n);
+        let black = || Arc::new([0, 0, 0, 255].repeat((w * h) as usize));
         let new = match &o.source {
             Source::Camera(c) => {
                 if let (Some(_), None) = (c.error(), c.frame()) {
                     return Err(EIO);
                 }
-                c.frame().filter(|(n, _)| fresh(*n))
+                // The last picture of the source before stays until this one
+                // has its first, but not for good.
+                c.frame().or_else(|| (o.began.elapsed() >= IDLE).then(|| (0, black()))).filter(|(n, _)| fresh(*n))
             }
             Source::Pattern(since) => {
                 let n = (since.elapsed().as_millis() / PATTERN.as_millis()) as u64;
                 fresh(n).then(|| (n, Arc::new(pattern(size.0, size.1, n))))
             }
-            Source::Black => fresh(0).then(|| (0, Arc::new([0, 0, 0, 255].repeat((w * h) as usize)))),
+            Source::Black => fresh(0).then(|| (0, black())),
         };
         drop(open);
         if let Some((n, pixels)) = new {
@@ -185,6 +201,45 @@ fn size_ok(w: u64, h: u64) -> bool {
 }
 
 impl HostVideo {
+    fn source_named(&self, mem: &mut dyn GuestMemory, addr: u64, len: u64) -> Reply {
+        if self.switch.is_none() {
+            return Reply::Err(ENODEV);
+        }
+        if !(1..=256).contains(&len) {
+            return Reply::Err(EINVAL);
+        }
+        let mut name = vec![0; len as usize];
+        if let Err(fault) = mem.read(addr, &mut name) {
+            return fault.into();
+        }
+        match std::str::from_utf8(&name).map_err(|e| e.to_string()).and_then(video_switch::set) {
+            Ok(()) => Reply::Ok(video_switch::choices().1.map_or(0, |i| i as u64 + 1), 0),
+            Err(e) => {
+                eprintln!("host video: {e}");
+                Reply::Err(EINVAL)
+            }
+        }
+    }
+
+    fn source_name(&self, mem: &mut dyn GuestMemory, n: u64, addr: u64, size: u64) -> Reply {
+        if self.switch.is_none() {
+            return Reply::Err(ENODEV);
+        }
+        let (all, on) = video_switch::choices();
+        let i = if n == 0 { on.unwrap_or(0) as u64 } else { n - 1 };
+        let Some(c) = usize::try_from(i).ok().and_then(|i| all.get(i)) else { return Reply::Err(EINVAL) };
+        if size == 0 {
+            return Reply::Err(EINVAL);
+        }
+        let mut name = c.backend.clone().into_bytes();
+        name.truncate((size - 1).min(1023) as usize);
+        name.push(0);
+        match mem.write(addr, &name) {
+            Ok(()) => Reply::Ok(i + 1, 0),
+            Err(fault) => fault.into(),
+        }
+    }
+
     fn put(&mut self, mem: &mut dyn GuestMemory, args: &[u64; 8]) -> Reply {
         let (w, h, first, rows, addr) = (args[1], args[2], args[3], args[4], args[5]);
         if !size_ok(w, h) || first >= h || rows > h - first {
@@ -245,7 +300,13 @@ impl HostVideo {
 impl Service for HostVideo {
     fn call(&mut self, mem: &mut dyn GuestMemory, args: &[u64; 8]) -> Reply {
         match args[0] {
-            VERSION => Reply::Ok(1, 0),
+            VERSION => Reply::Ok(2, 0),
+            SOURCE => match video_switch::choose(args[1].min(u32::MAX as u64) as usize) {
+                Ok(n) => Reply::Ok(n as u64, 0),
+                Err(_) => Reply::Err(if self.switch.is_some() { EINVAL } else { ENODEV }),
+            },
+            SOURCE_NAMED => self.source_named(mem, args[1], args[2]),
+            SOURCE_NAME => self.source_name(mem, args[1], args[2], args[3]),
             PUT => self.put(mem, args),
             SHOW => self.show(mem, args),
             GRAB => match self.grab(args[1], args[2], args[3]) {
@@ -351,7 +412,7 @@ mod tests {
     fn wrong_calls_are_refused() {
         let mut mem = Flat(vec![0; 16]);
         let mut none = HostVideo::new(None);
-        assert_eq!(call(&mut none, &mut mem, &[VERSION]), Reply::Ok(1, 0));
+        assert_eq!(call(&mut none, &mut mem, &[VERSION]), Reply::Ok(2, 0));
         assert_eq!(call(&mut none, &mut mem, &[GRAB, 64, 64, 0]), Reply::Err(ENODEV));
         let mut v = service("black");
         for (w, h) in [(0, 64), (65, 64), (64, 4096), (u64::MAX, 64)] {
@@ -362,6 +423,23 @@ mod tests {
             assert_eq!(call(&mut v, &mut mem, &[ROWS, 1, first, rows, 0]), Reply::Err(EINVAL));
         }
         assert_eq!(call(&mut v, &mut mem, &[9]), Reply::Err(EINVAL));
+    }
+
+    /// Another source takes over in the middle of a program's grabs.
+    #[test]
+    fn the_frames_follow_the_switch() {
+        let mut v = service("black");
+        let mut mem = Flat(vec![0; 64 * 64 * 4]);
+        let Reply::Ok(n, _) = call(&mut v, &mut mem, &[GRAB, 64, 64, 0]) else { panic!() };
+        assert_eq!(call(&mut v, &mut mem, &[ROWS, n, 0, 1, 0]), Reply::Ok(1, 0));
+        assert_eq!(mem.0[..4], [0, 0, 0, 255]);
+        v.switch.as_ref().unwrap().set("test_pattern");
+        let Reply::Ok(m, _) = call(&mut v, &mut mem, &[GRAB, 64, 64, n]) else { panic!() };
+        assert_ne!(m, n);
+        assert_eq!(call(&mut v, &mut mem, &[ROWS, m, 0, 1, 0]), Reply::Ok(1, 0));
+        assert_ne!(mem.0[8 * 4..][..4], [0, 0, 0, 255]);
+        assert_eq!(call(&mut HostVideo::new(None), &mut mem, &[SOURCE_NAMED, 0, 4]), Reply::Err(ENODEV));
+        assert_eq!(call(&mut v, &mut mem, &[SOURCE_NAME, 10_000, 0, 8]), Reply::Err(EINVAL));
     }
 
     /// Rows come bottom first and go out top first, opaque.

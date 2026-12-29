@@ -434,6 +434,7 @@ Host GL pass-through for guest GL programs (`iris-hostgl`).
 |---|---|---|
 | [a-restore-waits-through-the-start-questions.md](gui/a-restore-waits-through-the-start-questions.md) | rule | Restoring a stopped machine survives the questions Power On stops for (convert a slow CHD, missing disks, grant); it used to boot fresh |
 | [01-overview.md](gui/01-overview.md) | design | iris-gui — overview |
+| [toolbar-menu-button-hides-its-first-entry.md](gui/toolbar-menu-button-hides-its-first-entry.md) | rule | AppKit: `NSMenuToolbarItem` hides the first entry of a menu filled as it opens; unhide after filling |
 | [debug-builds-never-start-the-cpu.md](gui/debug-builds-never-start-the-cpu.md) | rule | Debug front-end builds park the CPU at reset; `start` on the monitor |
 | [a-sleeping-shell-needs-a-timed-tick-for-autosave.md](gui/a-sleeping-shell-needs-a-timed-tick-for-autosave.md) | rule | Shells that tick only on wakes must schedule a tick at `autosave_due_in()` |
 | [gtk4-has-no-pointer-lock-capture-goes-below-it.md](gui/gtk4-has-no-pointer-lock-capture-goes-below-it.md) | rule | GDK 4 has no grab, lock, confine or warp, so the Linux shell captures below it: Wayland pointer constraints plus a relative pointer on GDK's own connection, or a confining `XGrabPointer` with a warp back to the middle |
