@@ -24,6 +24,8 @@ hashes are given where a change is easiest to understand by reading the commit.
   key to continue"): it had moved to the serial console, and the screen looked frozen.
 - Onyx2: the X server no longer loses drawing commands while an OpenGL program runs, which could end the desktop session.
 - Onyx2: long triangle strips are drawn whole when back faces are culled; every other triangle was missing.
+- Onyx2: while an OpenGL program runs, a covered window's frame is no longer drawn now and then as black lines over the
+  windows in front of it.
 - Onyx2: windows with OpenGL in them can be moved, copied from and captured; they lost their contents and frame.
 - Indy and Indigo2 disk and Ethernet transfers move whole DMA runs instead of a byte at a time, and on hosts with few
   cores an unset `[graphics] threads` runs one fewer draw thread: both leave a small 2-core machine's cores for the guest.

@@ -1,4 +1,4 @@
-//! Texture loads across a context switch, through the whole board: the
+//! Texture loads and X clip lists across a context switch, through the whole board: the
 //! command stream, the contexts the pipe keeps and the real back end.
 //!
 //! Two clients share the pipe and the kernel switches between them in the
@@ -6,6 +6,7 @@
 //! context that sent them, whatever the other one has in flight.
 
 use super::gl::texture::ReadHeader;
+use super::x::state::{X_BDATA4, X_CLIP};
 use crate::tests::{Fixture, KICK};
 
 const REASON_PAGE: u64 = 0x30_0000;
@@ -178,4 +179,24 @@ fn a_dma_load_switched_out_before_its_packet_beside_another_context() {
     f.w(KICK, 0);
     f.expect_level(0, &[0x1011_1213, 0x1415_1617, 0x1819_1a1b, 0x1c1d_1e1f]);
     f.expect_level(1, &TEXELS_B);
+}
+
+/// A clip list longer than one rectangle takes several commands. The kernel switches to another
+/// context and back between them, and the list still arrives whole.
+#[test]
+fn a_clip_list_survives_a_switch_in_its_middle() {
+    let f = started();
+    f.activate_new(SAVE_A, RETURN_A);
+    f.w(KICK, BOTH);
+    f.cmd(&[X_BDATA4, 2, 0, 0, 10]);
+    f.w(KICK, 0);
+    f.switch_out(1);
+    f.activate_new(SAVE_B, RETURN_B);
+    f.switch_out(2);
+    f.restore(SAVE_A);
+    f.w(KICK, BOTH);
+    f.return_page(RETURN_A);
+    f.cmd(&[X_CLIP, 10, 50, 50, 60, 60]);
+    f.w(KICK, 0);
+    f.kona.with_backend(|b| assert_eq!(b.contexts.select(Some(0)).x.clip_rects(), [[0, 0, 10, 10], [50, 50, 60, 60]]));
 }
