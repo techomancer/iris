@@ -23,6 +23,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - On an Octane with a VPro, the PROM's menu comes back on the screen after a failed start ("Unable to boot; press any
   key to continue"): it had moved to the serial console, and the screen looked frozen.
 - Onyx2: long triangle strips are drawn whole when back faces are culled; every other triangle was missing.
+- Onyx2: windows with OpenGL in them can be moved, copied from and captured; they lost their contents and frame.
 - Indy and Indigo2 disk and Ethernet transfers move whole DMA runs instead of a byte at a time, and on hosts with few
   cores an unset `[graphics] threads` runs one fewer draw thread: both leave a small 2-core machine's cores for the guest.
 - Onyx2: lit surfaces that take their colour from `glColor` are no longer grey, such as the grass in OpenGL Performer's town.

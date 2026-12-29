@@ -1472,7 +1472,7 @@ mod tests {
         assert_eq!(rep.runs_in_order, rep.runs_board, "{}", rep.render());
         // Every pixel command the stream sends is drawn, none refused.
         assert!(status.contains("448 setups, 692 writes (6 by DMA), 113 copies, 63 reads, 272 finishes"), "{status}");
-        assert!(status.contains("refused         0 context, 0 target, 0 destination, 0 window copies, 0 reads answered with zeros (0 frame-buffer word)"), "{status}");
+        assert!(status.contains("refused         0 context, 0 target, 0 window copies, 0 reads answered with zeros (0 frame-buffer word)"), "{status}");
         assert!(status.contains("0 short or left owing, 0 with no write waiting"), "{status}");
         // No GL is queued while the desktop draws, so no drain ever found work waiting.
         assert!(status.contains("0 with work queued"), "{status}");
