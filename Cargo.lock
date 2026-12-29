@@ -2879,6 +2879,7 @@ dependencies = [
  "iris-mgras",
  "iris-ng1",
  "iris-odyssey",
+ "iris-syphon",
  "iris-time",
  "junit-report",
  "libc",
@@ -3328,6 +3329,13 @@ dependencies = [
  "sha2 0.11.0",
  "toml",
  "ureq",
+]
+
+[[package]]
+name = "iris-syphon"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

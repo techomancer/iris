@@ -57,6 +57,9 @@ pub(super) fn udp_services(config: &super::GatewayConfig) -> Vec<(Vec<u16>, Box<
         v.push((vec![NFS_PORT, MOUNTD_PORT],
                 Box::new(Nfs(super::nfsudp::NfsServer::new(c.shared_dir.clone(), c.version)))));
     }
+    if let Some(w) = &config.windows {
+        v.push((vec![crate::syphon_out::PORT], Box::new(SyphonWindows(w.clone()))));
+    }
     if let Some(dir) = &config.tftp_dir {
         eprintln!("iris: TFTP server (read-only) serving {}", dir.display());
         v.push((vec![TFTP_PORT], Box::new(Tftp(super::tftp::TftpServer::new(dir.clone())))));
@@ -113,6 +116,15 @@ impl UdpService for Ntp {
         pkt[32..40].copy_from_slice(&recv.to_be_bytes()); // receive
         pkt[40..48].copy_from_slice(&ntp_timestamp().to_be_bytes()); // transmit
         vec![pkt]
+    }
+}
+
+/// The windows `syphonwin` in the guest has IRIS publish.
+struct SyphonWindows(std::sync::Arc<crate::syphon_out::Windows>);
+
+impl UdpService for SyphonWindows {
+    fn datagram(&mut self, _: SocketAddrV4, data: &[u8]) -> Vec<Vec<u8>> {
+        vec![self.0.message(data).into_bytes()]
     }
 }
 

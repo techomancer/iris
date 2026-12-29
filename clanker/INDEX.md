@@ -500,6 +500,7 @@ Mac App Store and sandbox constraints.
 | [winit-030-window-handle-main-thread-only.md](macos/winit-030-window-handle-main-thread-only.md) | rule | winit 0.30 macOS: window_handle() only works on the main thread |
 | [uikit-refuses-to-present-on-a-moving-sheet.md](macos/uikit-refuses-to-present-on-a-moving-sheet.md) | rule | iPad: UIKit drops a sheet presented on one still sliding in or out, and the shell then thought it open; `ui::present` waits, `ui::dismiss` withdraws a waiting one |
 | [frame-length-waits-end-late.md](macos/frame-length-waits-end-late.md) | rule | On macOS a timed park of a frame ends about 3.6 ms late, so the refresh ran at 52 Hz; a thread that keeps a schedule calls `thread_affinity::keep_time` (time-constraint policy; a QoS class does not help) |
+| [syphon-needs-the-main-run-loop.md](macos/syphon-needs-the-main-run-loop.md) | design | `iris-syphon` compiles Syphon's core alone and fills the IOSurfaces itself; servers are only discovered while the main thread's run loop runs, so examples test it and unit tests cannot; row 0 is the bottom |
 
 ## snapshot/
 

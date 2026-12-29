@@ -353,7 +353,9 @@ impl Machine {
                 std::process::exit(1);
             }
         };
-        let hpc3 = Hpc3::with_net(eeprom_hpc3.clone(), ioc.clone(), guinness, heartbeat.clone(), cfg.network(), cfg.no_audio, cfg.audio(), cfg.nvram.clone(), cfg.rtc_offset, cfg.scsi_deferred_int, scsi_buses, &timer_manager);
+        let windows = cfg.graphics.syphon.then(crate::syphon_out::Windows::new);
+        let network = crate::config::NetworkConfig { windows: windows.clone(), ..cfg.network() };
+        let hpc3 = Hpc3::with_net(eeprom_hpc3.clone(), ioc.clone(), guinness, heartbeat.clone(), network, cfg.no_audio, cfg.audio(), cfg.nvram.clone(), cfg.rtc_offset, cfg.scsi_deferred_int, scsi_buses, &timer_manager);
 
         // Backdoor-inject the configured (or default) Ethernet station
         // address before the CPU ever runs, since real hardware always has
@@ -694,6 +696,14 @@ impl Machine {
                     }
                 }
             }
+            crate::config::VinoSource::Syphon(name) =>
+                Some(match crate::dev::camera::CameraSource::syphon(standard, &name, standard.field_size(), vino.fit) {
+                    Ok(c) => Arc::new(c),
+                    Err(e) => {
+                        eprintln!("VINO: Syphon server {name}: {e}; using black source");
+                        Arc::new(crate::video_source::BlackSource::new(standard))
+                    }
+                }),
             crate::config::VinoSource::TestPattern =>
                 Some(Arc::new(crate::video_source::TestPatternSource::new(standard))),
             crate::config::VinoSource::Black =>
@@ -835,6 +845,9 @@ impl Machine {
         monitor.register_device(Arc::new(mc.clone()));
         monitor.register_device(Arc::new(hpc3.clone()));
         monitor.register_device(phys.clone());
+        if let (Some(windows), Some(rex3)) = (windows, &board.rex3) {
+            rex3.head.set_tap(crate::syphon_out::tap(windows));
+        }
         // With two Newport heads each answers `rex SLOT ...`; a bare `rex` is the first.
         let heads = [(&board.rex3, "gfx"), (&board.rex3_head1, "gio0")]
             .map(|(r, at)| r.clone().map(|r| (at.parse().expect("a slot path"), r as Arc<dyn Device>)));

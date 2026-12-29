@@ -750,7 +750,15 @@ impl OctaneMachine {
 
         // The Ethernet on the NAT gateway `[network]` describes.
         let (mut nat, mut frames) = (None, None);
-        let net = crate::net::GatewayConfig::from_network(&cfg.network());
+        let mut net = crate::net::GatewayConfig::from_network(&cfg.network());
+        if cfg.graphics.syphon {
+            // The first head's screen, and the windows the guest names.
+            let windows = crate::syphon_out::Windows::new();
+            net.windows = Some(windows.clone());
+            if let Some(head) = gfx.iter().map(|(_, g)| g.display()).chain(vpro.iter().map(|(_, v)| v.display())).next() {
+                head.set_tap(crate::syphon_out::tap(windows));
+            }
+        }
         if let Some(link) = crate::net::Link::with_gateway(net.clone())? {
             if net.mode == crate::config::NetMode::Stream {
                 eprintln!("iris: Octane Ethernet on {}", link.describe());

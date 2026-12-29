@@ -112,6 +112,9 @@ pub struct GatewayConfig {
     pub rx_hold: bool,
     /// The peer of `NetMode::Stream`, as `tcp:IP:PORT` or `unix:PATH`.
     pub stream: Option<String>,
+    /// Where the guest's `syphonwin` says which windows to publish
+    /// (UDP at the gateway, `syphon_out::PORT`).
+    pub windows: Option<std::sync::Arc<crate::syphon_out::Windows>>,
 }
 
 impl Default for GatewayConfig {
@@ -123,6 +126,7 @@ impl Default for GatewayConfig {
             client_ip:    subnet.client_ip,
             netmask:      subnet.netmask,
             dns_upstream: None,
+            windows:      None,
             nfs:          None,
             port_forwards: vec![],
             mode:         NetMode::Nat,
@@ -154,6 +158,7 @@ impl GatewayConfig {
             rsh_dir: net.rsh_dir.clone(),
             rx_hold: net.rx_hold,
             stream: net.stream.clone(),
+            windows: net.windows.clone(),
             ..Self::default()
         }
     }
