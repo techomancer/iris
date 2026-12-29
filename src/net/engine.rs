@@ -316,6 +316,9 @@ impl NatEngine {
             // A frame to the gateway's MAC is off-subnet traffic routed through
             // us; that, not local chatter, locks adoption to the current gateway.
             if eth.dst() == self.config.gateway_mac {
+                if ip.dst() != self.config.gateway_ip {
+                    self.maybe_adopt_gateway(ip.src(), ip.dst());
+                }
                 self.ctl.routed.store(true, Ordering::Relaxed);
             }
             self.handle_ip(&ip, src_mac);
@@ -331,10 +334,13 @@ impl NatEngine {
     /// setup, and the old gateway, once its ARP entry expires in the guest,
     /// would never answer again. Refused when the subnet overlaps a host
     /// network, which adopting would shadow.
+    ///
+    /// A guest from a snapshot may know its gateway already and not ask. It then
+    /// sends to our MAC for an address in its own subnet, which says the same.
     fn maybe_adopt_gateway(&mut self, spa: Ipv4Addr, tpa: Ipv4Addr) {
         let (s, t) = (spa.octets(), tpa.octets());
-        dlog_dev!(LogModule::Net, "NAT guest ARP who-has {} tell {} (nat gw={} client={} guest_frames={})",
-            tpa, spa, self.config.gateway_ip, self.config.client_ip,
+        dlog_dev!(LogModule::Net, "NAT guest {} wants gateway {} (nat gw={} client={} guest_frames={})",
+            spa, tpa, self.config.gateway_ip, self.config.client_ip,
             self.ctl.guest_frames.load(Ordering::Relaxed));
         if tpa.is_unspecified() || t == s || t[..3] != s[..3] {
             return;
@@ -353,6 +359,7 @@ impl NatEngine {
             self.config.gateway_ip = tpa;
             self.config.client_ip = Ipv4Addr::new(t[0], t[1], t[2], 2);
             self.config.netmask = Ipv4Addr::new(255, 255, 255, 0);
+            self.ctl.keep_subnet(self.config.gateway_ip, self.config.client_ip, self.config.netmask);
         } else if conflicts {
             dlog_dev!(LogModule::Net, "NAT refusing to adopt {}: subnet {}/24 overlaps a host network", tpa, adopt_net);
         }
