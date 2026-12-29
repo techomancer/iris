@@ -18,12 +18,19 @@ hashes are given where a change is easiest to understand by reading the commit.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
 - Indigo2: IRIX 4.0.5 no longer stands still for seconds at a time, once a minute, after a snapshot is loaded.
+- Indy and Indigo2: sound still works after a snapshot is loaded. Snapshots saved before this load as they did, without it.
 - On an Octane with a VPro, the PROM's menu comes back on the screen after a failed start ("Unable to boot; press any
   key to continue"): it had moved to the serial console, and the screen looked frozen.
+- Onyx2: long triangle strips are drawn whole when back faces are culled; every other triangle was missing.
 - Indy and Indigo2 disk and Ethernet transfers move whole DMA runs instead of a byte at a time, and on hosts with few
   cores an unset `[graphics] threads` runs one fewer draw thread: both leave a small 2-core machine's cores for the guest.
+- Onyx2: lit surfaces that take their colour from `glColor` are no longer grey, such as the grass in OpenGL Performer's town.
 - O2: about one start in ten could fail with the screen black and the PROM blinking its light, depending on what
   was configured: memory was taken for empty space. The Octane's memory had the same fault in waiting.
+- On hosts with few cores (such as a desktop i3), an idle window costs less: the wgpu window no longer re-uploads
+  the whole picture at every heartbeat just to refresh the status bar, headless runs no longer draw a status bar
+  nobody sees, and screenshots copy only the rows they save.
+- Onyx2: windows on the 30-bit TrueColor visual, such as NEdit's, are no longer black.
 
 ### Video capture
 

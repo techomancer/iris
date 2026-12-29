@@ -415,6 +415,7 @@ impl crate::rex3::Renderer for QueuePresenter {
         height: u32,
         _overlay: Option<&[u32]>,
         _bar: &[u32],
+        _unchanged: bool,
     ) {
         let gpu = self.gpu.as_ref().unwrap();
         let bytes = u64::from(width) * u64::from(height) * 4;

@@ -1094,8 +1094,6 @@ impl Slot {
             // A head that asks every frame and had nothing new.
             return;
         }
-        // Taken once per presented frame: it clears the activity lights.
-        let bar = h.status_bar(head.gfifo_pending(), size.0);
         if fill {
             for y in 0..size.1 {
                 let row = y * FB_STRIDE;
@@ -1107,19 +1105,25 @@ impl Slot {
         screen.status_bar_only = !new_frame && self.shown;
 
         if let Some(r) = renderer.as_mut() {
+            // Taken once per presented frame: it clears the activity
+            // lights. Drawn only here, where a renderer shows it: with
+            // none installed (a headless run) the heartbeat would render
+            // a bar nobody sees ten times a second, and the lights then
+            // simply clear at the first present.
+            let bar = h.status_bar(head.gfifo_pending(), size.0);
             crate::pf_scope!(crate::perfetto::events::DISPLAY_PRESENT);
             // The overlay is drawn for each presented frame: it may show
             // more than the picture does (the board's state, a heartbeat).
             screen.overlay_on = head.overlay(screen);
             match composed {
                 #[cfg(feature = "wgpu")]
-                Composed::Gpu { frame, width, height } => r.present_gpu_frame(&frame, width, height, screen.overlay(), bar.pixels()),
+                Composed::Gpu { frame, width, height } => r.present_gpu_frame(&frame, width, height, screen.overlay(), bar.pixels(), false),
                 // No new frame and the one on screen is on the GPU: show it
                 // again (with a fresh bar), not the screen's buffer.
                 #[cfg(feature = "wgpu")]
                 _ if !self.cpu_frame && self.gpu_frame.is_some() => {
                     let (frame, width, height) = self.gpu_frame.as_ref().expect("checked");
-                    r.present_gpu_frame(frame, *width, *height, screen.overlay(), bar.pixels());
+                    r.present_gpu_frame(frame, *width, *height, screen.overlay(), bar.pixels(), true);
                 }
                 _ => r.present(screen, bar.pixels()),
             }
@@ -1129,7 +1133,9 @@ impl Slot {
 
         if self.rgba_current && !waiting {
             if h.screenshot.serve(shot) && h.screenshot_files.load(Ordering::Relaxed) {
-                let pixels = screen.rgba.clone();
+                // Only the rows the PNG reads, not the whole
+                // FB_STRIDE x FB_MAX_H buffer.
+                let pixels = screen.rgba[..FB_STRIDE * size.1].to_vec();
                 let (w, hgt) = size;
                 let n = shared.screenshots.fetch_add(1, Ordering::Relaxed);
                 let path = format!("screenshot_{:04}.png", n);

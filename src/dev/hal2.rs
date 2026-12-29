@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::devlog::LogModule;
 use std::time::{Duration, Instant};
 use std::io::Write;
-use crate::traits::{BusRead8, BusRead16, BusRead32, BusRead64, BUS_OK, BUS_ERR, Device, DmaClient};
+use crate::traits::{BusRead8, BusRead16, BusRead32, BusRead64, BUS_OK, BUS_ERR, Device, DmaClient, Saveable};
+use crate::snapshot::{field_u16, field_u16s, StateTable};
 use crate::config::{AudioConfig, AudioHost};
 use crate::hptimer::{TimerManager, TimerId, TimerReturn};
 use crate::dev::audio_dump::AudioDump;
@@ -1148,6 +1149,49 @@ impl Device for Hal2 {
     }
 }
 
+/// The guest's registers, but for the volume, which HPC3 keeps. `start` arms the enabled engines from them.
+impl Saveable for Hal2 {
+    fn save_state(&self) -> toml::Value {
+        let s = self.state.lock();
+        StateTable::new()
+            .u16("isr", s.isr)
+            .u16("iar", s.iar)
+            .u16s("idr", &s.idr)
+            .u16s("codeca_ctrl", &s.codeca_ctrl)
+            .u16s("codecb_ctrl", &s.codecb_ctrl)
+            .u16s("aestx_ctrl", &s.aestx_ctrl)
+            .u16s("aesrx_ctrl", &s.aesrx_ctrl)
+            .u16s("bres_clock_sel", &s.bres_clock_sel)
+            .u16s("bres_clock_inc", &s.bres_clock_inc)
+            .u16s("bres_clock_modctrl", &s.bres_clock_modctrl)
+            .u16("dma_enable", s.dma_enable)
+            .u16("dma_drive", s.dma_drive)
+            .u16("dma_endian", s.dma_endian)
+            .u16("dma_relay", s.dma_relay)
+            .build()
+    }
+
+    fn load_state(&self, v: &toml::Value) -> Result<(), String> {
+        let mut s = self.state.lock();
+        s.isr = field_u16(v, "isr")?;
+        s.iar = field_u16(v, "iar")?;
+        s.idr = field_u16s(v, "idr")?;
+        s.codeca_ctrl = field_u16s(v, "codeca_ctrl")?;
+        s.codecb_ctrl = field_u16s(v, "codecb_ctrl")?;
+        s.aestx_ctrl = field_u16s(v, "aestx_ctrl")?;
+        s.aesrx_ctrl = field_u16s(v, "aesrx_ctrl")?;
+        s.bres_clock_sel = field_u16s(v, "bres_clock_sel")?;
+        s.bres_clock_inc = field_u16s(v, "bres_clock_inc")?;
+        s.bres_clock_modctrl = field_u16s(v, "bres_clock_modctrl")?;
+        s.dma_enable = field_u16(v, "dma_enable")?;
+        s.dma_drive = field_u16(v, "dma_drive")?;
+        s.dma_endian = field_u16(v, "dma_endian")?;
+        s.dma_relay = field_u16(v, "dma_relay")?;
+        Self::update_rates(&mut s);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1279,6 +1323,31 @@ mod host_tests {
         chans[0].set(false);
         assert_eq!(timers()[..3], [false, true, false], "stopping a channel stops its engine");
         Device::stop(&*h);
+    }
+
+    /// The guest does not program the chip again after a restore.
+    #[test]
+    fn a_restored_chip_plays_on() {
+        let chip = || {
+            let playing: Arc<Switch> = Arc::default();
+            playing.set(true);
+            Hal2::with_audio(&Arc::new(TimerManager::new()), vec![playing], AudioConfig { host: AudioHost::Null, ..Default::default() })
+        };
+        let saved = {
+            let h = chip();
+            let mut s = h.state.lock();
+            (s.bres_clock_sel[0], s.bres_clock_inc[0], s.bres_clock_modctrl[0]) = (0, 1, 0xFFFF);
+            s.codeca_ctrl[0] = 1 << CTRL1_CLOCK_SHIFT | (MODE_STEREO as u16) << CTRL1_MODE_SHIFT;
+            s.dma_enable = DMA_EN_CODECA;
+            drop(s);
+            h.save_state()
+        };
+        let restored = chip();
+        restored.load_state(&saved).unwrap();
+        restored.start();
+        assert!(restored.timers.lock()[CODEC_A].is_some());
+        assert_eq!(restored.state.lock().bres_rate(1), 48000);
+        restored.stop();
     }
 
     /// Codec A's timer hands the recorder the frames it read, as read, at

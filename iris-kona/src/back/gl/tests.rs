@@ -325,6 +325,19 @@ fn points_are_a_square_or_a_disc() {
     assert_eq!(r.path.counts.points, 4, "a point outside the window is still handed over: set-up cuts it");
 }
 
+#[test]
+fn every_triangle_of_a_strip_faces_the_way_its_first_does() {
+    let mut r = Rig::new();
+    r.cmd(ENABLE_CAPABILITY, &[gl::CULL_FACE]);
+    r.cmd(SET_FACE_CULLING, &[gl::BACK]);
+    r.begin(BEGIN_PRIMITIVE_TRIANGLE_STRIP);
+    for i in 0..9 {
+        r.v(-0.8 + 0.2 * (i / 2) as f32, if i % 2 == 0 { 0.5 } else { -0.5 });
+    }
+    r.end();
+    assert_eq!((r.tris.len(), r.path.counts.culled), (7, 0));
+}
+
 /// Culling and two-sided orientation follow the front face.
 #[test]
 fn faces_are_culled_by_their_orientation() {
