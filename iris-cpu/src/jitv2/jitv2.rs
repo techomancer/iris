@@ -3346,6 +3346,16 @@ impl Jitv2 {
         self.stats.remaps.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// A snapshot restore puts other contents under every page's requests.
+    /// Call it before memory is written: a compile that read its page earlier
+    /// is refused at publish, and one that reads it later finds no requests.
+    /// Compiled code stays: the generation holds it back until its words match.
+    pub fn forget_requests(&self) {
+        for page in self.claimed_pages() {
+            page.clear_requested_bits(&[u64::MAX; BITMAP_WORDS]);
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn table_bytes(&self) -> usize {
         self.spaces.iter().map(Space::entries).sum::<usize>() * size_of::<AtomicU32>()

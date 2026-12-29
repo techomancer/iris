@@ -11976,6 +11976,8 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Saveable for MipsCpu
 
     fn load_state(&self, v: &toml::Value) -> Result<(), String> {
         let mut exec = self.executor.lock();
+        #[cfg(feature = "jitv2")]
+        exec.jitv2.lock().forget_requests();
         let c = &mut exec.core;
 
         if let Some(arr) = get_field(v, "gpr") { load_u64_slice(arr, &mut c.gpr); }
