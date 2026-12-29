@@ -21,6 +21,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS, O2, Octane and Indy: live video to and from other applications through Syphon: `backend = "syphon:App/Server"` for a `camera`, `[graphics] syphon = true` for the screen and single windows.
 - macOS: virtual cameras that give only BGRA pictures (mimoLive's) work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
 - Programs written for IRIS can take the video input's picture in whole frames of up to 2048x2048 (host call 3001), beyond what the video boards give, and publish their own through Syphon.
+- macOS: the O2, Octane and Onyx2 record sound from the host: choose any input device in the Mac app's toolbar, with the monitor's `audio-source`, or as `input` of the `audio` entry. Off by default.
 - `tools/irix/o2fx`: live video effects for the O2, with a Motif panel, OSC control and Syphon output.
 - O2, Octane and Indy: the video input's source can be changed while the machine runs, from the Mac app's toolbar, the monitor (`video-source`) or `o2fx`.
 - O2: video captured straight into OpenGL buffers (Digital Media pbuffers) is no longer black.

@@ -99,6 +99,7 @@ accepted in every build but do nothing without the feature; `si`, the CPU's
 | `machine-start` | Start the CPU and all peripherals. Idempotent: prints the transition it performed, e.g. `machine-start: halted -> starting -> running`, or `machine-start: running (no change)` |
 | `machine-stop` | Stop the CPU and all peripherals. Idempotent: prints `machine-stop: running -> halted` |
 | `machine-status [json]` | Guest state (`idle`, `starting`, `running`, `halted`) and whether the monitor is accepting commands; `json` emits one object |
+| `audio-source [next \| N \| off \| default \| DEVICE]` | List what the sound input can record, `*` at what is on, or turn it to one while the guest runs. `DEVICE` is a host device's name; the one that is on opens again |
 | `video-source [next \| N \| BACKEND]` | List what the video input can show, `*` at what is on, or turn it to one while the guest runs. `BACKEND` is as in a `camera` entry; the one that is on opens again |
 | `reset` | Reset all hardware to power-on state |
 | `save <name>` / `load <name>` | Save / load a snapshot under `saves/<name>/` (see [STORAGE.md](STORAGE.md#snapshots-and-rollback)) |

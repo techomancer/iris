@@ -32,5 +32,10 @@
          REJECTED for the Mac App Store, which is fine — PCAP never ships there. -->
     <key>com.apple.security.automation.apple-events</key>
     <true/>
+
+    <!-- Recording from the host's sound input for the emulated machine,
+         off until the user picks a source. -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
 </dict>
 </plist>

@@ -59,6 +59,7 @@ pub fn symbol_name(icon: Icon) -> &'static str {
         Icon::CdRom => "opticaldisc",
         Icon::Network => "network",
         Icon::Audio => "speaker.wave.2",
+        Icon::Microphone => "mic",
         Icon::Camera => "video",
         Icon::InputCapture => "keyboard",
         Icon::DisplayScale => "display",

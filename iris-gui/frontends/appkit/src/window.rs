@@ -1072,6 +1072,9 @@ impl MainWindow {
             if app.config().any_camera().is_some() {
                 layout.insert(at, ids::toolbar::VIDEO_SOURCE);
             }
+            if app.config().records_audio() {
+                layout.insert(at, ids::toolbar::AUDIO_SOURCE);
+            }
         }
         if layout != self.toolbar_layout {
             self.toolbar_layout = layout;

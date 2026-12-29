@@ -321,7 +321,8 @@ to a `Capture`; that end converts to the guest's rate, following the guest's
 clock from the other direction (the guest now consumes), and queues them in a
 ring; `Input::read` takes them and returns silence when the ring is empty.
 `InputConfig`, `Input`, `Capture` and `Backend::open_input` fix that shape.
-None of it is implemented, and `Input` cannot be constructed.
+CoreAudio on macOS implements it (`src/backend/coreaudio_input.rs`); the
+other backends do not yet.
 
 ## Testing
 

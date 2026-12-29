@@ -1928,6 +1928,10 @@ pub struct AudioConfig {
     /// The card folds its channels down to this many. Default 2.
     #[serde(default = "default_audio_channels", skip_serializing_if = "is_default_audio_channels")]
     pub channels: usize,
+    /// What the machine's analog input records: `default`, the host's
+    /// default input, or a host device by name. Unset or `off`: silence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
     /// Play into this WAV file instead of a sound card: 48 kHz 16-bit,
     /// written as the host stream would play it, in real time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1968,6 +1972,9 @@ pub struct AudioDevice {
     pub latency_ms: Option<u64>,
     #[serde(default = "default_audio_channels")]
     pub channels: usize,
+    /// What the analog input records: `default`, a host device by name, or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
 }
 
 fn default_audio_backend() -> String { "default".into() }
@@ -1979,7 +1986,7 @@ impl Default for AudioDevice {
 impl From<AudioConfig> for AudioDevice {
     fn from(a: AudioConfig) -> Self {
         let backend = a.file.map_or_else(|| a.host.to_possible_value().map_or_else(default_audio_backend, |v| v.get_name().into()), |f| format!("file:{}", f.display()));
-        AudioDevice { backend, prebuf_ms: a.prebuf_ms, latency_ms: a.latency_ms, channels: a.channels }
+        AudioDevice { backend, prebuf_ms: a.prebuf_ms, latency_ms: a.latency_ms, channels: a.channels, input: a.input }
     }
 }
 
@@ -1990,7 +1997,10 @@ impl AudioDevice {
             Some(_) => return Err(format!("backend \"{}\" is not a host audio system or file:PATH", self.backend)),
             None => (AudioHost::from_str(&self.backend, true).map_err(|_| format!("backend \"{}\" is not default, pulse, wasapi, coreaudio, null or file:PATH", self.backend))?, None),
         };
-        Ok(AudioConfig { host, file, prebuf_ms: self.prebuf_ms, latency_ms: self.latency_ms, channels: self.channels, ..Default::default() })
+        if let Some(input) = &self.input {
+            crate::audio_input::check(input)?;
+        }
+        Ok(AudioConfig { host, file, prebuf_ms: self.prebuf_ms, latency_ms: self.latency_ms, channels: self.channels, input: self.input.clone(), ..Default::default() })
     }
 }
 
@@ -2011,7 +2021,7 @@ fn is_default_audio_channels(n: &usize) -> bool { *n == 2 }
 
 impl Default for AudioConfig {
     fn default() -> Self {
-        Self { host: AudioHost::Default, prebuf_ms: default_audio_prebuf_ms(), latency_ms: None, channels: default_audio_channels(), file: None, legacy_cpal_buffer_frames: None }
+        Self { host: AudioHost::Default, prebuf_ms: default_audio_prebuf_ms(), latency_ms: None, channels: default_audio_channels(), input: None, file: None, legacy_cpal_buffer_frames: None }
     }
 }
 
@@ -3813,6 +3823,12 @@ impl MachineConfig {
     fn audio_port_in(p: &DevicePlacement) -> Option<String> {
         let card = || p.placed().find(|(d, _)| matches!(d.device, DeviceModel::Ice1724)).map(|(_, at)| format!("{at}/audio"));
         p.slots.iter().any(|s| s.aliases.iter().any(|a| a == "audio")).then(|| "audio".into()).or_else(card)
+    }
+
+    /// Whether the machine's sound chip records from the host (`audio_input`).
+    pub fn records_audio(&self) -> bool {
+        use MachineProfile as P;
+        !self.no_audio && matches!(self.machine.profile, P::O2Ip32 | P::OctaneIp30 | P::Onyx2Ip27)
     }
 
     /// The host output the entry at the machine's sound port asks for; none where the machine has no sound port.
@@ -5674,8 +5690,9 @@ newport_mode = \"readback\"
         assert!(host("oss").is_err() && host("tcp:1").is_err());
         let mut cfg = MachineConfig::default();
         assert_eq!(cfg.audio().host, AudioHost::Default);
-        cfg.set_audio(AudioConfig { host: AudioHost::Pulse, ..Default::default() });
-        assert_eq!(MachineConfig::from_toml_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap().audio().host, AudioHost::Pulse);
+        cfg.set_audio(AudioConfig { host: AudioHost::Pulse, input: Some("Loopback Audio".into()), ..Default::default() });
+        let again = MachineConfig::from_toml_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap().audio();
+        assert_eq!((again.host, again.input.as_deref()), (AudioHost::Pulse, Some("Loopback Audio")));
         cfg.set_audio(AudioConfig::default());
         assert!(!toml::to_string_pretty(&cfg).unwrap().contains("\"audio\""), "the default says nothing");
         let none = MachineConfig::from_toml_str("[[devices]]\ntype = \"none\"\nat = \"audio\"\n").unwrap();
