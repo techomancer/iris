@@ -24,6 +24,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
 - Indigo2: IRIX 4.0.5 no longer stands still for seconds at a time, once a minute, after a snapshot is loaded.
 - After a snapshot is loaded, the JIT no longer spends time on code requests left over from before it.
+- Indy and Indigo2: stopping the machine and starting it at once no longer loses about half of the guest's packets now and then.
 - Indy and Indigo2: sound still works after a snapshot is loaded. Snapshots saved before this load as they did, without it.
 - On an Octane with a VPro, the PROM's menu comes back on the screen after a failed start ("Unable to boot; press any
   key to continue"): it had moved to the serial console, and the screen looked frozen.

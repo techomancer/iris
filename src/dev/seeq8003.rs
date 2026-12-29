@@ -235,6 +235,8 @@ pub struct Seeq8003 {
     hold_last_max: Duration,
     config:   GatewayConfig,
     running:  Arc<AtomicBool>,
+    /// The enet thread of the current run. `stop` waits for it.
+    enet:     Mutex<Option<thread::JoinHandle<()>>>,
     /// The network backend: see [`Net`].
     net:      Mutex<Net>,
     /// Activity heartbeat — shared with Rex3 display thread.
@@ -336,6 +338,7 @@ impl Seeq8003 {
             hold_last_max: RX_HOLD_LAST_MAX,
             config,
             running:  Arc::new(AtomicBool::new(false)),
+            enet:     Mutex::new(None),
             net:      Mutex::new(Net { session: Default::default(), rx_wake: None, reporter: None, frames: None, nat: NatControl::new() }),
             heartbeat,
             cpu_cycles: Arc::new(OnceLock::new()),
@@ -800,7 +803,7 @@ impl Device for Seeq8003 {
         let hold_last_max = self.hold_last_max;
         let cpu_cycles    = self.cpu_cycles.clone();
         let parking       = self.parking.clone();
-        thread::Builder::new().name("seeq-enet".into()).spawn(move || {
+        let enet = thread::Builder::new().name("seeq-enet".into()).spawn(move || {
             let mut tx_prod = tx_prod;
             let mut rx_cons = rx_cons;
             // A frame's bytes read so far, its last descriptor not yet in sight (see `pump_tx`).
@@ -971,16 +974,18 @@ impl Device for Seeq8003 {
                 }
             }
         }).expect("seeq-enet spawn");
+        *self.enet.lock() = Some(enet);
     }
 
     fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
-        // The seeq-nat and seeq-enet threads own the ring-buffer endpoints.
-        // They will exit on the next loop iteration once `running` is false,
-        // but we don't join them here (Device::stop is &self, not &mut self).
-        // The next start() runs a fresh link. Any in-flight frames are
-        // discarded, which is fine — we're stopping.
         self.net.lock().session.stop();
+        // The enet thread can sleep for 50 ms before it looks at `running`. A
+        // `start` in that time would set the flag again and leave two threads
+        // sharing the channels. No lock is held: the thread needs them to finish.
+        self.kick_enet();
+        let enet = self.enet.lock().take();
+        if let Some(t) = enet { let _ = t.join(); }
     }
 
     fn is_running(&self) -> bool { self.running.load(Ordering::Relaxed) }
@@ -1317,6 +1322,20 @@ mod tests {
         seeq.attach(link);
         seeq.start();
         (seeq, inject, wake)
+    }
+
+    /// A restart straight after a stop leaves no thread of the old run: it
+    /// would share the channels with the new one and lose half the frames.
+    #[test]
+    fn stop_ends_the_enet_thread_before_a_restart() {
+        let ring = Arc::new(Ring::default());
+        let (seeq, _inject, _wake) = running(&ring, 0);
+        // Long enough for the thread's idle wait to have grown to its longest.
+        std::thread::sleep(Duration::from_millis(200));
+        // The test's own, the SEEQ's and, while it runs, the enet thread's.
+        assert_eq!(Arc::strong_count(&ring), 3);
+        seeq.stop();
+        assert_eq!(Arc::strong_count(&ring), 2, "the enet thread outlived stop");
     }
 
     /// Frames the address filter drops while the receiver is off are
