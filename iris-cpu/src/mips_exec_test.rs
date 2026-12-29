@@ -8392,6 +8392,23 @@ mod tests {
         assert_eq!(stopped_core(&cpu).count_last_guest_read, 0x2000);
     }
 
+    /// Entry points requested before a restore were found in other contents.
+    #[cfg(feature = "jitv2")]
+    #[test]
+    fn a_snapshot_restore_forgets_compile_requests() {
+        use crate::traits::Saveable;
+        let cpu = nop_cpu();
+        let saved = cpu.save_state();
+        let jit = cpu.jitv2();
+        let mem = JitCapableMockMemory::new();
+        let page = jit.lock().page_for(1, 0x1000, &mem, false).unwrap();
+        let requested = |offset| unsafe { &*jit.lock().page_ptr(page) }.is_requested(offset);
+        unsafe { &*jit.lock().page_ptr(page) }.mark_requested(4);
+        assert!(requested(4));
+        cpu.load_state(&saved).unwrap();
+        assert!(!requested(4));
+    }
+
     /// `mfc0 t0, Count` in a loop, with Compare armed 1 ms ahead and no
     /// timer thread at all: only the Count read can see Count step over
     /// Compare. It must raise IP7, and the loop must take the interrupt,
