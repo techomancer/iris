@@ -22,6 +22,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - Indy and Indigo2: sound still works after a snapshot is loaded. Snapshots saved before this load as they did, without it.
 - On an Octane with a VPro, the PROM's menu comes back on the screen after a failed start ("Unable to boot; press any
   key to continue"): it had moved to the serial console, and the screen looked frozen.
+- Onyx2: the X server no longer loses drawing commands while an OpenGL program runs, which could end the desktop session.
 - Onyx2: long triangle strips are drawn whole when back faces are culled; every other triangle was missing.
 - Indy and Indigo2 disk and Ethernet transfers move whole DMA runs instead of a byte at a time, and on hosts with few
   cores an unset `[graphics] threads` runs one fewer draw thread: both leave a small 2-core machine's cores for the guest.

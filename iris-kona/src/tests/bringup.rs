@@ -948,6 +948,35 @@ fn a_forced_bracket_suspends_a_user_command_and_resumes_it() {
     assert!(jobs[0].starts_with("Kernel 0x129 [1, 2, 3, 4, 5, 6, 7, 8, 9, a, b, c, d]"), "{jobs:?}");
 }
 
+/// New: a user command the kernel switches away from part way resumes when its context comes back, after the
+/// other context has sent commands of its own.
+#[test]
+fn a_command_resumes_after_another_context_has_sent() {
+    let f = Fixture::hooked();
+    let phys = |a: u64| 0x1000_0000 | (a >> 12) as u32;
+    let (x, gl) = (phys(0x50_0000), phys(0x51_0000));
+    f.cmd(&[0x1fd, gl, 0, 0x10000]);
+    f.cmd(&[0x1fd, x, 0, 0x10000]);
+    let switch = |to: u32| {
+        f.kick(0x30000);
+        f.cmd(&[0x1fc, 1]);
+        f.kick(0x30000);
+        f.cmd(&[0x1f9, 0x4b4f_4e41, to, 0, 0xeded_eded]);
+        f.kick(0);
+    };
+    f.cmd(&[0x129, 1, 2, 3, 4, 5]);
+    switch(gl);
+    f.cmd(&[0x129, 21, 22, 23, 24, 25, 26, 27]);
+    switch(x);
+    f.take_jobs();
+    f.cmd(&[6, 7, 8, 9, 10, 11, 12, 13]);
+    assert_eq!(f.take_jobs(), ["Kernel 0x129 [1, 2, 3, 4, 5, 6, 7, 8, 9, a, b, c, d] packed=0x0 handled=false"]);
+    switch(gl);
+    f.take_jobs();
+    f.cmd(&[28, 29, 30, 31, 32, 33]);
+    assert_eq!(f.take_jobs(), ["Kernel 0x129 [15, 16, 17, 18, 19, 1a, 1b, 1c, 1d, 1e, 1f, 20, 21] packed=0x0 handled=false"]);
+}
+
 /// New: a forced store with a kernel command still open ends it short, and the
 /// next packet frames afresh.
 #[test]
