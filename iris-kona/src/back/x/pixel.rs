@@ -344,19 +344,23 @@ fn decode_write(raw: &[u32; GC_WORDS], s: &Setup) -> Result<Gc, Status> {
     }
     // A glyph into a 24-bit or 30-bit TrueColor window: the colour bytes ride
     // in words 0 and 1 widened to twelve bits; rewrite them into the form the
-    // solid fills use, alpha all ones.
-    if s.src == 4 && (raw[GC_FRAMEBUFFER_CONFIG] == 0x2804 || raw[GC_FRAMEBUFFER_CONFIG] == 0x3804 || (raw[GC_FRAMEBUFFER_CONFIG] == 0 && raw[GC_OPERATION] == 0x64001)) {
+    // solid fills use, alpha all ones. The one-bit image sender, which takes a
+    // glyph too big for the glyph sender, sends the same words in the geometry
+    // form (as it does for an indexed window).
+    let config = raw[GC_FRAMEBUFFER_CONFIG];
+    let rgb30 = config == 0;
+    let geometry = config == 4 || (rgb30 && raw[GC_OPERATION] == 1);
+    if s.src == 4 && (geometry || config == 0x2804 || config == 0x3804 || (rgb30 && raw[GC_OPERATION] == 0x64001)) {
         if s.dst != 2 || s.shift != 0 || (raw[GC_FOREGROUND_HIGH] & !0xf) != 0xfff0 || raw[GC_BACKGROUND_HIGH] != 0 || raw[GC_BACKGROUND_LOW] != 0 || raw[GC_PIXEL_PACK_CODE] != 0 {
             return Err(bad);
         }
-        let rgb30 = raw[GC_FRAMEBUFFER_CONFIG] == 0;
         let red = (raw[GC_FOREGROUND_LOW] & 0xfff) as u64;
         let green = ((raw[GC_FOREGROUND_LOW] >> 12) & 0xfff) as u64;
         let blue = ((raw[GC_FOREGROUND_HIGH] & 0xf) as u64) << 8 | (raw[GC_FOREGROUND_LOW] >> 24) as u64;
         let colour = red << 40 | green << 27 | blue << 14 | 0x1ffe;
         raw[GC_FOREGROUND_HIGH] = (colour >> 32) as u32;
         raw[GC_FOREGROUND_LOW] = colour as u32;
-        raw[GC_PIXEL_PACK_CODE] = if rgb30 { 9 } else { 8 };
+        raw[GC_PIXEL_PACK_CODE] = if geometry { 0 } else if rgb30 { 9 } else { 8 };
         let gc = Gc::decode(&raw)?;
         return if gc.target == Target::MainRgb8 && !gc.opaque_or_tiled { Ok(gc) } else { Err(bad) };
     }
@@ -1166,6 +1170,22 @@ mod tests {
         assert_eq!(row(&s, 3, 10), [0; 10], "the main plane is not written");
         let c = x.pixel_counts();
         assert_eq!((c.writes, c.other_target, c.bad_context), (1, 0, 0));
+    }
+
+    /// A glyph too big for the glyph sender comes through the one-bit image sender, in the geometry form
+    /// (words from the X server of IRIX 6.5.30, for a 24-bit and a 30-bit window). It paints the colour
+    /// and leaves the clear bits.
+    #[test]
+    fn a_big_glyph_lands_in_a_true_colour_window() {
+        for config in [4, 0] {
+            for (high, low, want) in [(0xfff0, 0, 0u32), (0xffff, 0xffff_ffff, 0xff_ffff), (0xfff0, 0x0000_0fff, 0xff_0000)] {
+                let (mut x, s) = rig(&[high, low, 0, 0, 0xff_ffff, 0xff_ffff, config, 1, 1, 6, 0, 0, 0]);
+                s.write(1, 31, 1, 0x12_3456);
+                write(&mut x, &s, [0, 4, 2, 0, 3, 1, 0], (0, 0), &[0xa000_0000]);
+                assert_eq!(x.pixel_counts().bad_context, 0);
+                assert_eq!([at(&s, 0, 0), at(&s, 1, 0), at(&s, 2, 0)], [want, 0x12_3456, want]);
+            }
+        }
     }
 
     /// The DMA bit of the mode word sends the rows by DMA: the write waits for
