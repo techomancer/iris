@@ -1134,23 +1134,21 @@ fn pixel_map_luts_and_index_mask_match_cpu_and_gpu() {
     use super::super::gfx_display::RasterUnit;
     use super::super::vram::Surface;
 
-    if gpu().is_none() {
-        return;
-    }
-    let make_board = |unit: RasterUnit| -> Box<Board> {
+    let make_board = |unit: RasterUnit| -> Result<Box<Board>, String> {
         let mut b = Board::new("v12", 11).unwrap();
         b.allocate().unwrap();
         if unit == RasterUnit::Wgpu {
-            b.enable_gpu(&iris_display::wgpu::GpuOptions::default()).unwrap();
+            b.enable_gpu(&iris_display::wgpu::GpuOptions::default())?;
         }
         b.win.clip_rect[0] = ClipRect { x0: 0, y0: 0, x1: 255, y1: 255 };
         b.win.clip_kept = 1;
         b.draw_mask = 1;
-        b
+        Ok(b)
     };
 
-    let mut cpu = make_board(RasterUnit::Cpu);
-    let mut wgpu_b = make_board(RasterUnit::Wgpu);
+    // No GPU, or one on a backend VPro refuses (GL), is a skip.
+    let Some(mut wgpu_b) = iris_display::wgpu::test_gpu::or_skip(make_board(RasterUnit::Wgpu)) else { return };
+    let mut cpu = make_board(RasterUnit::Cpu).unwrap();
 
     // Write Mode 2 4096-entry LUT at VRAM unit base 0x4000 (256x16x8B surface)
     // using the exact texel bijection from ignore/odsy pixel-paths.md.
