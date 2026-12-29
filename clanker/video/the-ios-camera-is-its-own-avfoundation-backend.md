@@ -55,6 +55,16 @@ request. In a simulator: `xcrun simctl privacy <udid> grant camera <bundle id>`.
 camera test shows it. The other backends do not set it yet. The ignored
 `live_host_camera_delivers_frames` test fails at once with it.
 
+**On a Mac (2026-12-29)** it also reads the cameras nokhwa cannot: nokhwa's
+`raw_fcc_to_frameformat` has no BGRA, so a virtual camera with only that
+(mimoLive's) has no formats there. `camera_nokhwa.rs` looks at the camera's
+formats before it hands one over, so a refused permission or a wrong number is
+still nokhwa's error. The `DESK` paths ask for BGRA output, keep the whole
+picture, set no preset and turn nothing. nokhwa lists and numbers the cameras
+and this file is given a unique ID, so there is one order. It must not name
+`AVCaptureDeviceTypeExternal` on a Mac: linking the constant would stop the app
+loading before macOS 14.
+
 **Running it on a Mac.** The same file builds on macOS in nokhwa's place:
 
     RUSTFLAGS="--cfg iris_camera_avf" CARGO_TARGET_DIR=target/avf \

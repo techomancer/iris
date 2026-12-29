@@ -4,7 +4,7 @@
 
 use std::thread::JoinHandle;
 
-use iris::config::{MachineConfig, VinoStandard};
+use iris::config::{MachineConfig, VinoSource, VinoStandard};
 use iris::video_source::VideoStandard;
 
 /// What an Android shell reports to the camera and is asked by it: the
@@ -69,7 +69,10 @@ impl CameraTestController {
         let vino = cfg.vino();
         let previous = self.test.take();
         self.index = match action {
-            CameraAction::Open => vino.camera_index,
+            CameraAction::Open => match &vino.source {
+                VinoSource::NamedCamera(name) => iris::dev::camera::camera_number(name).unwrap_or(0),
+                _ => vino.camera_index,
+            },
             CameraAction::Flip if previous.is_some() => u32::from(self.index == 0),
             _ => {
                 if let Some(t) = previous {

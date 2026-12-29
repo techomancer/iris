@@ -1781,7 +1781,7 @@ fn show_vino(ui: &mut Ui, cfg: &mut MachineConfig) -> ConfigAction {
         ui.label(t!("config-vino-source"));
         ComboBox::from_id_salt("vino_src")
             .selected_text(match vino.source {
-                VinoSource::Camera      => t!("config-vino-source-camera"),
+                VinoSource::Camera | VinoSource::NamedCamera(_) => t!("config-vino-source-camera"),
                 VinoSource::TestPattern => t!("config-vino-source-test"),
                 VinoSource::Black       => t!("config-vino-source-black"),
                 VinoSource::Off         => t!("config-vino-source-off"),

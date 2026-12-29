@@ -43,6 +43,10 @@ mod backend;
 #[cfg(any(target_os = "ios", all(target_os = "macos", iris_camera_avf)))]
 #[path = "camera_avf.rs"]
 mod backend;
+/// On a Mac, for the cameras nokhwa cannot read.
+#[cfg(all(target_os = "macos", not(iris_camera_avf)))]
+#[path = "camera_avf.rs"]
+mod avf;
 #[cfg(target_os = "android")]
 #[path = "camera_ndk.rs"]
 mod backend;
@@ -96,6 +100,23 @@ impl Fit {
             ((w - used) / 2 & !1, 0, used, h)
         }
     }
+}
+
+/// The number of the host camera called `name`, whatever its case.
+pub fn camera_number(name: &str) -> Result<u32, String> {
+    #[cfg(target_os = "macos")]
+    return number_in(name, &backend::names());
+    #[cfg(not(target_os = "macos"))]
+    Err(format!("camera {name}: cameras have names only on macOS; give its number"))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn number_in(name: &str, all: &[String]) -> Result<u32, String> {
+    let same = |n: &String| n.to_lowercase() == name.to_lowercase();
+    all.iter().position(same).map(|i| i as u32).ok_or_else(|| {
+        let list: Vec<String> = all.iter().enumerate().map(|(i, n)| format!("{i} {n}")).collect();
+        format!("no camera {name}; there are: {}", if list.is_empty() { "none".into() } else { list.join(", ") })
+    })
 }
 
 // ─── CameraSource ────────────────────────────────────────────────────────────
@@ -401,6 +422,12 @@ pub(crate) fn publish_frame(shared: &Mutex<Shared>, f: &format::YuyvFrame,
     })
 }
 
+/// [`publish_frame`] for a picture of 0xAARRGGBB pixels.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn publish_argb(shared: &Mutex<Shared>, pixels: &[u32], w: u32, h: u32, frame_w: u32, frame_h: u32) -> u64 {
+    publish_frame(shared, &format::argb_to_yuyv(pixels, w, h), frame_w, frame_h)
+}
+
 /// Put `picture`, which covers `area` (x, y, width, height) of a
 /// `w`x`h` frame, into that frame's even (rows 0, 2, …) and odd (rows 1,
 /// 3, …) fields, black around it.
@@ -454,6 +481,14 @@ mod tests {
         }
         let f = cam.next_field();
         assert_eq!(f.pixels.len(), (f.width * f.height * 2) as usize);
+    }
+
+    #[test]
+    fn a_camera_is_found_by_its_name() {
+        let all = ["FaceTime HD Camera", "Virtual Camera"].map(String::from);
+        assert_eq!(number_in("virtual camera", &all), Ok(1));
+        assert_eq!(number_in("OBS", &all).unwrap_err(), "no camera OBS; there are: 0 FaceTime HD Camera, 1 Virtual Camera");
+        assert!(number_in("OBS", &[]).unwrap_err().ends_with("none"));
     }
 
     #[test]

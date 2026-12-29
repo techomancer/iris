@@ -863,7 +863,10 @@ impl SettingsController {
         // Video in: the Indy's VINO input.
         if p == MachineProfile::IndyIp24 {
             let vino = cfg.vino();
-            let src = VINO_SOURCES.iter().position(|v| *v == vino.source).unwrap_or(0);
+            let src = match vino.source {
+                VinoSource::NamedCamera(_) => 2,
+                ref s => VINO_SOURCES.iter().position(|v| v == s).unwrap_or(0),
+            };
             let mut f = vec![
                 Field {
                     id: field::VINO_SOURCE,
@@ -897,6 +900,15 @@ impl SettingsController {
                     label: t!("config-vino-camera"),
                     help: None,
                     kind: FieldKind::Number { value: vino.camera_index as f64, min: 0.0, max: 15.0, step: 1.0, unit: String::new() },
+                    enabled: at_power_on(),
+                });
+            }
+            if let VinoSource::NamedCamera(name) = &vino.source {
+                f.push(Field {
+                    id: field::VINO_CAMERA,
+                    label: t!("config-vino-camera-name"),
+                    help: None,
+                    kind: FieldKind::Text { value: name.clone(), placeholder: String::new(), error: None },
                     enabled: at_power_on(),
                 });
             }
@@ -1486,6 +1498,14 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
             None => false,
         },
         (field::VINO_STANDARD, Value::Index(i)) => edit_vino(cfg, |c| c.standard = if i == 1 { VinoStandard::Pal } else { VinoStandard::Ntsc }),
+        (field::VINO_CAMERA, Value::Text(t)) if !t.trim().is_empty() => {
+            let name = t.trim();
+            match name.parse() {
+                Ok(n) => edit_vino(cfg, |c| (c.source, c.camera_index) = (VinoSource::Camera, n)),
+                // Only there do cameras have names; the config is refused elsewhere.
+                Err(_) => cfg!(target_os = "macos") && edit_vino(cfg, |c| c.source = VinoSource::NamedCamera(name.into())),
+            }
+        }
         (field::VINO_CAMERA, Value::Number(n)) => edit_vino(cfg, |c| c.camera_index = n.round().clamp(0.0, 15.0) as _),
         (field::AFFINITY, Value::Bool(b)) => set_num(&mut cfg.perf.thread_affinity, b),
         // A core this host has: 0 to its count less one.
@@ -1764,6 +1784,12 @@ mod tests {
         assert!(set(&mut c, &mut cfg, field::VINO_SOURCE, Value::Index(2)));
         assert_eq!(cfg.vino().source, VinoSource::Camera);
         assert!(c.sections(&cfg, false).iter().flat_map(|s| &s.fields).any(|f| f.id == field::VINO_CAMERA));
+        assert_eq!(set(&mut c, &mut cfg, field::VINO_CAMERA, Value::Text("A Camera".into())), cfg!(target_os = "macos"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(cfg.vino().source, VinoSource::NamedCamera("A Camera".into()));
+        }
+        assert!(c.sections(&cfg, false).into_iter().flat_map(|s| s.fields)
+            .any(|f| f.id == field::VINO_SOURCE && matches!(f.kind, FieldKind::Choice { selected: 2, .. })));
         assert!(set(&mut c, &mut cfg, field::AFFINITY, Value::Bool(true)));
         assert!(set(&mut c, &mut cfg, field::REX3_CORE, Value::Number(3.0)));
         assert_eq!(cfg.perf.rex3_core, Some(3));

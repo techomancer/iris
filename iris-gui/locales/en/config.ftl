@@ -342,6 +342,7 @@ config-vino-standard = Standard
 config-vino-ntsc = NTSC
 config-vino-pal = PAL
 config-vino-camera = Camera number
+config-vino-camera-name = Camera name
 config-vino-test = Test camera…
 config-vino-test-subtitle =
 config-vino-permission-subtitle =

@@ -670,6 +670,17 @@ impl Machine {
             crate::config::VinoStandard::Pal  => crate::video_source::VideoStandard::Pal,
         };
         let source: Option<Arc<dyn crate::video_source::VideoSource>> = match vino.source {
+            crate::config::VinoSource::NamedCamera(name) => {
+                let camera = crate::dev::camera::camera_number(&name)
+                    .and_then(|n| crate::dev::camera::CameraSource::with_field_size(standard, n, standard.field_size(), vino.fit));
+                Some(match camera {
+                    Ok(c) => Arc::new(c),
+                    Err(e) => {
+                        eprintln!("VINO: {e}; using black source");
+                        Arc::new(crate::video_source::BlackSource::new(standard))
+                    }
+                })
+            }
             crate::config::VinoSource::Camera => {
                 {
                     let idx = vino.camera_index;

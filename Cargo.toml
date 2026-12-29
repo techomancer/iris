@@ -397,9 +397,10 @@ libchdman-rs = { version = "0.289.2", features = ["prebuilt"] }
 winit = { version = "0.30", features = ["android-native-activity"] }
 libchdman-rs = { version = "0.289.2", default-features = false }
 
-# The iPad and iPhone camera (src/dev/camera_avf.rs). `--cfg iris_camera_avf`
-# builds that backend on a Mac too, to test it against a real camera.
-[target.'cfg(any(target_os = "ios", all(target_os = "macos", iris_camera_avf)))'.dependencies]
+# src/dev/camera_avf.rs: the iPad and iPhone camera, and on a Mac the cameras
+# nokhwa cannot read. `--cfg iris_camera_avf` makes it the Mac's only backend,
+# to test the iPad's against a real camera.
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-av-foundation = "0.3"
