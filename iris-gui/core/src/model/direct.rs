@@ -205,11 +205,11 @@ impl DirectRenderer {
         self.gpu.clone()
     }
 
-    fn show(&mut self, frame: Frame<'_>, overlay: Option<&[u32]>, size: (u32, u32)) {
+    fn show(&mut self, frame: Frame<'_>, overlay: Option<&[u32]>, size: (u32, u32), unchanged: bool) {
         {
             let mut s = self.head.state.lock();
             let Some(p) = &mut s.presenter else { return };
-            let r = p.present(frame, overlay, &[], FB_STRIDE);
+            let r = p.present(frame, overlay, &[], FB_STRIDE, unchanged);
             if let Some((w, h)) = p.frame_size() {
                 self.head.shown.store((w as u64) << 32 | h as u64, Ordering::Release);
             }
@@ -237,7 +237,7 @@ impl Renderer for DirectRenderer {
         if screen.status_bar_only && overlay.is_none() && self.size == (width, height) {
             return;
         }
-        self.show(Frame::Cpu { rgba: &screen.fb_rgb, stride: FB_STRIDE, width, height }, overlay, (width, height));
+        self.show(Frame::Cpu { rgba: &screen.fb_rgb, stride: FB_STRIDE, width, height }, overlay, (width, height), false);
     }
 
     fn status(&self) -> String {
@@ -248,9 +248,14 @@ impl Renderer for DirectRenderer {
         Some(self.gpu.clone())
     }
 
-    fn present_gpu_frame(&mut self, frame: &wgpu::Buffer, width: u32, height: u32, overlay: Option<&[u32]>, _bar: &[u32]) {
+    fn present_gpu_frame(&mut self, frame: &wgpu::Buffer, width: u32, height: u32, overlay: Option<&[u32]>, _bar: &[u32], unchanged: bool) {
+        // As in `present`: the heartbeat re-present of the picture held,
+        // with no overlay to blend, shows nothing new.
+        if unchanged && overlay.is_none() && self.size == (width, height) {
+            return;
+        }
         if width > 0 && height > 0 {
-            self.show(Frame::Gpu { buffer: frame, width, height }, overlay, (width, height));
+            self.show(Frame::Gpu { buffer: frame, width, height }, overlay, (width, height), unchanged);
         }
     }
 }

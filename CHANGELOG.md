@@ -23,6 +23,9 @@ hashes are given where a change is easiest to understand by reading the commit.
   cores an unset `[graphics] threads` runs one fewer draw thread: both leave a small 2-core machine's cores for the guest.
 - O2: about one start in ten could fail with the screen black and the PROM blinking its light, depending on what
   was configured: memory was taken for empty space. The Octane's memory had the same fault in waiting.
+- On hosts with few cores (such as a desktop i3), an idle window costs less: the wgpu window no longer re-uploads
+  the whole picture at every heartbeat just to refresh the status bar, headless runs no longer draw a status bar
+  nobody sees, and screenshots copy only the rows they save.
 
 ### Video capture
 
