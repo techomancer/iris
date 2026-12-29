@@ -80,6 +80,13 @@ impl Default for XState {
     }
 }
 
+/// Whether `selector` is a command of the X server's: its state, drawing or pixels. The colour map,
+/// cursor and window table loads are the display's and are not counted here.
+fn is_x(selector: u32) -> bool {
+    use super::stipple::{X_LOAD_STIPPLE, X_ROTATE_STIPPLE, X_STORE_STIPPLE};
+    matches!(selector, WINDOW_SYSTEM_CONTEXT_INITIALISE | X_GC | X_POSITION | X_BDATA4 | X_CLIP | X_SCISSOR | X_LOAD_STIPPLE | X_STORE_STIPPLE | X_ROTATE_STIPPLE) || super::fill::is_draw(selector) || super::pixel::is_pixel(selector)
+}
+
 impl XState {
     /// Whether a pixel transfer is part way, which a snapshot does not carry.
     pub fn busy(&self) -> bool {
@@ -167,15 +174,17 @@ impl XState {
         self.clip.len() <= 1 || self.clip.iter().any(|c| x >= c[0] as i64 && y >= c[1] as i64 && x < c[2] as i64 && y < c[3] as i64)
     }
 
-    /// Every kernel command ends a waiting clip list's words except the two
+    /// Every X command ends a waiting clip list's words except the two
     /// that belong to it, and a waiting data run's except the tokens that use
     /// or extend it. Called for every kernel-grammar command before it runs.
     ///
-    /// The model this was taken from keeps a held run across words another
-    /// context sends (the run belongs to the context that began it; inferred
-    /// there). This model drops it: the context-ownership rule is not modelled,
-    /// to be revisited with the context-switch step.
+    /// Any other command leaves both: the kernel can switch contexts in the
+    /// middle of a run, and the restore (0x1f9) runs under the context it
+    /// brings back, whose next words finish the run.
     pub fn end_runs(&mut self, selector: u32) {
+        if !is_x(selector) {
+            return;
+        }
         if selector != X_BDATA4 && selector != X_CLIP && !self.clip_run.is_empty() {
             self.clip_run.clear();
             self.runs_dropped += 1;

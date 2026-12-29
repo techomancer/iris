@@ -239,8 +239,8 @@ fn x_state_commands_are_taken_and_shown() {
 }
 
 /// An X box through `Backend::job` draws into the colour word of the store
-/// under the loaded context, and a command that is no X token leaves a
-/// waiting run alone only if it belongs to the run.
+/// under the loaded context. A waiting run ends at an X command that does not
+/// belong to it.
 #[test]
 fn an_x_box_draws_into_the_store() {
     let mut b = backend();
@@ -249,14 +249,25 @@ fn an_x_box_draws_into_the_store() {
     command(&mut b, Grammar::Kernel, FILL_BOXES_TWO_CORNERS, &[2 << 16 | 3, 5 << 16 | 7]);
     assert_eq!(b.store.read(2, 1023 - 3, 1), 0x5a00);
     assert_eq!(b.store.read(5, 1023 - 3, 1), 0);
-    // A data token, another command, then a box: the run did not survive.
+    // A data token, another X command, then a box: the run did not survive.
     command(&mut b, Grammar::Kernel, WINDOW_SYSTEM_2_WORD_DATA_PRELOAD, &[10 << 16 | 10, 12 << 16 | 12]);
-    command(&mut b, Grammar::Kernel, PIPE_SET_UP, &[0, 0, 0]);
+    command(&mut b, Grammar::Kernel, WINDOW_SYSTEM_DRAWABLE_ORIGIN_AND_SIZE_LOAD, &[0; 4]);
     command(&mut b, Grammar::Kernel, FILL_BOXES_TWO_CORNERS, &[20 << 16 | 20, 21 << 16 | 21]);
     assert_eq!(b.store.read(10, 1023 - 10, 1), 0);
     assert_eq!(b.store.read(20, 1023 - 20, 1), 0x5a00);
     let text = run(&mut b, &["status"]).1;
     assert!(text.contains("X fills           2 drawn, refused: 0 context, 0 target, 0 destination"), "{text}");
+}
+
+/// The kernel's commands can fall between a data run and the command that uses it.
+#[test]
+fn a_waiting_run_outlasts_a_command_of_the_kernels() {
+    let mut b = backend();
+    command(&mut b, Grammar::Kernel, WINDOW_SYSTEM_GRAPHICS_CONTEXT_LOAD, &[0x5a000, 0x1ffe, 0xa5000, 0x1ffe, 0xf00fff, 0, 0x180c, 0x40001, 1, 6, 5, 1, 1]);
+    command(&mut b, Grammar::Kernel, WINDOW_SYSTEM_2_WORD_DATA_PRELOAD, &[10 << 16 | 10, 12 << 16 | 12]);
+    command(&mut b, Grammar::Kernel, PIPE_SET_UP, &[0, 0, 0]);
+    command(&mut b, Grammar::Kernel, FILL_BOXES_TWO_CORNERS, &[20 << 16 | 20, 21 << 16 | 21]);
+    assert_eq!(b.store.read(10, 1023 - 10, 1), 0x5a00);
 }
 
 /// A stipple store asks for its rows as a data run; with the pattern
