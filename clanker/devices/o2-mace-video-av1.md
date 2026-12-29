@@ -10,6 +10,12 @@ disassembly of the `mvp` kernel object.
 
 - Detection is by I2C address (8-bit): SAA7111 0x48 and SAA7185 0x88 make it the
   AV1 board. 0x56 (O2Cam), 0x68, 0xb6 and 0x70 must not answer, nor 0x40 (AV2).
+- An address that does not acknowledge is polled 200 times, then `mvp` logs "wait for ack
+  timeout" and, if its trigger pointer is set, stores 0xbabecafe at physical 0x1ffffff0: a
+  logic-analyser marker in the PROM's space past the flash. The pointer was set in the panicked
+  kernel of 2026-12-29, where our bus error on that store was a panic (PC in `mvp`, "Data Bus
+  Error"). The PROM's 4 MB now drop writes past the flash. That hardware does so is inferred
+  from the driver, not measured; with it the same guest boots clean (2026-12-29). Why the 6.5.30 guest below never hit it is not known.
 - The output channel's hardware register, bits 35:32, is MACE's revision; 0
   or all ones fails the probe.
 - Channels interrupt on CRIME 0, 1 and 2. The handler loops until CRIME shows
