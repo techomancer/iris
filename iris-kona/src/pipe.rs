@@ -610,9 +610,11 @@ impl Core {
         self.saved[owner] = Some(Box::new(std::mem::replace(&mut self.input, fresh)));
     }
 
+    /// Bring back what `input_save` set aside for `owner`, its open command included.
     fn input_restore(&mut self, owner: usize) {
         if let Some(v) = self.saved[owner].take() {
             self.input = *v;
+            self.kernel_resume();
         }
     }
 
