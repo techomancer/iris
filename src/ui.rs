@@ -852,7 +852,7 @@ impl Renderer for WgpuRenderer {
         }
         self.prepare(width as u32, height as u32);
         let frame = crate::wgpu::Frame::Cpu { rgba: &screen.fb_rgb, stride: crate::disp::FB_STRIDE, width: width as u32, height: height as u32 };
-        let r = self.presenter.present(frame, screen.overlay(), bar, crate::disp::FB_STRIDE);
+        let r = self.presenter.present(frame, screen.overlay(), bar, crate::disp::FB_STRIDE, screen.status_bar_only);
         self.report(r);
     }
 
@@ -872,12 +872,12 @@ impl Renderer for WgpuRenderer {
         Some(Arc::clone(self.presenter.gpu()))
     }
 
-    fn present_gpu_frame(&mut self, frame: &wgpu::Buffer, width: u32, height: u32, overlay: Option<&[u32]>, bar: &[u32]) {
+    fn present_gpu_frame(&mut self, frame: &wgpu::Buffer, width: u32, height: u32, overlay: Option<&[u32]>, bar: &[u32], unchanged: bool) {
         if width == 0 || height == 0 {
             return;
         }
         self.prepare(width, height);
-        let r = self.presenter.present(crate::wgpu::Frame::Gpu { buffer: frame, width, height }, overlay, bar, crate::disp::FB_STRIDE);
+        let r = self.presenter.present(crate::wgpu::Frame::Gpu { buffer: frame, width, height }, overlay, bar, crate::disp::FB_STRIDE, unchanged);
         self.report(r);
     }
 

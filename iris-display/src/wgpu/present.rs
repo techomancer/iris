@@ -88,8 +88,9 @@ pub struct Presenter {
     unpack: wgpu::ComputePipeline,
     unpack_layout: wgpu::BindGroupLayout,
     unpack_size: wgpu::Buffer,
-    /// The bind group for the last device frame unpacked, and its buffer.
-    unpack_group: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// The bind group for the last device frame unpacked, its buffer and
+    /// the size it was unpacked at.
+    unpack_group: Option<(wgpu::Buffer, wgpu::BindGroup, u32, u32)>,
     status_rows: u32,
     /// The last configure failed: configure again before the next frame.
     stale: bool,
@@ -409,7 +410,12 @@ impl Presenter {
     /// over it when given, and `status` (stride `stride`, `status_rows`
     /// rows) under it, and present. A frame the surface cannot take now
     /// (hidden, minimised, being resized) is kept for the next draw.
-    pub fn present(&mut self, frame: Frame<'_>, overlay: Option<&[u32]>, status: &[u32], stride: usize) -> Result<(), String> {
+    /// `unchanged` says the picture layers already hold is this frame
+    /// (the caller's status-bar-only present): the frame is not taken in
+    /// again — no upload, no unpack — only the overlay and the status
+    /// bar are, as the GL renderer skips its frame upload then. A size
+    /// the layers do not hold is taken in all the same.
+    pub fn present(&mut self, frame: Frame<'_>, overlay: Option<&[u32]>, status: &[u32], stride: usize, unchanged: bool) -> Result<(), String> {
         let (fw, fh) = match frame {
             Frame::Cpu { width, height, .. } | Frame::Gpu { width, height, .. } => (width.min(self.frame.width), height.min(self.frame.height)),
         };
@@ -423,27 +429,43 @@ impl Presenter {
         // once its window was back, until the guest drew again.
         let target = self.acquire()?;
         let mut enc = self.gpu.encoder("present");
+        // The picture the frame layer holds is this frame's, at this size.
+        let picture_held = unchanged && self.shown.is_some_and(|(w, h, _)| (w, h) == (fw, fh));
         match frame {
-            Frame::Cpu { rgba, stride, .. } => self.upload(&self.frame, rgba, stride, fw, fh),
-            Frame::Gpu { buffer, .. } => {
-                if self.unpack_group.as_ref().is_none_or(|(b, _)| b != buffer) {
-                    let view = self.frame.texture.create_view(&Default::default());
-                    let group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("present unpack"),
-                        layout: &self.unpack_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-                            wgpu::BindGroupEntry { binding: 2, resource: self.unpack_size.as_entire_binding() },
-                        ],
-                    });
-                    self.unpack_group = Some((buffer.clone(), group));
+            Frame::Cpu { rgba, stride, .. } => {
+                if !picture_held {
+                    self.upload(&self.frame, rgba, stride, fw, fh);
                 }
-                self.gpu.write(&self.unpack_size, 0, bytemuck::cast_slice(&[fw, fh, 0u32, 0u32]));
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("present unpack"), timestamp_writes: None });
-                pass.set_pipeline(&self.unpack);
-                pass.set_bind_group(0, &self.unpack_group.as_ref().expect("the unpack group").1, &[]);
-                pass.dispatch_workgroups(fw.div_ceil(8), fh.div_ceil(8), 1);
+            }
+            Frame::Gpu { buffer, .. } => {
+                let held = picture_held
+                    && self.unpack_group.as_ref().is_some_and(|(b, _, w, h)| b == buffer && (*w, *h) == (fw, fh));
+                if !held {
+                    match &mut self.unpack_group {
+                        Some((b, _, w, h)) if b == buffer => {
+                            *w = fw;
+                            *h = fh;
+                        }
+                        _ => {
+                            let view = self.frame.texture.create_view(&Default::default());
+                            let group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                label: Some("present unpack"),
+                                layout: &self.unpack_layout,
+                                entries: &[
+                                    wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                                    wgpu::BindGroupEntry { binding: 2, resource: self.unpack_size.as_entire_binding() },
+                                ],
+                            });
+                            self.unpack_group = Some((buffer.clone(), group, fw, fh));
+                        }
+                    }
+                    self.gpu.write(&self.unpack_size, 0, bytemuck::cast_slice(&[fw, fh, 0u32, 0u32]));
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("present unpack"), timestamp_writes: None });
+                    pass.set_pipeline(&self.unpack);
+                    pass.set_bind_group(0, &self.unpack_group.as_ref().expect("the unpack group").1, &[]);
+                    pass.dispatch_workgroups(fw.div_ceil(8), fh.div_ceil(8), 1);
+                }
             }
         }
         if let Some(o) = overlay {
@@ -669,12 +691,52 @@ mod tests {
                 rgba[y * stride + x] = 0xFF00_0000 | (y as u32) << 8 | x as u32;
             }
         }
-        p.present(Frame::Cpu { rgba: &rgba, stride, width: w as u32, height: h as u32 }, None, &[], stride).unwrap();
+        p.present(Frame::Cpu { rgba: &rgba, stride, width: w as u32, height: h as u32 }, None, &[], stride, false).unwrap();
         p.redraw().unwrap();
         assert_eq!(p.frame_size(), Some((67, 5)));
         let (pw, ph, bytes) = p.picture().unwrap().unwrap();
         assert_eq!((pw, ph, bytes.len()), (67, 5, w * h * 4));
         assert_eq!(bytes[(4 * w + 66) * 4..], [66, 4, 0, 255]);
+    }
+
+    /// An unchanged present (the heartbeat) does not take the frame in
+    /// again: the layers keep the picture held, at the same size, until a
+    /// changed present replaces it.
+    #[test]
+    fn an_unchanged_present_keeps_the_held_picture() {
+        let Some(gpu) = test_gpu::gpu() else { return };
+        let mut p = Presenter::windowless(&gpu, (256, 256), (1, 0)).unwrap();
+        let (w, h, stride) = (67usize, 5usize, 128usize);
+        let frame = |r: u32| vec![0xFF00_0000 | r; stride * h];
+        let (a, b) = (frame(11), frame(22));
+        let first_px = |p: &Presenter| p.picture().unwrap().unwrap().2[0];
+        p.present(Frame::Cpu { rgba: &a, stride, width: w as u32, height: h as u32 }, None, &[], stride, false).unwrap();
+        assert_eq!(first_px(&p), 11);
+        p.present(Frame::Cpu { rgba: &b, stride, width: w as u32, height: h as u32 }, None, &[], stride, true).unwrap();
+        assert_eq!(first_px(&p), 11, "an unchanged present must not upload");
+        p.present(Frame::Cpu { rgba: &b, stride, width: w as u32, height: h as u32 }, None, &[], stride, false).unwrap();
+        assert_eq!(first_px(&p), 22);
+    }
+
+    /// The same for a device frame: an unchanged present of the buffer
+    /// already unpacked at this size does not unpack it again, even when
+    /// the buffer's contents were rewritten since.
+    #[test]
+    fn an_unchanged_gpu_present_skips_the_unpack() {
+        let Some(gpu) = test_gpu::gpu() else { return };
+        let mut p = Presenter::windowless(&gpu, (256, 256), (1, 0)).unwrap();
+        let (w, h) = (4u32, 2u32);
+        let buf = gpu.buffer("unchanged test frame", 4 * w as u64 * h as u64,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        let first_px = |p: &Presenter| p.picture().unwrap().unwrap().2[..4].to_vec();
+        gpu.write(&buf, 0, bytemuck::cast_slice(&[0x00_1122_33u32; 8]));
+        p.present(Frame::Gpu { buffer: &buf, width: w, height: h }, None, &[], w as usize, false).unwrap();
+        assert_eq!(first_px(&p), [0x11, 0x22, 0x33, 255]);
+        gpu.write(&buf, 0, bytemuck::cast_slice(&[0x00_0102_03u32; 8]));
+        p.present(Frame::Gpu { buffer: &buf, width: w, height: h }, None, &[], w as usize, true).unwrap();
+        assert_eq!(first_px(&p), [0x11, 0x22, 0x33, 255], "an unchanged present must not unpack");
+        p.present(Frame::Gpu { buffer: &buf, width: w, height: h }, None, &[], w as usize, false).unwrap();
+        assert_eq!(first_px(&p), [0x01, 0x02, 0x03, 255]);
     }
 
     /// The GL renderer's letterbox: a 1280 x 1024 frame with a 16-row bar in

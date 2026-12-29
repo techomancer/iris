@@ -660,7 +660,9 @@ impl StatusBar {
         // The fastest CPU's MIPS, then a cell per CPU: its speed against the
         // fastest, its number, and its clock-tick light.
         let fastest = s.rates.fastest_mips();
-        let mut x = p.text(&format!(" {:6.1} ", fastest.min(99999.9)), 0, BAR_FG);
+        let mut fastest_text = StackText::default();
+        let _ = std::fmt::Write::write_fmt(&mut fastest_text, format_args!(" {:6.1} ", fastest.min(99999.9)));
+        let mut x = p.text(fastest_text.as_str(), 0, BAR_FG);
         for (i, c) in s.rates.cpus().iter().enumerate() {
             x = p.cpu_cell(x, i, c.mips, fastest);
             x = p.tick_light(x + 1, c.tick_state()) + 3;
@@ -685,7 +687,7 @@ impl StatusBar {
         for i in 0..lights {
             // Narrow: 8..15 fold onto 0..7.
             let fade = if s.scsi_wide { self.scsi_fade[i] } else { self.scsi_fade[i].max(self.scsi_fade[i + 8]) };
-            x = p.text(&format!("{:X}", i), x, on(fade));
+            x = p.text1(b"0123456789ABCDEF"[i] as char, x, on(fade));
         }
         x = p.text(" LED:", x, BAR_FG);
         x = p.square(x + 2, if self.led_red { LED_RED_ON } else { LED_RED_OFF });
@@ -703,6 +705,32 @@ impl StatusBar {
     }
 }
 
+/// A short formatted string on the stack: the bar is drawn every
+/// presented frame, so its text costs no allocation.
+#[derive(Default)]
+struct StackText {
+    buf: [u8; 24],
+    len: usize,
+}
+
+impl StackText {
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl std::fmt::Write for StackText {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let b = s.as_bytes();
+        if self.len + b.len() > self.buf.len() {
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..self.len + b.len()].copy_from_slice(b);
+        self.len += b.len();
+        Ok(())
+    }
+}
+
 /// Drawing into a bar strip.
 struct Pen<'a> {
     buf: &'a mut [u32],
@@ -711,26 +739,39 @@ struct Pen<'a> {
 }
 
 impl Pen<'_> {
-    fn put(&mut self, x: usize, y: usize, c: u32) {
-        if x < self.width && y < STATUS_BAR_HEIGHT {
-            self.buf[y * STRIP_STRIDE + x] = c;
-        }
-    }
-
-    fn get(&self, x: usize, y: usize) -> u32 {
-        if x < self.width && y < STATUS_BAR_HEIGHT { self.buf[y * STRIP_STRIDE + x] } else { BAR_BG }
-    }
-
     fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, c: u32) {
-        for row in y..y + h {
-            for col in x..x + w {
-                self.put(col, row, c);
-            }
+        // Clipped to the strip, one slice fill a row.
+        let x1 = (x + w).min(self.width);
+        let y1 = (y + h).min(STATUS_BAR_HEIGHT);
+        if x >= x1 || y >= y1 {
+            return;
+        }
+        for row in y..y1 {
+            let base = row * STRIP_STRIDE;
+            self.buf[base + x..base + x1].fill(c);
         }
     }
 
     fn glyph_bits(&self, ch: char, row: usize) -> u8 {
         self.font.get((ch as usize & 0xFF) * 16 + row).copied().unwrap_or(0)
+    }
+
+    /// One glyph at `cx`, which the caller has checked fits. Unlit
+    /// pixels are not written: `render_stats` filled the strip with
+    /// `BAR_BG` before any text, and no text overlaps a gauge.
+    fn glyph(&mut self, cx: usize, ch: char, c: u32) {
+        for row in 0..16 {
+            let bits = self.glyph_bits(ch, row);
+            if bits == 0 {
+                continue;
+            }
+            let base = row * STRIP_STRIDE + cx;
+            for col in 0..8 {
+                if (bits >> (7 - col)) & 1 != 0 {
+                    self.buf[base + col] = c;
+                }
+            }
+        }
     }
 
     fn text(&mut self, text: &str, x: usize, c: u32) -> usize {
@@ -739,16 +780,19 @@ impl Pen<'_> {
             if cx + 8 > self.width {
                 break;
             }
-            for row in 0..16 {
-                let bits = self.glyph_bits(ch, row);
-                for col in 0..8 {
-                    let lit = (bits >> (7 - col)) & 1 != 0;
-                    self.put(cx + col, row, if lit { c } else { BAR_BG });
-                }
-            }
+            self.glyph(cx, ch, c);
             cx += 8;
         }
         cx
+    }
+
+    /// One character of text, without a string for it.
+    fn text1(&mut self, ch: char, x: usize, c: u32) -> usize {
+        if x + 8 > self.width {
+            return x;
+        }
+        self.glyph(x, ch, c);
+        x + 8
     }
 
     /// An 8x16 cell: the CPU's speed as a bar from the bottom, against the
@@ -764,12 +808,13 @@ impl Pen<'_> {
         let h = if mips > 0.0 { h.max(1) } else { h };
         self.rect(x, STATUS_BAR_HEIGHT - h, CELL_W, h, SPEED);
         let label = cpu_label(n);
+        let cols = CELL_W.min(self.width.saturating_sub(x));
         for row in 0..16 {
             let bits = self.glyph_bits(label, row);
-            for col in 0..8 {
+            let base = row * STRIP_STRIDE + x;
+            for col in 0..cols {
                 if (bits >> (7 - col)) & 1 != 0 {
-                    let under = self.get(x + col, row);
-                    self.put(x + col, row, lighten(under, 0x30));
+                    self.buf[base + col] = lighten(self.buf[base + col], 0x30);
                 }
             }
         }

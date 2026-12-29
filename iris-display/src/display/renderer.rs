@@ -27,8 +27,12 @@ pub trait Renderer: Send {
     /// Present a frame of 0x00RRGGBB words (rows of `width`) that is on
     /// [`gpu`](Self::gpu), with `overlay` (stride `FB_STRIDE`, 0xAABBGGRR)
     /// blended over it and the status bar as `present` draws them.
+    /// `unchanged` is the picture already presented (the heartbeat
+    /// re-present, as `Screen::status_bar_only` to `present`): a renderer
+    /// holding that picture need not take the frame in again, only the
+    /// overlay and the bar may be new.
     #[cfg(feature = "wgpu")]
-    fn present_gpu_frame(&mut self, _frame: &wgpu::Buffer, _width: u32, _height: u32, _overlay: Option<&[u32]>, _bar: &[u32]) {}
+    fn present_gpu_frame(&mut self, _frame: &wgpu::Buffer, _width: u32, _height: u32, _overlay: Option<&[u32]>, _bar: &[u32], _unchanged: bool) {}
 
     #[cfg(all(any(test, feature = "test-support"), feature = "wgpu"))]
     fn resident_presented_frames(&self) -> Option<u64> { None }
