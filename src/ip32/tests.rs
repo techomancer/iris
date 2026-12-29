@@ -337,6 +337,19 @@ fn the_flash_is_readable_and_writable() {
     assert_eq!(bus.prom_writes().len(), 4, "and is recorded, byte by byte");
 }
 
+/// IRIX's mvp driver stores a marker at the top of the PROM's space when an
+/// I2C address does not answer; a bus error there is a kernel panic.
+#[test]
+fn a_write_past_the_flash_in_the_prom_space_is_dropped() {
+    let bus = Ip32Bus::new(1 << 20, vec![0xa5u8; PROM_SIZE as usize]);
+    for a in [PROM_BASE + PROM_SIZE, 0x1fff_fff0] {
+        assert_eq!(bus.phys.write32(a as u64, 0xbabe_cafe), BUS_OK);
+        assert_eq!(bus.phys.read32(a as u64).data, 0);
+    }
+    assert!(bus.flash_bytes().iter().all(|b| *b == 0xa5), "the flash is untouched");
+    assert_eq!(bus.phys.write32(0x1f80_0000, 0), BUS_ERR, "below the PROM there is still nothing");
+}
+
 /// MACE spaces ISA registers 256 bytes apart with the byte in the last lane
 /// (`sgimips/bus.c`: `h + (o << 8) + 7`). Decode this wrong and the UART is
 /// silently inert — every register reads zero and nothing is ever sent.

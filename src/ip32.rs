@@ -169,6 +169,8 @@ pub fn memory_map() -> crate::memory_map::MemoryMap {
 /// over: the MIPS reset vector is 0xbfc00000 on both.
 pub const PROM_BASE: u32 = 0x1fc0_0000;
 pub const PROM_SIZE: u32 = 0x0008_0000; // 512 KiB
+/// The boot PROM's address space, of which the flash fills the start.
+const PROM_SPACE: u32 = 0x0040_0000;
 
 /// Where the `firmware` section's SHDR says it loads: KSEG0 0x81000000.
 pub const FIRMWARE_LOAD_VA: u32 = 0x8100_0000;
@@ -393,6 +395,22 @@ impl BusDevice for Misses {
     fn write64(&self, a: u64, _: u64) -> u32 { self.note(a, true); BUS_ERR }
 }
 
+/// The PROM's address space past the flash: reads find zero, and a write is
+/// dropped without a bus error. IRIX's `mvp` driver depends on that: it stores
+/// a marker at 0x1fff_fff0 whenever an I2C address does not acknowledge.
+struct PromSpace;
+
+impl BusDevice for PromSpace {
+    fn read8(&self, _: u64) -> BusRead8 { BusRead8::ok(0) }
+    fn read16(&self, _: u64) -> BusRead16 { BusRead16::ok(0) }
+    fn read32(&self, _: u64) -> BusRead32 { BusRead32::ok(0) }
+    fn read64(&self, _: u64) -> BusRead64 { BusRead64::ok(0) }
+    fn write8(&self, _: u64, _: u8) -> u32 { BUS_OK }
+    fn write16(&self, _: u64, _: u16) -> u32 { BUS_OK }
+    fn write32(&self, _: u64, _: u32) -> u32 { BUS_OK }
+    fn write64(&self, _: u64, _: u64) -> u32 { BUS_OK }
+}
+
 /// The O2's devices on its physical bus: RAM (CRIME's banks, placed by
 /// [`O2Memory`]), the flash, and the chips that claim the rest, CRIME (with
 /// its rendering engine), GBE, VICE and MACE, each of which decodes its own
@@ -593,6 +611,7 @@ impl Ip32Bus {
         // PCI memory's one-to-one window: 0x2_8000_0000 as 32 bits.
         unsafe { phys.map_borrowed(PCI_HI_MEM_BASE as u64, 1 << 32, &self.mace, "mace (pci memory)") };
         set(PROM_BASE, PROM_SIZE, &self.flash, "flash");
+        set(PROM_BASE + PROM_SIZE, PROM_SPACE - PROM_SIZE, &PromSpace, "prom space (no flash)");
         self.ram.rebuild();
     }
 
