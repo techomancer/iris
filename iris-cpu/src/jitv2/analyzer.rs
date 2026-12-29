@@ -865,6 +865,27 @@ fn instrs_mark_entry_point(instrs: &mut [CompiledInstr; ENTRIES_PER_PAGE], offse
     instrs[offset as usize].is_entry_point = true;
 }
 
+/// Deepest branch-in-delay-slot nesting compiled inline: one branch in a
+/// branch's slot, with an ordinary instruction in its own slot.
+const MAX_NESTED_SLOTS: u16 = 1;
+
+/// Whether the slot at `slot` starts a chain of more than
+/// [`MAX_NESTED_SLOTS`] branches, each in the slot of the one before.
+///
+/// Every head inlines its whole chain, so a run of n branches costs n² slots.
+/// Programs have no such runs, but a page of code reused for data keeps its
+/// entry points, and a fill of `0x50505050` reads as `BEQL` in the slot of
+/// `BEQL`.
+fn slot_chain_is_long(page: &[u32; ENTRIES_PER_PAGE], page_base: u32, slot: WordOffset, mips4: bool) -> bool {
+    let is_branch = |&offset: &WordOffset| {
+        matches!(
+            classify(page[offset as usize], offset, page_base, mips4),
+            Classify::Branch { .. } | Classify::Jump { .. } | Classify::RegJump
+        )
+    };
+    (slot..WORDS_PER_PAGE).take_while(is_branch).nth(MAX_NESTED_SLOTS as usize).is_some()
+}
+
 /// Mark `offset` visited as a **delay slot** — never charged against
 /// `budget` (see doc below) and never gated by it either.
 ///
@@ -1144,6 +1165,9 @@ fn visit(instrs: &mut [CompiledInstr; ENTRIES_PER_PAGE], page: &[u32; ENTRIES_PE
     // syscall/cache/eret/MFC0/LL/SC/BC1/unimplemented opcode ended its
     // region one instruction early.
     let slot = offset + 1;
+    if !matches!(class, Classify::Sequential) && slot_chain_is_long(page, page_base, slot, budget.mips4) {
+        return false;
+    }
     let deferred_slot = !is_0xffc_branch
         && !matches!(class, Classify::Sequential)
         && !visit_slot(instrs, page, page_base, slot, budget);
@@ -1381,6 +1405,39 @@ fn compute_cycles_flush(instrs: &mut [CompiledInstr; ENTRIES_PER_PAGE], entry_wo
 mod tests {
     use super::*;
     use crate::mips_isa::*;
+
+    /// A page of data that reads as branches in each other's delay slots
+    /// compiles to nothing, whichever word it is entered at.
+    #[test]
+    fn walk_declines_a_run_of_branches_in_delay_slots() {
+        for raw in [0x5050_5050u32, 0x1010_1010, 0x0C0C_0C0C, 0x0800_0008] {
+            let page = [raw; ENTRIES_PER_PAGE];
+            let mut an = Analyzer::new();
+            let entries: Vec<u16> = (0..64).map(|i| i * 16).collect();
+            let visited = an.walk_multi_entry(&page, &entries, 0, 1024).iter().filter(|i| i.visited).count();
+            assert_eq!(visited, 0, "{raw:#010x}");
+            assert!(an.covered().is_empty(), "{raw:#010x}");
+        }
+    }
+
+    /// One branch in a branch's delay slot is still compiled inline; a second
+    /// one below it leaves the outer branch to the interpreter, also when the
+    /// inner words were walked first.
+    #[test]
+    fn walk_compiles_one_nested_slot_and_declines_two() {
+        let beq = i_type(OP_BEQ, 0, 0, 8);
+        let mut page = [0u32; ENTRIES_PER_PAGE];
+        page[4] = beq;
+        page[5] = beq;
+        let mut an = Analyzer::new();
+        assert!(an.walk_multi_entry(&page, &[4], 0, 1024)[4].has_inline_slot);
+        page[6] = beq;
+        for entries in [[4u16, 5], [5, 4]] {
+            let instrs = an.walk_multi_entry(&page, &entries, 0, 1024);
+            assert!(!instrs[4].visited && instrs[5].visited && instrs[6].visited, "{entries:?}");
+            assert_eq!(an.covered(), &[5], "{entries:?}");
+        }
+    }
 
     /// Delegates to the crate-wide [`super::test_fallback_guard`] so this
     /// module's fallback tests share the one lock with every other module's.
