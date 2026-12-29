@@ -584,3 +584,21 @@ fn a_head_is_watched_by_a_window_or_a_reader() {
     handle.request_frame();
     assert!(handle.watched());
 }
+
+/// The real thread on the host's clock. Not run by default: a busy host may
+/// hold any thread back.
+#[test]
+#[ignore = "measures the host's scheduling for five seconds"]
+fn the_thread_keeps_the_refresh_rate() {
+    let refresh = Refresh::new();
+    let head = TestHead::new("a", &Log::default());
+    let weak: Weak<dyn Head> = Arc::downgrade(&(head.clone() as Arc<dyn Head>));
+    let handle = refresh.add_head(weak, MachineStatus::detached());
+    handle.start();
+    let (from, t) = (handle.retraces(), std::time::Instant::now());
+    std::thread::sleep(Duration::from_secs(5));
+    let rate = (handle.retraces() - from) as f64 / t.elapsed().as_secs_f64();
+    handle.stop();
+    println!("{rate:.2} retraces a second");
+    assert!((59.0..61.0).contains(&rate), "{rate:.2} retraces a second");
+}
