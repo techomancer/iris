@@ -74,6 +74,44 @@ fn apply_core(_core: u32) -> bool {
     false
 }
 
+/// Have the current thread's timed waits end on time, for one that wakes
+/// every `period_ns` to keep a schedule. macOS puts off an ordinary thread's
+/// timers, by milliseconds for a wait of a frame
+/// (clanker/macos/frame-length-waits-end-late.md); only a thread with the
+/// time-constraint policy is let off. False: the thread is as it was.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // libc would have these from the mach2 crate
+pub fn keep_time(period_ns: u64) -> bool {
+    let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
+    // SAFETY: `base` is a valid out pointer.
+    if unsafe { libc::mach_timebase_info(&mut base) } != 0 || base.numer == 0 {
+        return false;
+    }
+    let ticks = |ns: u64| (ns as u128 * base.denom as u128 / base.numer as u128) as u32;
+    // The work of a period and the time it may take, both generous: they
+    // are the scheduler's planning figures, and it may preempt the thread.
+    let mut policy = libc::thread_time_constraint_policy_data_t {
+        period: ticks(period_ns),
+        computation: ticks(period_ns / 5),
+        constraint: ticks(period_ns * 3 / 5),
+        preemptible: 1,
+    };
+    // SAFETY: the calling thread's own port, and a policy of the size named.
+    unsafe {
+        libc::thread_policy_set(
+            libc::pthread_mach_thread_np(libc::pthread_self()),
+            libc::THREAD_TIME_CONSTRAINT_POLICY as _,
+            (&raw mut policy).cast(),
+            libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+        ) == 0
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn keep_time(_period_ns: u64) -> bool {
+    false
+}
+
 /// One-line summary for `perf snapshot`.
 pub fn status_line() -> String {
     let Some(perf) = PERF.get() else {

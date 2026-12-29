@@ -19,6 +19,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
 - O2: IRIX no longer panics at boot ("KERNEL FAULT", "Data Bus Error") with the Analog A/V board (`av1`) fitted.
 - O2: video captured straight into OpenGL buffers (Digital Media pbuffers) is no longer black.
+- macOS: every machine's display refreshes at its own rate again; a 60 Hz one ran at about 52 Hz, and double-buffered programs with it.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
 - Indigo2: IRIX 4.0.5 no longer stands still for seconds at a time, once a minute, after a snapshot is loaded.
 - Indy and Indigo2: sound still works after a snapshot is loaded. Snapshots saved before this load as they did, without it.

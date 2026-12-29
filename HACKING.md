@@ -723,7 +723,8 @@ which it gets from the machine's `MachineStatus`
 (`status.refresh().head(..)`), attaches itself to, and starts and stops with
 the device. The thread keeps each head's `VideoTiming` (totals and pixel
 clock, so the refresh rate) on the host's monotonic clock and runs the same
-frame for every board:
+frame for every board. On macOS it has the time-constraint scheduling policy
+(`thread_affinity::keep_time`), without which its waits end milliseconds late:
 
 1. **vblank start** (`Head::vblank_start`): the board latches swaps and
    raises its retrace interrupt.
