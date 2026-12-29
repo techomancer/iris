@@ -62,7 +62,7 @@ sent to the `-o` address with the same meaning.
 | `/finish/colours` | Colour drift | 0 to 1 (0 to 1) | 0 |
 | `/finish/glide` | Glide | 0 to 1 (0 to 10) | 0 |
 | `/finish/fade` | Fade out | 0 to 1 (0 to 1) | 0 |
-| `/show/auto` | Autopilot | 0 off, or every 1 four, 2 eight, 3 sixteen, 4 thirty-two beats | 0 |
+| `/show/auto` | Autopilot (leaves out Chrome titles) | 0 off, or every 1 four, 2 eight, 3 sixteen, 4 thirty-two beats | 0 |
 
 ### Shapes, for `/shape/type`
 

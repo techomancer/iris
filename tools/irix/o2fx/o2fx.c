@@ -79,7 +79,7 @@
 #include <GL/glu.h>
 #include <GL/glx.h>
 
-#define VERSION 24
+#define VERSION 25
 #define MAX_WIN 1024
 #define SPARE_BUFFERS 4
 #define PRESETS 8
@@ -401,7 +401,8 @@ static void autopilot(double t, double dt)
     if (auto_beats < (float)(2 << (int)SET(P_AUTO))) return;
     for (k = 1; k < PRESETS; k++) {
         n = (preset_on + k) % PRESETS;
-        if (!preset_used[n]) continue;
+        /* Words are for when they are wanted. */
+        if (!preset_used[n] || (int)preset[n][P_SHAPE] == TITLES) continue;
         was = SET(P_GLIDE);
         recall_preset(n);
         set_param(P_GLIDE, was);      /* as slow as it was set */
