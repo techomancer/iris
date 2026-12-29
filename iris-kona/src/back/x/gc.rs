@@ -172,6 +172,9 @@ impl Gc {
     ///   of them set is refused;
     /// - no colours, a full colour mask and bit 17 of the operation, the RGB form's, as the rest.
     ///
+    /// The copy takes the whole word: a window drawn by OpenGL keeps its alpha above the 24 colour
+    /// bits, and an indexed frame round it is moved by the same copy.
+    ///
     /// Any other context is refused. What the pack code 17 means to the pipe is unknown: the copy is
     /// read as a straight copy of each pixel's colour word under the logic operation (inferred).
     pub fn decode_window_copy(w: &[u32; GC_WORDS]) -> Option<(Gc, bool)> {
@@ -199,8 +202,8 @@ impl Gc {
                 target: Target::MainRgb8,
                 foreground: 0,
                 background: 0,
-                mask: 0xff_ffff,
-                width_mask: 0xff_ffff,
+                mask: u32::MAX,
+                width_mask: u32::MAX,
                 gx: (w[GC_BLEND_AND_LOGIC] / 2) as u8,
                 first_selector: buffer as u8,
                 second_selector: buffer as u8,
@@ -229,9 +232,10 @@ impl Gc {
         self.mask != self.width_mask || !matches!(self.gx, 0 | 3 | 12 | 15)
     }
 
-    /// The word written for `source` over `destination`.
+    /// The word written for `source` over `destination`. A destination wider than the target, which
+    /// another window's pixel can be, keeps the bits above the target's (inferred).
     pub fn apply(&self, source: u32, destination: u32) -> u32 {
-        ((LogicOp::from_index(self.gx as u32).apply(source, destination) & self.mask) | (destination & !self.mask)) & self.width_mask
+        ((LogicOp::from_index(self.gx as u32).apply(source, destination) & self.mask) | (destination & !self.mask)) & self.width_mask | (destination & !self.width_mask)
     }
 }
 
@@ -615,7 +619,8 @@ mod tests {
             w[GC_WRITE_MASK_FIRST] = 0xf0053f;
             let gc = ok(&w);
             assert_eq!(gc.gx as u32, gx);
-            assert_eq!(gc.apply(0x195, 0x26a), (LogicOp::from_index(gx).apply(0x95, 0x6a) & 0x53) | (0x6a & 0xac));
+            // The destination's 0x200 is above the eight-bit target, and stays.
+            assert_eq!(gc.apply(0x195, 0x26a), (LogicOp::from_index(gx).apply(0x95, 0x6a) & 0x53) | (0x26a & 0x2ac));
             assert_eq!(gc.is_noop(), gx == 5);
             assert_eq!(gc.needs_destination(), gx != 5);
         }

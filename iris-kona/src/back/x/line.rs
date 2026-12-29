@@ -49,7 +49,7 @@
 //!
 //! A line is cut into boxes before the request is planned: a run of pixels
 //! along a row or column is one box, and pixels outside the screen are not
-//! made. The pixel loops and the destination check are the fills' own.
+//! made. The pixel loops are the fills' own.
 
 use crate::defs::*;
 use super::fill::Box4;
@@ -368,20 +368,6 @@ mod tests {
         x.draw_command(&d, X_SEGMENT, &[pack(8, 6), pack(14, 6)]);
         assert_eq!(lit(&s).iter().filter(|p| p.1 == 6).count(), 2);
         x.draw_command(&d, X_SEGMENT, &[pack(-30000, -30000), pack(30000, 30000)]);
-    }
-
-    /// A line whose destination is outside the target draws nothing, as
-    /// every other fill is checked before it is drawn.
-    #[test]
-    fn a_line_over_a_wide_destination_is_refused_whole() {
-        let (mut x, s) = rig();
-        let mut masked = GC;
-        masked[4] = 0xf0053f;
-        x.command(0x129, &masked);
-        s.write(4, 31 - 3, 1, 0x12_3456);
-        let d = Surface::new(&s, 1);
-        x.draw_command(&d, X_SEGMENT, &[pack(0, 3), pack(8, 3)]);
-        assert_eq!((x.fills.bad_destination, s.read(0, 31 - 3, 1)), (1, 0));
     }
 
     /// A segment token ends a waiting data run, which no segment uses.

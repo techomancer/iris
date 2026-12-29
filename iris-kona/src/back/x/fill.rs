@@ -53,8 +53,9 @@
 //! stream onto the same raster state, not that the board applies that rule to
 //! it). A fill is clipped to the screen, the clip list and the scissor, takes
 //! the context's colour through its write mask and logic operation, and is
-//! refused, counted, if the context is not decoded, targets planes the model
-//! does not yet hold, or finds a destination word wider than the target. The
+//! refused, counted, if the context is not decoded or targets planes the model
+//! does not yet hold. An operation that reads a destination word wider than the target keeps
+//! the word's upper bits (inferred). The
 //! planes not held are the overlays, the popup planes and the display-ID plane,
 //! which the display step takes. The two-buffer RGB form (configuration 4, buffer selector 3)
 //! paints both colour words of a double-buffered window, the word the X path draws and the one
@@ -118,11 +119,9 @@ pub struct FillCounts {
     /// Fills that drew at least a pixel's worth of box.
     pub drawn: u64,
     /// Requests refused because the context did not decode (or was opaque with
-    /// no stipple), because it targets planes not held, or because a
-    /// destination word was out of range for the target.
+    /// no stipple), or because it targets planes not held.
     pub bad_context: u64,
     pub other_target: u64,
-    pub bad_destination: u64,
     /// Tokens whose word count is not what they carry: a span token whose
     /// count disagrees with its length, a data token of the wrong size.
     pub malformed: u64,
@@ -155,7 +154,6 @@ pub fn keeps_run(selector: u32) -> bool {
 pub(super) enum Refused {
     Context,
     Target,
-    Destination,
 }
 
 /// A box, far corner exclusive, in the X server's coordinates.
@@ -299,44 +297,13 @@ impl<'a> Plan<'a> {
         let row = p.rows[(y - p.origin.1).rem_euclid(p.height) as usize];
         (row, p.width, (x - p.origin.0).rem_euclid(p.width))
     }
-
-    /// Whether every pixel this box would change holds a word the
-    /// target can take: only a fill that reads its destination can fail.
-    fn destination_in_range(&self, b: Box4, spans: &mut Vec<(i64, i64)>) -> bool {
-        let Some((x1, y1, x2, y2)) = self.clip(b) else { return true };
-        for y in y1..y2 {
-            self.row_spans(y, x1, x2, spans);
-            let base = (self.height - 1 - y) as usize * self.pitch;
-            for &(a, c) in spans.iter() {
-                let (mut bits, mut width, mut col) = (0, 1, 0);
-                if let Some(p) = &self.stipple {
-                    (bits, width, col) = self.stipple_start(p, y, a);
-                }
-                for x in a..c {
-                    let set = self.stipple.is_none() || bits & (0x8000_0000 >> col) != 0;
-                    col += 1;
-                    if col == width {
-                        col = 0;
-                    }
-                    if !set && !self.gc.opaque_or_tiled {
-                        continue;
-                    }
-                    // SAFETY: the box is inside the bounds, which are inside the managed area.
-                    if unsafe { self.array.load(base + x as usize) } > self.gc.width_mask {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
-    }
 }
 
 /// The word written for `source` over `destination`, the operation a
-/// constant of the caller.
+/// constant of the caller. Bits above the target's stay, as [`Gc::apply`] says.
 #[inline(always)]
 pub(super) fn apply<const GX: u32>(gc: &Gc, source: u32, destination: u32) -> u32 {
-    ((LogicOp::from_index(GX).apply(source, destination) & gc.mask) | (destination & !gc.mask)) & gc.width_mask
+    ((LogicOp::from_index(GX).apply(source, destination) & gc.mask) | (destination & !gc.mask)) & gc.width_mask | (destination & !gc.width_mask)
 }
 
 /// Draw the clipped box `b`, a row of spans at a time. `NEEDS`: the write
@@ -427,8 +394,7 @@ impl XState {
         Some(StipplePattern { rows, width, height, origin: (ox + origin.0, oy + origin.1) })
     }
 
-    /// Draw `boxes` under the context: planned once, every box checked before
-    /// any is drawn when the write reads its destination.
+    /// Draw `boxes` under the context, planned once.
     fn request(&self, surface: &Surface<'_>, boxes: impl Iterator<Item = Box4> + Clone, background: bool, spans: &mut Vec<(i64, i64)>) -> Outcome {
         let plan = match if background { Plan::background(self, surface) } else { Plan::new(self, surface) } {
             Ok(Some(plan)) => plan,
@@ -436,9 +402,6 @@ impl XState {
             Err(why) => return Outcome { drawn: 0, refused: Some(why) },
         };
         let back = plan.second();
-        if plan.needs && !boxes.clone().all(|b| plan.destination_in_range(b, spans) && back.as_ref().is_none_or(|p| p.destination_in_range(b, spans))) {
-            return Outcome { drawn: 0, refused: Some(Refused::Destination) };
-        }
         let mut drawn = 0;
         for b in boxes {
             if let Some(b) = plan.clip(b) {
@@ -462,7 +425,6 @@ impl XState {
         match out.refused {
             Some(Refused::Context) => self.fills.bad_context += 1,
             Some(Refused::Target) => self.fills.other_target += 1,
-            Some(Refused::Destination) => self.fills.bad_destination += 1,
             None => {}
         }
     }
@@ -744,8 +706,7 @@ mod tests {
     }
 
     /// What cannot be drawn is refused whole and counted: an undecoded
-    /// context, a target held elsewhere, a destination wider than the target,
-    /// an opaque context with no stipple.
+    /// context, a target held elsewhere, an opaque context with no stipple.
     #[test]
     fn what_cannot_be_drawn_is_refused_and_counted() {
         let (mut x, s) = rig();
@@ -761,20 +722,32 @@ mod tests {
         x.command(0x129, &opaque);
         x.draw_command(&d, X_BOX, &[pack(0, 0), pack(4, 4)]);
         assert_eq!((x.fills.bad_context, lit(&s)), (2, 0));
-        // A destination wider than the 16-bit target (a direct pixel there),
-        // with a mask that needs the destination.
-        let mut masked = GC;
-        masked[4] = 0xf0053f;
-        x.command(0x129, &masked);
-        s.write(10, 31 - 10, 1, 0x12_3456);
-        x.draw_command(&d, X_BOX, &[pack(8, 8), pack(12, 12)]);
-        assert_eq!((x.fills.bad_destination, at(&s, 8, 8)), (1, 0), "nothing of the request drew");
-        // One bad box in a request stops the whole request: the first box is
-        // fine, the second reaches the bad destination.
-        x.draw_command(&d, 0x142, &[pack(0, 0), pack(2, 2)]);
-        x.draw_command(&d, X_BOX, &[pack(9, 9), pack(11, 11)]);
-        assert_eq!(x.fills.bad_destination, 2);
-        assert_eq!(at(&s, 0, 0), 0, "the first box of the refused request did not draw");
+    }
+
+    /// Lines drawn with XOR over every window (`IncludeInferiors` on the root) cross words wider than
+    /// their 16-bit context, a TrueColor window's or an OpenGL one's with alpha. Drawing them again
+    /// leaves every word as it was.
+    #[test]
+    fn xoring_wider_words_twice_restores_them() {
+        let (mut x, s) = rig();
+        let d = Surface::new(&s, 1);
+        let mut xor = GC;
+        xor[9] = 12;
+        x.command(0x129, &xor);
+        let words = [0x5a00, 0x12_3456, 0xff80_8080, 0];
+        for (px, &w) in words.iter().enumerate() {
+            s.write(px as u32, 31, 1, w);
+        }
+        x.draw_command(&d, X_BOX, &[pack(0, 0), pack(4, 1)]);
+        let fg = x.gc().unwrap().foreground;
+        assert_ne!(fg, 0);
+        for (px, &w) in words.iter().enumerate() {
+            assert_eq!(at(&s, px as u32, 0), w ^ fg, "pixel {px}");
+        }
+        x.draw_command(&d, X_BOX, &[pack(0, 0), pack(4, 1)]);
+        for (px, &w) in words.iter().enumerate() {
+            assert_eq!(at(&s, px as u32, 0), w, "pixel {px}");
+        }
     }
 
     /// The display-ID plane is drawn by its own context into a plane of its

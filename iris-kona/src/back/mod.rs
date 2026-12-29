@@ -458,7 +458,7 @@ impl KonaBackend {
         )?;
         writeln!(w, "X stipple         {}", if x.stipple.is_loaded() { "loaded" } else { "none loaded" })?;
         let f = &x.fills;
-        writeln!(w, "X fills           {} drawn, refused: {} context, {} target, {} destination", f.drawn, f.bad_context, f.other_target, f.bad_destination)?;
+        writeln!(w, "X fills           {} drawn, refused: {} context, {} target", f.drawn, f.bad_context, f.other_target)?;
         let p = x.pixel_counts();
         writeln!(
             w,
@@ -467,8 +467,8 @@ impl KonaBackend {
         )?;
         writeln!(
             w,
-            "  refused         {} context, {} target, {} destination, {} window copies, {} reads answered with zeros ({} frame-buffer word)",
-            p.bad_context, p.other_target, p.bad_destination, p.window_copies, p.reads_refused, p.fb_word_reads
+            "  refused         {} context, {} target, {} window copies, {} reads answered with zeros ({} frame-buffer word)",
+            p.bad_context, p.other_target, p.window_copies, p.reads_refused, p.fb_word_reads
         )?;
         writeln!(w, "  rows            {} short or left owing, {} with no write waiting", p.short, p.unexpected)?;
         writeln!(w, "  read brackets   {} refused, {} with no completion posted (host buffer unwritable or no reason page)", p.bracket_refused, p.bracket_unposted)?;

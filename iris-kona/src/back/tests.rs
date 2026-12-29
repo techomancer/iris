@@ -256,7 +256,7 @@ fn an_x_box_draws_into_the_store() {
     assert_eq!(b.store.read(10, 1023 - 10, 1), 0);
     assert_eq!(b.store.read(20, 1023 - 20, 1), 0x5a00);
     let text = run(&mut b, &["status"]).1;
-    assert!(text.contains("X fills           2 drawn, refused: 0 context, 0 target, 0 destination"), "{text}");
+    assert!(text.contains("X fills           2 drawn, refused: 0 context, 0 target"), "{text}");
 }
 
 /// The kernel's commands can fall between a data run and the command that uses it.
