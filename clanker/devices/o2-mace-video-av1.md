@@ -16,6 +16,9 @@ disassembly of the `mvp` kernel object.
   kernel of 2026-12-29, where our bus error on that store was a panic (PC in `mvp`, "Data Bus
   Error"). The PROM's 4 MB now drop writes past the flash. That hardware does so is inferred
   from the driver, not measured; with it the same guest boots clean (2026-12-29). Why the 6.5.30 guest below never hit it is not known.
+- A page list for the graphics layout (tiles) has bit 15 of every entry set, a valid flag as in
+  CRIME's tile tables; the page number is bits 14:0. Taken as part of the address it put every
+  tile outside memory: DM pbuffer textures came out black (fixed 2026-12-29; IRIX then showed the picture).
 - The output channel's hardware register, bits 35:32, is MACE's revision; 0
   or all ones fails the probe.
 - Channels interrupt on CRIME 0, 1 and 2. The handler loops until CRIME shows
