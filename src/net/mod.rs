@@ -345,11 +345,16 @@ impl NatControl {
     /// Ask the running NAT to move to a new subnet (applied on the NAT thread's
     /// next loop: config swapped + connection tables flushed). No reboot needed.
     pub fn request_subnet(&self, gateway: Ipv4Addr, client: Ipv4Addr, netmask: Ipv4Addr) {
-        self.overrides.lock().subnet = Some((gateway, client, netmask));
+        self.keep_subnet(gateway, client, netmask);
         self.apply_gateway.store(u32::from(gateway), Ordering::Relaxed);
         self.apply_client.store(u32::from(client), Ordering::Relaxed);
         self.apply_netmask.store(u32::from(netmask), Ordering::Relaxed);
         self.apply_subnet.store(true, Ordering::Release);
+    }
+
+    /// Use this subnet in every later run of the NAT, which starts from the configured one.
+    fn keep_subnet(&self, gateway: Ipv4Addr, client: Ipv4Addr, netmask: Ipv4Addr) {
+        self.overrides.lock().subnet = Some((gateway, client, netmask));
     }
 
     /// Record the host's own IPv4 networks (network address + prefix) so NAT

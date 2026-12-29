@@ -22,6 +22,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - O2: video captured straight into OpenGL buffers (Digital Media pbuffers) is no longer black.
 - O2: IRIX no longer panics at boot ("KERNEL FAULT", "Data Bus Error") with the Analog A/V board (`av1`) fitted.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
+- NAT: a guest with its own subnet still reaches the gateway, and the services on it, after a snapshot is loaded.
 - Indigo2: IRIX 4.0.5 no longer stands still for seconds at a time, once a minute, after a snapshot is loaded.
 - After a snapshot is loaded, the JIT no longer spends time on code requests left over from before it.
 - Indy and Indigo2: stopping the machine and starting it at once no longer loses about half of the guest's packets now and then.

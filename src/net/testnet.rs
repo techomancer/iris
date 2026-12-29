@@ -725,6 +725,26 @@ fn a_guest_that_moves_subnet_gets_its_new_gateway() {
 }
 
 #[test]
+fn the_next_run_of_the_nat_keeps_an_adopted_gateway() {
+    let mut net = TestNet::default();
+    let gw = Ipv4Addr::new(192, 168, 0, 254);
+    net.send(packet::arp(packet::ARP_REQUEST, GUEST_MAC, net.guest_ip, [0; 6], gw));
+    net.wait_for("ARP reply", |f| Ether::parse(f).and_then(|e| e.arp()).is_some());
+    assert_eq!(net.e.ctl.runtime_config(GatewayConfig::default()).gateway_ip, gw);
+}
+
+/// In a new process the NAT knows nothing of a restored guest, but the guest still has its
+/// gateway's address in its ARP table and sends to it without asking.
+#[test]
+fn a_restored_guest_reaches_the_gateway_it_already_knows() {
+    let mut net = TestNet::default();
+    let (gw, guest) = (Ipv4Addr::new(10, 77, 3, 1), Ipv4Addr::new(10, 77, 3, 98));
+    let id = net.next_id();
+    net.send(Ipv4Route::new(net.gw_mac, GUEST_MAC, guest, gw).icmp(id, packet::ICMP_ECHO_REQUEST, 0, [0, 1, 0, 1], b""));
+    net.wait_for("echo reply", |f| Ether::parse(f).and_then(|e| e.ipv4()).is_some_and(|i| i.src() == gw && i.icmp().is_some()));
+}
+
+#[test]
 fn ping_the_gateway() {
     let mut net = TestNet::default();
     let gw = net.gw_ip;
