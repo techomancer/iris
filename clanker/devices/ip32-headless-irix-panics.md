@@ -56,6 +56,12 @@ up to 20 ms (`RE_STATUS_LOOP_WAIT`), ending as soon as the engine is idle.
 The first read after a write keeps the 100 us bound so a driver checking for
 room still overlaps the engine.
 
+**Sliced (2026-12-29).** A read held for 20 ms takes no interrupt, so a GL
+program in `glFinish` kept IRIX's clock tick, and every driver thread that waits
+for it, off that long. The read now answers the bus busy every 1 ms
+(`RE_STATUS_SLICE`) and the CPU retries it; the 20 ms is counted across the
+retries.
+
 **Rule.** A guest loop that polls a device on its own clock (`us_delay`,
 Count) can outrun a device modelled on a host thread. Make the poll itself
 wait for the device, bounded, rather than lengthening anything guest-side.

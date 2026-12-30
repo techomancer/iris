@@ -1200,7 +1200,13 @@ fn a_pipelined_engine_draws_the_same_and_reports_idle_after() {
 #[test]
 fn a_status_wait_loop_outlasts_an_engine_held_off_the_processor() {
     let re = Arc::new(CrimeRe::new(Arc::new(O2Memory::single(32 << 20))));
-    let status = |re: &CrimeRe| re.read32((0x1500_0000 + STATUS) as u64).data;
+    // As the CPU reads it: again while the bus is busy.
+    let status = |re: &CrimeRe| loop {
+        let r = re.read32((0x1500_0000 + STATUS) as u64);
+        if r.status != BUS_BUSY {
+            break r.data;
+        }
+    };
     for i in 0..1000u32 {
         assert_eq!(re.write32((0x1500_0000 + FG) as u64, i), BUS_OK);
     }
@@ -1221,6 +1227,26 @@ fn a_status_wait_loop_outlasts_an_engine_held_off_the_processor() {
     starter.join().unwrap();
     assert!(idle, "the waiting loop ran out before the engine finished");
     assert_eq!(re.read32((0x1500_0000 + FG) as u64).data, 1000);
+}
+
+/// A read in a waiting loop answers the bus busy every little while, so the
+/// CPU takes its interrupts, and in all waits as long as it did.
+#[test]
+fn a_waiting_status_read_lets_the_cpu_go_now_and_then() {
+    let re = CrimeRe::new(Arc::new(O2Memory::single(32 << 20)));
+    let read = || re.read32((0x1500_0000 + STATUS) as u64);
+    assert_eq!(re.write32((0x1500_0000 + FG) as u64, 1), BUS_OK);
+    // The engine has no thread: it never gets done.
+    assert_eq!(read().status, BUS_OK, "the first poll does not go on");
+    // A busy host can stretch a slice over a whole wait, so one of a few
+    // waits has to come in slices, and every one has to last.
+    let sliced = (0..20).any(|_| {
+        let began = std::time::Instant::now();
+        let busy = std::iter::repeat_with(read).take_while(|r| r.status == BUS_BUSY).count();
+        assert!(began.elapsed() >= RE_STATUS_LOOP_WAIT);
+        busy >= 2
+    });
+    assert!(sliced);
 }
 
 /// The O2's PROM clears the bottom 32 KB of memory with the MTE, reads

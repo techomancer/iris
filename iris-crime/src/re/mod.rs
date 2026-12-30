@@ -196,7 +196,13 @@ const RE_STATUS_POLL_WAIT: std::time::Duration = std::time::Duration::from_micro
 /// with either R12000 revision. A wait that ends when the engine goes idle
 /// costs nothing on an idle host; the bound only keeps a wedged engine from
 /// holding the CPU for good.
+///
+/// The CPU spends it in slices of [`RE_STATUS_SLICE`], retrying the read.
 const RE_STATUS_LOOP_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+/// The longest one read holds the CPU, which takes no interrupt meanwhile.
+/// Holding it for the whole wait kept IRIX's clock tick, and every thread
+/// that waits for it, off for 20 ms at a time in `glFinish`.
+const RE_STATUS_SLICE: std::time::Duration = std::time::Duration::from_millis(1);
 
 mod draw {
     pub const GL: u32 = 1 << 22;
@@ -289,6 +295,8 @@ pub struct CrimeRe {
     /// nothing since: a further status read is a guest waiting in a loop.
     /// Host pacing only, not CRIME state, so a snapshot does not keep it.
     polled_busy: std::sync::atomic::AtomicBool,
+    /// When the wait of a status read that is being retried began.
+    waiting_since: std::sync::Mutex<Option<std::time::Instant>>,
     /// MTE transfers the CPU has queued, and those the engine has carried
     /// out: a status read answers only once the second has caught up (see
     /// `read_reg_now`). Host pacing too. `done` can lead for a moment, as the
@@ -329,6 +337,7 @@ impl CrimeRe {
             ib: unsafe { Box::<IntfBuf>::new_zeroed().assume_init() },
             busy: std::sync::atomic::AtomicBool::new(false),
             polled_busy: std::sync::atomic::AtomicBool::new(false),
+            waiting_since: std::sync::Mutex::new(None),
             transfers_queued: std::sync::atomic::AtomicU64::new(0),
             transfers_done: std::sync::atomic::AtomicU64::new(0),
             asleep: std::sync::atomic::AtomicBool::new(false),
@@ -504,6 +513,20 @@ impl CrimeRe {
         } else {
             RE_STATUS_POLL_WAIT
         }
+    }
+
+    /// A status read's wait for the engine: whether it is idle, or `None`
+    /// while the wait goes on, for the CPU to take interrupts and retry.
+    fn status_idle(&self) -> Option<bool> {
+        let whole = self.status_wait();
+        let mut since = self.waiting_since.lock().unwrap();
+        let began = *since.get_or_insert_with(std::time::Instant::now);
+        let idle = self.idle() || self.drain(whole.saturating_sub(began.elapsed()).min(RE_STATUS_SLICE));
+        if !idle && began.elapsed() < whole {
+            return None;
+        }
+        *since = None;
+        Some(idle)
     }
 
     /// After a write: unpark the engine's thread if it is asleep.
@@ -726,7 +749,7 @@ impl CrimeRe {
             // pixels back without an idle wait could race the same way. No
             // known guest does, and holding there would cost drawing overlap.
             STATUS | 0x4004 if !self.transfers_caught_up(RE_STATUS_POLL_WAIT) => None,
-            STATUS | 0x4004 => Some(if self.idle() || self.drain(self.status_wait()) {
+            STATUS | 0x4004 => Some(if self.status_idle()? {
                 self.polled_busy.store(false, std::sync::atomic::Ordering::Relaxed);
                 RE_STATUS_IDLE
             } else {
