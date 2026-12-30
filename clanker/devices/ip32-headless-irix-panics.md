@@ -51,16 +51,14 @@ whole loop about 0.4 s of host time. With the host's load average at 120 to
 0x803050ac, BadVAddr 0xff800000, Cause TLBL) in five of eleven tries.
 Holding the engine's thread for 2 to 3 s while the kernel polled brought it
 on PRId 0x0e23 and 0x0e35 alike, so the processor revision plays no part. A
-status read that follows another busy one, with no write between, now waits
-up to 20 ms (`RE_STATUS_LOOP_WAIT`), ending as soon as the engine is idle.
-The first read after a write keeps the 100 us bound so a driver checking for
-room still overlaps the engine.
-
-**Sliced (2026-12-29).** A read held for 20 ms takes no interrupt, so a GL
-program in `glFinish` kept IRIX's clock tick, and every driver thread that waits
-for it, off that long. The read now answers the bus busy every 1 ms
-(`RE_STATUS_SLICE`) and the CPU retries it; the 20 ms is counted across the
-retries.
+status read that follows another busy one, with no write between, answers
+the bus busy up to 200 times (`RE_STATUS_RETRIES`), each after a wait of up to
+100 us for the engine, about 20 ms in all, and only then busy. It answers idle
+as soon as the engine is. The CPU takes its interrupts between retries: one
+read held for the whole 20 ms (the first version of this fix) kept IRIX's
+clock tick, and every driver thread that waits for it, off that long in a GL
+program's `glFinish`. The first read after a write keeps the single 100 us
+wait so a driver checking for room still overlaps the engine.
 
 **Rule.** A guest loop that polls a device on its own clock (`us_delay`,
 Count) can outrun a device modelled on a host thread. Make the poll itself

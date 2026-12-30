@@ -184,9 +184,13 @@ const RE_STATUS_IB_LEVEL_SHIFT: u32 = 18;
 /// The first read after a write waits this long: software that only checks
 /// for room in the buffer goes on drawing while the engine works.
 const RE_STATUS_POLL_WAIT: std::time::Duration = std::time::Duration::from_micros(100);
-/// How long a status read waits when the read before it also found the
-/// engine busy and nothing was written since: the guest is in a loop waiting
-/// for the engine.
+/// How many times in a row a status read answers the bus busy when the read
+/// before it also found the engine busy and nothing was written since: the
+/// guest is in a loop waiting for the engine. Each answer comes after a wait
+/// of up to [`RE_STATUS_POLL_WAIT`] for the engine, so the guest waits about
+/// 20 ms in all before it is told busy. The CPU takes its interrupts between
+/// retries: one read held for the whole wait kept IRIX's clock tick, and
+/// every thread that waits for it, off for 20 ms at a time in `glFinish`.
 ///
 /// The first wait alone gave a waiting loop 4096 x 100 us, about 0.4 s of
 /// host time. That covered the engine on an idle host, but not one whose
@@ -196,13 +200,7 @@ const RE_STATUS_POLL_WAIT: std::time::Duration = std::time::Duration::from_micro
 /// with either R12000 revision. A wait that ends when the engine goes idle
 /// costs nothing on an idle host; the bound only keeps a wedged engine from
 /// holding the CPU for good.
-///
-/// The CPU spends it in slices of [`RE_STATUS_SLICE`], retrying the read.
-const RE_STATUS_LOOP_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
-/// The longest one read holds the CPU, which takes no interrupt meanwhile.
-/// Holding it for the whole wait kept IRIX's clock tick, and every thread
-/// that waits for it, off for 20 ms at a time in `glFinish`.
-const RE_STATUS_SLICE: std::time::Duration = std::time::Duration::from_millis(1);
+const RE_STATUS_RETRIES: u32 = 200;
 
 mod draw {
     pub const GL: u32 = 1 << 22;
@@ -295,8 +293,9 @@ pub struct CrimeRe {
     /// nothing since: a further status read is a guest waiting in a loop.
     /// Host pacing only, not CRIME state, so a snapshot does not keep it.
     polled_busy: std::sync::atomic::AtomicBool,
-    /// When the wait of a status read that is being retried began.
-    waiting_since: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Bus-busy answers in a row to a guest waiting in a loop; see
+    /// [`RE_STATUS_RETRIES`]. Host pacing too.
+    busy_retries: std::sync::atomic::AtomicU32,
     /// MTE transfers the CPU has queued, and those the engine has carried
     /// out: a status read answers only once the second has caught up (see
     /// `read_reg_now`). Host pacing too. `done` can lead for a moment, as the
@@ -337,7 +336,7 @@ impl CrimeRe {
             ib: unsafe { Box::<IntfBuf>::new_zeroed().assume_init() },
             busy: std::sync::atomic::AtomicBool::new(false),
             polled_busy: std::sync::atomic::AtomicBool::new(false),
-            waiting_since: std::sync::Mutex::new(None),
+            busy_retries: std::sync::atomic::AtomicU32::new(0),
             transfers_queued: std::sync::atomic::AtomicU64::new(0),
             transfers_done: std::sync::atomic::AtomicU64::new(0),
             asleep: std::sync::atomic::AtomicBool::new(false),
@@ -505,28 +504,24 @@ impl CrimeRe {
         self.asleep.store(false, Relaxed);
     }
 
-    /// How long a status read may wait for a busy engine: see
-    /// [`RE_STATUS_POLL_WAIT`] and [`RE_STATUS_LOOP_WAIT`].
-    fn status_wait(&self) -> std::time::Duration {
-        if self.polled_busy.load(std::sync::atomic::Ordering::Relaxed) {
-            RE_STATUS_LOOP_WAIT
-        } else {
-            RE_STATUS_POLL_WAIT
+    /// A status read: idle once the engine is, after a short wait for it.
+    /// A second busy read with nothing written between is a guest waiting in
+    /// a loop: it answers the bus busy, for the CPU to take its interrupts and
+    /// retry, [`RE_STATUS_RETRIES`] times before it answers busy.
+    fn status(&self) -> Option<u32> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.idle() || self.drain(RE_STATUS_POLL_WAIT) {
+            self.polled_busy.store(false, Relaxed);
+            self.busy_retries.store(0, Relaxed);
+            return Some(RE_STATUS_IDLE);
         }
-    }
-
-    /// A status read's wait for the engine: whether it is idle, or `None`
-    /// while the wait goes on, for the CPU to take interrupts and retry.
-    fn status_idle(&self) -> Option<bool> {
-        let whole = self.status_wait();
-        let mut since = self.waiting_since.lock().unwrap();
-        let began = *since.get_or_insert_with(std::time::Instant::now);
-        let idle = self.idle() || self.drain(whole.saturating_sub(began.elapsed()).min(RE_STATUS_SLICE));
-        if !idle && began.elapsed() < whole {
+        if self.polled_busy.swap(true, Relaxed) && self.busy_retries.fetch_add(1, Relaxed) < RE_STATUS_RETRIES {
             return None;
         }
-        *since = None;
-        Some(idle)
+        self.busy_retries.store(0, Relaxed);
+        let n = self.ib.len();
+        let shown = if n < IB_HW_DEPTH { n } else { 1 };
+        Some((shown as u32) << RE_STATUS_IB_LEVEL_SHIFT)
     }
 
     /// After a write: unpark the engine's thread if it is asleep.
@@ -677,6 +672,7 @@ impl CrimeRe {
         // away from the engine's thread.
         if self.polled_busy.load(std::sync::atomic::Ordering::Relaxed) {
             self.polled_busy.store(false, std::sync::atomic::Ordering::Relaxed);
+            self.busy_retries.store(0, std::sync::atomic::Ordering::Relaxed);
         }
         self.wake();
         BUS_OK
@@ -749,15 +745,7 @@ impl CrimeRe {
             // pixels back without an idle wait could race the same way. No
             // known guest does, and holding there would cost drawing overlap.
             STATUS | 0x4004 if !self.transfers_caught_up(RE_STATUS_POLL_WAIT) => None,
-            STATUS | 0x4004 => Some(if self.status_idle()? {
-                self.polled_busy.store(false, std::sync::atomic::Ordering::Relaxed);
-                RE_STATUS_IDLE
-            } else {
-                self.polled_busy.store(true, std::sync::atomic::Ordering::Relaxed);
-                let n = self.ib.len();
-                let shown = if n < IB_HW_DEPTH { n } else { 1 };
-                (shown as u32) << RE_STATUS_IB_LEVEL_SHIFT
-            }),
+            STATUS | 0x4004 => self.status(),
             // The spec has IntfBuf.ctl write-only, but IRIX reads it: bit 0
             // set raises the revision the kernel reports to the X server
             // (board info byte 0x29: CRIME ID's 1 plus this bit), which the
