@@ -599,7 +599,7 @@ pub fn handle_request(
             page.stage_compile_snapshot(&inputs.words, &inputs.used, &new_entries, gen_snap, req.compiled_for_fr1);
             if page.publish_from(codegen.arena_state(), tenancy, &new_entries, jit_fn as *const (), gen_snap, instr_count, code_size, req.compiled_for_fr1) {
                 page.clear_requested_bits(&new_entries);
-                page.commit_compile_snapshot(gen_snap, &new_entries, req.compiled_for_fr1);
+                page.commit_compile_snapshot(gen_snap, jit_fn as *const (), &new_entries, req.compiled_for_fr1);
             }
             #[cfg(feature = "developer")]
             {
@@ -936,7 +936,7 @@ fn publish_all(sealed: &[crate::jitv2::paged_memory::PublishInfo], arena: &crate
             // some other compile of the same page overwrote in the meantime
             // is dropped rather than wrongly validated. See
             // `PhysicalCodePage::commit_compile_snapshot`.
-            page.commit_compile_snapshot(entry.gen_snap, &entry.new_entries, entry.compiled_for_fr1);
+            page.commit_compile_snapshot(entry.gen_snap, jit_fn as *const (), &entry.new_entries, entry.compiled_for_fr1);
         }
     }
 }
