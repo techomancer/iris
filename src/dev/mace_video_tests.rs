@@ -221,6 +221,23 @@ fn tiles_hold_512_bytes_of_each_line() {
     assert_eq!(r.bytes(BUF + (5 << 16) + 320, 4), [0; 4], "past the line's end");
 }
 
+/// IRIX sets bit 15 of each entry for a buffer in the graphics layout.
+#[test]
+fn a_tile_entrys_valid_bit_is_not_part_of_its_page_number() {
+    let r = ntsc();
+    r.arm(Ntsc, 1 << 14, 4);
+    for n in 0..12 {
+        let at = LIST as usize + 2 * n;
+        let entry = r.bytes(at, 2);
+        r.ram.write(at, &[entry[0] | 0x80, entry[1]]);
+    }
+    r.v.write(IN + reg::CONTROL, 1);
+    r.field(Ntsc, &plain([128, 235, 128, 235]));
+    for at in [0, 5 << 16, (11 << 16) + 114 * 512] {
+        assert_eq!(r.bytes(BUF + at, 1), [255], "{at:#x}");
+    }
+}
+
 #[test]
 fn a_list_too_short_overflows() {
     let r = ntsc();

@@ -18,6 +18,9 @@ hashes are given where a change is easiest to understand by reading the commit.
 - Memory reused for data after holding code no longer stalls the JIT for up to a minute and several GB.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
 - macOS: virtual cameras that give only BGRA pictures work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
+- macOS: every machine's display refreshes at its own rate again; a 60 Hz one ran at about 52 Hz, and double-buffered programs with it.
+- O2: video captured straight into OpenGL buffers (Digital Media pbuffers) is no longer black.
+- O2: IRIX no longer panics at boot ("KERNEL FAULT", "Data Bus Error") with the Analog A/V board (`av1`) fitted.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
 - Indigo2: IRIX 4.0.5 no longer stands still for seconds at a time, once a minute, after a snapshot is loaded.
 - After a snapshot is loaded, the JIT no longer spends time on code requests left over from before it.
