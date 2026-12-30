@@ -312,6 +312,10 @@ pub struct JitDcGeometry {
     /// probe, no LRU and no dirty bit (the R10000's shadow cache). The other
     /// fields are then unused.
     pub tagless: bool,
+    /// The CACHE operations, a bit for each encoding, that do nothing at all
+    /// on this model and take no exception in kernel mode: compiled code runs
+    /// them in place (`jitv2::cacheop`).
+    pub cache_noops: u32,
     /// Inline stores bump the page generation with an atomic add: other writers
     /// are active, and a plain add landing after theirs would move the counter
     /// backwards and let stale code publish.
@@ -326,7 +330,7 @@ impl JitDcGeometry {
         Self {
             supported: false, line_shift: 0, num_lines_mask: 0, data_mask: 0,
             has_l2: false, l2_line_shift: 0, l2_num_lines_mask: 0,
-            ways: 1, num_lines_shift: 0, tagless: false, atomic_gen: false,
+            ways: 1, num_lines_shift: 0, tagless: false, cache_noops: 0, atomic_gen: false,
             window_shift: crate::ppmem::BITMAP_SHIFT,
         }
     }
@@ -3595,6 +3599,7 @@ impl<const IC_SIZE: usize, const IC_LINE: usize, const IC_WAYS: usize, const IC_
             num_lines_shift: Self::DC_NUM_LINES_SHIFT as u32,
             atomic_gen: false,
             tagless: false,
+            cache_noops: 0,
             window_shift: crate::ppmem::BITMAP_SHIFT,
         }
     }

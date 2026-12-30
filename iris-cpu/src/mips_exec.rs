@@ -3697,6 +3697,10 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     fn set_pcp(&mut self, page: *mut crate::jitv2::PhysicalCodePage, pfn: u32, uncached: bool) {
         self.pcp = page;
         self.core.cur_code_pfn = if page.is_null() { u32::MAX } else { pfn };
+        self.core.cur_code_gen = match unsafe { page.as_ref() } {
+            Some(page) => page.gen_counter(),
+            None => &crate::mips_core::NO_CODE_GEN,
+        };
         self.pcp_uncached = uncached;
         // Off every page: the pool may recycle the slot this CPU was on. (A
         // page is published before this is called with it, by the lookup

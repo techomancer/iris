@@ -988,6 +988,9 @@ impl<
             return crate::mips_cache_v2::JitDcGeometry {
                 supported: true,
                 tagless: true,
+                // Index Invalidate (I) and Index Writeback Invalidate (D). An
+                // R10000's end held lines and translate their operand.
+                cache_noops: if Self::R10K { 0 } else { 1 << (C_IWBINV | CACH_PI) | 1 << (C_IWBINV | CACH_PD) },
                 window_shift: unsafe { *self.tc_shift.get() },
                 ..crate::mips_cache_v2::JitDcGeometry::unsupported()
             };
@@ -1855,6 +1858,42 @@ mod tests {
         let g = c.jit_dc_geometry();
         assert!(g.supported && g.tagless && !g.has_l2,
             "tagless, and no L2 decode slots for a store to invalidate: {g:?}");
+    }
+
+    /// What compiled code skips must be nothing: no tag moves, no result, no
+    /// translation and no tag register. An R10000's operations are not skipped.
+    #[test]
+    #[cfg(feature = "jitv2")]
+    fn compiled_code_skips_only_operations_that_do_nothing() {
+        fn noops<C: CpuModel + MipsCache + From<Arc<dyn BusDevice>>>() -> (C, u32) {
+            let c = C::from(Arc::new(Memory::new(1)) as Arc<dyn BusDevice>);
+            let window = Box::leak(Box::new([0u8; 8]));
+            let gens = Box::leak(Box::new([std::sync::atomic::AtomicU64::new(0)]));
+            unsafe {
+                c.set_tcache_window(window.as_mut_ptr());
+                c.set_tcache_gen_window(gens.as_mut_ptr());
+            }
+            let n = c.jit_dc_geometry().cache_noops;
+            (c, n)
+        }
+        fn check<C: CpuModel + MipsCache + From<Arc<dyn BusDevice>>>() {
+            let (c, n) = noops::<C>();
+            assert_eq!(n, 3, "{}", C::NAME);
+            let m = C::CACHE_OPS;
+            assert_eq!(n & (m.translates | m.stores_tag | m.loads_tag | m.loads_ecc), 0, "{}", C::NAME);
+            let ist = |sel| C_IST | sel;
+            let ilt = |sel| C_ILT | sel;
+            for sel in [CACH_PI, CACH_PD] {
+                for line in 0..512u64 { c.cache_op(ist(sel), line * 32, (line << 8) | 0xC0); }
+                let read = || (0..512u64).map(|l| c.cache_op(ilt(sel), l * 32, 0)).collect::<Vec<_>>();
+                let before = read();
+                for line in 0..512u64 { assert_eq!(c.cache_op(C_IWBINV | sel, line * 32, line * 32), 0); }
+                assert_eq!(read(), before, "{} cache {sel}", C::NAME);
+            }
+        }
+        check::<R4400ShadowCache>();
+        check::<R5000ShadowCache>();
+        assert_eq!(noops::<R10000ShadowCache>().1, 0);
     }
 
     // ---- valid lines hold pages in the CPU's cached view ----

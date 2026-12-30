@@ -360,6 +360,8 @@ impl InstrKind {
             // (`jitv2::atomics`, R10000 JIT only), listed so the ENABLED table
             // defaults them on and `j2 loadstore off` can switch them back off.
             | Ll | Lld | Sc | Scd
+            // The primary index operations stay in a region (jitv2::cacheop)
+            | Cache
         ) || self.has_jitv2_emitter()
     }
 
