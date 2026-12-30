@@ -1417,8 +1417,10 @@ impl Inner {
         let Some(dma) = self.pci.dma() else { return false };
         self.sync_all(s, now);
 
-        let mut mirror = Vec::with_capacity(13 * 4);
-        for reg in (POS_FIRST..=REG_SYNC_STATUS).step_by(4) {
+        // On the stack: this runs at every completion, about once a millisecond.
+        const MIRROR: usize = ((REG_SYNC_STATUS - POS_FIRST) / 4 + 1) as usize * 4;
+        let mut mirror = [0u8; MIRROR];
+        for (k, reg) in (POS_FIRST..=REG_SYNC_STATUS).step_by(4).enumerate() {
             let v = match reg {
                 POS_FIRST..=POS_LAST => s.sample_pos[((reg - POS_FIRST) / 4) as usize],
                 REG_UST_COUNTER => {
@@ -1427,28 +1429,27 @@ impl Inner {
                 }
                 _ => 0, // sync status
             };
-            mirror.extend_from_slice(&v.to_le_bytes());
+            mirror[4 * k..][..4].copy_from_slice(&v.to_le_bytes());
         }
         // The slot address is the guest's: a word past the top of the bus
         // is a failed transfer, like an unmapped one.
-        let put = |off: u64, data: &[u8]| {
-            let mut words = data.to_vec();
-            self.order(&mut words);
-            slot.checked_add(off).is_some_and(|a| dma.dma_write(a, &words).is_ok())
+        let put = |off: u64, data: &mut [u8]| {
+            self.order(data);
+            slot.checked_add(off).is_some_and(|a| dma.dma_write(a, data).is_ok())
         };
-        let ok = put(SLOT_MIRROR_OFFSET + u64::from(POS_FIRST), &mirror);
-        let mut ptrs: Vec<(u64, u32)> = Vec::with_capacity(NUM_CH);
-        for (i, info) in CHAN_INFO.iter().enumerate() {
+        let ok = put(SLOT_MIRROR_OFFSET + u64::from(POS_FIRST), &mut mirror);
+        let mut ptrs = [(0u64, 0u32); NUM_CH];
+        for ((i, info), p) in CHAN_INFO.iter().enumerate().zip(&mut ptrs) {
             let c = &s.chan[i];
             // The slot carries the pointer's low 32 bits.
-            ptrs.push((info.slot_ptr, if c.len != 0 { c.base.wrapping_add(c.offset) as u32 } else { 0 }));
+            *p = (info.slot_ptr, if c.len != 0 { c.base.wrapping_add(c.offset) as u32 } else { 0 });
         }
         // Nothing is plugged in; the analog cards' slots do not say so of ADAT.
         let flags = if self.heard == CH_AES_OUT { SLOT_NO_ADAT } else { 0 };
         let ok = ok
-            && ptrs.iter().all(|&(o, v)| put(o, &v.to_le_bytes()))
-            && put(SLOT_FLAGS_OFFSET, &flags.to_le_bytes())
-            && put(SLOT_DONE_OFFSET, &SLOT_DONE_WORD.to_le_bytes());
+            && ptrs.iter().all(|&(o, v)| put(o, &mut v.to_le_bytes()))
+            && put(SLOT_FLAGS_OFFSET, &mut flags.to_le_bytes())
+            && put(SLOT_DONE_OFFSET, &mut SLOT_DONE_WORD.to_le_bytes());
         if !ok {
             crate::dlog!(LogModule::Rad1, "rad1: status DMA at {slot:#x} failed");
         }
