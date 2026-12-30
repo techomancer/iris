@@ -97,6 +97,26 @@ impl BusDevice for GioSteer {
     fn write_narrow_from(&self, addr: u64, size: usize, gpr: u64) -> u32 {
         self.dev.write_narrow_from(addr ^ 4, size, gpr)
     }
+    // A device may answer a DMA engine otherwise than the CPU (REX3's HOSTRW), so these
+    // go to its own DMA side; the trait's defaults would turn them into the PIO above.
+    fn dma_read64(&self, addr: u64) -> BusRead64 {
+        let r = self.dev.dma_read64(addr);
+        BusRead64 { status: r.status, data: r.data.rotate_left(32) }
+    }
+    fn dma_write64(&self, addr: u64, v: u64) -> u32 { self.dev.dma_write64(addr, v.rotate_left(32)) }
+    fn dma_read64_bulk(&self, addr: u64, out: &mut [u64]) -> u32 {
+        let st = self.dev.dma_read64_bulk(addr, out);
+        if st == BUS_OK {
+            for v in out {
+                *v = v.rotate_left(32);
+            }
+        }
+        st
+    }
+    fn dma_write64_bulk(&self, addr: u64, vals: &[u64]) -> u32 {
+        let turned: Vec<u64> = vals.iter().map(|v| v.rotate_left(32)).collect();
+        self.dev.dma_write64_bulk(addr, &turned)
+    }
     fn describe_fault(&self, addr: u64, size: usize) -> Option<String> { self.dev.describe_fault(addr, size) }
 }
 
@@ -923,6 +943,43 @@ mod gio_steer_tests {
         assert_eq!(steer.read8(4 ^ 7).data, 0x88);
         assert_eq!(steer.write8(0 ^ 7, 0xAA), BUS_OK);
         assert_eq!(steer.read32(0 ^ 4).data, 0x1122_33AA);
+    }
+
+    /// A port like REX3's HOSTRW: the CPU's read returns the latched word and arms the
+    /// next, a DMA read runs the batch first. Reports which side was asked.
+    #[derive(Default)]
+    struct DmaPort(Mutex<Vec<(&'static str, Vec<u64>)>>);
+
+    impl BusDevice for DmaPort {
+        fn read64(&self, _a: u64) -> BusRead64 { BusRead64::ok(0xBAD0_BAD0_BAD0_BAD0) }
+        fn write64(&self, _a: u64, v: u64) -> u32 { self.0.lock().unwrap().push(("pio", vec![v])); BUS_OK }
+        fn dma_read64(&self, _a: u64) -> BusRead64 { BusRead64::ok(0x1111_1111_2222_2222) }
+        fn dma_write64(&self, _a: u64, v: u64) -> u32 { self.0.lock().unwrap().push(("dma", vec![v])); BUS_OK }
+        fn dma_read64_bulk(&self, _a: u64, out: &mut [u64]) -> u32 {
+            for (i, v) in out.iter_mut().enumerate() { *v = 0x3333_3333_0000_0000 | i as u64; }
+            BUS_OK
+        }
+        fn dma_write64_bulk(&self, a: u64, vals: &[u64]) -> u32 {
+            if a != 0 { return crate::traits::BUS_ERR; }
+            self.0.lock().unwrap().push(("bulk", vals.to_vec()));
+            BUS_OK
+        }
+    }
+
+    #[test]
+    fn dma_reaches_the_devices_own_dma_side_with_its_halves_swapped() {
+        let port = Arc::new(DmaPort::default());
+        let steer = GioSteer { dev: port.clone() };
+        assert_eq!(steer.dma_read64(0).data, 0x2222_2222_1111_1111);
+        let mut out = [0u64; 3];
+        assert_eq!(steer.dma_read64_bulk(0, &mut out), BUS_OK);
+        assert_eq!(out, [0x0000_0000_3333_3333, 0x0000_0001_3333_3333, 0x0000_0002_3333_3333]);
+
+        assert_eq!(steer.dma_write64(0, 0xAAAA_AAAA_BBBB_BBBB), BUS_OK);
+        assert_eq!(steer.dma_write64_bulk(0, &[1, 2 << 32]), BUS_OK);
+        assert_eq!(steer.dma_write64_bulk(8, &[1]), crate::traits::BUS_ERR, "a refusal to batch passes through");
+        assert_eq!(*port.0.lock().unwrap(),
+            [("dma", vec![0xBBBB_BBBB_AAAA_AAAA]), ("bulk", vec![1 << 32, 2])], "one batch stays one batch");
     }
 
     #[test]
