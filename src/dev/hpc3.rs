@@ -750,11 +750,13 @@ fn start_transaction(&mut self) {
     /// Whether a bulk transfer may copy a whole descriptor run at once:
     /// a byte-wide GIO channel (8-11 without DMA16) with memory attached
     /// and no PDMA dump running. Everything else — PBUS channels, whose
-    /// units pack samples into a word, DMA16 SCSI channels, and a dump in
+    /// units pack samples into a word, DMA16 SCSI channels, a little-endian
+    /// channel, whose bytes are not in memory order, and a dump in
     /// progress — keeps the per-unit path, dump files included.
     fn bulk_fast(&self) -> bool {
         self.id >= 8
             && !self.width_16
+            && !self.endian
             && self.sys_mem.is_some()
             && self.dump_file.is_none()
             && (self.dump_enabled.load(Ordering::Relaxed) >> self.id) & 1 == 0
@@ -3438,6 +3440,34 @@ mod enet_rx_chain_tests {
         assert_eq!(bulk, want);
         assert_eq!(bulk_state, scalar_state);
         assert!(!bulk_state.2, "the channel ran past EOX");
+    }
+
+    /// A little-endian channel's bulk transfers keep its byte lanes: byte `a` of
+    /// the data is at `a ^ 7`, as the per-unit path puts it. The SCSI and Ethernet
+    /// chips move their data in bulk, so a little-endian guest's disk depends on it.
+    #[test]
+    fn bulk_transfers_follow_the_channel_endian_bit() {
+        let data: Vec<u8> = (1..=13).collect();
+        let armed = |ctrl| {
+            let (hpc3, ram) = one_descriptor(0);
+            ram.write32(0x104, PDMA_DESC_EOX | PDMA_DESC_EOP | PDMA_DESC_XIE | data.len() as u32);
+            hpc3.write32(reg(SCSI0_BASE + SCSI_NBDP), 0x100);
+            hpc3.write32(reg(SCSI0_BASE + SCSI_CTRL), ctrl | SCSI_CTRL_ENDIAN | SCSI_CTRL_ACTIVE);
+            let dma = PdmaClientImpl::new(hpc3.pdma_channels[8].clone());
+            (hpc3, ram, dma)
+        };
+        let (_hpc3, ram, dma) = armed(0);
+        assert_eq!(dma.write_bulk(&data, true).0, data.len());
+        let landed: Vec<u8> = (0..data.len()).map(|i| ram.read8((0x1000 + (i ^ 7)) as u64).data).collect();
+        assert_eq!(landed, data);
+
+        let (_hpc3, ram, dma) = armed(SCSI_CTRL_DIR);
+        for (i, b) in data.iter().enumerate() {
+            ram.write8((0x1000 + (i ^ 7)) as u64, *b);
+        }
+        let mut out = [0u8; 13];
+        assert_eq!(dma.read_bulk(&mut out).unwrap().0, data.len());
+        assert_eq!(&out[..], &data[..]);
     }
 
     /// The bulk write lands the same bytes, marks the packet sent, and
