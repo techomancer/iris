@@ -478,6 +478,7 @@ impl O2Machine {
         self.paused.store(true, Ordering::SeqCst);
         self.pump.stop();
         self.bus.mace.mec.stop();
+        self.bus.mace.audio.stop();
         self.bus.mace.video.stop();
         // The guest clock points into this machine's CPU core.
         #[cfg(feature = "perfetto")]
@@ -657,6 +658,7 @@ impl Drop for O2Machine {
         self.display.head.stop();
         self.pump.stop();
         self.bus.mace.mec.stop();
+        self.bus.mace.audio.stop();
         self.bus.mace.video.stop();
         crate::workstation::flush_on_drop(self);
         self.monitor.shutdown();

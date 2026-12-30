@@ -42,7 +42,7 @@ println!("{:?}", out.stats());
 | CoreAudio backend (iOS, RemoteIO) | run silently in a simulator, not yet on a device; discards like the null backend while the system has taken the output away. The app sets up the audio session |
 | AAudio backend (Android 8 and later) | run silently in an emulator, not yet on a device; written to reopen when the output changes, which has not been watched; discards like the null backend meanwhile |
 | ALSA, native PipeWire backends | not started |
-| Input | interface only (`Capture`, `Backend::open_input`, `Input`) |
+| Input | CoreAudio on macOS (`Audio::open_input`, `input_devices`); interface only elsewhere |
 
 ## How it works
 

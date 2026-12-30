@@ -30,8 +30,8 @@ RAD1, MACE audio and the ICE1724, and no longer uses cpal.
 - **The priority is low-latency output fed asynchronously by the guest.** It
   must serve a device that trickles a few frames per interrupt and one that
   writes large blocks. Prebuffering is configurable per stream.
-- **Input is accommodated, not implemented.** Keep the input interface
-  compiling and coherent; do not build it until asked.
+- **Input was to wait until asked for.** An IRIS user asked for it, for the
+  O2: CoreAudio on macOS has it, the other backends still do not.
 - **Licence: BSD 3-Clause.** New dependencies must be compatible with it.
 - **Linux needs a pure ALSA backend eventually**, for a machine that boots
   straight into the emulator with no sound server.

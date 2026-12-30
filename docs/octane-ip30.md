@@ -374,7 +374,8 @@ through its event channel. `HACKING.md` lists the thread names.
   between widgets other than HEART are not modelled.
 - ISP1040: the firmware never runs; some mailbox commands are accepted
   without effect and noted.
-- RAD audio input records silence; only the analog output reaches the host.
+- RAD audio's analog input records the host device chosen with the `audio`
+  entry's `input` (macOS only); the digital inputs and outputs do not work.
 - Board identity records carry made-up barcodes and serial numbers.
 - Snapshots (the monitor's `save` and `load`, iris-ci's `save`, `restore` and
   `rollback`) cover the Octane with one or two processors, including IMPACT
