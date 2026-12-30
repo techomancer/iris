@@ -194,7 +194,7 @@ impl CrimeRe {
         let edge = (g(PRIMITIVE) >> 16) & 3;
         let (dx, dy) = (if edge & 1 != 0 { -1 } else { 1 }, if edge & 2 != 0 { 1 } else { -1 });
         let (sx0, sy0) = Self::xy(g(XFER_SRC));
-        let (step_x, step_y) = (g(XFER_STEP_X) as i32 * dx, g(XFER_STEP_ROW) as i32 * dy);
+        let (step_x, step_y) = ((g(XFER_STEP_X) as i32).wrapping_mul(dx), (g(XFER_STEP_ROW) as i32).wrapping_mul(dy));
         let (ox, oy) = Self::offset_xy(g(WINOFFSET_SRC));
         let src = Buf { tlb: TLB_A + 0x200 * sb, bd: sbd };
         let dst0 = g(XFER_DST);
@@ -203,7 +203,7 @@ impl CrimeRe {
         let mem: &mut RamWindow = &mut ram;
         // Whole words, a row at a time through the scratch: the same unless
         // the buffers are one memory, which a read-back's never are.
-        if Self::word_xfer(r) && step_x.abs() == 1 {
+        if Self::word_xfer(r) && matches!(step_x, 1 | -1) {
             let s = &mut self.scratch.raster()[..w as usize];
             for j in 0..h {
                 let from = End::Tiled { buf: src, x: sx0 + ox, y: sy0 + j * step_y + oy, dir: step_x, wrap: true };

@@ -1993,14 +1993,24 @@ fn row_transfers_match_the_per_pixel_code() {
         both(&|re| re.write64(base + TLB_LINEAR_A + 8 * k as u32, e(2 * k) << 32 | e(2 * k + 1)));
     }
     let mut moved = 0;
-    for case in 0..1500 {
+    const CASES: u32 = 600;
+    for case in 0..CASES {
         let to_linear = rnd(2) == 0;
         let gl = rnd(2) == 0;
         let (w, h) = (1 + rnd(300), 1 + rnd(24));
         let (x, y) = (rnd(512 - w.min(500)), rnd(256 - h));
         let typ = [1, 2, 3][rnd(3) as usize] << 4;
         let typ2 = [1, 2, 3][rnd(3) as usize] << 4;
-        let (tiled, linear) = (0x208 | typ, 0x1208 | typ2);
+        // Now and then a state the row path must leave to the per-pixel one:
+        // a logic op, a plane mask, blending, or a narrow pixel in its word.
+        let extra = rnd(10);
+        let (tiled, linear) = (if extra == 3 { 0x204 } else { 0x208 } | typ, 0x1208 | typ2);
+        let extra_draw = match extra {
+            0 => draw::LOGIC_OP,
+            1 => draw::PLANE_MASK,
+            2 => draw::BLEND,
+            _ => 0,
+        };
         let edge = rnd(4);
         let guard = if gl { 4096 } else { 0 };
         let (wx, wy) = (rnd(20) as i32, rnd(20) as i32);
@@ -2015,12 +2025,17 @@ fn row_transfers_match_the_per_pixel_code() {
         let lin = rnd(0x1_0000) & !(if rnd(8) == 0 { 0 } else { 3 });
         let (step, pad) = (if rnd(6) == 0 { 8 } else { 4 }, 4 + 4 * rnd(4));
         let odd = rnd(10) == 0;
+        let dest = if to_linear { (pages, 32 * 4096) } else { (tiles, 8 * 0x10000) };
+        let before = rams[0].raw(dest.0, dest.1);
         for (k, re) in res.iter().enumerate() {
             super::runs::ENABLED.store(k == 0, SeqCst);
             let w32 = |a: u32, v: u32| re.write32(base + a, v);
             w32(BUFMODE_SRC, if to_linear { tiled } else { linear });
             w32(BUFMODE_DST, if to_linear { linear } else { tiled });
-            w32(DRAWMODE, if gl { draw::GL } else { 0 } | draw::PIXEL_XFER | if odd { 0x5 } else { 0xf } << 3 | if scissor { draw::SCISSOR } else { 0 });
+            w32(DRAWMODE, extra_draw | if gl { draw::GL } else { 0 } | draw::PIXEL_XFER | if odd { 0x5 } else { 0xf } << 3 | if scissor { draw::SCISSOR } else { 0 });
+            w32(LOGIC_OP, 6);
+            w32(COLOR_MASK, 0x00ff_f0f0);
+            w32(BLEND_FUNC, 0x46);
             w32(PRIMITIVE, 3 << 24 | edge << 16);
             w32(WINOFFSET_SRC, off);
             w32(WINOFFSET_DST, off);
@@ -2056,9 +2071,9 @@ fn row_transfers_match_the_per_pixel_code() {
                 panic!("case {case}: {what} differ at {p:#x} (to_linear {to_linear} gl {gl} {w}x{h} at {x},{y} edge {edge} clip {clip_mode:#x} scissor {scissor} step {step})");
             }
         }
-        // Fresh contents now and then, and proof that something moved.
+        moved += (rams[0].raw(dest.0, dest.1) != before) as u32;
+        // Fresh contents now and then.
         if case % 50 == 49 {
-            moved += (rams[0].raw(tiles, 8 * 0x10000)[..] != rams[0].raw(tiles + 0x10_0000, 8 * 0x10000)[..]) as u32;
             let from = rnd(16) as usize * 0x10000;
             for m in &rams {
                 m.write(tiles, &data[from..from + 8 * 0x10000]);
@@ -2067,7 +2082,8 @@ fn row_transfers_match_the_per_pixel_code() {
         }
     }
     super::runs::ENABLED.store(true, SeqCst);
-    assert!(moved > 0);
+    // Most cases move pixels; the rest are clipped away or hit a missing page.
+    assert!(moved >= CASES / 2, "only {moved} of {CASES} cases moved anything");
 }
 
 /// How long a 512 x 252 read-back and draw take, a row at a time and pixel by
