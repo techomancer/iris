@@ -2740,6 +2740,46 @@ mod tests {
         assert_eq!((fast.pc, calls), (target, 1), "the pending jump is taken");
     }
 
+    /// TLB writes and the probe go on to the next word in kseg0 and kseg1.
+    /// At a mapped address a write may have moved the code: the region ends
+    /// behind it and the page is looked up again.
+    #[test]
+    fn a_tlb_write_ends_the_region_only_at_a_mapped_address() {
+        use crate::mips_isa::*;
+        let _table = crate::jitv2::opcode_support::table_stable();
+        for pc in [0xFFFF_FFFF_8000_1000u64, 0xFFFF_FFFF_A000_1000, 0xFFFF_FFFF_C000_1000, 0x0000_1000, 0xA800_0000_0000_1000] {
+            for funct in [FUNCT_TLBP, FUNCT_TLBWR, FUNCT_TLBWI] {
+                let mut page = [0u32; ENTRIES_PER_PAGE];
+                page[0] = make_i(OP_ADDIU, 0, 2, 5);
+                page[1] = make_r(OP_COP0, 0x10, 0, 0, 0, funct);
+                page[2] = make_i(OP_ADDIU, 2, 2, 7);
+                page[3] = JIT_REGION_BOUNDARY_SENTINEL;
+                let mut analyzer = Analyzer::new();
+                let (walked, _) = analyzer.walk_bounded(&page, 0, pc as u32, 64);
+                let mut instrs = *walked;
+                let mut codegen = Codegen::new();
+                let f: JitFn = codegen.compile_region(&mut instrs, 0, true, false).expect("compiles");
+                let (exec, mem) = seeded_executor([0u64; 32], pc);
+                let mut exec = Box::new(exec);
+                exec.core.cp0_status = 0;
+                mem.set_word((pc & 0x1FFF_FFFF) + 4, page[1]);
+                mem.set_word(pc + 4, page[1]);
+                exec.install_jit_hooks();
+                // Stands for the instruction: only where it goes on matters.
+                unsafe extern "C" fn step(c: *mut core::ffi::c_void) -> u32 {
+                    let c = unsafe { &mut *crate::mips_exec::core_from_arg(c) };
+                    c.pc += 4;
+                    crate::mips_exec::EXEC_COMPLETE
+                }
+                exec.core.interp_fallback_fn = step;
+                unsafe { f(&mut exec.core as *mut MipsCore) };
+                std::mem::forget(codegen);
+                let on = funct == FUNCT_TLBP || (pc as u32 >> 30 == 2 && pc >> 32 == 0xFFFF_FFFF);
+                assert_eq!((exec.core.pc, exec.core.gpr[2]), if on { (pc + 12, 12) } else { (pc + 8, 5) }, "{pc:#x} funct {funct:#x}");
+            }
+        }
+    }
+
     // ---- Branches and jumps: batch B (unconditional J/JAL) ------
 
     fn make_j(op: u32, target26: u32) -> u32 {
@@ -9472,23 +9512,22 @@ mod tests {
     fn region_entered_at_a_flushing_word_counts_it() {
         use crate::mips_isa::*;
         // Interpreter fallback is a process global that other tests turn on.
-        // With it on, the tlbwr joins the region and runs on this test's
-        // TLB-less executor instead of ending the region.
+        // With it on, the tlbr joins the region instead of ending it.
         let _serialize = crate::jitv2::analyzer::FALLBACK_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let dmfc0 = |rt: u32, rd: u32| make_r(OP_COP0, RS_DMFC0, rt, rd, 0, 0);
         let dmtc0 = |rt: u32, rd: u32| make_r(OP_COP0, RS_DMTC0, rt, rd, 0, 0);
-        let tlbwr = make_r(OP_COP0, 0x10, 0, 0, 0, FUNCT_TLBWR);
+        let tlbr = make_r(OP_COP0, 0x10, 0, 0, 0, FUNCT_TLBR);
         let jr_ra = make_r(OP_SPECIAL, 31, 0, 0, 0, FUNCT_JR);
-        // Where each run stops: the refill handler's tlbwr, which ends the
+        // Where each run stops: a tlbr in the handler's place, which ends the
         // region, or the target of the loop's jr ra.
-        let tlbwr_pc = 0xFFFF_FFFF_8000_101Cu64;
+        let tlbr_pc = 0xFFFF_FFFF_8000_101Cu64;
         let ra = 0xFFFF_FFFF_8000_3000u64;
         // (name, code, a0, stop, instructions retired before it)
         let cases: [(&str, Vec<u32>, u64, u64, u64); 2] = [
             // The shape of a TLB refill handler: BadVAddr into an EntryLo,
-            // stopping at the tlbwr.
+            // stopping at the tlbr.
             ("refill handler", vec![
                 dmfc0(26, 8),
                 make_r(OP_SPECIAL, 0, 26, 26, 13, FUNCT_DSRL),
@@ -9497,8 +9536,8 @@ mod tests {
                 dmtc0(26, 2),
                 0,
                 0,
-                tlbwr,
-            ], 0, tlbwr_pc, 7),
+                tlbr,
+            ], 0, tlbr_pc, 7),
             // The entry word falls through into a loop head.
             ("entry before loop head", vec![
                 make_i(OP_ADDIU, 5, 5, 1),

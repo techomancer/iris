@@ -3458,7 +3458,20 @@ fn emit_interp_fallback_head(
             if let Some(vars) = ctx.gpr_cache {
                 emit_reload_gpr_cache(ctx.builder, ctx.core_ptr, vars);
             }
-            ctx.builder.ins().jump(next_block, &[]);
+            if crate::jitv2::cop0::writes_tlb(ctx.raw) {
+                // The write may have mapped this very code elsewhere, unless
+                // it runs in kseg0 or kseg1 (0x80000000..0xBFFFFFFF).
+                let top = ctx.builder.ins().ushr_imm_u(expected_next, 30);
+                let unmapped = ctx.builder.ins().icmp_imm_s(IntCC::Equal, top, 0x3_FFFF_FFFE);
+                let mapped_block = ctx.builder.create_block();
+                ctx.builder.ins().brif(unmapped, next_block, &[], mapped_block, &[]);
+                ctx.builder.switch_to_block(mapped_block);
+                ctx.builder.seal_block(mapped_block);
+                let s = ctx.builder.ins().iconst(ir::types::I32, EXEC_COMPLETE as i64);
+                ctx.builder.ins().return_(&[s]);
+            } else {
+                ctx.builder.ins().jump(next_block, &[]);
+            }
         }
     }
 }

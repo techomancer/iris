@@ -101,6 +101,7 @@ The MIPS JIT (`iris-cpu/src/jitv2/`): design, Cranelift codegen, delay slots, in
 | [gpr0-was-loaded-from-memory.md](jitv2/gpr0-was-loaded-from-memory.md) | rule | `$zero` was being loaded from memory, 79 times in one region |
 | [inlined-slot-pc-bd-bracket.md](jitv2/inlined-slot-pc-bd-bracket.md) | rule | The inlined delay slot's `core.pc` / `in_delay_slot` bracket |
 | [cache-index-ops-stay-in-a-region.md](jitv2/cache-index-ops-stay-in-a-region.md) | rule | Index CACHE operations on the primaries stay in a region and are skipped where they do nothing; the I one must still end it when the page changed |
+| [tlb-writes-stay-in-a-region.md](jitv2/tlb-writes-stay-in-a-region.md) | rule | TLBP/TLBWR/TLBWI stay in a region as fallback heads; behind a write the region goes on only in kseg0/kseg1; `probe` asks the vmap first |
 | [instructions-jitv2-still-interprets.md](jitv2/instructions-jitv2-still-interprets.md) | history | What jitv2 still interprets, and which of it is worth compiling |
 | [gpr-cache.md](jitv2/gpr-cache.md) | rule | Guest registers are cached in host registers only inside loops, and written through: the rule for callouts, the load/store join, suite and IRIX measurements, what was dropped, and compile time as the bigger lever |
 | [cause-reads-the-lines-not-the-latch.md](jitv2/cause-reads-the-lines-not-the-latch.md) | rule | A Cause read takes IP2..IP7 from `hot.interrupts`: compiled code never merges a line that dropped, and IRIX on the O2 hung in its CRIME dispatcher rereading it |

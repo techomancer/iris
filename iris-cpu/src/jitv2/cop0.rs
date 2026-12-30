@@ -88,6 +88,13 @@ pub fn writes_cp0_status(raw: u32) -> bool {
     (rs == RS_MTC0 || rs == RS_DMTC0) && ((raw >> 11) & 0x1F) == CP0_STATUS
 }
 
+/// Whether `raw` writes a TLB entry. It may map the running code elsewhere,
+/// so codegen goes on after it only at an unmapped address and returns to
+/// the dispatcher otherwise.
+pub fn writes_tlb(raw: u32) -> bool {
+    (raw >> 26) & 0x3F == OP_COP0 && (raw >> 21) & 0x1F == RS_TLB && matches!(raw & 0x3F, FUNCT_TLBWR | FUNCT_TLBWI)
+}
+
 /// Whether this `OP_COP0` word may stay inside a compiled region as an
 /// interpreter-fallback head rather than ending it.
 ///
@@ -133,11 +140,13 @@ pub fn stays_in_region(raw: u32) -> bool {
             }
             MTC0_SAFE_REGS.contains(&rd)
         }
-        // Everything else under this `rs` is a TLB op (TLBR/TLBWI/TLBWR/TLBP
-        // — out of scope: complex semantics, rare, and a subtle bug there
-        // corrupts memory in an unrelated address space minutes later) or
-        // WAIT (the idle loop, owned elsewhere).
-        RS_TLB => funct == FUNCT_ERET,
+        // The probe and the two writes run in the refill handler of every
+        // guest, millions of times a minute, so ending on them costs. TLBP
+        // writes Index alone. A write is followed by the rest of the region
+        // only where it cannot have moved the code itself ([`writes_tlb`]).
+        // TLBR loads EntryHi, and so the ASID, and is rare; WAIT is the
+        // idle loop, owned elsewhere.
+        RS_TLB => matches!(funct, FUNCT_ERET | FUNCT_TLBP | FUNCT_TLBWR | FUNCT_TLBWI),
         // CFC0/CTC0/BC0 and every unassigned `rs` raise Reserved Instruction.
         // A fallback head would deliver that correctly, but an instruction
         // whose only outcome is an exception is not worth compiling through:
@@ -172,11 +181,13 @@ mod tests {
     }
 
     #[test]
-    fn tlb_ops_are_never_admitted_but_eret_is() {
-        for funct in [FUNCT_TLBR, FUNCT_TLBWI, FUNCT_TLBWR, FUNCT_TLBP] {
-            assert!(!stays_in_region(cop0(RS_TLB, 0, funct)), "funct={funct:#x}");
+    fn the_refill_handlers_tlb_ops_are_admitted() {
+        for funct in [FUNCT_TLBWI, FUNCT_TLBWR, FUNCT_TLBP, FUNCT_ERET] {
+            assert!(stays_in_region(cop0(RS_TLB, 0, funct)), "funct={funct:#x}");
         }
-        assert!(stays_in_region(cop0(RS_TLB, 0, FUNCT_ERET)));
+        assert!(!stays_in_region(cop0(RS_TLB, 0, FUNCT_TLBR)));
+        assert!(writes_tlb(cop0(RS_TLB, 0, FUNCT_TLBWR)) && writes_tlb(cop0(RS_TLB, 0, FUNCT_TLBWI)));
+        assert!(!writes_tlb(cop0(RS_TLB, 0, FUNCT_TLBP)));
     }
 
     #[test]

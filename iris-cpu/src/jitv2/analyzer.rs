@@ -1473,6 +1473,9 @@ mod tests {
             ("dmfc0 t1, Status",  r_type(OP_COP0, RS_DMFC0, 9, 12, 0, 0)),
             ("mtc0 t1, Compare",  r_type(OP_COP0, RS_MTC0, 9, 11, 0, 0)),
             ("mtc0 t1, Status",   r_type(OP_COP0, RS_MTC0, 9, 12, 0, 0)),
+            ("tlbp",              (OP_COP0 << 26) | (RS_TLB << 21) | FUNCT_TLBP),
+            ("tlbwr",             (OP_COP0 << 26) | (RS_TLB << 21) | FUNCT_TLBWR),
+            ("tlbwi",             (OP_COP0 << 26) | (RS_TLB << 21) | FUNCT_TLBWI),
             ("eret",              (OP_COP0 << 26) | (RS_TLB << 21) | FUNCT_ERET),
         ] {
             let page = cop0_then_work_page(word);
@@ -1496,9 +1499,8 @@ mod tests {
             // Cause: its IP0/IP1 software-interrupt bits are invisible to the
             // compiled preamble's `hot.interrupts` sample.
             ("mtc0 t1, Cause", r_type(OP_COP0, RS_MTC0, 9, 13, 0, 0)),
-            ("tlbwi",  (OP_COP0 << 26) | (RS_TLB << 21) | FUNCT_TLBWI),
-            ("tlbwr",  (OP_COP0 << 26) | (RS_TLB << 21) | FUNCT_TLBWR),
-            ("tlbp",   (OP_COP0 << 26) | (RS_TLB << 21) | FUNCT_TLBP),
+            // TLBR loads EntryHi, and with it the ASID.
+            ("tlbr",   (OP_COP0 << 26) | (RS_TLB << 21) | FUNCT_TLBR),
         ] {
             let page = cop0_then_work_page(word);
             let mut a = Analyzer::new();

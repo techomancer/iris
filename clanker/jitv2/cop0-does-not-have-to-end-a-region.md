@@ -70,7 +70,8 @@ Deliberately excluded, each for its own reason:
   IP bits that never reach `hot.interrupts` — the two **software** interrupts
   IP0/IP1, writable only by `MTC0 Cause`. Compiling through it would let a
   region run arbitrarily far past an interrupt the interpreter delivers at once.
-- **TLB ops** (TLBR/TLBWI/TLBWR/TLBP) — complex, rare, and a subtle bug there
+- **TLB ops** (TLBR; since 2026-12-30 TLBP, TLBWR and TLBWI stay in, see
+  [tlb-writes-stay-in-a-region.md](tlb-writes-stay-in-a-region.md)) — complex, rare, and a subtle bug there
   corrupts memory in an unrelated address space minutes later.
 - **EntryHi (10) / Config (16)** — safe but worthless; no hot-path site writes them.
 - **CFC0/CTC0/BC0** — only outcome is Reserved Instruction; an instruction
