@@ -844,7 +844,14 @@ EEROM says so: bit 15 is the MC's byte order (1 = little) and bit 10 the
 R4400's (1 = big), so `0xfbff` is little-endian and `0x7fff` big-endian. iris
 keeps the EEROM in `<nvram>.cpu-eerom`, creates it big-endian, and reads it at
 power-on and at a `WR_ST` restart, which is how a program switches the byte
-order. Delete the file to go back to big-endian.
+order. Other CPUs ignore those bits and always run big-endian.
+
+The built-in Indy PROM is a big-endian program. Started little-endian, it sets both
+bits back and restarts, so a little-endian system needs a PROM of its own.
+
+The file holds the whole chip, so anything a program writes there now survives a
+restart. Delete it to go back to big-endian; that resets every other word of the
+chip to its default too.
 
 A little-endian CPU sees the same bits in each doubleword of memory: the byte a
 big-endian CPU reads at A is at A xor 7, a halfword at A xor 6, a word at A xor
