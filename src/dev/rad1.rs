@@ -803,7 +803,10 @@ impl Inner {
     /// not the host has a sound device at that moment, and follows one
     /// that appears later.
     pub fn enable_output(&self, audio: AudioConfig) {
-        *self.mic.lock() = Some(Microphone::new(audio.host_input()));
+        // The digital card has no analog input to record into.
+        if self.heard == CH_OUT {
+            *self.mic.lock() = Some(Microphone::new(audio.host_input()));
+        }
         *self.audio_cfg.lock() = Some(audio);
         let mut s = self.state.lock();
         self.arm_audio(&mut s);
