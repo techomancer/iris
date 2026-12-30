@@ -1949,6 +1949,16 @@ pub struct AudioConfig {
 }
 
 impl AudioConfig {
+    /// What the analog input records from the host: `input`, or silence when
+    /// unset or when sound goes to no host system (`null`, a WAV file), so a
+    /// headless run never opens the host's microphone.
+    pub fn host_input(&self) -> &str {
+        match &self.input {
+            Some(i) if self.host != AudioHost::Null && self.file.is_none() => i,
+            _ => crate::audio_input::OFF,
+        }
+    }
+
     /// The older fixed host buffer, in stereo frames, as the milliseconds the
     /// host device should buffer. The stream is 48 kHz, so a frame is 1/48 ms,
     /// rounded up so the buffer is never asked to be smaller than it was. An
