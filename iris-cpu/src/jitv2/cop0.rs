@@ -88,6 +88,14 @@ pub fn writes_cp0_status(raw: u32) -> bool {
     (rs == RS_MTC0 || rs == RS_DMTC0) && ((raw >> 11) & 0x1F) == CP0_STATUS
 }
 
+/// Whether this `OP_COP0` word writes a GPR: `mfc0`/`dmfc0` write `rt`,
+/// and no other admitted word writes any register. Codegen reloads only
+/// that one cached variable after such a head, because the interpreter
+/// step can have written nothing else the GPR cache holds.
+pub fn writes_rt(raw: u32) -> bool {
+    (raw >> 26) & 0x3F == OP_COP0 && matches!((raw >> 21) & 0x1F, RS_MFC0 | RS_DMFC0)
+}
+
 /// Whether `raw` writes a TLB entry. It may map the running code elsewhere,
 /// so codegen goes on after it only at an unmapped address and returns to
 /// the dispatcher otherwise.
@@ -169,6 +177,17 @@ mod tests {
             assert!(stays_in_region(cop0(RS_MFC0, rd, 0)), "mfc0 rd={rd}");
             assert!(stays_in_region(cop0(RS_DMFC0, rd, 0)), "dmfc0 rd={rd}");
         }
+    }
+
+    #[test]
+    fn the_reads_are_the_only_admitted_rt_writers() {
+        // Codegen reloads one cached register after a head that writes it;
+        // every other admitted word must write no GPR (test helper `cop0`
+        // leaves rt=0, so set it by hand for the reads).
+        let rt = |rs: u32| (OP_COP0 << 26) | (rs << 21) | (8 << 16);
+        assert!(writes_rt(rt(RS_MFC0)) && writes_rt(rt(RS_DMFC0)));
+        assert!(!writes_rt(rt(RS_MTC0)) && !writes_rt(rt(RS_TLB)));
+        assert!(!writes_rt(0));
     }
 
     #[test]
