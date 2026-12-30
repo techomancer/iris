@@ -553,6 +553,18 @@ fn emit_reload_gpr_cache(builder: &mut FunctionBuilder, core_ptr: Value, vars: &
     }
 }
 
+/// Reload one cached register after an interpreter-fallback head that
+/// writes only it (`ll`/`sc` family, `mfc0`/`dmfc0`): every other cached
+/// variable still matches memory (the cache is write-through), so
+/// reloading it would be dead loads the allocator must keep live across.
+fn emit_reload_gpr_one(builder: &mut FunctionBuilder, core_ptr: Value, vars: &GprVars, reg: u32) {
+    if let Some(var) = vars[reg as usize] {
+        let value = builder.ins().load(ir::types::I64, MemFlagsData::trusted(), core_ptr,
+            ir::immediates::Offset32::new(core_offset_of_gpr(reg)));
+        builder.def_var(var, value);
+    }
+}
+
 /// Delete GPR-slot loads whose value nothing uses, and return how many.
 ///
 /// `emit_reload_gpr_cache` loads every cached register (at each entry stub
@@ -3453,10 +3465,24 @@ fn emit_interp_fallback_head(
         None => {
             let next_block = *block_for_word.get(&(word + 1))
                 .expect("fallback fallthrough_exit is None -> analyzer guarantees the successor is in-region");
-            // The interpreter ran an arbitrary instruction against
-            // `MipsCore`: every cached GPR may be stale.
+            // The interpreter ran one instruction against `MipsCore`.
+            // A generic fallback head may have written any GPR, so every
+            // cached GPR may be stale. The admitted families write less:
+            // the atomics and `mfc0`/`dmfc0` write only `rt`, and the
+            // remaining COP0 words and `cache` write no GPR at all (the
+            // cache is write-through, so their variables still match
+            // memory). Reload only what the head can have written.
             if let Some(vars) = ctx.gpr_cache {
-                emit_reload_gpr_cache(ctx.builder, ctx.core_ptr, vars);
+                let raw = ctx.raw;
+                if !crate::jitv2::analyzer::fallback_enabled()
+                    && (crate::jitv2::atomics::stays_in_region(raw) || crate::jitv2::cop0::writes_rt(raw))
+                {
+                    emit_reload_gpr_one(ctx.builder, ctx.core_ptr, vars, (raw >> 16) & 0x1F);
+                } else if crate::jitv2::analyzer::fallback_enabled()
+                    || !(crate::jitv2::cop0::stays_in_region(raw) || crate::jitv2::cacheop::stays_in_region(raw))
+                {
+                    emit_reload_gpr_cache(ctx.builder, ctx.core_ptr, vars);
+                }
             }
             if crate::jitv2::cop0::writes_tlb(ctx.raw) {
                 // The write may have mapped this very code elsewhere, unless
