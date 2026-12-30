@@ -1210,14 +1210,16 @@ fn a_status_wait_loop_outlasts_an_engine_held_off_the_processor() {
     for i in 0..1000u32 {
         assert_eq!(re.write32((0x1500_0000 + FG) as u64, i), BUS_OK);
     }
-    assert_eq!(re.status_wait(), RE_STATUS_POLL_WAIT, "the first poll after a write waits briefly");
+    let looping = |re: &CrimeRe| re.polled_busy.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(!looping(&re), "the first poll after a write waits briefly");
     assert_ne!(status(&re), RE_STATUS_IDLE, "nothing has run yet");
-    assert_eq!(re.status_wait(), RE_STATUS_LOOP_WAIT, "a second poll is a waiting loop");
+    assert!(looping(&re), "a second poll is a waiting loop");
     assert_eq!(re.write32((0x1500_0000 + FG) as u64, 1000), BUS_OK);
-    assert_eq!(re.status_wait(), RE_STATUS_POLL_WAIT, "a write ends the loop");
+    assert!(!looping(&re), "a write ends the loop");
     assert_ne!(status(&re), RE_STATUS_IDLE);
     // The engine's thread starts 200 ms from now. 256 polls of the
-    // first wait alone give up after about 26 ms.
+    // first wait alone give up after about 26 ms; in a loop each takes
+    // RE_STATUS_RETRIES retries.
     let late = re.clone();
     let starter = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -1229,24 +1231,25 @@ fn a_status_wait_loop_outlasts_an_engine_held_off_the_processor() {
     assert_eq!(re.read32((0x1500_0000 + FG) as u64).data, 1000);
 }
 
-/// A read in a waiting loop answers the bus busy every little while, so the
-/// CPU takes its interrupts, and in all waits as long as it did.
+/// A read in a waiting loop answers the bus busy, so the CPU takes its
+/// interrupts between retries, and after a bounded number of them busy.
 #[test]
 fn a_waiting_status_read_lets_the_cpu_go_now_and_then() {
     let re = CrimeRe::new(Arc::new(O2Memory::single(32 << 20)));
     let read = || re.read32((0x1500_0000 + STATUS) as u64);
     assert_eq!(re.write32((0x1500_0000 + FG) as u64, 1), BUS_OK);
     // The engine has no thread: it never gets done.
-    assert_eq!(read().status, BUS_OK, "the first poll does not go on");
-    // A busy host can stretch a slice over a whole wait, so one of a few
-    // waits has to come in slices, and every one has to last.
-    let sliced = (0..20).any(|_| {
-        let began = std::time::Instant::now();
+    let first = read();
+    assert_eq!(first.status, BUS_OK, "the first poll does not go on");
+    assert_ne!(first.data, RE_STATUS_IDLE);
+    for _ in 0..3 {
         let busy = std::iter::repeat_with(read).take_while(|r| r.status == BUS_BUSY).count();
-        assert!(began.elapsed() >= RE_STATUS_LOOP_WAIT);
-        busy >= 2
-    });
-    assert!(sliced);
+        assert_eq!(busy, RE_STATUS_RETRIES as usize);
+    }
+    // A write starts the count again: its first poll answers at once.
+    assert_eq!(re.write32((0x1500_0000 + FG) as u64, 2), BUS_OK);
+    assert_eq!(read().status, BUS_OK);
+    assert_eq!(read().status, BUS_BUSY);
 }
 
 /// The O2's PROM clears the bottom 32 KB of memory with the MTE, reads
