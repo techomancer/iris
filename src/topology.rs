@@ -585,6 +585,7 @@ impl DevicePlacement {
             let own: &[&str] = match &d.device {
                 DeviceModel::Nvme(_) => &["nvme"],
                 DeviceModel::Ice1724 => &["ice1724"],
+                DeviceModel::RadCard => &["rad1"],
                 DeviceModel::Qla2200 => &["scsi"],
                 DeviceModel::Ultra64 => &["ultra"],
                 DeviceModel::Board(b) => match b.model {

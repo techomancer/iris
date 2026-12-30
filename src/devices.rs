@@ -10,6 +10,7 @@ use crate::dev::serial_dev::{SerialDeviceConfig, SerialKind};
 use crate::config::{AudioConfig, AudioDevice, CameraDevice, GraphicsBoard, MachineConfig, NetDevice, NvmeConfig, ScsiDeviceConfig, ScsiKind, Virtio9pConfig, VirtioSerialConfig};
 use crate::dev::ng1::vc2_timings::NewportResolution;
 use crate::dev::ice1724::{Ice1724, Variant};
+use crate::dev::rad1::Rad1;
 use crate::dev::isp2200::{card::Loop, Isp2200};
 use crate::dev::nvme::Nvme;
 use crate::hptimer::TimerManager;
@@ -35,6 +36,8 @@ pub enum DeviceModel {
     /// A DEC 21154 PCI-to-PCI bridge in a slot, with one slot behind it.
     PciBridge,
     Ice1724,
+    /// The RAD digital audio card: ADAT and AES3, no analog side.
+    RadCard,
     Qla2200,
     /// The N64 development board.
     Ultra64,
@@ -144,6 +147,13 @@ pub const DEVICE_TYPES: &[DeviceTypeSpec] = &[
     // One slot behind it, device 0, where iris has always put a card.
     DeviceTypeSpec { name: "pci_bridge", family: DeviceFamily::Pci, keys: &[], parse: |_, _| Ok(DeviceModel::PciBridge), slots: Some(|_, at, s| pci_bus_slots(s, &at.pci(0).to_string(), "pci bridge", &[(0, MachineSlotKind::PCI_SLOT, None)])) },
     DeviceTypeSpec { name: "ice1724", family: DeviceFamily::Pci, keys: &[], parse: |_, _| Ok(DeviceModel::Ice1724), slots: Some(|_, at, s| open_slot(s, &format!("{at}/audio"), &[DeviceFamily::Audio], &[])) },
+    DeviceTypeSpec {
+        name: "rad",
+        family: DeviceFamily::Pci,
+        keys: &[],
+        parse: |_, _| Ok(DeviceModel::RadCard),
+        slots: Some(|_, at, s| open_slot(s, &format!("{at}/aes"), &[DeviceFamily::Audio], &[])),
+    },
     DeviceTypeSpec { name: "qla2200", family: DeviceFamily::Pci, keys: &[], parse: |_, _| Ok(DeviceModel::Qla2200), slots: Some(|_, at, s| loop_slots(s, at)) },
     DeviceTypeSpec { name: "nvme", family: DeviceFamily::Pci, keys: &["path", "overlay", "write_cache"], parse: nvme, slots: None },
     DeviceTypeSpec { name: "ultra64", family: DeviceFamily::Gio, keys: &[], parse: |_, _| Ok(DeviceModel::Ultra64), slots: None },
@@ -251,6 +261,7 @@ impl DeviceModel {
             DeviceModel::AnalogAv => crate::dev::mace_video::NAME,
             DeviceModel::PciBridge => "pci_bridge",
             DeviceModel::Ice1724 => "ice1724",
+            DeviceModel::RadCard => "rad",
             DeviceModel::Qla2200 => "qla2200",
             DeviceModel::Ultra64 => "ultra64",
             DeviceModel::TestDevice(_) => "test_device",
@@ -322,7 +333,7 @@ impl DeviceModel {
             DeviceModel::Net(d) => changed(d, keys),
             DeviceModel::Camera(d) => changed(d, keys),
             DeviceModel::Audio(d) => changed(d, keys),
-            DeviceModel::XioBoard(_) | DeviceModel::PersonalVideo | DeviceModel::AnalogAv | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty | DeviceModel::Keyboard => toml::Table::new(),
+            DeviceModel::XioBoard(_) | DeviceModel::PersonalVideo | DeviceModel::AnalogAv | DeviceModel::PciBridge | DeviceModel::Ice1724 | DeviceModel::RadCard | DeviceModel::Qla2200 | DeviceModel::Ultra64 | DeviceModel::Empty | DeviceModel::Keyboard => toml::Table::new(),
         }
     }
 }
@@ -406,7 +417,7 @@ impl ConfiguredDevice {
 
 /// Said at startup and by `--validate` when an audio card is placed with
 /// `no_audio` set: the guest sees the card and nothing is played.
-pub(crate) const AUDIO_WITH_NO_AUDIO: &str = "an ice1724 card is placed but no_audio is set: the card plays to nowhere";
+pub(crate) const AUDIO_WITH_NO_AUDIO: &str = "an audio card is placed but no_audio is set: the card plays to nowhere";
 
 /// An NVMe card at its slot.
 pub struct NvmeCard {
@@ -429,6 +440,7 @@ pub struct AttachedCards {
     pub fibre: Vec<FibreCard>,
     pub virtio: Vec<(MachineSlotPath, Arc<VirtioPci>)>,
     pub audio: Vec<(MachineSlotPath, Arc<Ice1724>)>,
+    pub rad: Vec<(MachineSlotPath, Arc<Rad1>)>,
 }
 
 impl AttachedCards {
@@ -436,11 +448,11 @@ impl AttachedCards {
         let audio = self.audio.iter().map(|(_, a)| a.clone() as Arc<dyn crate::traits::Device>);
         let fibre = self.fibre.iter().map(|f| f.fc.clone() as Arc<dyn crate::traits::Device>);
         let nvme = self.nvme.iter().map(|c| c.nvme.clone() as Arc<dyn crate::traits::Device>);
-        self.virtio.iter().map(|(_, v)| v.clone() as Arc<dyn crate::traits::Device>).chain(audio).chain(fibre).chain(nvme)
+        self.virtio.iter().map(|(_, v)| v.clone() as Arc<dyn crate::traits::Device>).chain(audio).chain(self.rad.iter().map(|(_, r)| r.clone() as Arc<dyn crate::traits::Device>)).chain(fibre).chain(nvme)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.nvme.is_empty() && self.fibre.is_empty() && self.virtio.is_empty() && self.audio.is_empty()
+        self.nvme.is_empty() && self.fibre.is_empty() && self.virtio.is_empty() && self.audio.is_empty() && self.rad.is_empty()
     }
 
     pub fn power_on(&self) {
@@ -450,6 +462,9 @@ impl AttachedCards {
         for (_, a) in &self.audio {
             a.reset();
         }
+        for (_, r) in &self.rad {
+            r.reset();
+        }
     }
 
     /// The type and slot of each card, for a snapshot's manifest.
@@ -457,7 +472,7 @@ impl AttachedCards {
         let nvme = self.nvme.iter().map(|c| ("nvme".to_string(), c.at.clone()));
         let virtio = self.virtio.iter().map(|(at, v)| (if v.core().device_id() == crate::dev::virtio::console::DEVICE_ID { "virtio_serial" } else { "virtio_9p" }.to_string(), at.clone()));
         let fibre = self.fibre.iter().map(|f| ("qla2200".to_string(), f.at.clone()));
-        nvme.chain(virtio).chain(fibre).chain(self.audio.iter().map(|(at, _)| ("ice1724".to_string(), at.clone()))).collect()
+        nvme.chain(virtio).chain(fibre).chain(self.audio.iter().map(|(at, _)| ("ice1724".to_string(), at.clone()))).chain(self.rad.iter().map(|(at, _)| ("rad".to_string(), at.clone()))).collect()
     }
 
     /// The NVMe cards' and the Fibre Channel loops' disks, by the card's slot.
@@ -495,6 +510,9 @@ impl AttachedCards {
         for (at, a) in &self.audio {
             t.insert(at.to_string(), a.save_state());
         }
+        for (at, r) in &self.rad {
+            t.insert(at.to_string(), r.save_state());
+        }
         toml::Value::Table(t)
     }
 
@@ -513,6 +531,9 @@ impl AttachedCards {
         }
         for (at, d) in &self.audio {
             d.load_state(state(at)?).map_err(|e| format!("ice1724 at {at}: {e}"))?;
+        }
+        for (at, r) in &self.rad {
+            r.load_state(state(at)?).map_err(|e| format!("rad at {at}: {e}"))?;
         }
         Ok(())
     }
@@ -562,6 +583,17 @@ pub fn build_cards(&mut self, cfg: &MachineConfig, timers: &Arc<TimerManager>) -
                 card.register_locks();
                 eprintln!("iris: ICE1724 at {at}");
                 out.audio.push((at.clone(), card));
+            }
+            DeviceModel::RadCard => {
+                // MACE passes bytes in address order; the other bridges swap words themselves.
+                let card = Arc::new(Rad1::digital(timers, profile == crate::config::MachineProfile::O2Ip32));
+                if !cfg.no_audio {
+                    card.enable_output(AudioConfig::at_port(self.port(&format!("{at}/aes")).map(|p| &p.1.device)));
+                }
+                bus.attach(slot, card.clone());
+                card.register_locks();
+                eprintln!("iris: RAD digital audio at {at}");
+                out.rad.push((at.clone(), card));
             }
             DeviceModel::Qla2200 => {
                 if !out.fibre.is_empty() {
