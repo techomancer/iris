@@ -355,7 +355,7 @@ impl InstrKind {
             // ENABLED table defaults them on, which is what makes
             // `j2 cop0 off` able to switch the behaviour back off on a live
             // boot to bisect a divergence.
-            | Mfc0 | Dmfc0 | Mtc0 | Dmtc0 | Eret
+            | Mfc0 | Dmfc0 | Mtc0 | Dmtc0 | Eret | Tlbp | Tlbwr | Tlbwi
             // LL/SC likewise: interpreter-fallback heads in a region
             // (`jitv2::atomics`, R10000 JIT only), listed so the ENABLED table
             // defaults them on and `j2 loadstore off` can switch them back off.

@@ -46,6 +46,42 @@ mod tests {
         }).unwrap().join().unwrap();
     }
 
+    /// The probe's way through the map answers as comparing every entry does,
+    /// with duplicates, large and odd pages, global entries and both address
+    /// sizes, from a fresh TLB on.
+    #[test]
+    fn a_probe_by_the_map_matches_a_walk_of_every_entry() {
+        std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+            let mut seed = 0x0dd_ba11_cafe_f00du64;
+            let mut rnd = |n: u64| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed >> 16) % n
+            };
+            for (n, clears, odd) in [(48, false, false), (64, true, false), (64, false, false), (48, false, true)] {
+                let mut tlb = MipsTlb::new(n);
+                tlb.set_conflict_invalidation(clears);
+                let mut hits = 0;
+                for _ in 0..20_000 {
+                    let top = [0, 0, 0xffff_ffff_c000_0000, BASE, 0x0000_00ff_0000_0000][rnd(5) as usize];
+                    let page = top | rnd(24) << 13;
+                    if rnd(3) == 0 {
+                        let mask = if odd && rnd(9) == 0 { 0xa000 } else { [0, 0, 0, 0x6000, 0x1e000][rnd(5) as usize] };
+                        let g = (rnd(4) == 0) as u64;
+                        let lo = (rnd(4096) << 6) | 0x1e | g;
+                        tlb.write(rnd(n as u64) as usize, entry(mask, page | rnd(3), [lo; 2]));
+                    }
+                    let (asid, wide) = (rnd(3) as u8, rnd(2) == 0);
+                    let found = tlb.probe(page, asid, wide);
+                    assert_eq!(found, tlb.probe_all(page, asid, wide), "{page:#x} asid {asid} wide {wide}");
+                    hits += (found & 0x8000_0000 == 0) as u32;
+                }
+                assert!((1000..19_000).contains(&hits), "{hits} hits");
+            }
+        }).unwrap().join().unwrap();
+    }
+
     /// The rule reaches the wired entries (the low indexes the kernel
     /// reserves): a new entry over a wired one removes the wired one.
     #[test]

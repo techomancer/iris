@@ -731,6 +731,36 @@ impl MipsTlb {
         (start, count)
     }
 
+    /// `probe` by comparing every entry, the lowest match first.
+    fn probe_all(&self, virt_addr: u64, asid: u8, is_64bit: bool) -> u32 {
+        for (i, s) in self.shadow.iter().enumerate() {
+            // 1. Check VPN match first (per MIPS R4000 manual flowchart)
+            // Apply same masking logic as translate()
+            // Per MIPS R4000 manual:
+            // - 32-bit mode: Compare highest 7-19 bits (depending on page size) of VA to TLB VPN
+            // - 64-bit mode: Compare highest 15-27 bits (depending on page size) of VA to TLB VPN
+            //   plus R field in bits 63:62
+            let (vcmp, vpn_hi) = if is_64bit {
+                // In 64-bit mode, include R field (bits 63:62) and VPN (bits 39:13)
+                (s.vcmp64, s.vpn_hi64)
+            } else {
+                // In 32-bit mode, only compare VPN in bits 31:13 (and below based on page size)
+                (s.vcmp32, s.vpn_hi32)
+            };
+            if (virt_addr & vcmp) != vpn_hi {
+                continue;
+            }
+
+            // 2. Check Global bit or ASID match (after VPN match per R4000 manual flowchart)
+            if !s.global && s.asid != asid {
+                continue;
+            }
+
+            return i as u32;
+        }
+        0x80000000 // Not found (P bit set)
+    }
+
     /// Unconditionally blank every slot in `[start, start+count)` to VMAP_MISS.
     #[inline]
     fn vmap_clear(&mut self, start: usize, count: usize) {
@@ -1243,32 +1273,24 @@ impl Tlb for MipsTlb {
     }
 
     fn probe(&self, virt_addr: u64, asid: u8, is_64bit: bool) -> u32 {
-        for (i, s) in self.shadow.iter().enumerate() {
-            // 1. Check VPN match first (per MIPS R4000 manual flowchart)
-            // Apply same masking logic as translate()
-            // Per MIPS R4000 manual:
-            // - 32-bit mode: Compare highest 7-19 bits (depending on page size) of VA to TLB VPN
-            // - 64-bit mode: Compare highest 15-27 bits (depending on page size) of VA to TLB VPN
-            //   plus R field in bits 63:62
-            let (vcmp, vpn_hi) = if is_64bit {
-                // In 64-bit mode, include R field (bits 63:62) and VPN (bits 39:13)
-                (s.vcmp64, s.vpn_hi64)
-            } else {
-                // In 32-bit mode, only compare VPN in bits 31:13 (and below based on page size)
-                (s.vcmp32, s.vpn_hi32)
-            };
-            if (virt_addr & vcmp) != vpn_hi {
-                continue;
+        // The map names the one entry that covers this page, or says none
+        // does: only that one can match. Several entries, slot 0 (which the
+        // zeroed entries cover without a claim) and odd page masks take the
+        // walk.
+        let slot = (virt_addr as u32 >> 13) as usize;
+        let named = self.vmap[slot];
+        if slot != 0 && !self.irregular_mask {
+            if named == VMAP_MISS {
+                return 0x80000000;
             }
-
-            // 2. Check Global bit or ASID match (after VPN match per R4000 manual flowchart)
-            if !s.global && s.asid != asid {
-                continue;
+            if named & VMAP_MULTI == 0 {
+                let s = &self.shadow[named as usize];
+                let (vcmp, vpn_hi) = if is_64bit { (s.vcmp64, s.vpn_hi64) } else { (s.vcmp32, s.vpn_hi32) };
+                let hit = virt_addr & vcmp == vpn_hi && (s.global || s.asid == asid);
+                return if hit { named as u32 } else { 0x80000000 };
             }
-
-            return i as u32;
         }
-        0x80000000 // Not found (P bit set)
+        self.probe_all(virt_addr, asid, is_64bit)
     }
 
     /// The live size for this CPU model (48 on R4400/R5000, 64 on R10000),
