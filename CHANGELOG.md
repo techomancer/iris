@@ -17,6 +17,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 - Memory reused for data after holding code no longer stalls the JIT for up to a minute and several GB.
 - With `jitv2`, IRIX no longer hangs with a busy CPU after an interrupt that ends while it is being handled; seen on the O2 when a video program quit.
+- Octane: IRIX no longer reports "RAD UST not incrementing" at some boots.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
 - macOS: virtual cameras that give only BGRA pictures work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
 - macOS: every machine's display refreshes at its own rate again; a 60 Hz one ran at about 52 Hz, and double-buffered programs with it.
