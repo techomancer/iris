@@ -26,8 +26,9 @@
 //!   something looks (a position or status read, a status completion) and,
 //!   while the analog output runs with host audio enabled, by a 10 ms timer,
 //!   so the output reaches the host steadily. The timers are the machine's
-//!   `hptimer`, armed by `Device::start` and removed by `Device::stop`. An input ring is filled with
-//!   silence: host audio input is not connected.
+//!   `hptimer`, armed by `Device::start` and removed by `Device::stop`. The analog
+//!   input records what the `audio` entry's `input` names, else silence
+//!   (`audio_input`); the digital inputs are not connected.
 //! * Output plays as the model's mixer does: each ring frame is two
 //!   little-endian words, left then right, each a 24-bit signed sample in
 //!   bits \[23:0\]; the host sample is bits \[23:8\]. The channel order and the
@@ -77,6 +78,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use parking_lot::Mutex;
 use std::time::Instant;
 
+use crate::audio_input::{self, Microphone};
 use crate::config::AudioConfig;
 use crate::dev::audio_dump::AudioDump;
 use crate::dev::host_pcm::{CardClock, Sink, PCM_CHANNELS};
@@ -650,6 +652,8 @@ pub struct Inner {
     /// The `audio` settings once host output is enabled; `None` (tests,
     /// `no_audio`) keeps the output channel running silently.
     audio_cfg: Mutex<Option<AudioConfig>>,
+    /// The host's sound for the analog input; none until `enable_output`.
+    mic: Mutex<Option<Microphone>>,
     sink: Mutex<Option<Sink>>,
     /// What the analog channels moved and skipped (`audio status`).
     meter: Arc<Meter>,
@@ -698,6 +702,7 @@ impl Inner {
             pump: Timer::new(tm, &me, |i: &Inner, due| i.pump_tick(due)),
             audio_cfg: Mutex::new(None),
             sink: Mutex::new(None),
+            mic: Mutex::new(None),
             meter: Meter::new(if ust_free_running { "RAD1 (MediaIO)" } else { "RAD1" }, &["analog in", "analog out"]),
             open_host: open_host_output,
             host_full: AtomicBool::new(false),
@@ -720,6 +725,7 @@ impl Inner {
     /// not the host has a sound device at that moment, and follows one
     /// that appears later.
     pub fn enable_output(&self, audio: AudioConfig) {
+        *self.mic.lock() = Some(Microphone::new(audio.input.as_deref().unwrap_or(audio_input::OFF)));
         *self.audio_cfg.lock() = Some(audio);
         let mut s = self.state.lock();
         self.arm_audio(&mut s);
@@ -1338,19 +1344,24 @@ impl Inner {
             // Stop where the sample clock has got to.
             self.sync_chan(s, idx, now);
             s.chan[idx].running = false;
+            if idx == CH_IN {
+                if let Some(mic) = self.mic.lock().as_mut() {
+                    mic.close();
+                }
+            }
         }
     }
 
     /// Move frames between the ring and the host, wrapping at the ring's end.
     /// Output frames are decoded and played (or dropped with no sink); input
-    /// frames are silence.
+    /// frames are what the host records, or silence.
     fn chan_move(&self, s: &mut State, idx: usize, mut frames: u64) -> bool {
         let info = &CHAN_INFO[idx];
         let Some(dma) = self.pci.dma() else { return false };
         // A position read after a long look-away would replay every
         // revolution of the ring it missed, a DMA per chunk on the CPU
         // thread. Past one revolution the ring is left as it was found (an
-        // output ring is only read, an input ring is already silence), so
+        // output ring is only read, an input ring holds older sound), so
         // whole revolutions beyond that are credited without moving
         // anything. The position fields are 14 bits, so the count's
         // truncation to 32 bits loses nothing.
@@ -1381,7 +1392,11 @@ impl Inner {
                 if info.output {
                     dma.dma_read(a, buf).is_ok()
                 } else if idx == CH_IN {
-                    pcm.fill(0); // host input is not connected
+                    let sound = &mut pcm[..n as usize * PCM_CHANNELS];
+                    match self.mic.lock().as_mut() {
+                        Some(mic) => mic.read(s.rate(idx).rounded_hz(), sound),
+                        None => sound.fill(0),
+                    }
                     pcm_to_frames(&pcm[..n as usize * PCM_CHANNELS], buf, ANALOG_WORDS);
                     dma.dma_write(a, buf).is_ok()
                 } else {
@@ -1444,7 +1459,12 @@ impl Inner {
 impl Device for Rad1 {
     fn step(&self, _cycles: u64) {}
     fn start(&self) { self.inner.resume() }
-    fn stop(&self) { self.inner.pause() }
+    fn stop(&self) {
+        self.inner.pause();
+        if let Some(mic) = self.inner.mic.lock().as_mut() {
+            mic.close();
+        }
+    }
     fn is_running(&self) -> bool { self.inner.armed.load(Ordering::SeqCst) }
 
     fn audio_frames(&self) -> Option<u64> {

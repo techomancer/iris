@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 
 use crate::Error;
 use crate::backend::null::Pacer;
-use crate::backend::{Backend, OutputRequest, Render, RenderInfo, StreamHandle};
+use crate::backend::{Backend, Capture, InputRequest, OutputRequest, Render, RenderInfo, StreamHandle};
 use crate::format::{DeviceFormat, MAX_CHANNELS};
 
 /// The device's buffer when the request names no latency. The system's own
@@ -93,9 +93,12 @@ mod sys {
     pub const kAudioObjectSystemObject: AudioObjectID = 1;
     pub const kAudioObjectPropertyScopeGlobal: u32 = code(b"glob");
     pub const kAudioObjectPropertyScopeOutput: u32 = code(b"outp");
+    pub const kAudioObjectPropertyScopeInput: u32 = code(b"inpt");
     pub const kAudioObjectPropertyElementMain: u32 = 0;
     pub const kAudioObjectPropertyName: u32 = code(b"lnam");
     pub const kAudioHardwarePropertyDefaultOutputDevice: u32 = code(b"dOut");
+    pub const kAudioHardwarePropertyDefaultInputDevice: u32 = code(b"dIn ");
+    pub const kAudioHardwarePropertyDevices: u32 = code(b"dev#");
     pub const kAudioHardwarePropertyRunLoop: u32 = code(b"rnlp");
     pub const kAudioDevicePropertyDeviceIsAlive: u32 = code(b"livn");
     pub const kAudioDevicePropertyNominalSampleRate: u32 = code(b"nsrt");
@@ -115,6 +118,9 @@ mod sys {
     pub const kAudioUnitScope_Input: u32 = 1;
     pub const kAudioUnitProperty_StreamFormat: u32 = 8;
     pub const kAudioUnitProperty_SetRenderCallback: u32 = 23;
+    pub const kAudioUnitScope_Output: u32 = 2;
+    pub const kAudioOutputUnitProperty_EnableIO: u32 = 2003;
+    pub const kAudioOutputUnitProperty_SetInputCallback: u32 = 2005;
     pub const kAudioOutputUnitProperty_CurrentDevice: u32 = 2000;
 
     pub const kAudioFormatLinearPCM: u32 = code(b"lpcm");
@@ -280,6 +286,14 @@ mod sys {
             data: *const c_void,
             size: u32,
         ) -> OSStatus;
+        pub fn AudioUnitRender(
+            unit: AudioUnit,
+            flags: *mut u32,
+            stamp: *const AudioTimeStamp,
+            bus: u32,
+            frames: u32,
+            data: *mut AudioBufferList,
+        ) -> OSStatus;
         pub fn AudioOutputUnitStart(unit: AudioUnit) -> OSStatus;
         pub fn AudioOutputUnitStop(unit: AudioUnit) -> OSStatus;
     }
@@ -299,6 +313,10 @@ mod sys {
 }
 
 use sys::{AudioObjectID, AudioUnit, OSStatus};
+
+#[path = "coreaudio_input.rs"]
+mod input;
+pub use input::devices as input_devices;
 
 pub struct CoreAudioBackend;
 
@@ -390,16 +408,17 @@ unsafe fn default_output() -> Result<AudioObjectID, Failure> {
     }
 }
 
-/// The rate the device runs at and how many channels it plays.
-unsafe fn device_format(device: AudioObjectID) -> Result<(f64, usize), Failure> {
+/// The rate the device runs at and how many channels it plays, or records
+/// with the input scope.
+unsafe fn device_format(device: AudioObjectID, scope: u32) -> Result<(f64, usize), Failure> {
     unsafe {
         let rate: f64 =
             get(device, sys::kAudioDevicePropertyNominalSampleRate, sys::kAudioObjectPropertyScopeGlobal, "reading the device's rate")?;
 
-        // The device's output streams, as a list of buffers whose length is
+        // The device's streams, as a list of buffers whose length is
         // only known by asking; each buffer is one stream of some channels.
         let what = "reading the device's channels";
-        let address = address(sys::kAudioDevicePropertyStreamConfiguration, sys::kAudioObjectPropertyScopeOutput);
+        let address = address(sys::kAudioDevicePropertyStreamConfiguration, scope);
         let mut size = 0u32;
         check(what, sys::AudioObjectGetPropertyDataSize(device, &address, 0, null(), &mut size))?;
         // Words, so that the list is aligned.
@@ -662,7 +681,7 @@ impl Session {
             let alive = || get::<u32>(self.device, sys::kAudioDevicePropertyDeviceIsAlive, sys::kAudioObjectPropertyScopeGlobal, "");
             default_output().is_ok_and(|device| device == self.device)
                 && alive().is_ok_and(|alive| alive != 0)
-                && device_format(self.device).is_ok_and(|native| native == self.native)
+                && device_format(self.device, sys::kAudioObjectPropertyScopeOutput).is_ok_and(|native| native == self.native)
         }
     }
 }
@@ -684,7 +703,7 @@ impl Drop for Session {
 unsafe fn open(request: &OutputRequest, feed: *mut Feed, token: &Token) -> Result<Session, Failure> {
     unsafe {
         let device = default_output()?;
-        let native = device_format(device)?;
+        let native = device_format(device, sys::kAudioObjectPropertyScopeOutput)?;
         let (rate, device_channels) = native;
         if !(rate >= 1.0 && rate <= f64::from(u32::MAX)) || device_channels == 0 {
             return Err(Failure { what: "reading the device's format", status: sys::code(b"!fmt") as OSStatus });
@@ -1006,5 +1025,9 @@ impl Backend for CoreAudioBackend {
                 Err(fail("the stream's thread ended before it opened a device"))
             }
         }
+    }
+
+    fn open_input(&self, request: &InputRequest, capture: Box<dyn Capture>) -> Result<Box<dyn StreamHandle>, Error> {
+        input::open(request, capture)
     }
 }

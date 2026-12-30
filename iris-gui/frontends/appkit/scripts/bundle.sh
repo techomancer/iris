@@ -156,6 +156,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSCameraUsageDescription</key><string>Provides the IndyCam video input for SGI Indy emulation (VINO device).</string>
+    <key>NSMicrophoneUsageDescription</key><string>The emulated SGI computer records from the audio input you choose.</string>
 ${APPSTORE_KEYS}
 </dict>
 </plist>

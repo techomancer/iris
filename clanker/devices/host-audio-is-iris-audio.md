@@ -47,3 +47,9 @@ Rules that follow:
 
 `iris-audio/` is a path dependency with a workspace of its own (excluded
 from the root workspace); its own notes are in `iris-audio/CLAUDE.md`.
+- **Input (2026-12-29) is `src/audio_input.rs`**: a chip holds a `Microphone`
+  and calls `read(rate, &mut [i16])` for the frames its ADC made due; that opens
+  the host device on first use and `close()` lets it go when recording stops.
+  `set` turns every live one. macOS only (`iris-audio`'s CoreAudio backend);
+  MACE and RAD1's analog input use it, HAL2 and the ICE1724 do not. The codec's
+  input gain and source select are ignored.

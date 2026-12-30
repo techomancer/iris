@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 use parking_lot::Mutex;
 use crate::clock::Clock;
+use crate::audio_input::{self, Microphone};
 use crate::config::AudioConfig;
 use crate::dev::audio_dump::AudioDump;
 use crate::dev::crime_mem::O2Memory;
@@ -293,6 +294,8 @@ pub struct MaceAudio {
     st: Mutex<State>,
     player: Mutex<Player>,
     config: Mutex<Option<AudioConfig>>,
+    /// The host's sound for the input; none until `enable_output`.
+    mic: Mutex<Option<Microphone>>,
     /// For the trace: non-zero sample pairs each output played, and when
     /// that was last reported.
     heard: [AtomicU64; 2],
@@ -317,6 +320,7 @@ impl MaceAudio {
             st: Mutex::new(State::new()),
             player: Mutex::new(Player::default()),
             config: Mutex::new(None),
+            mic: Mutex::new(None),
             heard: [AtomicU64::new(0), AtomicU64::new(0)],
             gaps: [AtomicU64::new(0), AtomicU64::new(0)],
             gap_items: [AtomicU64::new(0), AtomicU64::new(0)],
@@ -326,9 +330,10 @@ impl MaceAudio {
         }
     }
 
-    /// Play through the host with `audio`'s settings. Without this (tests,
+    /// Play and record through the host with `audio`'s settings. Without this (tests,
     /// `no_audio`) the channels still run and count, silently.
     pub fn enable_output(&self, audio: AudioConfig) {
+        *self.mic.lock() = Some(Microphone::new(audio.input.as_deref().unwrap_or(audio_input::OFF)));
         *self.config.lock() = Some(audio);
     }
 
@@ -488,16 +493,21 @@ impl MaceAudio {
         let mut pcm: [Vec<(i16, i16)>; 2] = [Vec::new(), Vec::new()];
         let mut rates = [0u32; 2];
         let ram = &*io.ram;
-        // The input: no host capture yet, so the ADC delivers silence at its
-        // rate, as a quiet microphone would. A recording program (amesh)
-        // then sees its ring fill instead of waiting for ever.
+        // The input: what the host records, or silence, at the ADC's rate
+        // either way. A recording program (amesh) sees its ring fill instead
+        // of waiting for ever.
+        let mut mic = self.mic.lock();
         match st.adc_rate() {
             Some(rate) if st.ch[0].running() => {
                 let c = &mut st.ch[0];
                 let (due, stale) = c.due(now, rate);
                 self.meter.skipped(0, Skip::Stale, stale);
                 let mut moved = 0;
-                for _ in 0..due {
+                let mut sound = vec![0i16; due as usize * 2];
+                if let Some(mic) = mic.as_mut() {
+                    mic.read(rate, &mut sound);
+                }
+                for pair in sound.chunks_exact(2) {
                     let next = (c.wptr + BLOCK) & PTR_MASK;
                     if c.sub == 0 && next == c.rptr {
                         break; // full: the engine never fills the last slot
@@ -506,8 +516,9 @@ impl MaceAudio {
                     let addr = io.ring_base | c.wptr | c.sub * 8;
                     if let Some(o) = ram.dma_offset(addr).map(|o| o as u64) {
                         // Each half: sign extension, the sample, 0xff.
-                        ram.phys().write32(o, 0xff);
-                        ram.phys().write32(o + 4, 0xff);
+                        let half = |s: i16| (i32::from(s) << 8) as u32 | 0xff;
+                        ram.phys().write32(o, half(pair[0]));
+                        ram.phys().write32(o + 4, half(pair[1]));
                     }
                     c.sub += 1;
                     if c.sub == 4 {
@@ -520,8 +531,14 @@ impl MaceAudio {
                 self.meter.add(0, moved);
                 self.meter.skipped(0, Skip::Full, due - moved);
             }
-            _ => st.ch[0].start = None,
+            _ => {
+                st.ch[0].start = None;
+                if let Some(mic) = mic.as_mut() {
+                    mic.close();
+                }
+            }
         }
+        drop(mic);
         for out in 0..2 {
             let n = out + 1;
             let rate = match st.dac_rate(n) {
@@ -735,7 +752,12 @@ impl crate::traits::BusDevice for MaceAudio {
 
 impl crate::traits::Device for MaceAudio {
     fn step(&self, _cycles: u64) {}
-    fn stop(&self) {}
+    fn stop(&self) {
+        // The next recording after a start opens it again.
+        if let Some(mic) = self.mic.lock().as_mut() {
+            mic.close();
+        }
+    }
     fn start(&self) {}
     fn is_running(&self) -> bool { true }
 
@@ -955,6 +977,31 @@ mod tests {
         a.poll(&io);
         assert_eq!(a.read(MACE_AUDIO + 0x38) as u32, PTR_MASK, "full: one block short");
         assert_ne!(a.isa_bits() & 0x04, 0, "the full threshold raised the input bit");
+    }
+
+    /// What the host records reaches the ring as the codec's words: the
+    /// sample at bits 23:8, sign extended, over 0xff.
+    #[test]
+    fn host_sound_reaches_the_input_ring() {
+        let ram = O2Memory::single(8 << 20);
+        let clock = Clock::stepped();
+        let a = MaceAudio::new(clock.clone());
+        a.enable_output(AudioConfig { host: crate::config::AudioHost::Null, ..Default::default() });
+        a.mic.lock().as_mut().unwrap().tone = Some((0x1234, -2));
+        a.write(MACE_AUDIO, 0);
+        write_codec(&a, 28, 0x1000);
+        write_codec(&a, 20, 48000);
+        write_codec(&a, 15, 2 << 2 | 2);
+        write_codec(&a, 27, 3);
+        a.write(MACE_AUDIO + 0x20, 0);
+        a.write(MACE_AUDIO + 0x20, CTRL_ENABLE | 6 << 5);
+        let io = AudioIo { ram: &ram, ring_base: 0x0010_0000, ust: 1 };
+        a.poll(&io);
+        clock.step(1_000_000);
+        a.poll(&io);
+        let word = |at| ram.get_be(ram.dma_offset(io.ring_base + at).unwrap(), 4);
+        assert_eq!((word(0), word(4)), (0x0012_34ff, 0xffff_feff));
+        assert_eq!((word(40), word(44)), (0x0012_34ff, 0xffff_feff));
     }
 
     /// The DAC gain register attenuates by 1.5 dB a step and mutes.

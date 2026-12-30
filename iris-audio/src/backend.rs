@@ -61,6 +61,8 @@ pub struct OutputRequest {
 #[derive(Clone, Debug)]
 pub struct InputRequest {
     pub name: String,
+    /// The device by name, or `None` for the default one.
+    pub device: Option<String>,
     pub channels: usize,
     pub rate: u32,
     pub latency: Option<Duration>,
@@ -124,7 +126,8 @@ pub trait Backend: Send + Sync {
     /// backend calls `render` until the handle is dropped.
     fn open_output(&self, request: &OutputRequest, render: Box<dyn Render>) -> Result<Box<dyn StreamHandle>, Error>;
 
-    /// Open an input stream on the default device and start it.
+    /// Open an input stream and start it. A device that is not there, or not
+    /// yet, is no error: the stream is silent until it is.
     fn open_input(&self, _request: &InputRequest, _capture: Box<dyn Capture>) -> Result<Box<dyn StreamHandle>, Error> {
         Err(Error::Unsupported("audio input"))
     }

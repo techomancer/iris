@@ -102,6 +102,7 @@ pub fn tip(id: &str, keys: &KeyMap) -> Option<Tip> {
         tb::DUPLICATE => (Icon::Duplicate, t!("tb-duplicate"), None),
         tb::DELETE => (Icon::Delete, t!("tb-delete"), None),
         tb::DISC => (Icon::InsertDisc, t!("tb-disc"), None),
+        tb::AUDIO_SOURCE => (Icon::Microphone, t!("tb-audio-source"), None),
         tb::CAPTURE => (Icon::InputCapture, t!("tb-capture"), Some(Command::CaptureInput)),
         _ => return None,
     };
@@ -129,6 +130,24 @@ pub fn toolbar_menu(id: &str) -> Vec<MenuEntry> {
         ],
         _ => Vec::new(),
     }
+}
+
+/// The audio source button's menu, and which entry is on: off, the host's
+/// default input and its devices. None for a machine that records nothing.
+pub fn audio_menu() -> Option<(Vec<MenuEntry>, usize)> {
+    use iris::audio_input::{choices, DEFAULT, OFF};
+    let (all, on) = choices();
+    let entry = |c: String| MenuEntry {
+        id: format!("{}{c}", super::ids::item::AUDIO_SOURCE),
+        label: match c.as_str() {
+            OFF => t!("tb-audio-off"),
+            DEFAULT => t!("tb-audio-default"),
+            _ => c,
+        },
+        tooltip: None,
+        enabled: Enabled::Yes,
+    };
+    on.map(|on| (all.into_iter().map(entry).collect(), on))
 }
 
 /// What pressing and holding the toolbar button `id` runs, as holding a
@@ -393,6 +412,9 @@ impl AppController {
         if id == tb::DISC {
             return self.command_enabled(tb::INSERT_DISC);
         }
+        if id == tb::AUDIO_SOURCE || id.starts_with(item::AUDIO_SOURCE) {
+            return self.command_enabled(tb::SERIAL_CONSOLE);
+        }
         if let Some(name) = id.strip_prefix(item::START_MACHINE) {
             // The running machine is started already; another waits for it to stop.
             return match (self.session().is_running(), self.selected() == Some(name)) {
@@ -543,6 +565,12 @@ impl AppController {
             r.effects = fx;
             return r;
         }
+        if let Some(source) = id.strip_prefix(item::AUDIO_SOURCE) {
+            if let Err(e) = iris::audio_input::set(source) {
+                r.effects.push(Effect::Toast(e));
+            }
+            return r;
+        }
         if id == tb::DISC {
             r.shell = Some(ShellCommand::DiscMenu);
             return r;
@@ -643,7 +671,7 @@ mod tests {
         for id in [
             tb::SHOW_LIBRARY, tb::POWER_ON, tb::SHUT_DOWN_GUEST, tb::POWER_OFF, tb::RESTART, tb::SAVE_STATE,
             tb::SAVED_STATES, tb::SCREENSHOT, tb::INSERT_DISC, tb::BROWSE_FILES, tb::DETACH_DISPLAY,
-            tb::FULL_SCREEN, tb::SERIAL_CONSOLE, tb::MACHINE_SETTINGS,
+            tb::FULL_SCREEN, tb::SERIAL_CONSOLE, tb::MACHINE_SETTINGS, tb::AUDIO_SOURCE,
         ] {
             let t = tip(id, &keys).unwrap_or_else(|| panic!("{id}"));
             assert!(!t.tooltip.is_empty());

@@ -33,8 +33,8 @@
 //!
 //! Backends so far: PulseAudio's native protocol (which PipeWire also
 //! serves), WASAPI on Windows, CoreAudio on macOS and iOS, a WAV file played in
-//! real time, and one that plays to nothing. Input has its interface
-//! ([`Capture`], [`Backend::open_input`], [`Input`]) but no implementation.
+//! real time, and one that plays to nothing. Input ([`Audio::open_input`],
+//! [`Input`]) is there on macOS; the other systems have only its interface.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -65,6 +65,15 @@ pub use format::{DeviceFormat, MAX_CHANNELS, Sample};
 pub use input::{Input, InputConfig};
 pub use mix::Mixer;
 pub use stream::{Output, OutputConfig, Renderer, Stats};
+
+/// The host's devices that can be recorded from, by name; empty where
+/// input is not implemented.
+pub fn input_devices() -> Vec<String> {
+    #[cfg(all(target_os = "macos", feature = "coreaudio"))]
+    return backend::coreaudio::input_devices();
+    #[cfg(not(all(target_os = "macos", feature = "coreaudio")))]
+    Vec::new()
+}
 
 /// Why something could not be opened or set.
 #[derive(Debug)]
@@ -239,9 +248,8 @@ impl Audio {
         Ok(outputs)
     }
 
-    /// Open an input stream. No backend implements input yet, so this
-    /// fails with [`Error::Unsupported`]; the interface is here so that
-    /// devices and backends can be written against it.
+    /// Open an input stream. Only CoreAudio on macOS has input so far;
+    /// elsewhere this fails with [`Error::Unsupported`].
     pub fn open_input(&self, config: InputConfig) -> Result<Input, Error> {
         input::open(&*self.backend, config)
     }

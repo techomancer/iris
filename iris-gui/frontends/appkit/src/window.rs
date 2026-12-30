@@ -1068,6 +1068,9 @@ impl MainWindow {
         // machine.
         if let Some(at) = layout.iter().position(|id| *id == ids::toolbar::SERIAL_CONSOLE) {
             layout.insert(at + 1, ids::toolbar::DISPLAY_SIZE);
+            if app.config().records_audio() {
+                layout.insert(at, ids::toolbar::AUDIO_SOURCE);
+            }
         }
         if layout != self.toolbar_layout {
             self.toolbar_layout = layout;
