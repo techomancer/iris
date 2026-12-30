@@ -856,8 +856,10 @@ chip to its default too.
 A little-endian CPU sees the same bits in each doubleword of memory: the byte a
 big-endian CPU reads at A is at A xor 7, a halfword at A xor 6, a word at A xor
 4. HPC3, its devices, the GIO slots and the boot PROM keep their word addresses,
-and a byte register is the low byte of its word. `jitv2` leaves a little-endian
-CPU to the interpreter.
+and a byte register is the low byte of its word. The MC's graphics DMA follows
+the MC's byte order; HPC3 and VINO follow the endian bits in their own control
+registers. The `virtio` devices' DMA is big-endian only. `jitv2` leaves a
+little-endian CPU to the interpreter.
 
 ## Configuration file (`iris.toml`)
 

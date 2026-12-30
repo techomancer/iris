@@ -207,6 +207,8 @@ pub struct VdmaJob {
     pub gio32: bool,
     /// Port address for 32-bit transfers (4-byte granular).
     pub gio_addr32: u32,
+    /// The MC runs little-endian. Set by the worker after latching, like `gio32`.
+    pub little: bool,
 }
 
 impl VdmaJob {
@@ -241,7 +243,28 @@ impl VdmaJob {
                 && (gio_addr & 3 == 0),
             gio32: false,
             gio_addr32: state.gio_adr & !3u32,
+            little: false,
         }
+    }
+
+    /// Where the byte at `addr` sits in iris's big-endian memory. A little-endian MC
+    /// numbers the bytes of a doubleword from the other end (MC specification 1.3).
+    #[inline(always)]
+    fn byte_lane(&self, addr: u32) -> u64 {
+        (addr ^ if self.little { 7 } else { 0 }) as u64
+    }
+
+    /// The same for the word at `addr`, in memory or on the GIO bus.
+    #[inline(always)]
+    fn word_lane(&self, addr: u32) -> u64 {
+        word_lane(self.little, addr)
+    }
+
+    /// How far left byte `k` of a `size`-byte GIO transfer sits in it: byte 0 is the
+    /// top byte big-endian and the bottom one little-endian.
+    #[inline(always)]
+    fn gio_shift(&self, k: u32, size: u32) -> u32 {
+        8 * if self.little { k } else { size - 1 - k }
     }
 
     /// True when the block degenerates to one ascending, contiguous run of
@@ -361,6 +384,12 @@ impl VdmaJob {
     }
 }
 
+/// Where the word at `addr` sits in big-endian numbering, for an MC of either byte order.
+#[inline(always)]
+fn word_lane(little: bool, addr: u32) -> u64 {
+    (addr ^ if little { 4 } else { 0 }) as u64
+}
+
 /// Why a DMA translation failed (the DMA_CAUSE bit it raises in brackets).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DmaXlateFault {
@@ -459,7 +488,7 @@ impl MemoryController {
         // word (IRIX 4.0.5: the kernel's own kvtophys reads that word; the
         // second is software state), so both sizes read 32 bits at pte_addr.
         let pte = self.phys().and_then(|phys| {
-            let r = phys.read32(pte_addr as u64);
+            let r = phys.read32(word_lane(self.little_endian(), pte_addr));
             r.is_ok().then_some(r.data)
         });
         let Some(pte) = pte else {
@@ -621,7 +650,7 @@ impl MemoryController {
                 let mut bc = byte_count;
                 let mut addr = mem_vaddr;
                 while bc > 0 {
-                    phys.write32(addr as u64, pattern);
+                    phys.write32(job.word_lane(addr), pattern);
                     addr = addr.wrapping_add(4);
                     bc -= 4;
                 }
@@ -644,9 +673,9 @@ impl MemoryController {
     ///
     /// Only reached for a qword-aligned flat run, so this is a straight
     /// read64/dma_write64 loop with none of the byte packing the generic path
-    /// needs. Byte order matches the generic engine: memory is big-endian on
-    /// the guest side and a `read64` delivers the same qword the byte loop
-    /// would assemble MSB-first (proven by the tests below).
+    /// needs. Byte order matches the generic engine: a `read64` delivers the
+    /// same qword the byte loop would assemble, in either byte order of the MC
+    /// (proven by the tests below).
     ///
     /// Handles both translated and untranslated transfers — under IRIX this is
     /// almost always translated, since `MCdma()` sets `VDMA_C_XLATE` on every
@@ -837,23 +866,21 @@ impl MemoryController {
                 // words. Just reserve the slots.
                 for slot in stage[base..base + qpl].iter_mut() { *slot = 0; }
             } else {
-                // Memory -> GIO: pack this line's bytes MSB-first, exactly as
-                // the generic engine does, including the zero-filled tail of a
+                // Memory -> GIO: pack this line's bytes exactly as the
+                // generic engine does, including the zero-filled tail of a
                 // ragged final qword.
                 let mut remaining = job.line_width;
                 let mut addr = mem_vaddr;
                 for slot in stage[base..base + qpl].iter_mut() {
                     let length = remaining.min(8);
                     let mut data = 0u64;
-                    let mut shift = 56u32;
-                    for _ in 0..length {
+                    for k in 0..length {
                         let Some(pa) = self.dma_xlate_qword(job, addr, false) else {
                             return VdmaResult { mem_vaddr: addr, exc: true };
                         };
-                        let byte = { let r = phys.read8(pa as u64); if r.is_ok() { r.data as u64 } else { 0 } };
-                        data |= byte << shift;
+                        let byte = { let r = phys.read8(job.byte_lane(pa)); if r.is_ok() { r.data as u64 } else { 0 } };
+                        data |= byte << job.gio_shift(k, 8);
                         addr = addr.wrapping_add(1);
-                        shift = shift.wrapping_sub(8);
                     }
                     *slot = data;
                     remaining -= length;
@@ -973,15 +1000,13 @@ impl MemoryController {
             let mut addr = mem_vaddr;
             for &data in &buf[base..base + qpl] {
                 let length = remaining.min(8);
-                let mut shift = 56u32;
-                for _ in 0..length {
-                    let byte = (data >> shift) as u8;
+                for k in 0..length {
+                    let byte = (data >> job.gio_shift(k, 8)) as u8;
                     let Some(pa) = self.dma_xlate_qword(job, addr, true) else {
                         return Some(addr);
                     };
-                    phys.write8(pa as u64, byte);
+                    phys.write8(job.byte_lane(pa), byte);
                     addr = addr.wrapping_add(1);
-                    shift = shift.wrapping_sub(8);
                 }
                 remaining -= length;
             }
@@ -1023,7 +1048,7 @@ impl MemoryController {
                                     None => { exc = true; break 'dma_loop; }
                                 }
                             } else { mem_vaddr };
-                            phys.write32(phys_addr as u64, job.gio_addr);
+                            phys.write32(job.word_lane(phys_addr), job.gio_addr);
                             if job.dir_up { mem_vaddr = mem_vaddr.wrapping_add(4); }
                             else          { mem_vaddr = mem_vaddr.wrapping_sub(4); }
                             byte_count = byte_count.saturating_sub(4);
@@ -1038,19 +1063,17 @@ impl MemoryController {
                                 if r.status != BUS_BUSY { break 0u64; }
                                 std::hint::spin_loop();
                             };
-                            let mut shift = 56u32;
-                            for _ in 0..length {
-                                let byte = (data >> shift) as u8;
+                            for k in 0..length {
+                                let byte = (data >> job.gio_shift(k, 8)) as u8;
                                 let phys_addr = if job.xlate {
                                     match self.translate_addr(mem_vaddr, true) {
                                         Some(a) => a,
                                         None => { exc = true; break 'dma_loop; }
                                     }
                                 } else { mem_vaddr };
-                                phys.write8(phys_addr as u64, byte);
+                                phys.write8(job.byte_lane(phys_addr), byte);
                                 if job.dir_up { mem_vaddr = mem_vaddr.wrapping_add(1); }
                                 else          { mem_vaddr = mem_vaddr.wrapping_sub(1); }
-                                shift = shift.wrapping_sub(8);
                             }
                             byte_count = byte_count.saturating_sub(length);
                         }
@@ -1058,19 +1081,17 @@ impl MemoryController {
                         // Mem -> GIO: pack bytes from memory into qword, write to GIO
                         let length = byte_count.min(8);
                         let mut data = 0u64;
-                        let mut shift = 56u32;
-                        for _ in 0..length {
+                        for k in 0..length {
                             let phys_addr = if job.xlate {
                                 match self.translate_addr(mem_vaddr, false) {
                                     Some(a) => a,
                                     None => { exc = true; break 'dma_loop; }
                                 }
                             } else { mem_vaddr };
-                            let byte = { let _r = phys.read8(phys_addr as u64); if _r.is_ok() { let b = _r.data as _; b } else { 0 } };
-                            data |= (byte as u64) << shift;
+                            let byte = { let r = phys.read8(job.byte_lane(phys_addr)); if r.is_ok() { r.data as u64 } else { 0 } };
+                            data |= byte << job.gio_shift(k, 8);
                             if job.dir_up { mem_vaddr = mem_vaddr.wrapping_add(1); }
                             else          { mem_vaddr = mem_vaddr.wrapping_sub(1); }
-                            shift = shift.wrapping_sub(8);
                         }
                         // Spin on BUS_BUSY, same as the GIO->Mem read
                         // path above: the DMA worker has no EXEC_RETRY
@@ -1101,8 +1122,8 @@ impl MemoryController {
     /// 32-bit GIO slot (GR2): the same line/zoom/stride nest as the generic
     /// engine, but the GIO side moves one 32-bit word per bus transaction,
     /// issued as a single register access at the port address. Bytes are
-    /// packed MSB-first, as on the big-endian bus; a short tail (<4 bytes)
-    /// goes out left-justified in the word.
+    /// packed in the MC's byte order: MSB-first big-endian, where a short tail
+    /// (<4 bytes) goes out left-justified in the word, LSB-first little-endian.
     ///
     /// The memory side is translated once per page, not per byte: a byte-wise
     /// walk took the DMA lock (which the CPU's DMA_RUN polls contend for) and
@@ -1141,25 +1162,25 @@ impl MemoryController {
                     let length = byte_count.min(4);
                     if job.to_host {
                         let data = loop {
-                            let r = phys.read32(job.gio_addr32 as u64);
+                            let r = phys.read32(job.word_lane(job.gio_addr32));
                             if r.is_ok() { break r.data; }
                             if r.status != BUS_BUSY { break 0; }
                             std::hint::spin_loop();
                         };
                         for k in 0..length {
                             let Some(pa) = mem_addr(mem_vaddr, true) else { exc = true; break 'dma; };
-                            phys.write8(pa as u64, (data >> (24 - 8 * k)) as u8);
+                            phys.write8(job.byte_lane(pa), (data >> job.gio_shift(k, 4)) as u8);
                             mem_vaddr = step(mem_vaddr);
                         }
                     } else {
                         let mut data = 0u32;
                         for k in 0..length {
                             let Some(pa) = mem_addr(mem_vaddr, false) else { exc = true; break 'dma; };
-                            let b = phys.read8(pa as u64);
-                            data |= (if b.is_ok() { b.data as u32 } else { 0 }) << (24 - 8 * k);
+                            let b = phys.read8(job.byte_lane(pa));
+                            data |= (if b.is_ok() { b.data as u32 } else { 0 }) << job.gio_shift(k, 4);
                             mem_vaddr = step(mem_vaddr);
                         }
-                        while phys.write32(job.gio_addr32 as u64, data) == BUS_BUSY {
+                        while phys.write32(job.word_lane(job.gio_addr32), data) == BUS_BUSY {
                             std::hint::spin_loop();
                         }
                     }
@@ -1237,6 +1258,7 @@ impl MemoryController {
             // target slot (read after dropping the DMA lock: MC state has its
             // own lock). Fill mode never touches the GIO side.
             job.gio32 = !job.fill && self.gio_slot_is_32bit(job.gio_addr32);
+            job.little = self.little_endian();
 
             if let Some((tlb_hi, tlb_lo)) = tlb_snapshot {
                 self.log_vdma_start(&job, tlb_hi, tlb_lo);
@@ -1366,7 +1388,7 @@ mod tests {
             line_count: 1, line_width: 0x40, line_zoom: 1, zoom_count: 1,
             byte_count: 0x40, stride: 0, gio_addr: 0x1f0f_0000, mem_vaddr: 0x1000,
             mode: 0, ctl: 0, to_host: false, fill: false, dir_up: true,
-            ie: false, xlate: false, word_aligned: true, gio32: false, gio_addr32: 0,
+            ie: false, xlate: false, word_aligned: true, gio32: false, gio_addr32: 0, little: false,
         };
         f(&mut j);
         j
@@ -1461,6 +1483,36 @@ mod tests {
         assert_eq!(mc.dma_xlate_qword(&j_off, VBASE, false), Some(VBASE));
     }
 
+    /// A little-endian CPU's page table word sits at its address xor 4, so page 0's
+    /// entry is not read for page 1's.
+    #[test]
+    fn a_little_endian_walk_reads_the_entry_the_cpu_wrote() {
+        use crate::dev::eeprom_93c56::Eeprom93c56;
+        use crate::dev::mc::{CPUCTRL0_LITTLE, MC_BASE, REG_CPUCTRL0};
+        use std::sync::Arc;
+        use parking_lot::Mutex as PlMutex;
+
+        let mem: Arc<dyn BusDevice> = Arc::new(Memory::new(8));
+        let mc = MemoryController::new(Arc::new(PlMutex::new(Eeprom93c56::new())), true, [8, 0, 0, 0]);
+        mc.set_phys(mem.clone());
+        const PT: u32 = 0x0001_0000;
+        const V: u32 = 0x0040_0000;
+        let pte = |pa: u32| ((pa >> 6) & 0x03ff_ffc0) | 0x6;
+        for (little, size, ctl) in [(false, 4, 0), (true, 4, 0), (true, 8, 1)] {
+            for page in 0..2u32 {
+                let at = PT + page * size;
+                mem.write32(word_lane(little, at), pte(0x0020_0000 + page * 0x5000));
+                if size == 8 { mem.write32(word_lane(little, at + 4), 0x1be0); }
+            }
+            mc.write32((MC_BASE + 4 + REG_CPUCTRL0) as u64, if little { CPUCTRL0_LITTLE } else { 0 });
+            let (hi, lo) = ([V, 0, 0, 0], [((PT >> 6) & 0x03ff_ffc0) | 2, 0, 0, 0]);
+            for page in 0..2u32 {
+                let w = mc.dma_xlate_walk(DMA_CTL_XLATE | ctl, hi, lo, V + page * 0x1000 + 0x123, true);
+                assert_eq!(w.result, Ok(0x0020_0123 + page * 0x5000), "little {little}, {size}-byte, page {page}");
+            }
+        }
+    }
+
     /// 8-byte PTEs (DMA_CTL bit 0, IRIX 4.0.5): the hardware PTE is the
     /// entry's first word, and one page of entries maps 2 MB, so the kernel
     /// fills the µTLB 2 MB apart and the tag is vaddr[31:21]. Page table as
@@ -1524,7 +1576,7 @@ mod zoom_tests {
             line_count: 4, line_width: 0x40, line_zoom: 1, zoom_count: 1,
             byte_count: 0x40, stride: 0x40, gio_addr: 0x1f0f_0000, mem_vaddr: 0x1000,
             mode: 0, ctl: 0, to_host: false, fill: false, dir_up: true,
-            ie: false, xlate: false, word_aligned: true, gio32: false, gio_addr32: 0,
+            ie: false, xlate: false, word_aligned: true, gio32: false, gio_addr32: 0, little: false,
         };
         assert!(j.qword_flat(), "baseline non-zoomed block should be flat");
 
@@ -1595,7 +1647,7 @@ mod zoom_semantics_tests {
             line_count: 1, line_width: 8, line_zoom: 3, zoom_count: 3,
             byte_count: 8, stride: 0, gio_addr: 0x1f0f_0000, mem_vaddr: 0x100,
             mode: 0, ctl: 0, to_host: false, fill: false, dir_up: true,
-            ie: false, xlate: false, word_aligned: true, gio32: false, gio_addr32: 0,
+            ie: false, xlate: false, word_aligned: true, gio32: false, gio_addr32: 0, little: false,
         };
         assert!(!job.qword_flat(), "zoomed job must not take the flat path");
 
@@ -1618,7 +1670,7 @@ mod pixmap_tests {
             line_count: 1, line_width: 0x40, line_zoom: 1, zoom_count: 1,
             byte_count: 0x40, stride: 0, gio_addr: 0x1f0f_0000, mem_vaddr: 0x1000,
             mode: 0, ctl: 0, to_host: false, fill: false, dir_up: true,
-            ie: false, xlate: false, word_aligned: true, gio32: false, gio_addr32: 0,
+            ie: false, xlate: false, word_aligned: true, gio32: false, gio_addr32: 0, little: false,
         }
     }
 
@@ -1846,7 +1898,7 @@ mod rex3_e2e_tests {
                 gio_addr: REX3_BASE | 0x0800 | REX3_HOSTRW0,
                 mem_vaddr: src,
                 mode: 0, ctl: 0, to_host: false, fill: false, dir_up: true,
-                ie: false, xlate: false, word_aligned: true, gio32: false, gio_addr32: 0,
+                ie: false, xlate: false, word_aligned: true, gio32: false, gio_addr32: 0, little: false,
             };
             assert!(job.qword_flat(), "{w}x{h}: job should take the flat 64-bit path");
 
@@ -1964,7 +2016,7 @@ mod line_bulk_tests_support {
             line_count: 1, line_width: 8, line_zoom: 1, zoom_count: 1,
             byte_count: 8, stride: 0, gio_addr: 0x1f0f_0a30, mem_vaddr: 0x2000,
             mode: 0, ctl: 0, to_host: false, fill: false, dir_up: true,
-            ie: false, xlate: false, word_aligned: true, gio32: false, gio_addr32: 0,
+            ie: false, xlate: false, word_aligned: true, gio32: false, gio_addr32: 0, little: false,
         }
     }
 
@@ -2061,6 +2113,76 @@ mod line_bulk_tests_support {
         assert_eq!(rb.mem_vaddr, ra.mem_vaddr, "{name}: final mem_vaddr differs");
         let touched = (0..span).any(|i| a.mem.read8(0x2000u32.wrapping_add(i) as u64).data != 0);
         assert!(touched, "{name}: reference wrote nothing — test is vacuous");
+    }
+
+    /// Little-endian: byte `k` of a line is byte `k` from the bottom of its doubleword, in
+    /// memory and on the bus, in all three engines. The ragged tail is the low bytes.
+    #[test]
+    fn little_endian_lines_fill_doublewords_from_the_bottom() {
+        let lines = |to_host| VdmaJob { line_count: 2, line_width: 12, byte_count: 12, to_host, little: true, ..base_job() };
+        let wire = |first: u32| {
+            let byte = |i: u32| pattern(first + i) as u64;
+            [(0..8).map(|k| byte(k) << (8 * k)).sum::<u64>(), (0..4).map(|k| byte(8 + k) << (8 * k)).sum()]
+        };
+        let expect: Vec<u64> = [wire(0), wire(12)].concat();
+        for bulk in [false, true] {
+            let run = |mc: &MemoryController, s: &GioSink, j: &VdmaJob| {
+                if bulk { mc.dma_lines_bulk(s, j) } else { mc.dma_generic_bytes(s, j) }
+            };
+            let s = Arc::new(GioSink::new(true));
+            for i in 0..32u32 { s.mem.write8((0x2000 + i as u64) ^ 7, pattern(i)); }
+            assert!(!run(&mc_with(s.clone()), &s, &lines(false)).exc);
+            assert_eq!(*s.seen.lock().unwrap(), expect, "bulk {bulk}");
+
+            let s = Arc::new(GioSink::new(true));
+            *s.feed.lock().unwrap() = expect.clone();
+            assert!(!run(&mc_with(s.clone()), &s, &lines(true)).exc);
+            for i in 0..24u32 {
+                assert_eq!(s.mem.read8((0x2000 + i as u64) ^ 7).data, pattern(i), "bulk {bulk} byte {i}");
+            }
+            assert!((24..32).all(|i| s.mem.read8((0x2000 + i as u64) ^ 7).data == 0), "nothing past the lines");
+        }
+    }
+
+    /// The whole-doubleword path needs no lane rule: it agrees with the byte engine as it is.
+    #[test]
+    fn a_little_endian_qword_run_matches_the_byte_engine() {
+        let j = VdmaJob { line_width: 0x40, byte_count: 0x40, little: true, ..base_job() };
+        assert!(j.qword_flat());
+        let run = |generic: bool| {
+            let s = Arc::new(GioSink::new(true));
+            for i in 0..0x40u32 { s.mem.write8(0x2000 + i as u64, pattern(i)); }
+            let mc = mc_with(s.clone());
+            if generic { mc.dma_generic_bytes(s.as_ref(), &j) } else { mc.dma_mem_to_gio_64(s.as_ref(), &j) };
+            let seen = s.seen.lock().unwrap().clone();
+            seen
+        };
+        assert_eq!(run(false), run(true));
+    }
+
+    /// An odd number of fill words covers the program's words, not their neighbours.
+    #[test]
+    fn a_little_endian_fill_covers_the_words_the_program_named() {
+        for generic in [false, true] {
+            let s = Arc::new(GioSink::new(true));
+            let j = VdmaJob { line_width: 12, byte_count: 12, fill: true, to_host: true, little: true,
+                gio_addr: 0x1234_5678, ..base_job() };
+            let mc = mc_with(s.clone());
+            if generic { mc.dma_generic_bytes(s.as_ref(), &j) } else { mc.dma_fill_phys(s.as_ref(), &j) };
+            let word = |a: u64| s.mem.read32(a ^ 4).data;
+            assert_eq!([0x2000, 0x2004, 0x2008, 0x200c].map(word), [0x1234_5678, 0x1234_5678, 0x1234_5678, 0]);
+        }
+    }
+
+    /// Every shape, little-endian: the bulk engine still matches the reference one.
+    #[test]
+    fn little_endian_line_bulk_matches_generic() {
+        for (name, job) in shapes() {
+            compare_write(name, &VdmaJob { little: true, ..job });
+        }
+        for (name, job) in shapes() {
+            compare_read(name, &VdmaJob { little: true, to_host: true, ..job });
+        }
     }
 
     /// mem -> GIO: the qword stream must match the reference engine exactly.
@@ -2239,7 +2361,7 @@ mod line_bulk_chunk_tests {
                 stride: lw as i32 + 8, line_zoom: zoom, zoom_count: zoom,
                 gio_addr: 0x1f0f_0a30, mem_vaddr: 0x2000,
                 mode: 0, ctl: 0, to_host: false, fill: false, dir_up: true,
-                ie: false, xlate: false, word_aligned: false, gio32: false, gio_addr32: 0,
+                ie: false, xlate: false, word_aligned: false, gio32: false, gio_addr32: 0, little: false,
             };
             assert!(job.line_bulk_ok(), "{name}: gate rejected the shape");
             let qpl = job.qwords_per_line();
@@ -2387,7 +2509,7 @@ mod gio32_tests {
         VdmaJob {
             line_count: 1, line_width: bytes, line_zoom: 1, zoom_count: 1, byte_count: bytes, stride: 0,
             gio_addr: PORT & !7, mem_vaddr: 0x2000, mode: 0, ctl: 0, to_host, fill: false, dir_up: true,
-            ie: false, xlate: false, word_aligned: false, gio32: true, gio_addr32: PORT,
+            ie: false, xlate: false, word_aligned: false, gio32: true, gio_addr32: PORT, little: false,
         }
     }
 
@@ -2413,6 +2535,27 @@ mod gio32_tests {
         assert!(!r.exc);
         assert_eq!(*bus.writes.lock(), vec![0x1011_1213, 0x1415_1617, 0x1819_0000]);
         assert_eq!(r.mem_vaddr, 0x200a);
+    }
+
+    /// Little-endian, byte 0 is the bottom byte of the word, in memory and on the bus.
+    /// The port is named by the CPU's lane rule, which the GIO steering undoes.
+    #[test]
+    fn a_little_endian_gio32_transfer_packs_from_the_bottom_byte() {
+        let (bus, mc) = setup();
+        let port = PORT ^ 4;
+        for i in 0..10u32 {
+            bus.mem.write8((0x2000 + i as u64) ^ 7, 0x10 + i as u8);
+        }
+        let little = |to_host| VdmaJob { little: true, gio_addr32: port, ..job(10, to_host) };
+        assert!(!mc.dma_dispatch(&little(false)).exc);
+        assert_eq!(*bus.writes.lock(), vec![0x1312_1110, 0x1716_1514, 0x0000_1918]);
+
+        *bus.reads.lock() = vec![0x2322_2120, 0x2726_2524, 0xFFFF_2928];
+        assert!(!mc.dma_dispatch(&little(true)).exc);
+        for i in 0..10u32 {
+            assert_eq!(bus.mem.read8((0x2000 + i as u64) ^ 7).data, 0x20 + i as u8, "byte {i}");
+        }
+        assert_eq!(bus.mem.read8(0x200a ^ 7).data, 0, "nothing past the tail");
     }
 
     /// IRIX's polled VDMA (MCdma(.., 0) -> vdma_wait, used by the GR2 driver)
