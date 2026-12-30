@@ -1,6 +1,7 @@
 //! Pixel transfers between the tiled buffers and linear A/B (the X
 //! server's pixmaps, glReadPixels), and their pixel-type conversion.
 
+use super::runs::End;
 use super::*;
 
 impl CrimeRe {
@@ -99,6 +100,39 @@ impl CrimeRe {
                 Self::locate(r, mem, dst_tiled, x as u32, y as u32)
             }
         };
+        // Whole words in rows, each end next to each other in memory.
+        if Self::word_xfer(r) && step_x == 4 {
+            let src = |j: usize| {
+                if lin(sb) {
+                    End::Linear { which: sb - 4, addr: g(XFER_SRC).wrapping_add(lin_off(0, j)) }
+                } else {
+                    let (x, y) = at(0, j);
+                    End::Tiled { buf: src_tiled, x: x + sx0 - x0, y: y + sy0 - y0, dir: dx, wrap: false }
+                }
+            };
+            let dst = |j: usize| {
+                if lin(db) {
+                    End::Linear { which: db - 4, addr: g(XFER_DST).wrapping_add(lin_off(0, j)) }
+                } else {
+                    let (x, y) = at(0, j);
+                    End::Tiled { buf: dst_tiled, x, y, dir: dx, wrap: false }
+                }
+            };
+            let (w, h) = (w as usize, h as usize);
+            let s = self.scratch.raster();
+            let band = (s.len() / w).max(1);
+            for first in (0..h).step_by(band) {
+                let n = band.min(h - first);
+                for j in 0..n {
+                    Self::read_row(r, mem, src(first + j), &mut s[j * w..][..w]);
+                }
+                for j in 0..n {
+                    let (x, y) = at(0, first + j);
+                    Self::write_row(r, mem, dst(first + j), Some((&clip, x, y, dx)), &s[j * w..][..w]);
+                }
+            }
+            return;
+        }
         // Read the whole source first, as the tiled copy does.
         let blend = Self::xfer_blends(r, dbd);
         self.banded_copy(
@@ -167,6 +201,18 @@ impl CrimeRe {
         let pitch = ((w - 1) as u32).wrapping_mul(dbd).wrapping_add(g(XFER_DST_STRIDE));
         let mut ram = Draw::new(self.win.raster());
         let mem: &mut RamWindow = &mut ram;
+        // Whole words, a row at a time through the scratch: the same unless
+        // the buffers are one memory, which a read-back's never are.
+        if Self::word_xfer(r) && step_x.abs() == 1 {
+            let s = &mut self.scratch.raster()[..w as usize];
+            for j in 0..h {
+                let from = End::Tiled { buf: src, x: sx0 + ox, y: sy0 + j * step_y + oy, dir: step_x, wrap: true };
+                Self::read_row(r, mem, from, s);
+                let addr = dst0.wrapping_add((j as u32).wrapping_mul(pitch));
+                Self::write_row(r, mem, End::Linear { which: db - 4, addr }, None, s);
+            }
+            return;
+        }
         for j in 0..h {
             let row = dst0.wrapping_add((j as u32).wrapping_mul(pitch));
             for i in 0..w {

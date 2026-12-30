@@ -1957,3 +1957,157 @@ fn the_level_of_detail_follows_the_real_o2() {
     }
     assert!(lod(0.5) <= 0);
 }
+
+/// Transfers a row at a time (`runs.rs`) leave memory exactly as the
+/// per-pixel code does: both ways between tiled and linear buffers, in every
+/// direction, pixel type, clip and offset, across tiles, pages and holes in
+/// both TLBs.
+#[test]
+fn row_transfers_match_the_per_pixel_code() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut seed = 0x1234_5678_9abc_def1u64;
+    let mut rnd = |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        ((seed >> 20) % n as u64) as u32
+    };
+    let rams: Vec<_> = (0..2).map(|_| Arc::new(O2Memory::single(32 << 20))).collect();
+    let res: Vec<_> = rams.iter().map(|m| TestRe::new(m.clone())).collect();
+    let base = 0x1500_0000;
+    let (tiles, pages) = (0x0010_0000usize, 0x0080_0000usize);
+    let data: Vec<u8> = (0..32 * 0x10000).map(|_| rnd(256) as u8).collect();
+    let both = |f: &dyn Fn(&TestRe)| res.iter().for_each(f);
+    for m in &rams {
+        m.write(tiles, &data);
+        m.write(pages, &data[..32 * 4096]);
+    }
+    // Two rows of four tiles, one missing; linear A's 32 pages, two missing.
+    for row in 0..2u64 {
+        let e = |c: u64| if row == 1 && c == 2 { 0 } else { 0x8000 | (tiles as u64 >> 16) + row * 4 + c };
+        let v = e(0) << 48 | e(1) << 32 | e(2) << 16 | e(3);
+        both(&|re| re.write64(base + TLB_A + 32 * row as u32, v));
+    }
+    for k in 0..16u64 {
+        let e = |p: u64| if p == 9 || p == 20 { 0 } else { 1u64 << 31 | (pages as u64 >> 12) + p };
+        both(&|re| re.write64(base + TLB_LINEAR_A + 8 * k as u32, e(2 * k) << 32 | e(2 * k + 1)));
+    }
+    let mut moved = 0;
+    for case in 0..1500 {
+        let to_linear = rnd(2) == 0;
+        let gl = rnd(2) == 0;
+        let (w, h) = (1 + rnd(300), 1 + rnd(24));
+        let (x, y) = (rnd(512 - w.min(500)), rnd(256 - h));
+        let typ = [1, 2, 3][rnd(3) as usize] << 4;
+        let typ2 = [1, 2, 3][rnd(3) as usize] << 4;
+        let (tiled, linear) = (0x208 | typ, 0x1208 | typ2);
+        let edge = rnd(4);
+        let guard = if gl { 4096 } else { 0 };
+        let (wx, wy) = (rnd(20) as i32, rnd(20) as i32);
+        let off = ((wx - guard) as u16 as u32) << 16 | (wy - guard) as u16 as u32;
+        let (cx, cy) = (x as i32 + guard, y as i32 + guard);
+        let (ex, ey) = (if edge & 1 != 0 { -1 } else { 1 }, if edge & 2 != 0 { 1 } else { -1 });
+        // The rectangle's far corner, the way the edge type walks.
+        let (fx, fy) = (cx + (w as i32 - 1) * ex, cy + (h as i32 - 1) * ey);
+        let clip_mode = if rnd(2) == 0 { 0 } else { (1 + rnd(31)) << 5 | rnd(32) };
+        let scissor = rnd(4) == 0;
+        let rects: Vec<u32> = (0..10).map(|k| if k % 2 == 0 { rnd(300) << 16 | rnd(120) } else { (150 + rnd(360)) << 16 | (60 + rnd(190)) }).collect();
+        let lin = rnd(0x1_0000) & !(if rnd(8) == 0 { 0 } else { 3 });
+        let (step, pad) = (if rnd(6) == 0 { 8 } else { 4 }, 4 + 4 * rnd(4));
+        let odd = rnd(10) == 0;
+        for (k, re) in res.iter().enumerate() {
+            super::runs::ENABLED.store(k == 0, SeqCst);
+            let w32 = |a: u32, v: u32| re.write32(base + a, v);
+            w32(BUFMODE_SRC, if to_linear { tiled } else { linear });
+            w32(BUFMODE_DST, if to_linear { linear } else { tiled });
+            w32(DRAWMODE, if gl { draw::GL } else { 0 } | draw::PIXEL_XFER | if odd { 0x5 } else { 0xf } << 3 | if scissor { draw::SCISSOR } else { 0 });
+            w32(PRIMITIVE, 3 << 24 | edge << 16);
+            w32(WINOFFSET_SRC, off);
+            w32(WINOFFSET_DST, off);
+            w32(CLIP_MODE, clip_mode);
+            for (n, &v) in rects.iter().enumerate() {
+                w32(CLIP_RECT0 + 4 * n as u32, v);
+            }
+            w32(SCISSOR, rects[0] + ((guard as u32) << 16 | guard as u32));
+            w32(SCISSOR + 4, rects[1] + ((guard as u32) << 16 | guard as u32));
+            w32(TRI_V0, (cx as u32) << 6);
+            w32(TRI_V0 + 4, (cy as u32) << 6);
+            w32(TRI_V0 + 8, (fx as u32) << 6);
+            w32(TRI_V0 + 12, (fy as u32) << 6);
+            w32(VERTEX_0, x << 16 | y);
+            w32(VERTEX_1, (x + w - 1) << 16 | (y + h - 1));
+            w32(XFER_DST_STRIDE, pad);
+            if to_linear {
+                w32(XFER_STEP_X, step / 4);
+                w32(XFER_STEP_ROW, 1);
+                w32(XFER_SRC, (cx as u32) << 16 | cy as u32);
+                w32(XFER_DST | 0x800, lin);
+            } else {
+                w32(XFER_STEP_X, step);
+                w32(XFER_STEP_ROW, pad);
+                w32(XFER_SRC | 0x800, lin);
+            }
+            re.wait_idle();
+        }
+        let (t, l) = ((tiles, 8 * 0x10000), (pages, 32 * 4096));
+        for (what, (at, n)) in [("tiles", t), ("linear pages", l)] {
+            let (a, b) = (rams[0].raw(at, n), rams[1].raw(at, n));
+            if let Some(p) = a.iter().zip(&b).position(|(a, b)| a != b) {
+                panic!("case {case}: {what} differ at {p:#x} (to_linear {to_linear} gl {gl} {w}x{h} at {x},{y} edge {edge} clip {clip_mode:#x} scissor {scissor} step {step})");
+            }
+        }
+        // Fresh contents now and then, and proof that something moved.
+        if case % 50 == 49 {
+            moved += (rams[0].raw(tiles, 8 * 0x10000)[..] != rams[0].raw(tiles + 0x10_0000, 8 * 0x10000)[..]) as u32;
+            let from = rnd(16) as usize * 0x10000;
+            for m in &rams {
+                m.write(tiles, &data[from..from + 8 * 0x10000]);
+                m.write(pages, &data[from + 0x123 * 4..][..32 * 4096]);
+            }
+        }
+    }
+    super::runs::ENABLED.store(true, SeqCst);
+    assert!(moved > 0);
+}
+
+/// How long a 512 x 252 read-back and draw take, a row at a time and pixel by
+/// pixel.
+#[test]
+#[ignore]
+fn transfer_speed() {
+    let ram = Arc::new(O2Memory::single(32 << 20));
+    let re = TestRe::new(ram.clone());
+    let base = 0x1500_0000;
+    for row in 0..2u64 {
+        let e = |c: u64| 0x8010 + row * 4 + c;
+        re.write64(base + TLB_A + 32 * row as u32, e(0) << 48 | e(1) << 32 | e(2) << 16 | e(3));
+    }
+    for k in 0..16u64 {
+        let e = |p: u64| 1u64 << 31 | 0x800 + p;
+        re.write64(base + TLB_LINEAR_A + 8 * k as u32, e(2 * k) << 32 | e(2 * k + 1));
+    }
+    re.write32(base + DRAWMODE, draw::PIXEL_XFER | 0xf << 3);
+    re.write32(base + VERTEX_0, 0);
+    re.write32(base + VERTEX_1, 511 << 16 | 62);
+    re.write32(base + PRIMITIVE, 3 << 24 | 2 << 16);
+    re.write32(base + XFER_DST_STRIDE, 4);
+    for rows in [false, true] {
+        super::runs::ENABLED.store(rows, std::sync::atomic::Ordering::SeqCst);
+        for to_linear in [true, false] {
+            for same in [true, false] {
+                let (t, l) = (0x228, if same { 0x1228 } else { 0x1238 });
+                re.write32(base + BUFMODE_SRC, if to_linear { t } else { l });
+                re.write32(base + BUFMODE_DST, if to_linear { l } else { t });
+                re.write32(base + XFER_STEP_X, if to_linear { 1 } else { 4 });
+                re.write32(base + XFER_STEP_ROW, if to_linear { 1 } else { 4 });
+                let at = std::time::Instant::now();
+                for _ in 0..400 {
+                    re.write32(base + (if to_linear { XFER_DST } else { XFER_SRC } | 0x800), 0);
+                }
+                re.wait_idle();
+                eprintln!("rows {rows:5} to_linear {to_linear:5} same type {same:5}: {:.2} ns/pixel", at.elapsed().as_nanos() as f64 / (400.0 * 512.0 * 63.0));
+            }
+        }
+    }
+    super::runs::ENABLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}

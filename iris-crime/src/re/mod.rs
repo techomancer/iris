@@ -30,6 +30,7 @@ mod line;
 mod mte;
 mod pipe;
 mod regs;
+mod runs;
 mod tiles;
 mod tri;
 mod texture;

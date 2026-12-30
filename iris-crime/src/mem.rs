@@ -752,6 +752,47 @@ impl RamWindow {
 }
 
 impl RamWindow {
+    /// The words from word-aligned guest physical `p` into `out`, or the
+    /// ones down from it (`down`).
+    #[inline]
+    pub fn read_words(&self, p: usize, down: bool, out: &mut [u32]) {
+        let n = out.len();
+        if n == 0 {
+            return;
+        }
+        let lo = if down { p - 4 * (n - 1) } else { p };
+        assert!(p % 4 == 0 && self.holds(lo, 4 * n), "O2 memory read {lo:#x}+{n} words");
+        // SAFETY: in mapped slots; `out` is the caller's own memory.
+        unsafe { std::ptr::copy_nonoverlapping(self.base.add(lo) as *const u32, out.as_mut_ptr(), n) };
+        if down {
+            out.reverse();
+        }
+    }
+
+    /// `v` to the words from word-aligned guest physical `p`, or to the ones
+    /// down from it (`down`), each page bumped once.
+    #[inline]
+    pub fn write_words(&mut self, p: usize, down: bool, v: &[u32]) {
+        let n = v.len();
+        if n == 0 {
+            return;
+        }
+        let lo = if down { p - 4 * (n - 1) } else { p };
+        assert!(p % 4 == 0 && self.holds(lo, 4 * n), "O2 memory write {lo:#x}+{n} words");
+        // SAFETY: in mapped slots; `v` is the caller's own memory.
+        unsafe {
+            let q = self.base.add(lo) as *mut u32;
+            if down {
+                for (k, &v) in v.iter().rev().enumerate() {
+                    q.add(k).write(v);
+                }
+            } else {
+                std::ptr::copy_nonoverlapping(v.as_ptr(), q, n);
+            }
+        }
+        self.wrote(lo, 4 * n);
+    }
+
     /// `n` words from word-aligned guest physical `p`, each the big-endian
     /// value of its four bytes, read in place; None unless all of them are
     /// in mapped slots. For a reader that takes a run at once (scan-out):
