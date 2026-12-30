@@ -7853,6 +7853,54 @@ mod tests {
 
         reset(&cpu, Signal::ColdReset(true));
         assert!(be(&cpu));
+
+        // One CPUCTRL0 write can ask for both; the cold one covers the other.
+        for both in [[Signal::ColdReset(false), Signal::Reset(true)], [Signal::Reset(true), Signal::ColdReset(false)]] {
+            reset(&cpu, Signal::ColdReset(true));
+            cpu.signal(both[0]);
+            reset(&cpu, both[1]);
+            assert!(!be(&cpu), "{both:?}");
+            assert_eq!(core.cp0_status & crate::mips_core::STATUS_SR, 0, "{both:?}");
+        }
+    }
+
+    /// The cycle counter is the machine's clock under `ci_clock`, so resetting the
+    /// CPU of a running machine leaves it going, and what is dated by it.
+    #[test]
+    fn a_cold_reset_keeps_the_cycle_counter_running() {
+        use crate::traits::{Device, Signal};
+        let cpu = nop_cpu();
+        cpu.step_n_inline(500).unwrap();
+        let core = unsafe { &*cpu.core_ptr() };
+        let before = core.hot.cycles;
+        assert!(before >= 500);
+        cpu.signal(Signal::ColdReset(true));
+        cpu.step_n_inline(1).unwrap();
+        assert_eq!(core.pc, 0xffff_ffff_bfc0_0000, "the reset was taken");
+        assert!(core.hot.cycles >= before, "{} went back from {before}", core.hot.cycles);
+        assert!(core.cp0_random_cycle >= before, "Random counts from the reset");
+        // A machine power-on does start it again.
+        crate::traits::Resettable::power_on(&cpu);
+        assert_eq!(core.hot.cycles, 0);
+    }
+
+    /// Only the R4400 has a little-endian mode: another model stays big-endian
+    /// whatever it is told, and still takes the reset.
+    #[test]
+    fn a_model_without_a_little_endian_mode_stays_big_endian() {
+        use crate::mips_cache_v2::{R5000Cache, R10000Cache};
+        use crate::mips_cache_shadow::{R4400ShadowCache, R5000ShadowCache};
+        assert!(R4400Cache::LITTLE_ENDIAN && R4400ShadowCache::LITTLE_ENDIAN);
+        assert!(!R5000Cache::LITTLE_ENDIAN && !R5000ShadowCache::LITTLE_ENDIAN && !R10000Cache::LITTLE_ENDIAN);
+
+        use crate::traits::{Device, Signal};
+        let (exec, _mem) = create_executor_m4();
+        let cpu = crate::mips_exec::MipsCpu::new(exec);
+        cpu.signal(Signal::ColdReset(false));
+        cpu.step_n_inline(1).unwrap();
+        let core = unsafe { &*cpu.core_ptr() };
+        assert_eq!(core.pc, 0xffff_ffff_bfc0_0000, "the reset was taken");
+        assert_ne!(core.cp0_config >> crate::mips_exec::CONFIG_BE & 1, 0);
     }
 
     // A little-endian image: byte `a` of the program's address space sits at

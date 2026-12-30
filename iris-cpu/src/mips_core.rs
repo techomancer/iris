@@ -1416,61 +1416,82 @@ impl MipsCore {
         core
     }
 
+    /// The registers a power-on or cold reset clears and a soft one keeps, with
+    /// what is dated by the cycle counter dated now.
+    #[cold]
+    #[inline(never)]
+    fn clear_registers(&mut self) {
+        self.gpr.fill(0);
+        self.hi = 0;
+        self.lo = 0;
+        self.fpr.fill(0);
+        
+        // CP0 registers
+        self.cp0_index = 0;
+        self.cp0_random = 0;
+        self.cp0_entrylo0 = 0;
+        self.cp0_entrylo1 = 0;
+        self.cp0_context = 0;
+        self.cp0_pagemask = 0;
+        self.cp0_badvaddr = 0;
+        self.cp0_count = 0;
+        self.cp0_entryhi = 0;
+        self.cp0_compare = 0;
+        self.count_read_cycle = self.hot.cycles;
+        self.count_anchor_instant = std::time::Instant::now();
+        #[cfg(feature = "ci_clock")]
+        {
+            self.count_anchor_cycle = self.hot.cycles;
+            self.count_fire_cycle = u64::MAX;
+        }
+        self.disarm_compare_timer();
+        self.tick_rate.reset(0);
+        self.cp0_random = self.tlb_entries - 1;
+        self.cp0_random_cycle = self.hot.cycles;
+        self.cp0_prid = self.reset_prid;
+        self.cp0_watchlo = 0;
+        self.cp0_watchhi = 0;
+        self.cp0_xcontext = 0;
+        self.cp0_framemask = 0;
+        self.cp0_ecc = 0;
+        self.cp0_cacheerr = 0;
+        self.cp0_taglo = 0;
+        self.cp0_taghi = 0;
+
+        // CP1 registers
+        self.fpu_fir = self.reset_fir;
+        self.fpu_fccr = 0;
+        self.fpu_fexr = 0;
+        self.fpu_fenr = 0;
+        self.fpu_fcsr = 0;
+        // Sync host FPU rounding mode to match (RM=0=RN). Without this the
+        // host thread's rounding mode is left at whatever it was before
+        // reset — usually RN by platform default, but not guaranteed, and
+        // it would otherwise silently desync from the software-tracked
+        // fpu_fcsr until the next CTC1 write.
+        crate::platform::set_fpu_mode(0);
+    }
+
+    /// A cold reset of the CPU inside a running machine. The cycle counter
+    /// carries on: under `ci_clock` it is the machine's clock, which a CPU reset
+    /// does not turn back.
+    ///
+    /// Beside `reset` rather than in it: the step inlines `reset(true)`, and a
+    /// change there re-lays the interpreter's hot path
+    /// (`clanker/perf/little-endian-code-stays-out-of-the-hot-text.md`).
+    pub fn cold_reset(&mut self) {
+        self.clear_registers();
+        self.reset(true);
+        self.cp0_status &= !STATUS_SR;
+    }
+
     fn reset_registers(&mut self, soft: bool) {
         if !soft {
-            self.gpr.fill(0);
-            self.hi = 0;
-            self.lo = 0;
-            self.fpr.fill(0);
-            
-            // CP0 registers
-            self.cp0_index = 0;
-            self.cp0_random = 0;
-            self.cp0_entrylo0 = 0;
-            self.cp0_entrylo1 = 0;
-            self.cp0_context = 0;
-            self.cp0_pagemask = 0;
-            self.cp0_badvaddr = 0;
-            self.cp0_count = 0;
-            self.cp0_entryhi = 0;
-            self.cp0_compare = 0;
             self.hot.cycles = 0;
             // Parked time is part of `cycles`; keep it so, or `retired()`
             // reads 0 until the new run's cycles pass the old run's parks.
             self.hot.parked_cycles = 0;
-            self.count_read_cycle = 0;
-            self.count_anchor_instant = std::time::Instant::now();
-            #[cfg(feature = "ci_clock")]
-            {
-                self.count_anchor_cycle = 0;
-                self.count_fire_cycle = u64::MAX;
-            }
-            self.disarm_compare_timer();
-            self.tick_rate.reset(0);
-            self.cp0_random = self.tlb_entries - 1;
-            self.cp0_random_cycle = 0;
-            self.cp0_prid = self.reset_prid;
-            self.cp0_watchlo = 0;
-            self.cp0_watchhi = 0;
-            self.cp0_xcontext = 0;
-            self.cp0_framemask = 0;
-            self.cp0_ecc = 0;
-            self.cp0_cacheerr = 0;
-            self.cp0_taglo = 0;
-            self.cp0_taghi = 0;
-
-            // CP1 registers
-            self.fpu_fir = self.reset_fir;
-            self.fpu_fccr = 0;
-            self.fpu_fexr = 0;
-            self.fpu_fenr = 0;
-            self.fpu_fcsr = 0;
-            // Sync host FPU rounding mode to match (RM=0=RN). Without this the
-            // host thread's rounding mode is left at whatever it was before
-            // reset — usually RN by platform default, but not guaranteed, and
-            // it would otherwise silently desync from the software-tracked
-            // fpu_fcsr until the next CTC1 write.
-            crate::platform::set_fpu_mode(0);
+            self.clear_registers();
         }
 
         self.pc = 0xFFFFFFFF_BFC00000; // Reset vector in KSEG1 (uncached, sign-extended)
