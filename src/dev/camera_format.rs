@@ -381,6 +381,22 @@ fn rgb_to_yuyv(src: &[u8], w: usize, h: usize, stride: usize, bgr: bool) -> Vec<
     out
 }
 
+/// 0xAARRGGBB pixels to YUYV. An odd width loses its last column.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn argb_to_yuyv(src: &[u32], w: u32, h: u32) -> YuyvFrame<'static> {
+    let pairs = w as usize / 2;
+    let mut out = spare(pairs * 4 * h as usize);
+    for row in src.chunks_exact(w.max(1) as usize).take(h as usize) {
+        for p in row.chunks_exact(2) {
+            let [(y0, u0, v0), (y1, u1, v1)] =
+                [p[0], p[1]].map(|c| rgb_to_ycbcr((c >> 16 & 255) as i32, (c >> 8 & 255) as i32, (c & 255) as i32));
+            let half = |a: i32, b: i32| ((a + b + 1) / 2).clamp(16, 240) as u8;
+            out.extend_from_slice(&[y0, half(u0, u1), y1, half(v0, v1)]);
+        }
+    }
+    YuyvFrame { data: Cow::Owned(out), width: pairs as u32 * 2, height: h, was_jpeg: false }
+}
+
 /// Full-range 8-bit luma to YUYV with neutral chroma. An odd width loses its
 /// last column.
 fn gray_to_yuyv(src: &[u8], w: usize, h: usize, stride: usize) -> Vec<u8> {
@@ -642,6 +658,19 @@ mod tests {
         let src = [1, 2, 3, 4, 5, 6, 0x10, 0x20, 0x30, 0x40];
         let f = to_yuyv(Nv12, 2, 3, None, &src).unwrap();
         assert_eq!(&f.data[8..], &[5, 0x30, 6, 0x40]);
+    }
+
+    #[test]
+    fn argb_words_convert_as_rgb_bytes_do() {
+        let words = [0xffff_0000u32, 0xff00_ff00, 0x0000_00ff, 0xff40_80c0, 0xffff_ffff, 0xff00_0000];
+        let bytes: Vec<u8> = words.iter().flat_map(|c| [(c >> 16) as u8, (c >> 8) as u8, *c as u8]).collect();
+        let f = argb_to_yuyv(&words, 2, 3);
+        assert_eq!((f.width, f.height), (2, 3));
+        assert_eq!(f.data[..], rgb_to_yuyv(&bytes, 2, 3, 6, false)[..]);
+        // An odd width loses its last column, not its place in the rows.
+        let f = argb_to_yuyv(&words, 3, 2);
+        assert_eq!((f.width, f.data.len()), (2, 8));
+        assert_eq!(f.data[4..], rgb_to_yuyv(&bytes[9..], 2, 1, 6, false)[..]);
     }
 
     #[test]

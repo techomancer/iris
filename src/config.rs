@@ -524,6 +524,8 @@ pub enum VinoSource {
     /// Live host camera capture (`webcam:N`).
     /// First run on macOS triggers the camera permission dialog.
     Camera,
+    /// The host camera of this name (`webcam:NAME`; macOS).
+    NamedCamera(String),
     /// SMPTE-style colour bars + animated luma ramp.  No host capture needed.
     TestPattern,
     /// Solid black field.  Useful when you want IRIX video drivers to attach
@@ -556,7 +558,7 @@ impl Default for VinoStandard {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CameraDevice {
-    /// `webcam:N` (host camera N), `test_pattern` or `black`.
+    /// `webcam:N` (host camera N), `webcam:NAME` (macOS), `test_pattern` or `black`.
     #[serde(default = "webcam")]
     pub backend: String,
     /// Field rate (60 or 50 Hz) and field size.
@@ -580,8 +582,12 @@ impl CameraDevice {
             "test_pattern" => Ok((VinoSource::TestPattern, 0)),
             "black" => Ok((VinoSource::Black, 0)),
             b => match crate::backend::split(b)? {
-                ("webcam", n) => n.parse().map(|n| (VinoSource::Camera, n)).map_err(|_| format!("backend {b}: the camera number is not a number")),
-                (kind, _) => Err(format!("backend \"{b}\": no source {kind}; the sources are webcam:N, test_pattern and black")),
+                ("webcam", n) => match n.parse() {
+                    Ok(n) => Ok((VinoSource::Camera, n)),
+                    Err(_) if cfg!(target_os = "macos") => Ok((VinoSource::NamedCamera(n.into()), 0)),
+                    Err(_) => Err(format!("backend {b}: the camera number is not a number; cameras have names only on macOS")),
+                },
+                (kind, _) => Err(format!("backend \"{b}\": no source {kind}; the sources are webcam:N, webcam:NAME (macOS), test_pattern and black")),
             },
         }
     }
@@ -3750,6 +3756,7 @@ impl MachineConfig {
     pub fn set_vino(&mut self, vino: VinoConfig) {
         let backend = match vino.source {
             VinoSource::Camera => format!("webcam:{}", vino.camera_index),
+            VinoSource::NamedCamera(name) => format!("webcam:{name}"),
             VinoSource::TestPattern => "test_pattern".into(),
             VinoSource::Black => "black".into(),
             VinoSource::Off => return self.set_port_device("video", None),
@@ -5582,7 +5589,15 @@ newport_mode = \"readback\"
         let cam = "[[devices]]\ntype = \"camera\"\nat = \"video\"\n";
         assert!(at("o2_ip32", cam).unwrap_err().contains("has no slot video"), "the O2 models no video input");
         assert!(at("indigo2_ip22", cam).unwrap_err().contains("has no slot video"), "nor does the Indigo2");
-        assert!(MachineConfig::from_toml_str("[[devices]]\ntype = \"camera\"\nbackend = \"webcam:x\"\n").is_err());
+        let named = MachineConfig::from_toml_str("[[devices]]\ntype = \"camera\"\nat = \"video\"\nbackend = \"webcam:My Camera: 2\"\n");
+        if cfg!(target_os = "macos") {
+            let mut named = named.unwrap();
+            named.set_vino(named.vino());
+            assert_eq!(named.vino().source, VinoSource::NamedCamera("My Camera: 2".into()));
+        } else {
+            assert!(named.is_err(), "no names there");
+        }
+        assert!(MachineConfig::from_toml_str("[[devices]]\ntype = \"camera\"\nbackend = \"webcam:\"\n").is_err());
     }
 
     /// A sound chip's host output is an `audio` entry at its `audio` port; an ICE1724 card brings a port of its own.

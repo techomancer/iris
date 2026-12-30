@@ -81,6 +81,53 @@ fn is_bt709(id: &str) -> bool {
 #[cfg(not(target_os = "macos"))]
 fn is_bt709(_id: &str) -> bool { false }
 
+/// The names of the cameras, each at its number.
+#[cfg(target_os = "macos")]
+pub(super) fn names() -> Vec<String> {
+    let all = nokhwa::query(nokhwa::utils::ApiBackend::AVFoundation).unwrap_or_default();
+    all.iter().map(|c| c.human_name()).collect()
+}
+
+/// The unique ID of camera `index`, if it is there but has no format nokhwa
+/// knows: `raw_fcc_to_frameformat` in nokhwa's bindings has no BGRA, the only
+/// one some virtual cameras give.
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)] // objc 0.2's macros test a cfg of its own
+fn unreadable(index: u32) -> Option<String> {
+    use std::ffi::{CString, c_void};
+    use objc::runtime::Object;
+    use objc::{class, msg_send, sel, sel_impl};
+
+    #[link(name = "CoreMedia", kind = "framework")]
+    unsafe extern "C" {
+        fn CMFormatDescriptionGetMediaSubType(desc: *const c_void) -> u32;
+    }
+    let id = nokhwa::query(nokhwa::utils::ApiBackend::AVFoundation).ok()?.get(index as usize)?.misc();
+    let text = CString::new(id.as_str()).ok()?;
+    // SAFETY: as in `is_bt709`; the array is indexed within its count.
+    let kinds: Vec<[u8; 4]> = unsafe {
+        let pool: *mut Object = msg_send![class!(NSAutoreleasePool), new];
+        let text: *mut Object = msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()];
+        let device: *mut Object = msg_send![class!(AVCaptureDevice), deviceWithUniqueID: text];
+        let formats: *mut Object = msg_send![device, formats];
+        let n: usize = msg_send![formats, count];
+        let kinds = (0..n).filter_map(|i| {
+            let format: *mut Object = msg_send![formats, objectAtIndex: i];
+            let desc: *const c_void = msg_send![format, formatDescription];
+            (!desc.is_null()).then(|| CMFormatDescriptionGetMediaSubType(desc).to_be_bytes())
+        }).collect();
+        let _: () = msg_send![pool, drain];
+        kinds
+    };
+    all_unknown(&kinds).then_some(id)
+}
+
+/// Whether there are formats and nokhwa knows none of them. 32 is 32ARGB.
+#[cfg(target_os = "macos")]
+fn all_unknown(kinds: &[[u8; 4]]) -> bool {
+    !kinds.is_empty() && kinds.iter().all(|k| matches!(k, b"BGRA" | b"RGBA" | b"ABGR" | [0, 0, 0, 32]))
+}
+
 pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u32,
                             camera_index: u32, running: Arc<AtomicBool>) {
     use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType};
@@ -92,6 +139,11 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
                                             ALL_FORMATS);
     let mut cam = match Camera::new(CameraIndex::Index(camera_index), req) {
         Ok(c) => c,
+        #[cfg(all(target_os = "macos", not(iris_camera_avf)))]
+        Err(e) if let Some(id) = unreadable(camera_index) => {
+            eprintln!("camera: nokhwa cannot read camera {camera_index} ({e}); the system converts its picture");
+            return super::avf::capture_id(shared, frame_w, frame_h, &id, running);
+        }
         Err(e) => {
             eprintln!("camera: open failed: {} — falling back to black source", e);
             return;
@@ -164,5 +216,17 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
             }
             Err(e) => report.bad_frame(&e),
         };
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_camera_without_a_format_nokhwa_knows_is_unreadable() {
+        assert!(all_unknown(&[*b"BGRA", *b"BGRA"]));
+        assert!(!all_unknown(&[*b"BGRA", *b"420v"]), "nokhwa opens this one");
+        assert!(!all_unknown(&[]), "no camera, or no formats to convert");
     }
 }
