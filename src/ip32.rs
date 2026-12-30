@@ -169,6 +169,11 @@ pub fn memory_map() -> crate::memory_map::MemoryMap {
 /// over: the MIPS reset vector is 0xbfc00000 on both.
 pub const PROM_BASE: u32 = 0x1fc0_0000;
 pub const PROM_SIZE: u32 = 0x0008_0000; // 512 KiB
+/// The boot PROM's address space, of which the flash fills the start.
+/// Past it reads find zero and a write is dropped without a bus error: IRIX's
+/// `mvp` driver stores a marker at 0x1fff_fff0 whenever an I2C address does not
+/// acknowledge.
+const PROM_SPACE: u32 = 0x0040_0000;
 
 /// Where the `firmware` section's SHDR says it loads: KSEG0 0x81000000.
 pub const FIRMWARE_LOAD_VA: u32 = 0x8100_0000;
@@ -593,6 +598,7 @@ impl Ip32Bus {
         // PCI memory's one-to-one window: 0x2_8000_0000 as 32 bits.
         unsafe { phys.map_borrowed(PCI_HI_MEM_BASE as u64, 1 << 32, &self.mace, "mace (pci memory)") };
         set(PROM_BASE, PROM_SIZE, &self.flash, "flash");
+        phys.map_unmapped((PROM_BASE + PROM_SIZE) as u64, (PROM_BASE + PROM_SPACE) as u64);
         self.ram.rebuild();
     }
 
