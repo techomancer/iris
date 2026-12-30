@@ -68,7 +68,7 @@ impl Windows {
             "window" => {
                 let (x, y, w, h) = (number("x")?, number("y")?, number("width")?, number("height")?);
                 let edge = crate::disp::FB_STRIDE as i64;
-                if !(1..=edge).contains(&w) || !(1..=edge).contains(&h) || x.abs() > 2 * edge || y.abs() > 2 * edge {
+                if !(1..=edge).contains(&w) || !(1..=edge).contains(&h) || !(-2 * edge..=2 * edge).contains(&x) || !(-2 * edge..=2 * edge).contains(&y) {
                     return Err("not a size and place on the screen".into());
                 }
                 let name: String = f.next().unwrap_or("").chars().filter(|c| !c.is_control()).take(100).collect();
@@ -120,7 +120,7 @@ pub fn tap(windows: Arc<Windows>) -> Option<Box<dyn crate::display::FrameTap>> {
         if screen.is_none() {
             eprintln!("iris: the Syphon server for the screen did not start");
         }
-        Some(Box::new(Tap { screen, windows, open: BTreeMap::new(), now: Vec::new(), cut: Vec::new() }))
+        Some(Box::new(Tap { screen, windows, open: BTreeMap::new(), refused: BTreeMap::new(), now: Vec::new(), cut: Vec::new() }))
     }
     #[cfg(not(all(feature = "syphon", target_os = "macos")))]
     {
@@ -160,6 +160,9 @@ mod mac {
         pub(super) screen: Option<Output>,
         pub(super) windows: Arc<Windows>,
         pub(super) open: BTreeMap<u32, (Window, Output)>,
+        /// Windows whose server did not start, and the name it was asked
+        /// for: tried again only under another name, and reported once.
+        pub(super) refused: BTreeMap<u32, Arc<str>>,
         /// Kept for their room: this runs at every retrace.
         pub(super) now: Vec<(u32, Window)>,
         pub(super) cut: Vec<u32>,
@@ -172,14 +175,20 @@ mod mac {
                     s.server.publish(pixels, stride, width, height);
                 }
             }
-            let Self { windows, open, now, cut: buffer, .. } = self;
+            let Self { windows, open, refused, now, cut: buffer, .. } = self;
             windows.now(now);
             open.retain(|id, (was, _)| now.iter().any(|(n, w)| n == id && w.name == was.name));
+            refused.retain(|id, name| now.iter().any(|(n, w)| n == id && w.name == *name));
             for (id, w) in now.iter() {
                 let moved = match open.get_mut(id) {
                     Some((was, _)) => std::mem::replace(was, w.clone()) != *w,
+                    None if refused.contains_key(id) => continue,
                     None => {
-                        let Some(o) = Output::new(&w.name) else { continue };
+                        let Some(o) = Output::new(&w.name) else {
+                            eprintln!("iris: the Syphon server for window {} did not start", w.name);
+                            refused.insert(*id, w.name.clone());
+                            continue;
+                        };
                         open.insert(*id, (w.clone(), o));
                         true
                     }
@@ -218,7 +227,7 @@ mod tests {
     #[test]
     fn what_makes_no_sense_is_refused() {
         let w = Windows::new();
-        for m in [&b"window 1 0 0 0 10 a"[..], b"window 1 0 0 9999999999 10 a", b"window 1 0 0 10", b"window x", b"hello 1", b"", b"\xff\xfe"] {
+        for m in [&b"window 1 0 0 0 10 a"[..], b"window 1 0 0 9999999999 10 a", b"window 1 0 0 10", b"window 1 -9223372036854775808 0 8 8 a", b"window 1 0 -9223372036854775808 8 8 a", b"window x", b"hello 1", b"", b"\xff\xfe"] {
             assert!(w.message(m).starts_with("error: "), "{m:?}");
         }
         for n in 0..MOST {
