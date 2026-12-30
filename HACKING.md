@@ -1504,7 +1504,10 @@ code into host code with Cranelift. The concepts:
 - **Invalidation by generation counters.** Every RAM page has a generation
   counter owned by the memory device (`gen_ptr`). Any write to the page, from
   the CPU or from DMA, bumps it; compiled code checks it and stops being
-  dispatched once stale. Aliased pages share a counter.
+  dispatched once stale. Aliased pages share a counter. A page keeps the last
+  few functions it had, each with the words it was compiled from: when the
+  guest writes earlier code back, the compile worker installs that function
+  again instead of compiling (IRIX swaps its TLB refill handlers this way).
 - **No speculation.** Guest registers live in `MipsCore` memory; compiled
   code reads and writes them there, so the interpreter can take over at any
   instruction boundary and exceptions need no rollback.

@@ -1453,7 +1453,16 @@ pub struct PhysicalCodePage {
 struct Snapshots {
     committed: CompileSnapshot,
     staged: Option<Box<CompileSnapshot>>,
+    /// Functions this page had before the installed one, for other bytes,
+    /// the last one replaced first: IRIX swaps between two TLB refill
+    /// handlers in the exception vector page at every process switch, and
+    /// each is wanted again within milliseconds. A record goes when its
+    /// function's arena is retired and with every reset.
+    shelf: Vec<Box<CompileSnapshot>>,
 }
+
+/// Functions kept for a page beside the installed one.
+const SHELF: usize = 3;
 
 struct CompileSnapshot {
     /// Whether the fields below describe a real, still-installed compile.
@@ -1513,7 +1522,21 @@ struct CompileSnapshot {
     /// `PhysicalCodePage::kills` when this record was staged. A skip is
     /// refused once the count has moved.
     kills_at_stage: u32,
+    /// The function the record describes and the page's fields that go with
+    /// it, taken from the page when the record is committed.
+    func: *mut (),
+    code_epoch: u64,
+    instr_count: u32,
+    code_size: u32,
+    /// The page's `denied` for these bytes, to come back with the function:
+    /// the offsets denied since the record was committed
+    /// ([`PhysicalCodePage::note_denied`]), their words in `used`.
+    denied: [u64; BITMAP_WORDS],
 }
+
+// Safety: `func` is an address, called only through the page it is installed
+// on, whose own rules for `func` then apply.
+unsafe impl Send for CompileSnapshot {}
 
 impl CompileSnapshot {
     fn new() -> Self {
@@ -1525,7 +1548,27 @@ impl CompileSnapshot {
             entries: [0u64; BITMAP_WORDS],
             fr1: false,
             kills_at_stage: 0,
+            func: std::ptr::null_mut(),
+            code_epoch: 0,
+            instr_count: 0,
+            code_size: 0,
+            denied: [u64::MAX; BITMAP_WORDS],
         }
+    }
+
+    /// Whether every word the compile decoded is the same in `words`.
+    fn same_code(&self, words: &[u32; ENTRIES_PER_PAGE]) -> bool {
+        (0..BITMAP_WORDS).all(|i| {
+            let mut bits = self.used[i];
+            while bits != 0 {
+                let w = i * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if words[w] != self.words[w] {
+                    return false;
+                }
+            }
+            true
+        })
     }
 }
 
@@ -1589,7 +1632,7 @@ impl PhysicalCodePage {
             redundant_skipped: std::sync::atomic::AtomicU32::new(0),
             redundant_rejected: std::sync::atomic::AtomicU32::new(0),
             kills: std::sync::atomic::AtomicU32::new(0),
-            snapshots: Mutex::new(Snapshots { committed: CompileSnapshot::new(), staged: None }),
+            snapshots: Mutex::new(Snapshots { committed: CompileSnapshot::new(), staged: None, shelf: Vec::new() }),
             last_skip_reject: std::sync::atomic::AtomicU8::new(0),
             instr_count: std::sync::atomic::AtomicU32::new(0),
             code_size: std::sync::atomic::AtomicU32::new(0),
@@ -2579,7 +2622,16 @@ impl PhysicalCodePage {
         // Snapshot lock first, as `try_skip_redundant_compile` takes them.
         let mut snapshots = self.snapshots.lock();
         let _guard = self.publish_lock.lock();
-        if epoch == 0 || self.code_epoch.load(Ordering::Relaxed) != epoch {
+        if epoch == 0 {
+            return false;
+        }
+        // Whatever is installed: a function on the shelf, and one a publish
+        // has replaced whose record the commit has yet to put there.
+        snapshots.shelf.retain(|r| r.code_epoch != epoch);
+        if snapshots.committed.code_epoch == epoch {
+            snapshots.committed.valid = false;
+        }
+        if self.code_epoch.load(Ordering::Relaxed) != epoch {
             return false;
         }
         for word in self.compiled.iter() { word.store(0, Ordering::Release); }
@@ -2651,14 +2703,89 @@ impl PhysicalCodePage {
             if r.staged_gen == gen_snap && r.entries == *entries && r.fr1 == fr1);
         if matches {
             let mut rec = g.staged.take().unwrap();
-            rec.valid = true;
-            g.committed = *rec;
+            let _guard = self.publish_lock.lock();
+            // Another worker's publish may have come in between: the record
+            // is then not of what is installed.
+            rec.valid = self.has_code() && self.entry_gen.load(Ordering::Relaxed) == gen_snap;
+            rec.func = self.func.load(Ordering::Relaxed);
+            rec.code_epoch = self.code_epoch.load(Ordering::Relaxed);
+            rec.instr_count = self.instr_count.load(Ordering::Relaxed);
+            rec.code_size = self.code_size.load(Ordering::Relaxed);
+            rec.denied = self.snapshot_denied_raw();
+            let old = std::mem::replace(&mut g.committed, *rec);
+            let g = &mut *g;
+            let new = &g.committed;
+            // Of the functions for the same code, the one that serves most.
+            let served = |r: &CompileSnapshot| r.fr1 == new.fr1 && r.same_code(&new.words) && bitmap_is_subset_of_plain(&r.entries, &new.entries);
+            g.shelf.retain(|r| !served(r));
+            if old.valid && !served(&old) {
+                Self::shelve(&mut g.shelf, old);
+            }
         } else {
             // A publish landed that the staged record does not describe (a
             // reset took it, or a newer compile replaced it). Whatever is
             // installed now, `committed` no longer describes it.
             g.committed.valid = false;
         }
+    }
+
+    /// Offsets have just been denied against `words`: note it in the record of
+    /// the installed function if it is of the same code, so that the denials
+    /// come back with it. Their own words are compared from now on.
+    pub fn note_denied(&self, words: &[u32; ENTRIES_PER_PAGE]) {
+        let mut g = self.snapshots.lock();
+        let rec = &mut g.committed;
+        if !rec.valid || !rec.same_code(words) {
+            return;
+        }
+        let denied = self.snapshot_denied_raw();
+        for w in (0..ENTRIES_PER_PAGE).filter(|w| denied[w >> 6] >> (w & 63) & 1 == 0) {
+            rec.words[w] = words[w];
+            rec.used[w >> 6] |= 1 << (w & 63);
+        }
+        rec.denied = denied;
+    }
+
+    /// Keep a function that is no longer installed.
+    fn shelve(shelf: &mut Vec<Box<CompileSnapshot>>, rec: CompileSnapshot) {
+        shelf.truncate(SHELF - 1);
+        shelf.insert(0, Box::new(rec));
+    }
+
+    /// Install the function on the shelf that was compiled from `words`, if
+    /// there is one that serves `wanted`: what a compile would produce again.
+    /// Under both locks, with the generation checked.
+    fn install_shelved(&self, g: &mut Snapshots, words: &[u32; ENTRIES_PER_PAGE], wanted: &[u64; BITMAP_WORDS], gen_snap: u64, fr1: bool) -> bool {
+        let kills = self.kills.load(Ordering::Acquire);
+        let Some(at) = g.shelf.iter().position(|r| {
+            r.fr1 == fr1 && r.kills_at_stage == kills && bitmap_is_subset_of_plain(wanted, &r.entries) && r.same_code(words)
+        }) else {
+            return false;
+        };
+        let rec = g.shelf.remove(at);
+        // In `publish_from`'s order: a reader trusts `func` only once
+        // `entry_gen` matches.
+        self.func.store(rec.func, Ordering::Release);
+        self.holds_code.store(true, Ordering::Relaxed);
+        self.func_fr1.store(fr1, Ordering::Relaxed);
+        self.code_epoch.store(rec.code_epoch, Ordering::Relaxed);
+        self.instr_count.store(rec.instr_count, Ordering::Relaxed);
+        self.code_size.store(rec.code_size, Ordering::Relaxed);
+        // All it serves, not `wanted` alone: every word it was compiled from
+        // has just been compared, and its entries are exactly its cases.
+        for i in 0..BITMAP_WORDS {
+            self.compiled[i].store(rec.entries[i] & rec.denied[i], Ordering::Release);
+        }
+        for i in 0..BITMAP_WORDS {
+            self.denied[i].store(rec.denied[i], Ordering::Relaxed);
+        }
+        self.entry_gen.store(gen_snap, Ordering::Release);
+        self.fr_unpinned.store(true, Ordering::Relaxed);
+        let old = std::mem::replace(&mut g.committed, *rec);
+        if old.valid {
+            Self::shelve(&mut g.shelf, old);
+        }
+        true
     }
 
     /// Whether this page has a recorded compile snapshot to compare a new
@@ -2707,6 +2834,7 @@ impl PhysicalCodePage {
     pub fn invalidate_compile_snapshot(&self) {
         let mut g = self.snapshots.lock();
         g.committed.valid = false;
+        g.shelf.clear();
         // Drop the staging slot too: a compile in flight across this reset
         // would otherwise come back and commit its record, re-validating a
         // snapshot for a `func` this reset just threw away.
@@ -2752,30 +2880,31 @@ impl PhysicalCodePage {
     ) -> bool {
         // Held for the whole check, so a commit on another worker cannot
         // swap the record out from under the comparison.
-        let g = self.snapshots.lock();
+        let mut g = self.snapshots.lock();
         let snap = &g.committed;
-        if !snap.valid || snap.fr1 != fr1 {
-            { self.last_skip_reject.store(1, Ordering::Relaxed); return false; }
-        }
-        // A published `func` is what the snapshot describes; without one
-        // there is nothing to re-validate. (Belt and braces — every path
-        // that nulls `func` also invalidates the snapshot.)
-        if !self.has_code() {
-            { self.last_skip_reject.store(2, Ordering::Relaxed); return false; }
-        }
-        if !bitmap_is_subset_of_plain(wanted_entries, &snap.entries) {
-            { self.last_skip_reject.store(3, Ordering::Relaxed); return false; }
-        }
-        for i in 0..BITMAP_WORDS {
-            let mut bits = snap.used[i];
-            while bits != 0 {
-                let bit = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                let w = i * 64 + bit;
-                if words[w] != snap.words[w] {
-                    { self.last_skip_reject.store(4, Ordering::Relaxed); return false; }
-                }
+        let refused = if !snap.valid || snap.fr1 != fr1 {
+            1
+        } else if !self.has_code() {
+            // A published `func` is what the snapshot describes; without one
+            // there is nothing to re-validate. (Belt and braces — every path
+            // that nulls `func` also invalidates the snapshot.)
+            2
+        } else if !bitmap_is_subset_of_plain(wanted_entries, &snap.entries) {
+            3
+        } else if !snap.same_code(words) {
+            4
+        } else {
+            0
+        };
+        if refused != 0 {
+            // Not the installed function; one the page had before, perhaps.
+            let _guard = self.publish_lock.lock();
+            let current = self.current_gen() <= gen_snap && self.entry_gen.load(Ordering::Relaxed) <= gen_snap;
+            if current && self.install_shelved(&mut g, words, wanted_entries, gen_snap, fr1) {
+                return true;
             }
+            self.last_skip_reject.store(refused, Ordering::Relaxed);
+            return false;
         }
         // Re-validate the installed code against the new generation. Taken
         // under `publish_lock` for the same reason `publish` does: this page
@@ -2788,6 +2917,12 @@ impl PhysicalCodePage {
         // the bytes we just compared are already history.
         if self.current_gen() > gen_snap {
             { self.last_skip_reject.store(5, Ordering::Relaxed); return false; }
+        }
+        // A publish installs its function before it commits its record. In
+        // between, `committed` is of the function before, and a page that is
+        // written back and forth can match it again.
+        if self.func.load(Ordering::Relaxed) != snap.func {
+            { self.last_skip_reject.store(2, Ordering::Relaxed); return false; }
         }
         // Never move `entry_gen` backwards: a concurrent publish may have
         // already installed newer coverage at a higher generation, and
@@ -5427,6 +5562,128 @@ mod tests {
             "unchanged decoded words must skip the compile");
         assert!(page.is_runnable(10), "the skip must re-validate the installed code against the new gen");
         assert_eq!(page.func(), func, "a skip must leave the installed function alone");
+    }
+
+    /// Two versions of a page's code, as IRIX's TLB refill handlers are, each
+    /// with its function installed once: (page's words, function) each.
+    fn two_versions(page: &PhysicalCodePage, counter: &AtomicU64) -> ([[u32; ENTRIES_PER_PAGE]; 2], [*const (); 2], [u64; BITMAP_WORDS]) {
+        let (a, used, entries) = churn_fixture(&[10], &[10, 11, 12]);
+        let mut b = a;
+        b[11] ^= 0x55;
+        let func = [0x1000usize as *const (), 0x2000usize as *const ()];
+        counter.store(5, Ordering::Relaxed);
+        publish_with_snapshot(page, &a, &used, &entries, 5, false, func[0]);
+        counter.store(6, Ordering::Relaxed);
+        assert!(!page.try_skip_redundant_compile(&b, &entries, 6, false), "the second version has to be compiled once");
+        publish_with_snapshot(page, &b, &used, &entries, 6, false, func[1]);
+        ([a, b], func, entries)
+    }
+
+    #[test]
+    fn a_page_written_back_and_forth_gets_its_functions_back() {
+        let counter = AtomicU64::new(5);
+        let page = PhysicalCodePage::new(0, &counter as *const AtomicU64);
+        let (words, func, entries) = two_versions(&page, &counter);
+        for gen in 7..40u64 {
+            let v = (gen & 1) as usize ^ 1;
+            counter.store(gen, Ordering::Relaxed);
+            assert!(!page.is_runnable(10));
+            assert!(page.try_skip_redundant_compile(&words[v], &entries, gen, false), "generation {gen}");
+            assert_eq!(page.func(), func[v], "generation {gen}");
+            assert!(page.is_runnable(10));
+        }
+        // A third version is neither.
+        let mut c = words[0];
+        c[12] ^= 1;
+        counter.store(40, Ordering::Relaxed);
+        assert!(!page.try_skip_redundant_compile(&c, &entries, 40, false));
+        assert!(!page.is_runnable(10));
+        // Nor is the first in the other FR mode, or for an entry it lacks.
+        assert!(!page.try_skip_redundant_compile(&words[0], &entries, 40, true));
+        let (_, _, more) = churn_fixture(&[10, 20], &[10]);
+        assert!(!page.try_skip_redundant_compile(&words[0], &more, 40, false));
+        // Bytes read before the page changed again are refused.
+        counter.store(41, Ordering::Relaxed);
+        assert!(!page.try_skip_redundant_compile(&words[0], &entries, 40, false));
+    }
+
+    #[test]
+    fn a_shelf_keeps_the_last_few_versions() {
+        let counter = AtomicU64::new(0);
+        let page = PhysicalCodePage::new(0, &counter as *const AtomicU64);
+        let (base, used, entries) = churn_fixture(&[10], &[10, 11]);
+        let version = |n: u32| { let mut w = base; w[11] = 0x1000 + n; w };
+        let func = |n: u32| (0x1000 * (n as usize + 1)) as *const ();
+        for n in 0..6u32 {
+            counter.store(n as u64 + 1, Ordering::Relaxed);
+            publish_with_snapshot(&page, &version(n), &used, &entries, n as u64 + 1, false, func(n));
+        }
+        counter.store(10, Ordering::Relaxed);
+        for n in [0, 1] {
+            assert!(!page.try_skip_redundant_compile(&version(n), &entries, 10, false), "version {n} is gone");
+        }
+        for (gen, n) in [(10, 2), (11, 3), (12, 4), (13, 5), (14, 2)] {
+            counter.store(gen, Ordering::Relaxed);
+            assert!(page.try_skip_redundant_compile(&version(n), &entries, gen, false), "version {n}");
+            assert_eq!(page.func(), func(n));
+        }
+    }
+
+    #[test]
+    fn a_shelved_function_goes_with_its_arena_and_with_a_reset() {
+        let counter = AtomicU64::new(5);
+        for reset in [false, true] {
+            let page = PhysicalCodePage::new(0, &counter as *const AtomicU64);
+            let (words, func, entries) = two_versions(&page, &counter);
+            // The first version's function is in arena 7, the installed in 8.
+            page.snapshots.lock().shelf[0].code_epoch = 7;
+            page.snapshots.lock().committed.code_epoch = 8;
+            page.code_epoch.store(8, Ordering::Relaxed);
+            if reset { page.invalidate_compile_snapshot() } else { assert!(!page.retire_code(7), "the installed one stays") }
+            counter.store(7, Ordering::Relaxed);
+            assert!(!page.try_skip_redundant_compile(&words[0], &entries, 7, false));
+            assert_eq!(page.try_skip_redundant_compile(&words[1], &entries, 7, false), !reset);
+            assert_eq!(page.func(), func[1]);
+        }
+    }
+
+    #[test]
+    fn a_function_whose_record_is_not_committed_is_not_vouched_for() {
+        // Version b is installed, its record still staged, when a request for
+        // version a comes: the committed record is a's, the function b's.
+        let counter = AtomicU64::new(5);
+        let page = PhysicalCodePage::new(0, &counter as *const AtomicU64);
+        let (a, used, entries) = churn_fixture(&[10], &[10, 11]);
+        let mut b = a;
+        b[11] ^= 1;
+        publish_with_snapshot(&page, &a, &used, &entries, 5, false, 0x1000usize as *const ());
+        counter.store(6, Ordering::Relaxed);
+        page.stage_compile_snapshot(&b, &used, &entries, 6, false);
+        assert!(page.publish(&entries, 0x2000usize as *const (), 6, 1, 0, false));
+        counter.store(7, Ordering::Relaxed);
+        assert!(!page.try_skip_redundant_compile(&a, &entries, 7, false));
+        assert!(!page.is_runnable(10));
+    }
+
+    #[test]
+    fn what_was_denied_comes_back_with_the_function() {
+        let counter = AtomicU64::new(5);
+        let page = PhysicalCodePage::new(0, &counter as *const AtomicU64);
+        let (words, _, entries) = two_versions(&page, &counter);
+        // Offset 40 is found not to compile in the second version.
+        page.denylist(40);
+        page.note_denied(&words[1]);
+        counter.store(7, Ordering::Relaxed);
+        assert!(page.try_skip_redundant_compile(&words[0], &entries, 7, false));
+        assert!(!page.is_denylisted(40), "nobody has tried it in the first");
+        counter.store(8, Ordering::Relaxed);
+        assert!(page.try_skip_redundant_compile(&words[1], &entries, 8, false));
+        assert!(page.is_denylisted(40));
+        // With another word there it is another version.
+        let mut c = words[1];
+        c[40] ^= 1;
+        counter.store(9, Ordering::Relaxed);
+        assert!(!page.try_skip_redundant_compile(&c, &entries, 9, false));
     }
 
     #[test]

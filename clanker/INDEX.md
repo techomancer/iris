@@ -84,6 +84,7 @@ The MIPS JIT (`iris-cpu/src/jitv2/`): design, Cranelift codegen, delay slots, in
 | [compile-workers-park-instead-of-polling.md](jitv2/compile-workers-park-instead-of-polling.md) | rule | The compile pool parks; the producer wakes it: an idle worker cost 1.4% of a core polling every 200µs |
 | [compile-time-profile.md](jitv2/compile-time-profile.md) | measure | An IRIX boot is bound by how much jitv2 compiles: workers saturated, where a compile's time goes (regalloc 37%, egraph 20%), and why a faster allocator or `opt_level=none` only buys more recompiles |
 | [compile-churn-avoidance-snapshot.md](jitv2/compile-churn-avoidance-snapshot.md) | design | Compile churn avoidance: skip a recompile whose inputs did not change |
+| [irix-swaps-the-tlb-refill-handler-per-process.md](jitv2/irix-swaps-the-tlb-refill-handler-per-process.md) | rule | IRIX swaps the TLB refill handler in place, so a page keeps its last functions; how to compare settings under host load |
 | [cop0-does-not-have-to-end-a-region.md](jitv2/cop0-does-not-have-to-end-a-region.md) | design | CP0 does not have to end a region |
 | [corpus-capture-from-the-pcp-cache.md](jitv2/corpus-capture-from-the-pcp-cache.md) | howto | Corpus capture: `j2 corpus`, and the two bitmaps that look interchangeable |
 | [deferred-delay-slots-unified.md](jitv2/deferred-delay-slots-unified.md) | design | A branch whose delay slot can't be inlined: one path, not two |
