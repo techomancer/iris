@@ -136,6 +136,8 @@ pub struct MemoryController {
     ram_sizes: Arc<[u32; 4]>,
     /// Invoked when CPUCTRL0 LITTLE changes, and at power-on, with its value.
     gio_order_callback: Arc<OnceLock<Box<dyn Fn(bool) + Send + Sync>>>,
+    /// CPUCTRL0 LITTLE for the DMA engine, which reads it without the state lock.
+    little: Arc<AtomicBool>,
     /// Invoked on every MEMCFG write with each bank's placement.
     /// None = bank invalid/empty.
     memcfg_callback: Arc<OnceLock<Box<dyn Fn([Option<BankPlacement>; 4]) + Send + Sync>>>,
@@ -199,6 +201,7 @@ impl MemoryController {
             ram_sizes: Arc::new(ram_sizes),
             memcfg_callback: Arc::new(OnceLock::new()),
             gio_order_callback: Arc::new(OnceLock::new()),
+            little: Arc::new(AtomicBool::new(false)),
             event_tx: Arc::new(OnceLock::new()),
             vdma_stage: Arc::new(Mutex::new(
                 vec![0u64; crate::dev::mc_vdma::VDMA_CHUNK_QWORDS].into_boxed_slice())),
@@ -342,9 +345,15 @@ impl MemoryController {
 
     fn apply_gio_order(&self, state: &MemoryControllerState) {
         let little = state.regs[(REG_CPUCTRL0 / 4) as usize] & CPUCTRL0_LITTLE != 0;
+        self.little.store(little, Ordering::Relaxed);
         if let Some(cb) = self.gio_order_callback.get() {
             cb(little);
         }
+    }
+
+    /// The MC runs little-endian (CPUCTRL0 LITTLE).
+    pub(crate) fn little_endian(&self) -> bool {
+        self.little.load(Ordering::Relaxed)
     }
 
     pub fn set_event_sender(&self, tx: MachineEvents) {
@@ -1528,17 +1537,17 @@ mod tests {
         mc.set_gio_order_callback(Box::new(move |little| log.lock().push(little)));
         mc.set_cpu(Arc::downgrade(&dev), false);
         let little = |mc: &MemoryController| ctrl0(mc) & CPUCTRL0_LITTLE != 0;
-        assert!(mc.eerom_big_endian() && !little(&mc));
+        assert!(mc.eerom_big_endian() && !little(&mc) && !mc.little_endian());
         mc.power_on();
-        assert!(!little(&mc));
+        assert!(!little(&mc) && !mc.little_endian());
         mc.write32((MC_BASE + 4 + REG_CPUCTRL0) as u64, CPUCTRL0_WR_ST);
         assert_eq!(*spy.0.lock(), [Signal::ColdReset(true)]);
-        assert!(!little(&mc));
+        assert!(!little(&mc) && !mc.little_endian());
         assert!(steered.lock().iter().all(|&l| !l), "GIO is never steered little-endian");
 
         // The same file under an R4400: the order is read once the CPU is known.
         mc.set_cpu(Arc::downgrade(&dev), true);
-        assert!(!mc.eerom_big_endian() && little(&mc));
+        assert!(!mc.eerom_big_endian() && little(&mc) && mc.little_endian());
         assert_eq!(steered.lock().last(), Some(&true));
     }
 

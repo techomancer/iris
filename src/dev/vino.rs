@@ -567,9 +567,11 @@ impl Vino {
     /// Fetch four 32-bit descriptors from `addr` in system memory into the
     /// channel's descriptor cache.  Each entry gets VALID_BIT set.
     /// If descriptor\[0\] has STOP_BIT the DMA thread will handle the interrupt.
-    fn descriptor_fetch(chan: &mut ChannelState, addr: u32, mem: &Arc<dyn BusDevice>) {
+    /// `little` is CONTROL's ENDIAN_LITTLE: the word at `a` is then at `a ^ 4`
+    /// in iris's big-endian memory.
+    fn descriptor_fetch(chan: &mut ChannelState, addr: u32, little: bool, mem: &Arc<dyn BusDevice>) {
         for i in 0..4usize {
-            let word_addr = addr.wrapping_add((i as u32) * 4);
+            let word_addr = addr.wrapping_add((i as u32) * 4) ^ if little { 4 } else { 0 };
             let word = { let _r = mem.read32(word_addr as u64); if _r.is_ok() { _r.data } else {
                     crate::notice!(word_addr, "VINO: descriptor_fetch read error at {:#010x}", word_addr);
                     0
@@ -584,10 +586,10 @@ impl Vino {
 
     /// Write next_desc_ptr, invalidate the descriptor cache, and fetch four
     /// new descriptors from memory.
-    fn next_desc_w_with_mem(chan: &mut ChannelState, ptr: u32, mem: &Arc<dyn BusDevice>) {
+    fn next_desc_w_with_mem(chan: &mut ChannelState, ptr: u32, little: bool, mem: &Arc<dyn BusDevice>) {
         chan.next_desc_ptr = ptr;
         Self::invalidate_descriptors(chan);
-        Self::descriptor_fetch(chan, ptr, mem);
+        Self::descriptor_fetch(chan, ptr, little, mem);
     }
 
     // Same as above but without memory access (used when sys_mem not yet set).
@@ -619,7 +621,7 @@ impl Vino {
         chan.descriptors[3] &= !desc::VALID_BIT;
     }
 
-    fn shift_descriptors(chan: &mut ChannelState, mem: &Arc<dyn BusDevice>) {
+    fn shift_descriptors(chan: &mut ChannelState, little: bool, mem: &Arc<dyn BusDevice>) {
         for i in 0..3 {
             chan.descriptors[i] = chan.descriptors[i + 1];
         }
@@ -628,7 +630,7 @@ impl Vino {
         if chan.descriptors[0] & desc::VALID_BIT == 0 {
             // Head is invalid — fetch a new group from next_desc_ptr.
             let ptr = chan.next_desc_ptr;
-            Self::descriptor_fetch(chan, ptr, mem);
+            Self::descriptor_fetch(chan, ptr, little, mem);
             chan.next_desc_ptr = chan.next_desc_ptr.wrapping_add(16);
         } else if chan.descriptors[0] & desc::JUMP_BIT != 0 {
             // The 6.5 jump-bug descriptor chain (vinoBuildJumpBugDAPS) ends most
@@ -643,7 +645,7 @@ impl Vino {
             // reached) and scrambling the captured frame. Masking keeps the walk in
             // step so all 300 data pages land in order.
             let target = (chan.descriptors[0] as u32) & desc::PTR_MASK;
-            Self::descriptor_fetch(chan, target, mem);
+            Self::descriptor_fetch(chan, target, little, mem);
         }
     }
 
@@ -698,6 +700,14 @@ impl Vino {
             return false;
         }
 
+        // Little-endian, an RGBA doubleword swaps its two pixels and keeps each one's
+        // bytes; every other format swaps all eight bytes (VINO specification 4.1).
+        let little = st.control & ctrl::ENDIAN_LITTLE != 0;
+        let dword = match Self::channel_format(st.control, ch) {
+            _ if !little => dword,
+            PixelFormat::Rgba32 => dword.rotate_left(32),
+            _ => dword.swap_bytes(),
+        };
         let chan = &mut st.channels[ch];
         let desc_base  = (chan.descriptors[0] as u32) & desc::PTR_MASK as u32;
         let write_addr = desc_base | (chan.page_index & 0x0FF8);
@@ -730,14 +740,14 @@ impl Vino {
                 let new_page = chan.page_index.wrapping_add(skip);
                 chan.page_index = new_page & 0x0FFF;
                 if chan.page_index < old_page || new_page >= 0x1000 {
-                    Self::shift_descriptors(chan, mem);
+                    Self::shift_descriptors(chan, little, mem);
                 }
                 return true;
             }
         }
 
         if chan.page_index < old_page {
-            Self::shift_descriptors(chan, mem);
+            Self::shift_descriptors(chan, little, mem);
         }
 
         true
@@ -816,8 +826,9 @@ impl Vino {
         // not a structural failure.
         if interleave && start_desc_ptr != 0 {
             let mut st = self.state.lock();
+            let little = st.control & ctrl::ENDIAN_LITTLE != 0;
             let chan = &mut st.channels[ch];
-            Self::descriptor_fetch(chan, start_desc_ptr, mem);
+            Self::descriptor_fetch(chan, start_desc_ptr, little, mem);
             chan.next_desc_ptr = start_desc_ptr.wrapping_add(16);
             chan.line_counter  = 0;
             chan.page_index    = match field.parity {
@@ -1159,6 +1170,7 @@ impl Vino {
 
     fn write_channel_reg(st: &mut VinoState, ch: usize, off: u32, val: u32,
                          mem: Option<&Arc<dyn BusDevice>>) {
+        let little = st.control & ctrl::ENDIAN_LITTLE != 0;
         let chan = &mut st.channels[ch];
         match off {
             reg::CH_ALPHA          => chan.alpha = val & 0xFF,
@@ -1175,7 +1187,7 @@ impl Vino {
             reg::CH_NEXT_4_DESC    => {
                 let ptr = val & desc::PTR_MASK;
                 if let Some(m) = mem {
-                    Self::next_desc_w_with_mem(chan, ptr, m);
+                    Self::next_desc_w_with_mem(chan, ptr, little, m);
                 } else {
                     Self::next_desc_w(chan, ptr);
                 }
@@ -1572,6 +1584,45 @@ mod tests {
         let st = vino.state.lock();
         assert_ne!(st.int_status & isr::CHA_EOF, 0, "CHA_EOF should fire");
         assert_eq!(st.channels[0].field_counter, 1);
+    }
+
+    /// ENDIAN_LITTLE (VINO specification 4.1): RGBA swaps the doubleword's two pixels and
+    /// keeps the bytes of each; every other format swaps all eight bytes.
+    #[test]
+    fn the_little_endian_bit_lays_out_each_format_as_the_specification_draws_it() {
+        for (format, w) in [(PixelFormat::Yuv422, 4), (PixelFormat::Y8, 8), (PixelFormat::Rgba8, 8), (PixelFormat::Rgba32, 2)] {
+            let field = make_field(w, 1);
+            let dword = |little: bool| {
+                let (vino, mem) = setup_vino(format, 1, false, w, 1, 0x1000);
+                if little { vino.state.lock().control |= ctrl::ENDIAN_LITTLE; }
+                let mem_dyn: Arc<dyn BusDevice> = mem.clone();
+                vino.pump_field(0, &field, &mem_dyn);
+                let writes = mem.writes.lock().clone();
+                assert_eq!(writes.len(), 1, "{format:?}");
+                assert_eq!(writes[0].0, 0x1000);
+                writes[0].1
+            };
+            let (big, little) = (dword(false), dword(true));
+            let expect = if format == PixelFormat::Rgba32 { big.rotate_left(32) } else { big.swap_bytes() };
+            assert_eq!(little, expect, "{format:?}");
+        }
+    }
+
+    /// Descriptors are words, so a little-endian table's are read at their address xor 4.
+    #[test]
+    fn a_little_endian_descriptor_table_is_read_in_the_programs_order() {
+        for little in [false, true] {
+            let mem: Arc<dyn BusDevice> = Arc::new(crate::dev::mem::Memory::new(1));
+            for i in 0..4u32 {
+                mem.write32(((0x2000 + i * 4) ^ if little { 4 } else { 0 }) as u64, 0x10_0000 + i * 0x1000);
+            }
+            let vino = Vino::new();
+            vino.set_phys(mem);
+            vino.write_reg(reg::CONTROL, if little { ctrl::ENDIAN_LITTLE } else { 0 });
+            vino.write_reg(reg::CHA_BASE + reg::CH_NEXT_4_DESC, 0x2000);
+            let got = vino.state.lock().channels[0].descriptors.map(|d| (d & desc::DATA_MASK) as u32);
+            assert_eq!(got, [0x10_0000, 0x10_1000, 0x10_2000, 0x10_3000], "little {little}");
+        }
     }
 
     #[test]
