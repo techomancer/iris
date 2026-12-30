@@ -2695,7 +2695,7 @@ impl PhysicalCodePage {
     /// cannot re-validate a snapshot for a function the reset discarded) —
     /// the record is dropped rather than committed, costing a future
     /// recompile instead of risking one that skips against the wrong bytes.
-    pub fn commit_compile_snapshot(&self, gen_snap: u64, entries: &[u64; BITMAP_WORDS], fr1: bool) {
+    pub fn commit_compile_snapshot(&self, gen_snap: u64, func: *const (), entries: &[u64; BITMAP_WORDS], fr1: bool) {
         let mut g = self.snapshots.lock();
         // FR mode too: two compiles of one page at one generation can differ
         // only in mode, and the record must describe the mode installed.
@@ -2704,10 +2704,11 @@ impl PhysicalCodePage {
         if matches {
             let mut rec = g.staged.take().unwrap();
             let _guard = self.publish_lock.lock();
-            // Another worker's publish may have come in between: the record
-            // is then not of what is installed.
-            rec.valid = self.has_code() && self.entry_gen.load(Ordering::Relaxed) == gen_snap;
+            // Another worker's publish, or a shelved function installed at
+            // the same generation, may have come in between: the record is
+            // then not of what is installed.
             rec.func = self.func.load(Ordering::Relaxed);
+            rec.valid = self.has_code() && self.entry_gen.load(Ordering::Relaxed) == gen_snap && rec.func.cast_const() == func;
             rec.code_epoch = self.code_epoch.load(Ordering::Relaxed);
             rec.instr_count = self.instr_count.load(Ordering::Relaxed);
             rec.code_size = self.code_size.load(Ordering::Relaxed);
@@ -2717,8 +2718,11 @@ impl PhysicalCodePage {
             let new = &g.committed;
             // Of the functions for the same code, the one that serves most.
             let served = |r: &CompileSnapshot| r.fr1 == new.fr1 && r.same_code(&new.words) && bitmap_is_subset_of_plain(&r.entries, &new.entries);
-            g.shelf.retain(|r| !served(r));
-            if old.valid && !served(&old) {
+            // A record that serves nothing displaces nothing.
+            if new.valid {
+                g.shelf.retain(|r| !served(r));
+            }
+            if old.valid && !(new.valid && served(&old)) {
                 Self::shelve(&mut g.shelf, old);
             }
         } else {
@@ -4945,7 +4949,7 @@ mod tests {
         page.mark_requested(7);
         page.stage_compile_snapshot(&words, &bits, &bits, gen, false);
         assert!(page.publish_from(&a, page.tenancy(), &bits, 0x1000 as *const (), gen, 3, 64, false));
-        page.commit_compile_snapshot(gen, &bits, false);
+        page.commit_compile_snapshot(gen, 0x1000 as *const (), &bits, false);
         assert!(page.has_compile_snapshot() && page.is_runnable(2));
         assert_eq!(page.code_epoch(), a.epoch());
 
@@ -5010,7 +5014,7 @@ mod tests {
         // and commits its snapshot.
         page.stage_compile_snapshot(&words, &used, &e, 1, true);
         assert!(page.publish(&e, 0x1000 as *const (), 1, 3, 0, true));
-        page.commit_compile_snapshot(1, &e, true);
+        page.commit_compile_snapshot(1, 0x1000 as *const (), &e, true);
         // The next request comes from an FR0 context and takes the live mode;
         // the churn skip rightly refuses FR1 code for it.
         assert!(!page.take_fr_repin(false));
@@ -5018,7 +5022,7 @@ mod tests {
         // The FR0 compile of the same bytes and entries must install.
         page.stage_compile_snapshot(&words, &used, &e, 1, false);
         assert!(page.publish(&e, 0x2000 as *const (), 1, 3, 0, false), "a compile for the other FR mode is not redundant");
-        page.commit_compile_snapshot(1, &e, false);
+        page.commit_compile_snapshot(1, 0x2000 as *const (), &e, false);
         assert_eq!(page.func(), 0x2000 as *const ());
         // Now consistent: the next FR0 request is answered by the skip, and
         // a duplicate FR0 compile is still refused as redundant.
@@ -5534,7 +5538,7 @@ mod tests {
     ) {
         page.stage_compile_snapshot(words, used, entries, gen, fr1);
         assert!(page.publish(entries, func, gen, 1, 0, false), "fixture publish must succeed");
-        page.commit_compile_snapshot(gen, entries, fr1);
+        page.commit_compile_snapshot(gen, func, entries, fr1);
         assert!(page.has_compile_snapshot(), "fixture must leave a usable snapshot");
     }
 
@@ -5780,8 +5784,23 @@ mod tests {
             "a staged-but-uncommitted record must never authorize a skip");
 
         assert!(page.publish(&entries, 0x1000usize as *const (), 5, 1, 0, false));
-        page.commit_compile_snapshot(5, &entries, false);
+        page.commit_compile_snapshot(5, 0x1000usize as *const (), &entries, false);
         assert!(page.has_compile_snapshot(), "the commit must make it usable");
+    }
+
+    /// A shelved function installed at the same generation between a
+    /// compile's publish and its commit: the commit must not vouch for that
+    /// function with the compile's entries.
+    #[test]
+    fn a_commit_vouches_only_for_the_function_it_published() {
+        let counter = AtomicU64::new(5);
+        let page = PhysicalCodePage::new(0, &counter as *const AtomicU64);
+        let (words, used, entries) = churn_fixture(&[10], &[10, 11]);
+        page.stage_compile_snapshot(&words, &used, &entries, 5, false);
+        assert!(page.publish(&entries, 0x1000usize as *const (), 5, 1, 0, false));
+        page.commit_compile_snapshot(5, 0x2000usize as *const (), &entries, false);
+        assert!(!page.has_compile_snapshot());
+        assert!(!page.try_skip_redundant_compile(&words, &entries, 5, false));
     }
 
     #[test]
@@ -5823,7 +5842,7 @@ mod tests {
         let mut other_entries = [0u64; BITMAP_WORDS];
         other_entries[0] |= 1u64 << 42;
         assert!(page.publish(&other_entries, 0x3000usize as *const (), 6, 1, 0, false));
-        page.commit_compile_snapshot(6, &other_entries, false);
+        page.commit_compile_snapshot(6, 0x3000usize as *const (), &other_entries, false);
         assert!(!page.has_compile_snapshot(),
             "the committed record described the replaced code and must go");
     }
@@ -5849,7 +5868,7 @@ mod tests {
         // A different compile's publish tries to vouch for it.
         let mut other_entries = [0u64; BITMAP_WORDS];
         other_entries[0] |= 1u64 << 42;
-        page.commit_compile_snapshot(5, &other_entries, false);
+        page.commit_compile_snapshot(5, 0x1000usize as *const (), &other_entries, false);
         assert!(!page.has_compile_snapshot(),
             "a commit whose entries don't match the staged record must drop it, not validate it");
     }
@@ -5880,7 +5899,7 @@ mod tests {
 
         page.stage_compile_snapshot(&words, &used, &entries, 5, false);
         page.reset_to_unclaimed();
-        page.commit_compile_snapshot(5, &entries, false);
+        page.commit_compile_snapshot(5, 0x1000usize as *const (), &entries, false);
         assert!(!page.has_compile_snapshot(),
             "a commit arriving after a reset must not revive the snapshot");
     }
@@ -6152,7 +6171,7 @@ mod tests {
         }
         page.stage_compile_snapshot(&words, &used_b, &entries_b, 5, false);
         assert!(page.publish(&entries_b, 0x2000usize as *const (), 5, 1, 0, false));
-        page.commit_compile_snapshot(5, &entries_b, false);
+        page.commit_compile_snapshot(5, 0x2000usize as *const (), &entries_b, false);
         assert!(page.is_denylisted(40), "a same-gen publish must not reset denied");
 
         let mut only_10 = [0u64; BITMAP_WORDS];
