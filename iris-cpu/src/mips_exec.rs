@@ -7648,35 +7648,43 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
             return self.handle_exec_complete();
         }
 
-        // Check if address matches the LL address
-        let tr = self.nanotlb_translate::<{AccessType::Write as u8}>(virt_addr);
-        if tr.is_exception() {
-            self.cache.set_llbit(false);
-            return self.finish_status(tr.status);
-        }
-
-        // Succeeds on the LLbit ALONE — `LLAddr` is deliberately NOT consulted.
-        //
-        // R4000 manual: LLAddr is a diagnostic register, written by LL and
-        // readable by software, but not part of SC's success condition.
-        // MAME's r4000.cpp agrees exactly: `case 0x38: // SC` tests
-        // `m_ll_active` only, and writes `m_cp0[CP0_LLAddr]` at LL time purely
-        // so the guest can read it back.
-        //
-        // Comparing the address here (as this used to) can only make SC fail
-        // where hardware succeeds: LLAddr is a single global register while
-        // the LLbit is the real reservation, and every architectural reason
-        // for SC to fail — an intervening exception, ERET, or a coherent
-        // invalidation of the line — already clears the LLbit.
+        // The SMP compare-exchange below needs the physical address, and an
+        // unaligned operand keeps the translate-first order (its TLB fault
+        // wins over the store's address error, as here). An aligned
+        // uniprocessor SC instead goes straight to the store, whose own
+        // translation raises the identical exceptions — `finish_status`
+        // clears the LLBit on any of them, exactly as the check here did —
+        // and pays one translation instead of two.
         let value = self.core.read_gpr(rt_reg);
-        // Several CPUs: another's store cannot clear this LLbit, so the store
-        // itself has to notice it (`clanker/cpu/mp-llsc-is-a-host-compare-exchange.md`).
-        if self.core.smp && virt_addr & 3 == 0 && tr.phys == self.core.ll_phys {
-            if let Some(ok) = self.cache.cas_ram32(if LE { tr.phys ^ 4 } else { tr.phys }, self.core.ll_value as u32, value as u32) {
-                self.ll_stat_sc(ok);
-                self.core.write_gpr(rt_reg, ok as u64);
+        if self.core.smp || virt_addr & 3 != 0 {
+            let tr = self.nanotlb_translate::<{AccessType::Write as u8}>(virt_addr);
+            if tr.is_exception() {
                 self.cache.set_llbit(false);
-                return self.handle_exec_complete();
+                return self.finish_status(tr.status);
+            }
+
+            // Succeeds on the LLbit ALONE — `LLAddr` is deliberately NOT consulted.
+            //
+            // R4000 manual: LLAddr is a diagnostic register, written by LL and
+            // readable by software, but not part of SC's success condition.
+            // MAME's r4000.cpp agrees exactly: `case 0x38: // SC` tests
+            // `m_ll_active` only, and writes `m_cp0[CP0_LLAddr]` at LL time purely
+            // so the guest can read it back.
+            //
+            // Comparing the address here (as this used to) can only make SC fail
+            // where hardware succeeds: LLAddr is a single global register while
+            // the LLbit is the real reservation, and every architectural reason
+            // for SC to fail — an intervening exception, ERET, or a coherent
+            // invalidation of the line — already clears the LLbit.
+            // Several CPUs: another's store cannot clear this LLbit, so the store
+            // itself has to notice it (`clanker/cpu/mp-llsc-is-a-host-compare-exchange.md`).
+            if self.core.smp && virt_addr & 3 == 0 && tr.phys == self.core.ll_phys {
+                if let Some(ok) = self.cache.cas_ram32(if LE { tr.phys ^ 4 } else { tr.phys }, self.core.ll_value as u32, value as u32) {
+                    self.ll_stat_sc(ok);
+                    self.core.write_gpr(rt_reg, ok as u64);
+                    self.cache.set_llbit(false);
+                    return self.handle_exec_complete();
+                }
             }
         }
         let status = self.write_data_impl::<false, 4, LE>(virt_addr, value);
@@ -7728,22 +7736,27 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
             return self.handle_exec_complete();
         }
 
-        // Check if address matches the LLD address
-        let tr = self.nanotlb_translate::<{AccessType::Write as u8}>(virt_addr);
-        if tr.is_exception() {
-            self.cache.set_llbit(false);
-            return self.finish_status(tr.status);
-        }
-        // Succeeds on the LLbit alone — see `exec_sc` for why `LLAddr` is not
-        // consulted (diagnostic register, not part of SC's success condition;
-        // MAME's r4000.cpp tests `m_ll_active` only).
+        // As in `exec_sc`: the pre-translation is only for the SMP
+        // compare-exchange (and to keep an unaligned operand's
+        // translate-first exception order); an aligned uniprocessor SCD
+        // goes straight to its store, which translates for itself.
         let value = self.core.read_gpr(rt_reg);
-        if self.core.smp && virt_addr & 7 == 0 && tr.phys == self.core.ll_phys {
-            if let Some(ok) = self.cache.cas_ram64(tr.phys, self.core.ll_value, value) {
-                self.ll_stat_sc(ok);
-                self.core.write_gpr(rt_reg, ok as u64);
+        if self.core.smp || virt_addr & 7 != 0 {
+            let tr = self.nanotlb_translate::<{AccessType::Write as u8}>(virt_addr);
+            if tr.is_exception() {
                 self.cache.set_llbit(false);
-                return self.handle_exec_complete();
+                return self.finish_status(tr.status);
+            }
+            // Succeeds on the LLbit alone — see `exec_sc` for why `LLAddr` is not
+            // consulted (diagnostic register, not part of SC's success condition;
+            // MAME's r4000.cpp tests `m_ll_active` only).
+            if self.core.smp && virt_addr & 7 == 0 && tr.phys == self.core.ll_phys {
+                if let Some(ok) = self.cache.cas_ram64(tr.phys, self.core.ll_value, value) {
+                    self.ll_stat_sc(ok);
+                    self.core.write_gpr(rt_reg, ok as u64);
+                    self.cache.set_llbit(false);
+                    return self.handle_exec_complete();
+                }
             }
         }
         let status = self.write_data::<8>(virt_addr, value);
