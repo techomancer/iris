@@ -1286,6 +1286,23 @@ mod drop_tests {
         drop(machine);
     }
 
+    /// The digital audio card in the option slot, its output at its own port.
+    #[test]
+    fn a_rad_card_takes_the_option_slot() {
+        let dir = scratch("o2-rad");
+        let mut cfg = config(&dir, MachineProfile::O2Ip32, None);
+        for d in ["type = \"rad\"", "type = \"audio\"\nat = \"pci_slot/aes\"\nbackend = \"null\""] {
+            cfg.devices.push(crate::devices::ConfiguredDevice::from_table(toml::from_str(d).unwrap()).unwrap());
+        }
+        let machine = big_stack(move || O2Machine::new(&cfg).expect("O2"));
+        let at = crate::pci::DevFn { device: crate::dev::mace_pci::IP32_OPTION_SLOT, function: 0 };
+        let bus = machine.bus.mace.pci.bus();
+        assert_eq!(bus.config_read(at, 0, 4), Some(0x0005_10a9));
+        assert_eq!(bus.config_read(at, 8, 4).map(|v| v & 0xff), Some(0xd0));
+        assert_eq!(machine.bus.cards.get().unwrap().rad.len(), 1);
+        drop(machine);
+    }
+
     /// A card whose BAR the guest has placed is mapped on the bus, and the
     /// card holds memory for its DMA, which owns the bus: the drop must
     /// still free it.

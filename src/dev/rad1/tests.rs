@@ -163,8 +163,8 @@ fn descriptor_bank_storage() {
         wr(&r, 0x408 + 12 * i, 0x100 + i);
         assert_eq!(rd(&r, 0x408 + 12 * i), 0x100 + i, "entry {i}");
     }
-    wr(&r, 0x4c4, 7);
-    assert_eq!(rd(&r, 0x4c4), 0);
+    wr(&r, 0x52c, 7);
+    assert_eq!(rd(&r, 0x52c), 0);
     r.reset();
     assert_eq!(rd(&r, 0x500), 0);
     assert_eq!(rd(&r, 0x420), 0);
@@ -1723,5 +1723,251 @@ fn the_second_reading_of_the_counter_has_moved() {
         start_ust(&r);
         let first = rd(&r, 0x30);
         assert!(rd(&r, 0x30).wrapping_sub(first) >= 3);
+    }
+}
+
+// The digital card.
+
+/// As IRIX starts a digital channel: the ring in the working registers and
+/// in descriptor RAM, then the enable bit in the port's own control word.
+fn start_digital(r: &Rad1, ring: &RingRegs, base: u32, ctrl: u32, (reg, word): (u32, u32)) {
+    program(r, ring, base, ctrl);
+    wr(r, reg, word);
+}
+
+fn digital_card(cpu_words: bool) -> (Rad1, Arc<Ram>) {
+    let r = Rad1::digital(&stepped(), cpu_words);
+    r.state().config().write(4, BAR as u32);
+    r.state().config().write(1, PCI_COMMAND_MEMORY_ON);
+    let ram = Arc::new(Ram(Mutex::new(vec![0xaa; 0x40_0000])));
+    r.state().connect_dma(ram.clone());
+    (r, ram)
+}
+
+fn cpu_word(ram: &Ram, addr: u64) -> u32 {
+    word(ram, addr).swap_bytes()
+}
+
+const ADAT_RING: u32 = 0x10_0000;
+/// 512 frames of eight words, going round at descriptor 4.
+const ADAT_CTRL: u32 = 0xffff_c020;
+
+/// IRIX takes the card for the digital one by the revision's high digit, and
+/// its status slots by the CPU's own words on the O2.
+#[test]
+fn the_digital_card_names_itself_and_reports_in_the_buses_word_order() {
+    for cpu in [false, true] {
+        let (r, ram) = digital_card(cpu);
+        assert_eq!(r.state().config().read(2) & 0xff, 0xd0);
+        at(&r, 960 * 100);
+        assert_eq!(rd(&r, 0x30), 100, "the counter runs with no control word");
+        wr(&r, 0x500, 0x30_0000);
+        wr(&r, 0x504, 0xffff_fffc);
+        wr(&r, 0x5c, 0x40001);
+        let see = |a| if cpu { cpu_word(&ram, a) } else { word(&ram, a) };
+        assert_eq!(see(0x30_0040 + 0x30), 100);
+        assert_eq!(see(0x30_0078), 0x40, "no ADAT signal");
+        assert_eq!(see(0x30_007c), 0x8008_0000, "done, no AES3 signal");
+    }
+}
+
+/// The rest of what the driver starts on the card: AES3 in, both outputs at
+/// their generators' rates and both subcode channels, each with its pointer
+/// in the status slot.
+#[test]
+fn every_digital_channel_runs_and_reports_its_pointer() {
+    let (r, ram) = digital_card(true);
+    for (cg, rem) in [(2, 0xffff), (3, 0xffff)] {
+        // 192 kHz over 4.
+        set_clock(&r, cg, 1, rem, 3);
+    }
+    start_digital(&r, &RING_ADAT_SUB, 0x11_0000, 0xffff_f038, (0x44, 0xa000_000c));
+    start_digital(&r, &RING_ADAT_IN, ADAT_RING, ADAT_CTRL, (0x44, 0xa000_000d));
+    start_digital(&r, &RING_AES_SUB, 0x12_0000, 0xffff_f030, (0x48, 0x14));
+    start_digital(&r, &RING_AES_IN, 0x13_0000, 0xffff_f010, (0x48, 0x15));
+    start_digital(&r, &RING_AES_OUT, 0x14_0000, 0xffff_f018, (0x54, 0x4000_000d));
+    start_digital(&r, &RING_ADAT_OUT, 0x15_0000, 0xffff_c028, (0x50, 0x6000_0001));
+    for (idx, c) in r.state.lock().chan.iter().enumerate().skip(CH_AES_SUB) {
+        assert!(c.running, "{}", CHAN_INFO[idx].name);
+    }
+    at(&r, 5_000_000);
+    wr(&r, 0x500, 0x30_0000);
+    wr(&r, 0x504, 0xffff_fffc);
+    wr(&r, 0x5c, 0x40001);
+    let ptr = |o: u64| cpu_word(&ram, 0x30_0000 + o);
+    assert_eq!(ptr(0x00), ADAT_RING + 240 * 32);
+    assert_eq!(ptr(0x08), 0x13_0000 + 240 * 8);
+    assert_eq!(ptr(0x18), 0x11_0000 + 256);
+    assert_eq!(ptr(0x20), 0x12_0000 + 256);
+    assert_eq!(ptr(0x28), 0x15_0000 + 240 * 32);
+    assert_eq!(ptr(0x30), 0x14_0000 + 240 * 8);
+    assert_eq!((ptr(0x10), ptr(0x38)), (0, 0), "nothing analog");
+    for reg in [0x04, 0x08, 0x0c, 0x10, 0x1c, 0x20, 0x24, 0x28] {
+        assert_eq!(rd(&r, reg) >> 18, 240, "position {reg:#x}");
+    }
+    let report = r.audio_report().unwrap();
+    assert!(report.contains("ADAT in: 240 moved, guest rate 48000 Hz"), "{report}");
+    // And it all survives a save.
+    let saved = r.save_state();
+    let other = Rad1::digital(&stepped(), true);
+    other.load_state(&saved).unwrap();
+    assert!(other.state.lock().chan[CH_ADAT_IN].running);
+}
+
+/// A save of before the digital channels had three.
+#[test]
+fn a_save_with_the_first_three_channels_still_loads() {
+    let mut saved = card().save_state();
+    saved["chan"].as_array_mut().unwrap().truncate(3);
+    card().load_state(&saved).unwrap();
+    saved["chan"].as_array_mut().unwrap().truncate(2);
+    assert!(card().load_state(&saved).is_err());
+}
+
+/// The card's AES3 output is the one the host plays, in the bus's word order.
+#[test]
+fn aes_output_reaches_the_host() {
+    for cpu in [false, true] {
+        let (r, ram) = digital_card(cpu);
+        let tap: Arc<parking_lot::Mutex<Vec<i16>>> = Default::default();
+        *r.sink.lock() = Some(Sink { host: None, dump: None, tap: Some(tap.clone()) });
+        set_clock(&r, 2, 1, 0xffff, 3);
+        {
+            let mut m = ram.0.lock().unwrap();
+            for n in 0..512usize {
+                let v = if n % 2 == 0 { 0x0012_3400u32 } else { 0x00fe_dc00 };
+                let b = if cpu { v.to_be_bytes() } else { v.to_le_bytes() };
+                m[0x14_0000 + 4 * n..][..4].copy_from_slice(&b);
+            }
+        }
+        start_digital(&r, &RING_AES_OUT, 0x14_0000, 0xffff_f018, (0x54, 0x4000_000d));
+        at(&r, 1_000_000);
+        rd(&r, 0x24);
+        let heard = tap.lock();
+        assert_eq!(heard[..4], [0x1234, 0xfedcu16 as i16, 0x1234, 0xfedcu16 as i16]);
+        assert_eq!(heard.len(), 96);
+    }
+}
+
+/// The O2's driver has 4 KB pages, so its status ring has 32 slots, where the
+/// other machines' have 128. Refused, it left IRIX without the positions.
+#[test]
+fn a_status_ring_of_the_o2s_page_runs() {
+    let (r, ram) = digital_card(true);
+    let base = 0x10_0000usize;
+    for (reg, v) in [(0x504, 0xffff_fffc), (0x500, base as u32), (0x528, 0), (0x5c, 0x40001)] {
+        wr(&r, reg, v);
+    }
+    let done = |slot: usize| u32::from_be_bytes(ram.0.lock().unwrap()[base + slot * 0x80 + 0x7c..][..4].try_into().unwrap()) >> 31;
+    assert_eq!(done(0), 1, "the one-shot");
+    ram.0.lock().unwrap()[base..base + 0x1000].fill(0);
+    for (reg, v) in [(0x504, 0xffff_f078), (0x500, base as u32), (0x528, 0), (0x4bc, 0xffff_f078), (0x4b4, base as u32), (0x4b8, 0), (0x5c, 0x480ef)] {
+        wr(&r, reg, v);
+    }
+    assert_eq!(rd(&r, 0x5c), 0x480ef);
+    {
+        let s = r.state.lock();
+        assert!(s.status_running);
+        assert_eq!((s.status_slots, s.status_cursor), (32, 1));
+    }
+    let gen = r.state.lock().status_gen;
+    for _ in 0..33 {
+        r.status_tick(gen);
+    }
+    // No driver takes them here, so the last ones are kept back.
+    assert!((1..31).all(|n| done(n) == 1), "the slots of the page");
+    ram.0.lock().unwrap()[base..base + 0x1000].fill(0);
+    r.status_tick(gen);
+    assert_eq!(done(31), 1, "the last of the page");
+    assert!(ram.0.lock().unwrap()[base + 0x1000..base + 0x4000].iter().all(|&b| b == 0xaa), "and nothing past it");
+}
+
+#[test]
+fn only_whole_status_rings_are_taken() {
+    for (limit, ok) in [(0xffff_c078, true), (0xffff_f078, true), (0xffff_ff78, true), (0xffff_fff8, false), (0x78, false), (0xffff_f07c, false), (0xffff_8078, false)] {
+        assert_eq!(Inner::status_ring_whole(limit), ok, "{limit:#x}");
+    }
+}
+
+/// IRIX gives the AES3 output whichever generator is free and names it in the
+/// enable register; at another's rate sound passed on from an input crackled.
+#[test]
+fn a_digital_output_runs_from_the_generator_its_register_names() {
+    let (r, _ram) = digital_card(true);
+    let tap: Arc<parking_lot::Mutex<Vec<i16>>> = Default::default();
+    *r.sink.lock() = Some(Sink { host: None, dump: None, tap: Some(tap.clone()) });
+    // Generator 0 at 48 kHz, the others as they come.
+    set_clock(&r, 0, 1, 0xffff, 3);
+    start_digital(&r, &RING_AES_OUT, 0x14_0000, 0xffff_f018, (0x54, 0x0000_000d));
+    at(&r, 1_000_000);
+    rd(&r, 0x24);
+    assert_eq!(tap.lock().len(), 96, "48 frames in a millisecond");
+    // Moved to one at 24 kHz while it runs, then to a receiver's clock.
+    set_clock(&r, 2, 1, 0xffff, 7);
+    wr(&r, 0x54, 0x4000_000d);
+    at(&r, 2_000_000);
+    rd(&r, 0x24);
+    assert_eq!(tap.lock().len(), 96 + 48);
+    wr(&r, 0x54, 0xa000_000d);
+    at(&r, 3_000_000);
+    rd(&r, 0x24);
+    assert_eq!(tap.lock().len(), 96 + 48 + 96);
+}
+
+fn set_word(ram: &Ram, addr: u64, v: u32) {
+    let old = word(ram, addr);
+    let mut m = ram.0.lock().unwrap();
+    let at = &mut m[addr as usize..][..4];
+    let big = u32::from_be_bytes((&*at).try_into().unwrap()) == old;
+    at.copy_from_slice(&if big { v.to_be_bytes() } else { v.to_le_bytes() });
+}
+
+/// What the driver does each time it looks: it takes the done slots after the
+/// one it holds, and holds the last. Gives how many it took.
+fn take_status(ram: &Ram, base: u64, slots: u32, held: &mut u32) -> u32 {
+    let done = |i: u32| base + u64::from(i) * 0x80 + 0x7c;
+    let mut took = 0;
+    let mut i = (*held + 1) % slots;
+    while took < slots - 1 && word(ram, done(i)) & 0x8000_0000 != 0 {
+        set_word(ram, done(i), word(ram, done(i)) & 0x7fff_ffff);
+        took += 1;
+        i = (i + 1) % slots;
+    }
+    if took > 0 {
+        let last = (i + slots - 1) % slots;
+        set_word(ram, done(*held), word(ram, done(*held)) & 0x7fff_ffff);
+        set_word(ram, done(last), word(ram, done(last)) | 0x8000_0000);
+        *held = last;
+    }
+    took
+}
+
+#[test]
+fn a_late_driver_never_finds_the_status_ring_full() {
+    const SLOTS: u32 = 32;
+    let (r, ram) = dma_card();
+    start_ust(&r);
+    for i in 0..SLOTS {
+        set_word(&ram, 0x30_0000 + u64::from(i) * 0x80 + 0x7c, 0);
+    }
+    wr(&r, 0x500, 0x30_0000);
+    wr(&r, 0x504, 0x78u32.wrapping_sub(SLOTS * 0x80));
+    wr(&r, 0x4b4, 0x30_0000);
+    wr(&r, 0x4bc, 0x78u32.wrapping_sub(SLOTS * 0x80));
+    wr(&r, 0x5c, 0x40003 | (33 << 2));
+    let gen = r.state.lock().status_gen;
+    let (mut held, mut now, mut last_ust) = (0, 0, 0);
+    // On time, late, very late, and on time again, several times round.
+    for ticks in [1, 3, 20, 31, 32, 33, 200, 1, 2, 64, 1000, 1, 30, 29, 28, 500, 1, 1] {
+        for _ in 0..ticks {
+            now = r.status_tick(gen).expect("the feed runs on").max(now);
+            at(&r, now);
+        }
+        let took = take_status(&ram, 0x30_0000, SLOTS, &mut held);
+        assert!(took > 0 && took < SLOTS - 1, "{took} after {ticks}");
+        assert!(took >= ticks.min(SLOTS - 3), "{took} after {ticks}");
+        let ust = word(&ram, 0x30_0000 + u64::from(held) * 0x80 + 0x70);
+        assert!(ust >= last_ust, "in order");
+        last_ust = ust;
     }
 }

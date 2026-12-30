@@ -26,6 +26,7 @@ const TAGS: &[(&str, bool)] = &[
     ("vino", false),
     ("video", false), // the video input of the part above it
     ("audio", false), // the audio output of the part above it
+    ("aes", false),   // the RAD card's digital sound
     ("keyboard", false),
     ("av", false), // the O2's audio/video option slot
 ];

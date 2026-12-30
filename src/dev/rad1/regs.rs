@@ -11,7 +11,14 @@ pub(super) const POS_FIRST: u32 = 0x04;
 pub(super) const POS_LAST: u32 = 0x2c;
 /// The positions of the channels the model runs. The analog input and
 /// output share the word at `REG_POS_ANALOG_B`, each in its own bit field.
+pub(super) const REG_POS_ADAT_IN_A: u32 = 0x04;
+pub(super) const REG_POS_ADAT_IN_B: u32 = 0x08;
+pub(super) const REG_POS_AES_IN_A: u32 = 0x0c;
 pub(super) const REG_POS_AES_SUB: u32 = 0x10;
+pub(super) const REG_POS_ADAT_OUT_A: u32 = 0x1c;
+pub(super) const REG_POS_ADAT_OUT_B: u32 = 0x20;
+pub(super) const REG_POS_AES_OUT_A: u32 = 0x24;
+pub(super) const REG_POS_AES_OUT_B: u32 = 0x28;
 pub(super) const REG_POS_ANALOG_IN_A: u32 = 0x14;
 pub(super) const REG_POS_ANALOG_B: u32 = 0x18;
 pub(super) const REG_POS_ANALOG_OUT_A: u32 = 0x2c;
@@ -82,10 +89,17 @@ pub(super) const RING_STATUS: RingRegs = [0x500, 0x528, 0x504, 0x4b4, 0x4b8, 0x4
 pub(super) const RING_INPUT: RingRegs = [0x4d0, 0x510, 0x4d4, 0x400, 0x404, 0x408];
 pub(super) const RING_OUTPUT: RingRegs = [0x4f8, 0x524, 0x4fc, 0x40c, 0x410, 0x414];
 pub(super) const RING_AES_SUB: RingRegs = [0x4e0, 0x518, 0x4e4, 0x448, 0x44c, 0x450];
-pub(super) const RINGS: [RingRegs; 4] = [RING_STATUS, RING_INPUT, RING_OUTPUT, RING_AES_SUB];
-/// Set A's address-low register of the channels the model does not run
-/// (ADAT input, AES3 input, ADAT-input subcode, ADAT output, AES3 output):
-/// the driver stores a buffer address there at start-up.
+pub(super) const RING_ADAT_IN: RingRegs = [0x4c0, 0x508, 0x4c4, 0x430, 0x434, 0x438];
+pub(super) const RING_AES_IN: RingRegs = [0x4c8, 0x50c, 0x4cc, 0x418, 0x41c, 0x420];
+pub(super) const RING_ADAT_SUB: RingRegs = [0x4d8, 0x514, 0x4dc, 0x454, 0x458, 0x45c];
+pub(super) const RING_ADAT_OUT: RingRegs = [0x4e8, 0x51c, 0x4ec, 0x43c, 0x440, 0x444];
+pub(super) const RING_AES_OUT: RingRegs = [0x4f0, 0x520, 0x4f4, 0x424, 0x428, 0x42c];
+pub(super) const RINGS: [RingRegs; 9] = [
+    RING_STATUS, RING_INPUT, RING_OUTPUT, RING_AES_SUB, RING_ADAT_IN, RING_AES_IN, RING_ADAT_SUB, RING_ADAT_OUT, RING_AES_OUT,
+];
+/// Set A's address-low register of the digital channels: the driver stores a
+/// buffer address there at start-up. Kept among the start-up words, where
+/// saved states have them, and in the bank.
 pub(super) const REG_ADAT_IN_ADDR: u32 = 0x4c0;
 pub(super) const REG_AES_IN_ADDR: u32 = 0x4c8;
 pub(super) const REG_ADAT_SUB_ADDR: u32 = 0x4d8;
@@ -102,11 +116,6 @@ pub(super) const STARTUP_OFFSETS: [u32; 27] = [
     REG_ADAT_IN_ADDR, REG_AES_IN_ADDR, REG_ADAT_SUB_ADDR, REG_ADAT_OUT_ADDR, REG_AES_OUT_ADDR,
     REG_UNSOURCED_84,
 ];
-/// Enable bits of `STARTUP_OFFSETS` registers whose channel the model does
-/// not run; a write that sets one is refused.
-pub(super) const REFUSED_ADAT_IN: u32 = 0b101;
-pub(super) const REFUSED_AES_IN: u32 = 0b1;
-pub(super) const REFUSED_DIGITAL_OUT: u32 = 0b1;
 
 // Output subcode windows: 64-bit words, stored as pairs of 32-bit ones. The
 // ADAT output's two 15-word buffers leave a gap after each.
@@ -136,7 +145,6 @@ pub(super) const DMA_UNIT_BYTES: u64 = 128;
 pub(super) const CTRL_START_ANALOG_IN: u32 = 0xffff_f000;
 pub(super) const CTRL_START_AES_SUB: u32 = 0xffff_f030;
 pub(super) const CTRL_START_STATUS_ONESHOT: u32 = 0xffff_fffc;
-pub(super) const CTRL_START_STATUS_RING: u32 = 0xffff_c078;
 
 /// The analog output's enable register: bit 0 starts the channel, bit 29 or
 /// 30 picks generator 1 or 2. The "bit 28 + n" pattern is inferred from
@@ -171,10 +179,14 @@ pub(super) const SLOT_FLAGS_OFFSET: u64 = 0x78;
 pub(super) const SLOT_DONE_OFFSET: u64 = 0x7c;
 /// Done, with the AES3 "no input connected" bit set.
 pub(super) const SLOT_DONE_WORD: u32 = 0x8000_0000 | 0x0008_0000;
+/// The flags word's "no ADAT input": the receiver has nothing to lock to.
+pub(super) const SLOT_NO_ADAT: u32 = 0x40;
 /// Where a slot carries each channel's DMA pointer.
 pub(super) const SLOT_PTR_ANALOG_IN: u64 = 0x10;
 pub(super) const SLOT_PTR_ANALOG_OUT: u64 = 0x38;
 pub(super) const SLOT_PTR_AES_SUB: u64 = 0x20;
-/// Pointer words for the channel types the model does not run: written as
-/// zero.
-pub(super) const SLOT_PTR_UNUSED: [u64; 5] = [0x00, 0x08, 0x18, 0x28, 0x30];
+pub(super) const SLOT_PTR_ADAT_IN: u64 = 0x00;
+pub(super) const SLOT_PTR_AES_IN: u64 = 0x08;
+pub(super) const SLOT_PTR_ADAT_SUB: u64 = 0x18;
+pub(super) const SLOT_PTR_ADAT_OUT: u64 = 0x28;
+pub(super) const SLOT_PTR_AES_OUT: u64 = 0x30;

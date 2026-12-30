@@ -45,7 +45,7 @@ fn missing_parent(what: &str, path: &str, problems: &mut Vec<String>) {
 /// with `no_audio` set.
 pub fn warnings(cfg: &MachineConfig) -> Vec<String> {
     let mut warnings = Vec::new();
-    if cfg.has_device("ice1724") && cfg.no_audio {
+    if (cfg.has_device("ice1724") || cfg.has_device("rad")) && cfg.no_audio {
         warnings.push(crate::devices::AUDIO_WITH_NO_AUDIO.to_string());
     }
     warnings

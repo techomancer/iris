@@ -21,6 +21,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - O2: IRIX's clock no longer stands still for up to 20 ms at a time while an OpenGL program waits for the graphics.
 - With `jitv2`, IRIX switching between programs no longer keeps a host core busy recompiling the same code; seen on the O2.
 - O2: copying pictures between a window and a program (`glReadPixels`, `glDrawPixels`, X pixmaps) keeps the graphics engine busy for a small part of the time it did.
+- O2: SGI's RAD digital audio card (`rad`) in the PCI slot; IRIX's sound on its AES output is heard on the host.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
 - macOS: virtual cameras that give only BGRA pictures work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
 - macOS: every machine's display refreshes at its own rate again; a 60 Hz one ran at about 52 Hz, and double-buffered programs with it.
