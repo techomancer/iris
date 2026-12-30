@@ -2018,6 +2018,19 @@ impl Codegen {
             let target = real_target;
             switch.set_entry(w as u128, target);
         }
+        // The page's generation as this entry found it, for a CACHE operation
+        // that must notice new code (`emit_cache_noop`). In the entry block,
+        // so it reaches every word.
+        let code_gen = instr_blocks.iter().any(|&(w, _)| {
+            let i = &instrs[w as usize];
+            i.is_fallback && cache_noop(i.raw, &dc_geometry) && crate::jitv2::cacheop::rereads_code(i.raw)
+        }).then(|| {
+            let ptr_ty = self.module.target_config().pointer_type();
+            let counter = builder.ins().load(ptr_ty, MemFlagsData::trusted(), core_ptr,
+                ir::immediates::Offset32::new(std::mem::offset_of!(MipsCore, cur_code_gen) as i32));
+            let found = builder.ins().load(ir::types::I64, MemFlagsData::trusted(), counter, 0);
+            (counter, found)
+        });
         // Masked to 10 bits above, so the narrowing loses nothing.
         let switch_key = builder.ins().ireduce(ir::types::I32, live_entry_offset);
         switch.emit(&mut builder, switch_key, dispatch_miss_block);
@@ -2311,7 +2324,7 @@ impl Codegen {
                 // the whole body. Note: entry-word special handling below is
                 // skipped for a fallback head — a fallback calls the interpreter,
                 // which handles any foreign-slot state itself.
-                emit_interp_fallback_head(&mut ctx, exit_block, &block_for_word, instrs[word as usize].fallthrough_exit);
+                emit_interp_fallback_head(&mut ctx, exit_block, &block_for_word, instrs[word as usize].fallthrough_exit, code_gen);
             } else if let Some(branch) = lookup_branch_or_jump(raw) {
                 emit_branch_or_jump(&mut ctx, exit_block, &block_for_word, instrs, branch, fr_mode);
             } else if let Some(regjump) = lookup_regjump(raw) {
@@ -3362,6 +3375,7 @@ fn emit_interp_fallback_head(
     exit_block: Block,
     block_for_word: &std::collections::HashMap<WordOffset, Block>,
     fallthrough_exit: Option<crate::jitv2::analyzer::StopReason>,
+    code_gen: Option<(Value, Value)>,
 ) {
     let mem = MemFlagsData::trusted();
     let ptr_ty = ctx.module.target_config().pointer_type();
@@ -3376,8 +3390,12 @@ fn emit_interp_fallback_head(
     // no longer names this instruction's page. `own_pc + 4` is the one true
     // "advanced by exactly one word on this page" address.
     let own_pc = emit_word_addr(ctx, word);
-    ctx.builder.ins().store(mem, own_pc, ctx.core_ptr, pc_off);
     let expected_next = ctx.builder.ins().iadd_imm_s(own_pc, 4);
+    let noop = cache_noop(ctx.raw, &ctx.dc_geometry);
+    if noop {
+        emit_cache_noop(ctx, expected_next, block_for_word, fallthrough_exit.is_some(), code_gen);
+    }
+    ctx.builder.ins().store(mem, own_pc, ctx.core_ptr, pc_off);
 
     // (2) call core.interp_fallback_fn(core) -> ExecStatus.
     let callee = emit_hook_callee(ctx, core_offset_of_interp_fallback_fn());
@@ -3419,7 +3437,13 @@ fn emit_interp_fallback_head(
     // (5) plain one-word advance: continue into the successor.
     ctx.builder.switch_to_block(continue_block);
     ctx.builder.seal_block(continue_block);
-    match fallthrough_exit {
+    // A cache operation may be there so that code just written is seen: look
+    // the next word up again, except behind one that does nothing and leaves
+    // the instruction cache alone.
+    let ends = crate::jitv2::cacheop::stays_in_region(ctx.raw)
+        && (!noop || crate::jitv2::cacheop::rereads_code(ctx.raw))
+        && !crate::jitv2::analyzer::fallback_enabled();
+    match fallthrough_exit.map(|_| ()).or(ends.then_some(())) {
         Some(_) => {
             // Region ends here. core.pc is already this+4 (just verified), so
             // return EXEC_COMPLETE directly — no emit_bail pc recompute needed.
@@ -3437,6 +3461,68 @@ fn emit_interp_fallback_head(
             ctx.builder.ins().jump(next_block, &[]);
         }
     }
+}
+
+/// Whether this word gets the short way of `emit_cache_noop`. Not in developer
+/// and lockstep builds, which want to see every instruction dispatched.
+fn cache_noop(raw: u32, geometry: &crate::mips_cache_v2::JitDcGeometry) -> bool {
+    !cfg!(any(feature = "developer", feature = "jitv2_lockstep"))
+        && crate::jitv2::cacheop::stays_in_region(raw)
+        && geometry.cache_noops & (1 << crate::jitv2::cacheop::cache_op(raw)) != 0
+}
+
+/// The short way past a CACHE operation that does nothing on this cache model:
+/// in kernel mode, and not in a delay slot, go on to the next word. Leaves the
+/// builder in a new block for every other case, where the interpreter decides.
+/// One on the instruction cache also needs the page to be as the region found
+/// it (`code_gen`): a guest that changed its own page runs the new code after it.
+fn emit_cache_noop(
+    ctx: &mut EmitCtx,
+    next_pc: Value,
+    block_for_word: &std::collections::HashMap<WordOffset, Block>,
+    exits: bool,
+    code_gen: Option<(Value, Value)>,
+) {
+    use crate::mips_core::{STATUS_ERL, STATUS_EXL, STATUS_KSU_SHIFT};
+    let mem = MemFlagsData::trusted();
+    let status_off = ir::immediates::Offset32::new(core_offset_of_cp0_status());
+    let slot_off = ir::immediates::Offset32::new(core_offset_of_in_delay_slot());
+    let pc_off = ir::immediates::Offset32::new(core_offset_of_pc());
+
+    let status = ctx.builder.ins().load(ir::types::I32, mem, ctx.core_ptr, status_off);
+    let raised = ctx.builder.ins().band_imm_s(status, (STATUS_EXL | STATUS_ERL) as i64);
+    let raised = ctx.builder.ins().icmp_imm_s(IntCC::NotEqual, raised, 0);
+    let ksu = ctx.builder.ins().band_imm_s(status, 3 << STATUS_KSU_SHIFT);
+    let base = ctx.builder.ins().icmp_imm_s(IntCC::Equal, ksu, 0);
+    let kernel = ctx.builder.ins().bor(raised, base);
+    let slot = ctx.builder.ins().load(ir::types::I8, mem, ctx.core_ptr, slot_off);
+    let head = ctx.builder.ins().icmp_imm_s(IntCC::Equal, slot, 0);
+    let mut short = ctx.builder.ins().band(kernel, head);
+    if crate::jitv2::cacheop::rereads_code(ctx.raw) {
+        let (counter, found) = code_gen.expect("loaded for every region with such a word");
+        let now = ctx.builder.ins().load(ir::types::I64, MemFlagsData::new(), counter, 0);
+        let same = ctx.builder.ins().icmp(IntCC::Equal, now, found);
+        short = ctx.builder.ins().band(short, same);
+    }
+
+    let short_block = ctx.builder.create_block();
+    let call_block = ctx.builder.create_block();
+    ctx.builder.ins().brif(short, short_block, &[], call_block, &[]);
+
+    ctx.builder.switch_to_block(short_block);
+    ctx.builder.seal_block(short_block);
+    // The next word finds what a fallback leaves: a live pc.
+    ctx.builder.ins().store(mem, next_pc, ctx.core_ptr, pc_off);
+    if exits {
+        let complete = ctx.builder.ins().iconst(ir::types::I32, EXEC_COMPLETE as i64);
+        ctx.builder.ins().return_(&[complete]);
+    } else {
+        ctx.builder.ins().jump(block_for_word[&(ctx.word + 1)], &[]);
+    }
+
+    ctx.builder.switch_to_block(call_block);
+    ctx.builder.set_cold_block(call_block);
+    ctx.builder.seal_block(call_block);
 }
 
 /// Developer-only per-instruction hook (`developer` builds): call

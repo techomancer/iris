@@ -19,6 +19,8 @@ They fall into three groups:
 `Syscall Break Mfc0 Dmfc0 Mtc0 Dmtc0 Tlbr Tlbwi Tlbwr Tlbp Eret Wait Cache`
 plus the atomics `Ll Sc Lld Scd`. These need to trap into the emulator by
 nature, and none of them will ever get a native emitter.
+(Since 2026-12-30 `Cache` has one exception, see
+[`cache-index-ops-stay-in-a-region.md`](cache-index-ops-stay-in-a-region.md).)
 
 That was never the expensive part, though. CP0 access *ending* a compiled
 region was — a separate problem from emitter coverage, and **fixed 2026-09-22**:

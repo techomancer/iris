@@ -244,6 +244,10 @@ pub struct JitReadResult {
     pub status: u32,
 }
 
+/// What `MipsCore::cur_code_gen` points at while no code page is tracked.
+#[cfg(feature = "jitv2")]
+pub static NO_CODE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[repr(C)]
 pub struct MipsCore {
     /// Interrupt-pending word and instruction/cycle counter — the two
@@ -773,6 +777,11 @@ pub struct MipsCore {
     /// hitting the page currently being executed/compiled.
     #[cfg(feature = "jitv2")]
     pub cur_code_pfn: u32,
+    /// The generation counter of that page, for compiled code that must know
+    /// whether the page changed under it (`jitv2::cacheop`). Never null: a
+    /// counter nothing bumps while no page is tracked.
+    #[cfg(feature = "jitv2")]
+    pub cur_code_gen: *const std::sync::atomic::AtomicU64,
     /// Set by `exec_syscall` when the exception it raises is delivered,
     /// cleared by `handle_exception` on delivery of any *other* exception
     /// (so a syscall handler that itself faults, or gets interrupted, before
@@ -1350,6 +1359,8 @@ impl MipsCore {
             jit_trigger: false,
             #[cfg(feature = "jitv2")]
             cur_code_pfn: u32::MAX, // no page tracked yet
+            #[cfg(feature = "jitv2")]
+            cur_code_gen: &NO_CODE_GEN,
             #[cfg(feature = "jitv2")]
             syscall_pending: false,
             cp0_index: 0,

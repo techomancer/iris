@@ -1048,6 +1048,7 @@ fn visit(instrs: &mut [CompiledInstr; ENTRIES_PER_PAGE], page: &[u32; ENTRIES_PE
     if class == Classify::Excluded && !fallback_enabled()
         && !crate::jitv2::cop0::stays_in_region(raw)
         && !crate::jitv2::atomics::stays_in_region(raw)
+        && !crate::jitv2::cacheop::stays_in_region(raw)
     {
         // Fallback disabled (the default): an excluded instruction ends the
         // region here, exactly as it always did — never visited, the caller

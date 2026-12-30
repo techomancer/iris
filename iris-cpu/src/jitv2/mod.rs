@@ -4,6 +4,7 @@ pub mod jitv2;
 pub mod comp;
 pub mod cop0;
 pub mod atomics;
+pub mod cacheop;
 pub mod hashstats;
 pub mod pcache;
 pub mod isa;
@@ -114,6 +115,7 @@ mod zz_corpus {
             ways: 1,
             num_lines_shift: 0,
             tagless: false,
+            cache_noops: 0,
             window_shift: crate::ppmem::BITMAP_SHIFT,
         };
         let mut total: u64 = 0;

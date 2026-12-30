@@ -1814,6 +1814,10 @@ impl PhysicalCodePage {
         self.reset_entries_and_bitmaps();
     }
 
+    /// The page's generation counter itself. Never null.
+    #[inline]
+    pub fn gen_counter(&self) -> *const AtomicU64 { self.gen }
+
     /// Current generation count for this page.    /// Current generation count for this page. `self.gen` is never null (see
     /// its own doc comment) — a page whose backing device has no real gen
     /// tracking (MMIO, etc) reads the shared, never-bumped
