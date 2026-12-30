@@ -717,6 +717,10 @@ pub trait CpuModel: MipsCache {
     /// and TagLo 31:14), state, virtual index and ECC; TagLo bits 9, 12 and 13
     /// and TagHi 30:4 read as zero.
     const SECONDARY_TAG_MASK: u64 = if Self::R10K_FAMILY { 0x8000_000f_ffff_cdff } else { u64::MAX };
+    /// The model can run little-endian: a cold reset latches the byte order it is
+    /// given. Only the R4400, whose EndBit the Indy and Indigo2 boot-mode stream
+    /// sets. The interpreter compiles its little-endian half for these models alone.
+    const LITTLE_ENDIAN: bool = false;
 }
 
 pub trait MipsCache: Send + Sync {
@@ -1042,6 +1046,7 @@ impl<const MIPS4: bool> CpuModel for PassthroughCacheOf<MIPS4> {
     const FIR: u32 = if MIPS4 { 0x0000_2300 } else { 0x0000_0500 };
     const TLB_ENTRIES: usize = 48;
     const NAME: &'static str = "passthrough";
+    const LITTLE_ENDIAN: bool = !MIPS4;
 }
 
 #[cfg(test)]
@@ -3496,6 +3501,7 @@ impl<const IC_SIZE: usize, const IC_LINE: usize, const IC_WAYS: usize, const IC_
         model::R10000 => "R10000",
         _ => "R4400",
     };
+    const LITTLE_ENDIAN: bool = MODEL == model::R4400;
 }
 
 impl<const IC_SIZE: usize, const IC_LINE: usize, const IC_WAYS: usize, const IC_TAGS: usize,

@@ -526,10 +526,11 @@ const EXT_INT_MASK: u32 = crate::mips_core::CAUSE_IP7 |
 
 // Bit 63 of the interrupts word = soft-reset request. The Hub sets it too.
 pub const SOFT_RESET_BIT: u64 = 1u64 << 63;
-/// With `SOFT_RESET_BIT`: a cold reset that latches the byte order in
-/// `BIG_ENDIAN_BIT`, rather than the reset pin.
-const COLD_RESET_BIT: u64 = 1u64 << 61;
-const BIG_ENDIAN_BIT: u64 = 1u64 << 60;
+/// A cold reset, which latches the byte order in `BIG_ENDIAN_BIT`. Like
+/// `HOST_PARK_BIT` it stops the CPU retiring instructions, and whoever drives it
+/// takes the reset before the next one (`MipsExecutor::take_cold_reset`).
+pub(crate) const COLD_RESET_BIT: u64 = 1u64 << 61;
+pub(crate) const BIG_ENDIAN_BIT: u64 = 1u64 << 60;
 
 /// CP0 `Index` slot field, bits \[5:0\] — the only bits that select a TLB entry.
 ///
@@ -2623,17 +2624,17 @@ macro_rules! step_cycles {
 /// at the call site guarantees that directly, with no reliance on the
 /// inliner actually honoring the hint. Falls through (no early `return`)
 /// when the instruction at `core.pc` is clear to fetch/dispatch this call.
-/// Invoked as `step_preamble!(self, LE)` from inside a `MipsExecutor<T, C>`
+/// Invoked as `step_preamble!(self)` from inside a `MipsExecutor<T, C>`
 /// method — `macro_rules!` is hygienic, so `self` doesn't cross the
 /// expansion boundary implicitly and must be passed in explicitly as
-/// `$self`. `step_preamble!(self, LE, no_cycles)` skips the `step_cycles!` bump
+/// `$self`. `step_preamble!(self, no_cycles)` skips the `step_cycles!` bump
 /// — see `step_int_0cycles`'s doc comment for who wants that and why.
 macro_rules! step_preamble {
-    ($self:ident, $le:expr) => {{
+    ($self:ident) => {{
         step_cycles!($self);
-        step_preamble!($self, $le, no_cycles)
+        step_preamble!($self, no_cycles)
     }};
-    ($self:ident, $le:expr, no_cycles) => {{
+    ($self:ident, no_cycles) => {{
         /*
         // Reload external interrupt state every 16 instructions
         if $self.core.hot.cycles & 0xF == 0 {
@@ -2693,10 +2694,6 @@ macro_rules! step_preamble {
             // nothing (real semantic meaning, same as a bus-busy retry) —
             // EXEC_COMPLETE is reserved for "ran fine", which this didn't.
             if pending & SOFT_RESET_BIT != 0 {
-                if pending & COLD_RESET_BIT != 0 {
-                    $self.cold_reset::<{ $le }>(pending);
-                    return EXEC_RETRY;
-                }
                 $self.core.reset(true); // clears interrupts word (including bit 63)
                 // reset() rewrote cp0_status (BEV|ERL|SR) by direct field write and set
                 // pc to the KSEG1 reset vector. Without re-deriving, a soft reset taken
@@ -2711,8 +2708,10 @@ macro_rules! step_preamble {
             // nothing more, so the run loop parks it at the end of this batch
             // with the guest where the hold found it. Running the batch out
             // instead lets a held CPU run up to a whole batch further, past
-            // the point the hold was there to keep it from.
-            if pending & crate::smp::HOST_PARK_BIT != 0 {
+            // the point the hold was there to keep it from. A cold reset ends
+            // the batch the same way: the next one may need the other byte
+            // order's interpreter.
+            if pending & (crate::smp::HOST_PARK_BIT | COLD_RESET_BIT) != 0 {
                 return EXEC_RETRY;
             }
 
@@ -4109,6 +4108,11 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     /// Power-on state of the CPU, its TLB and its caches.
     fn power_on(&mut self) {
         self.core.reset(false);
+        self.forget_the_old_run();
+    }
+
+    /// Everything outside the core's registers that a power-on or cold reset clears.
+    fn forget_the_old_run(&mut self) {
         self.tlb.power_on();
         self.cache.power_on();
         self.core.in_delay_slot = false;
@@ -4127,34 +4131,42 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         self.resync_privilege_state();
     }
 
-    /// A pending cold reset, taken by the interpreter of the byte order it latches;
-    /// the other one leaves it for the next batch, which runs that interpreter.
+    /// Another thread or the guest asked for a cold reset (`Signal::ColdReset`).
+    #[inline(always)]
+    fn cold_reset_pending(&self) -> bool {
+        self.core.hot.interrupts.load(Ordering::Relaxed) & COLD_RESET_BIT != 0
+    }
+
+    /// Take the pending cold reset and latch the byte order it carries. Called
+    /// between instructions by whoever drives the CPU, never from inside a step,
+    /// which is compiled for one byte order.
     #[cold]
     #[inline(never)]
-    fn cold_reset<const LE: bool>(&mut self, pending: u64) {
-        if LE == (pending & BIG_ENDIAN_BIT == 0) {
-            self.power_on();
-            self.latch_byte_order(!LE);
-        }
+    fn take_cold_reset(&mut self) {
+        let big_endian = self.core.hot.interrupts.load(Ordering::SeqCst) & BIG_ENDIAN_BIT != 0;
+        self.core.cold_reset();
+        self.forget_the_old_run();
+        self.latch_byte_order(big_endian);
+    }
+
+    /// Whether a reset asking for this byte order leaves the CPU little-endian.
+    /// A model without a little-endian mode stays big-endian whatever it is given.
+    #[inline(always)]
+    fn latches_little(big_endian: bool) -> bool {
+        C::LITTLE_ENDIAN && !big_endian
     }
 
     /// Whether the CPU runs big-endian: Config.BE, which only a reset sets.
     #[inline(always)]
     pub fn big_endian(&self) -> bool {
-        self.core.cp0_config & (1 << CONFIG_BE) != 0
-    }
-
-    /// The byte order the next instruction runs in: a pending cold reset's, else Config.BE.
-    pub fn runs_big_endian(&self) -> bool {
-        let pending = self.core.hot.interrupts.load(Ordering::Relaxed);
-        if pending & COLD_RESET_BIT != 0 { pending & BIG_ENDIAN_BIT != 0 } else { self.big_endian() }
+        !Self::latches_little(self.core.cp0_config & (1 << CONFIG_BE) != 0)
     }
 
     /// Set the byte order a reset leaves the CPU in; Config.BE reads it back.
     /// Only called after a power-on, which has dropped every decoded instruction.
     pub fn latch_byte_order(&mut self, big_endian: bool) {
         let be = 1 << CONFIG_BE;
-        self.core.cp0_config = if big_endian { self.core.cp0_config | be } else { self.core.cp0_config & !be };
+        self.core.cp0_config = if Self::latches_little(big_endian) { self.core.cp0_config & !be } else { self.core.cp0_config | be };
     }
 
     /// Execute a single instruction (decode into scratch, then execute).
@@ -4424,13 +4436,41 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         EXEC_BREAKPOINT
     }
 
+    /// One interpreted instruction, in the byte order the CPU runs in.
     pub fn step_int(&mut self) -> ExecStatus {
-        if self.runs_big_endian() { self.step_int_in::<false>() } else { self.step_int_in::<true>() }
+        if self.cold_reset_pending() {
+            self.take_cold_reset();
+            return EXEC_RETRY;
+        }
+        if self.big_endian() { self.step_int_in::<false>() } else { self.step_int_le() }
+    }
+
+    /// `step_int` for a little-endian CPU, out of line (see [`Self::exec_le`]).
+    #[cold]
+    #[inline(never)]
+    fn step_int_le(&mut self) -> ExecStatus {
+        self.step_int_in::<true>()
+    }
+
+    /// A batch of a little-endian CPU's instructions, calling `each` after every
+    /// one. True if a breakpoint ended it. The whole loop is out of line, so the
+    /// CPU thread's own loop is the big-endian one alone.
+    #[cold]
+    #[inline(never)]
+    fn run_batch_le(&mut self, steps: usize, mut each: impl FnMut(&MipsCore)) -> bool {
+        for _ in 0..steps {
+            let status = self.step_int_in::<true>();
+            each(&self.core);
+            if status == EXEC_BREAKPOINT {
+                return true;
+            }
+        }
+        false
     }
 
     /// `step_int` for a CPU of one byte order, which the run loop picks once per batch.
-    pub fn step_int_in<const LE: bool>(&mut self) -> ExecStatus {
-        step_preamble!(self, LE);
+    fn step_int_in<const LE: bool>(&mut self) -> ExecStatus {
+        step_preamble!(self);
         let pc = self.core.pc;
 
         let fetch = self.fetch_instr::<LE>(pc);
@@ -4450,7 +4490,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     #[cfg(feature = "jitv2")]
     #[inline(never)]
     fn step_int_pretranslated(&mut self, pre_pc: u64, t: TranslateResult) -> ExecStatus {
-        step_preamble!(self, false);
+        step_preamble!(self);
         let pc = self.core.pc;
 
         let fetch = if pre_pc == pc {
@@ -5607,7 +5647,9 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         if translate_result.is_exception() { return FetchInstrResult::exception(translate_result.status); }
         let phys_addr = translate_result.phys;
         // A little-endian fetch reads the other word of its doubleword.
-        let lane: u64 = if LE { 4 } else { 0 };
+        // `const`, here and in `decode_into`: an `if LE` folds too, but leaves basic
+        // blocks behind that change how LLVM lays out the big-endian step.
+        let lane = const { if LE { 4u64 } else { 0 } };
         let (fetch_virt, fetch_phys) = (virt_addr ^ lane, phys_addr ^ lane);
         if translate_result.is_cached() {
             #[cfg(not(feature = "lightning"))]
@@ -5710,7 +5752,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         };
         if translate_result.is_exception() { return Err(translate_result.status); }
         // A little-endian access lands on the doubleword lane xor 8 - SIZE (none for a doubleword).
-        let lane: u64 = if LE { 8 - SIZE as u64 } else { 0 };
+        let lane = const { if LE { 8 - SIZE as u64 } else { 0 } };
         let result = {
             let phys_addr = translate_result.phys;
             let (bus_virt, bus_phys) = (virt_addr ^ lane, phys_addr ^ lane);
@@ -5878,7 +5920,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         };
         if translate_result.is_exception() { return translate_result.status; }
         let phys_addr = translate_result.phys;
-        let lane: u64 = if LE { 8 - SIZE as u64 } else { 0 };
+        let lane = const { if LE { 8 - SIZE as u64 } else { 0 } };
         let (bus_virt, bus_phys) = (virt_addr ^ lane, phys_addr ^ lane);
         let is_cached = translate_result.is_cached();
 
@@ -7015,6 +7057,40 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         }
         self.core.write_gpr(d.rt as u32, d.immu64());
         self.handle_branch_likely_skip()
+    }
+
+    /// The little-endian form of the load or store with major opcode `OP`. A
+    /// handler's little-endian copy is reachable only from here, so it is
+    /// compiled into this cold function and the big-endian handlers keep the
+    /// layout they have without it
+    /// (`clanker/perf/little-endian-code-stays-out-of-the-hot-text.md`).
+    #[cold]
+    #[inline(never)]
+    fn exec_le<const OP: u32>(&mut self, d: &DecodedInstr) -> ExecStatus {
+        match OP {
+            OP_LB    => self.exec_lb::<true>(d),
+            OP_LH    => self.exec_lh::<true>(d),
+            OP_LWL   => self.exec_lwl::<true>(d),
+            OP_LW    => self.exec_lw::<true>(d),
+            OP_LBU   => self.exec_lbu::<true>(d),
+            OP_LHU   => self.exec_lhu::<true>(d),
+            OP_LWR   => self.exec_lwr::<true>(d),
+            OP_LWU   => self.exec_lwu::<true>(d),
+            OP_SB    => self.exec_sb::<true>(d),
+            OP_SH    => self.exec_sh::<true>(d),
+            OP_SWL   => self.exec_swl::<true>(d),
+            OP_SW    => self.exec_sw::<true>(d),
+            OP_SDL   => self.exec_sdl::<true>(d),
+            OP_SDR   => self.exec_sdr::<true>(d),
+            OP_SWR   => self.exec_swr::<true>(d),
+            OP_LL    => self.exec_ll::<true>(d),
+            OP_LWC1  => self.exec_lwc1::<true>(d),
+            OP_LDL   => self.exec_ldl::<true>(d),
+            OP_LDR   => self.exec_ldr::<true>(d),
+            OP_SC    => self.exec_sc::<true>(d),
+            OP_SWC1  => self.exec_swc1::<true>(d),
+            _ => unreachable!(),
+        }
     }
 
     // Load/Store instructions (converted to use new interface)
@@ -8174,7 +8250,7 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
             #[cfg(feature = "ci_clock")]
             self.core.fire_compare_if_due();
             let pending = self.core.hot.interrupts.load(Ordering::Relaxed);
-            if pending & (SOFT_RESET_BIT | crate::smp::HOST_PARK_BIT) != 0 {
+            if pending & (SOFT_RESET_BIT | COLD_RESET_BIT | crate::smp::HOST_PARK_BIT) != 0 {
                 break;
             }
             let ip = (self.core.cp0_cause | (pending as u32)) & crate::mips_core::CAUSE_IP_MASK;
@@ -9324,13 +9400,13 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
 
     // ===== COP1X (MIPS IV FPU extended) =====
 
-    fn exec_lwxc1<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_lwxc1(&mut self, d: &DecodedInstr) -> ExecStatus {
         if (self.core.cp0_status & STATUS_CU1) == 0 { return self.cpu_unusable(1); }
         let base = self.core.read_gpr(d.rs as u32);
         let index = self.core.read_gpr(d.rt as u32);
         let addr = base.wrapping_add(index);
         let fd_reg = d.sa as u32;
-        match self.read_data_impl::<false, 4, LE>(addr) {
+        match self.read_data::<4>(addr) {
             Ok(val) => { (self.fpr_write_w)(&mut self.core, fd_reg, val as u32); self.handle_exec_complete() }
             Err(status) => self.finish_status(status),
         }
@@ -9346,14 +9422,14 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
             Err(status) => self.finish_status(status),
         }
     }
-    fn exec_swxc1<const LE: bool>(&mut self, d: &DecodedInstr) -> ExecStatus {
+    fn exec_swxc1(&mut self, d: &DecodedInstr) -> ExecStatus {
         if (self.core.cp0_status & STATUS_CU1) == 0 { return self.cpu_unusable(1); }
         let base = self.core.read_gpr(d.rs as u32);
         let index = self.core.read_gpr(d.rt as u32);
         let addr = base.wrapping_add(index);
         let fs_reg = d.rd as u32;
         let val = (self.fpr_read_w)(&self.core, fs_reg) as u64;
-        let status = self.write_data_impl::<false, 4, LE>(addr, val);
+        let status = self.write_data::<4>(addr, val);
         self.finish_status(status)
     }
     fn exec_sdxc1(&mut self, d: &DecodedInstr) -> ExecStatus {
@@ -10480,7 +10556,11 @@ pub fn decode_into<T: Tlb, C: CpuModel, const LE: bool>(ins: &mut DecodedInstr) 
     // The line fill pairs a word with the next in memory order, which is not the next one executed.
     #[cfg(feature = "opcodefusion")]
     if LE { ins.flags &= !FLAG_IMM_IS_NEXT; }
-    macro_rules! ls { ($f:ident) => { MipsExecutor::<T,C>::$f::<LE> } }
+    // The indexed COP1X loads and stores, which have no little-endian form, are MIPS IV.
+    const { assert!(!(C::LITTLE_ENDIAN && C::MIPS4)) };
+    macro_rules! ls { ($f:ident, $op:ident) => {
+        const { if LE && C::LITTLE_ENDIAN { MipsExecutor::<T,C>::exec_le::<{ $op }> as Fn<T, C> } else { MipsExecutor::<T,C>::$f::<false> as Fn<T, C> } }
+    } }
 
     let op    = ((raw >> 26) & 0x3F) as u8;
     let rs    = ((raw >> 21) & 0x1F) as u8;
@@ -10761,9 +10841,9 @@ pub fn decode_into<T: Tlb, C: CpuModel, const LE: bool>(ins: &mut DecodedInstr) 
         // encoding uses it, so an R4400 must raise RI for the whole opcode.
         OP_COP1X => if C::MIPS4 {
                 match funct as u32 {
-                FUNCT_LWXC1   => ls!(exec_lwxc1),
+                FUNCT_LWXC1   => MipsExecutor::<T,C>::exec_lwxc1,
                 FUNCT_LDXC1   => MipsExecutor::<T,C>::exec_ldxc1,
-                FUNCT_SWXC1   => ls!(exec_swxc1),
+                FUNCT_SWXC1   => MipsExecutor::<T,C>::exec_swxc1,
                 FUNCT_SDXC1   => MipsExecutor::<T,C>::exec_sdxc1,
                 FUNCT_PREFX   => MipsExecutor::<T,C>::exec_prefx,
                 FUNCT_MADD_S  => MipsExecutor::<T,C>::exec_madd_s,
@@ -10777,30 +10857,30 @@ pub fn decode_into<T: Tlb, C: CpuModel, const LE: bool>(ins: &mut DecodedInstr) 
                 _             => MipsExecutor::<T,C>::exec_reserved,
             }
         } else { MipsExecutor::<T,C>::exec_reserved },
-        OP_LB     => { ins.set_imm_se(raw); ls!(exec_lb) }
-        OP_LH     => { ins.set_imm_se(raw); ls!(exec_lh) }
-        OP_LWL    => { ins.set_imm_se(raw); ls!(exec_lwl) }
-        OP_LW     => { ins.set_imm_se(raw); ls!(exec_lw) }
-        OP_LBU    => { ins.set_imm_se(raw); ls!(exec_lbu) }
-        OP_LHU    => { ins.set_imm_se(raw); ls!(exec_lhu) }
-        OP_LWR    => { ins.set_imm_se(raw); ls!(exec_lwr) }
-        OP_LWU    => { ins.set_imm_se(raw); ls!(exec_lwu) }
-        OP_SB     => { ins.set_imm_se(raw); ls!(exec_sb) }
-        OP_SH     => { ins.set_imm_se(raw); ls!(exec_sh) }
-        OP_SWL    => { ins.set_imm_se(raw); ls!(exec_swl) }
-        OP_SW     => { ins.set_imm_se(raw); ls!(exec_sw) }
-        OP_SDL    => { ins.set_imm_se(raw); ls!(exec_sdl) }
-        OP_SDR    => { ins.set_imm_se(raw); ls!(exec_sdr) }
-        OP_SWR    => { ins.set_imm_se(raw); ls!(exec_swr) }
+        OP_LB     => { ins.set_imm_se(raw); ls!(exec_lb, OP_LB) }
+        OP_LH     => { ins.set_imm_se(raw); ls!(exec_lh, OP_LH) }
+        OP_LWL    => { ins.set_imm_se(raw); ls!(exec_lwl, OP_LWL) }
+        OP_LW     => { ins.set_imm_se(raw); ls!(exec_lw, OP_LW) }
+        OP_LBU    => { ins.set_imm_se(raw); ls!(exec_lbu, OP_LBU) }
+        OP_LHU    => { ins.set_imm_se(raw); ls!(exec_lhu, OP_LHU) }
+        OP_LWR    => { ins.set_imm_se(raw); ls!(exec_lwr, OP_LWR) }
+        OP_LWU    => { ins.set_imm_se(raw); ls!(exec_lwu, OP_LWU) }
+        OP_SB     => { ins.set_imm_se(raw); ls!(exec_sb, OP_SB) }
+        OP_SH     => { ins.set_imm_se(raw); ls!(exec_sh, OP_SH) }
+        OP_SWL    => { ins.set_imm_se(raw); ls!(exec_swl, OP_SWL) }
+        OP_SW     => { ins.set_imm_se(raw); ls!(exec_sw, OP_SW) }
+        OP_SDL    => { ins.set_imm_se(raw); ls!(exec_sdl, OP_SDL) }
+        OP_SDR    => { ins.set_imm_se(raw); ls!(exec_sdr, OP_SDR) }
+        OP_SWR    => { ins.set_imm_se(raw); ls!(exec_swr, OP_SWR) }
         OP_CACHE  => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_cache }
-        OP_LL     => { ins.set_imm_se(raw); ls!(exec_ll) }
-        OP_LWC1   => { ins.set_imm_se(raw); ls!(exec_lwc1) }
+        OP_LL     => { ins.set_imm_se(raw); ls!(exec_ll, OP_LL) }
+        OP_LWC1   => { ins.set_imm_se(raw); ls!(exec_lwc1, OP_LWC1) }
         OP_LDC1   => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_ldc1 }
-        OP_LDL    => { ins.set_imm_se(raw); ls!(exec_ldl) }
-        OP_LDR    => { ins.set_imm_se(raw); ls!(exec_ldr) }
+        OP_LDL    => { ins.set_imm_se(raw); ls!(exec_ldl, OP_LDL) }
+        OP_LDR    => { ins.set_imm_se(raw); ls!(exec_ldr, OP_LDR) }
         OP_LD     => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_ld }
-        OP_SC     => { ins.set_imm_se(raw); ls!(exec_sc) }
-        OP_SWC1   => { ins.set_imm_se(raw); ls!(exec_swc1) }
+        OP_SC     => { ins.set_imm_se(raw); ls!(exec_sc, OP_SC) }
+        OP_SWC1   => { ins.set_imm_se(raw); ls!(exec_swc1, OP_SWC1) }
         OP_SDC1   => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_sdc1 }
         OP_SD     => { ins.set_imm_se(raw); MipsExecutor::<T,C>::exec_sd }
         // PREF is MIPS IV; an R4400 (MIPS III) must raise RI.
@@ -11183,7 +11263,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> MipsCpu<T, C> {
         let mut exec = self.try_lock_executor()?;
         let cycles_before = exec.core.hot.cycles;
         #[cfg(feature = "jitv2")]
-        let status = if exec.jitv2_dispatch_enabled && exec.runs_big_endian() { exec.step_jit() } else { exec.step_int() };
+        let status = if exec.jitv2_dispatch_enabled && !exec.cold_reset_pending() && exec.big_endian() { exec.step_jit() } else { exec.step_int() };
         #[cfg(not(feature = "jitv2"))]
         let status = exec.step_int();
         exec.last_step_status = status;
@@ -11626,7 +11706,10 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
                 // takes effect within at most 1000 instructions, same
                 // granularity this loop already gives breakpoint checks/
                 // idle-park/perf sampling.
-                let big_endian = guard.runs_big_endian();
+                if guard.cold_reset_pending() {
+                    guard.take_cold_reset();
+                }
+                let big_endian = guard.big_endian();
                 // jitv2 has no little-endian code, so a little-endian CPU is interpreted.
                 #[cfg(feature = "jitv2")]
                 let jit_on = guard.jitv2_dispatch_enabled && big_endian;
@@ -11644,7 +11727,18 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
                     // No breakpoints possible in lightning mode; 10x manual
                     // unroll avoids the per-step match and helps LLVM see a
                     // larger block.
-                    if jit_on {
+                    if !big_endian {
+                        // The unrolled loop samples once in ten steps.
+                        #[cfg(feature = "idle-pause")]
+                        let mut step = 0u32;
+                        guard.run_batch_le(10_000, |_core| {
+                            #[cfg(feature = "idle-pause")]
+                            {
+                                step += 1;
+                                if step % 10 == 0 { idle_state.sample(_core); }
+                            }
+                        });
+                    } else if jit_on {
                         #[cfg(feature = "jitv2")]
                         for _ in 0..1000 {
                             guard.step_jit(); guard.step_jit(); guard.step_jit(); guard.step_jit(); guard.step_jit();
@@ -11654,35 +11748,35 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
                         }
                     } else {
                         // is this going to be a problem for netbsd?
-                        macro_rules! unrolled { ($le:literal) => {
-                            for _ in 0..1000 {
-                                guard.step_int_in::<$le>(); guard.step_int_in::<$le>(); guard.step_int_in::<$le>(); guard.step_int_in::<$le>(); guard.step_int_in::<$le>();
-                                guard.step_int_in::<$le>(); guard.step_int_in::<$le>(); guard.step_int_in::<$le>(); guard.step_int_in::<$le>(); guard.step_int_in::<$le>();
-                                #[cfg(feature = "idle-pause")]
-                                idle_state.sample(&guard.core);
-                            }
-                        } }
-                        if big_endian { unrolled!(false) } else { unrolled!(true) }
+                        for _ in 0..1000 {
+                            guard.step_int_in::<false>(); guard.step_int_in::<false>(); guard.step_int_in::<false>(); guard.step_int_in::<false>(); guard.step_int_in::<false>();
+                            guard.step_int_in::<false>(); guard.step_int_in::<false>(); guard.step_int_in::<false>(); guard.step_int_in::<false>(); guard.step_int_in::<false>();
+                            #[cfg(feature = "idle-pause")]
+                            idle_state.sample(&guard.core);
+                        }
                                                  
                     }
                 }
                 #[cfg(not(feature = "lightning"))]
                 {
+                    macro_rules! at_breakpoint { () => { {
+                        // Reported through the stop note (`status`, `wait`),
+                        // not printed: the terminal is a monitor console.
+                        // Note first, then clear `running`: whoever sees the
+                        // CPU stopped (`wait` polls it) must find the note.
+                        let why = guard.breakpoint_hit_reason();
+                        stop_note.lock().record(guard.core.pc, why);
+                        running.store(false, Ordering::SeqCst);
+                    } } }
                     macro_rules! run_batch {
-                        ($step:ident $(::<$le:literal>)?) => {
+                        ($($step:tt)+) => {
                             for _ in 0..1000 {
-                                let status = guard.$step$(::<$le>)?();
+                                let status = guard.$($step)+();
                                 #[cfg(feature = "idle-pause")]
                                 idle_state.sample(&guard.core);
                                 match status {
                                     EXEC_BREAKPOINT => {
-                                        // Reported through the stop note (`status`, `wait`),
-                                        // not printed: the terminal is a monitor console.
-                                        // Note first, then clear `running`: whoever sees the
-                                        // CPU stopped (`wait` polls it) must find the note.
-                                        let why = guard.breakpoint_hit_reason();
-                                        stop_note.lock().record(guard.core.pc, why);
-                                        running.store(false, Ordering::SeqCst);
+                                        at_breakpoint!();
                                         break;
                                     }
                                     _ => {}
@@ -11690,13 +11784,19 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
                             }
                         };
                     }
-                    if jit_on {
+                    if !big_endian {
+                        let hit = guard.run_batch_le(1000, |_core| {
+                            #[cfg(feature = "idle-pause")]
+                            idle_state.sample(_core);
+                        });
+                        if hit {
+                            at_breakpoint!();
+                        }
+                    } else if jit_on {
                         #[cfg(feature = "jitv2")]
                         run_batch!(step_jit);
-                    } else if big_endian {
-                        run_batch!(step_int_in::<false>);
                     } else {
-                        run_batch!(step_int_in::<true>);
+                        run_batch!(step_int_in::<false>);
                     }
                 }
                 if let Some(mut hook) = guard.batch_hook.take() {
@@ -11770,14 +11870,17 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
         let interrupts = unsafe { &*self.interrupts_ptr };
         match signal {
             Signal::Reset(_soft) => {
-                interrupts.fetch_or(SOFT_RESET_BIT, Ordering::SeqCst);
+                // A cold reset already asked for resets everything this would.
+                if interrupts.load(Ordering::SeqCst) & COLD_RESET_BIT == 0 {
+                    interrupts.fetch_or(SOFT_RESET_BIT, Ordering::SeqCst);
+                }
                 #[cfg(feature = "idle-pause")]
                 self.park.parking().wake();
             }
             Signal::ColdReset(big_endian) => {
                 let order = if big_endian { BIG_ENDIAN_BIT } else { 0 };
-                interrupts.fetch_and(!BIG_ENDIAN_BIT, Ordering::SeqCst);
-                interrupts.fetch_or(SOFT_RESET_BIT | COLD_RESET_BIT | order, Ordering::SeqCst);
+                interrupts.fetch_and(!(BIG_ENDIAN_BIT | SOFT_RESET_BIT), Ordering::SeqCst);
+                interrupts.fetch_or(COLD_RESET_BIT | order, Ordering::SeqCst);
                 #[cfg(feature = "idle-pause")]
                 self.park.parking().wake();
             }

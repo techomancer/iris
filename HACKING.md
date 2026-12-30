@@ -141,6 +141,17 @@ Do not reach for `.to_be()` or `.to_le()` in memory or register code. If a
 value looks byte-swapped, the bug is at the Edge or in a shift, not in the
 missing swap.
 
+**A little-endian Indy or Indigo2** changes addresses, not data. Memory and
+devices keep big-endian numbering, and whoever makes a little-endian access of
+`size` bytes at address A performs it at `A ^ (8 - size)`: the CPU after
+translation, the MC's DMA engine, and HPC3 and VINO when their endian bits are
+set. GIO devices are the exception, since a GIO word reads the same in either
+order; `Ip22Bus` maps them through `GioSteer`, which undoes the rule for them.
+Only models with `CpuModel::LITTLE_ENDIAN` compile a little-endian
+interpreter, and it lives in cold functions (`exec_le`, `run_batch_le`) so the
+big-endian handlers are the same code as without it. A cold reset, which is what
+changes the order, is taken between instructions by whoever drives the CPU.
+
 ## 3. Devices and the bus
 
 Every piece of hardware implements some of these traits (`iris-base/src/traits.rs`):

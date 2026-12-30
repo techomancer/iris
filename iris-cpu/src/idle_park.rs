@@ -145,7 +145,7 @@ pub fn nap_in_wait(core: &mut MipsCore) {
     // Announced before the last look at the lines, as in `park`.
     announce_parked(core);
     let word = core.hot.interrupts.load(Ordering::SeqCst);
-    let host_wants_cpu = word & (HOST_PARK_BIT | crate::mips_exec::SOFT_RESET_BIT) != 0;
+    let host_wants_cpu = word & (HOST_PARK_BIT | crate::mips_exec::SOFT_RESET_BIT | crate::mips_exec::COLD_RESET_BIT) != 0;
     let line_wakes_cpu = (core.cp0_cause | word as u32) & core.cp0_status & CAUSE_IP_MASK != 0;
     if !host_wants_cpu && !line_wakes_cpu {
         let asleep = Instant::now();
