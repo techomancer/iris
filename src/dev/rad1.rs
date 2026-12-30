@@ -336,6 +336,9 @@ struct State {
     ust_count: u32,
     ust_phase: i64,
     ust_enabled: bool,
+    /// The first reading since the reset, then that the second was taken.
+    ust_first_read: Option<u32>,
+    ust_checked: bool,
     ust_armed: bool,
     ust_last_ns: i64,
     /// Bumped whenever the status schedule is replaced, so a stale timer
@@ -371,6 +374,8 @@ impl State {
             ust_count: 0,
             ust_phase: 0,
             ust_enabled: ust_free_running,
+            ust_first_read: None,
+            ust_checked: false,
             ust_armed: false,
             ust_last_ns: now,
             status_gen: 0,
@@ -877,10 +882,37 @@ impl Inner {
         }
         if off == REG_UST_COUNTER && width == 4 {
             s.ust_update(now);
+            self.ust_check(&mut s);
             return s.ust_count;
         }
         crate::dlog!(LogModule::Rad1, "rad1: unsupported {width}-byte BAR0 read at {off:#x}");
         0
+    }
+
+    /// The driver's one test of the counter: two readings with a 10 us delay
+    /// between them, and an alert if they are less than three ticks apart.
+    /// The kernel's delay loop runs far short under the JIT, so the second
+    /// reading after a reset waits for the ticks, about 3 us.
+    fn ust_check(&self, s: &mut State) {
+        let Some(first) = s.ust_first_read else {
+            s.ust_first_read = Some(s.ust_count);
+            return;
+        };
+        if s.ust_checked {
+            return;
+        }
+        s.ust_checked = true;
+        let began = Instant::now();
+        while s.ust_enabled && s.ust_count.wrapping_sub(first) < 3 {
+            // Looked at first: a wait given up has then been counted too.
+            let long = began.elapsed().as_micros() >= 10;
+            let now = self.clock_now(s);
+            s.ust_update(now);
+            if long {
+                break;
+            }
+            std::hint::spin_loop();
+        }
     }
 
     /// A write the model does not support is logged and dropped. The model
@@ -1633,6 +1665,8 @@ impl Saveable for Rad1 {
             ust_count: field_u32(v, "ust_count")?,
             ust_phase: field_u64(v, "ust_phase")? as i64,
             ust_enabled: field_bool(v, "ust_enabled")?,
+            ust_first_read: None,
+            ust_checked: true,
             ust_armed: field_bool(v, "ust_armed")?,
             ust_last_ns: field_u64(v, "ust_last_ns")? as i64,
             status_gen: field_u64(v, "status_gen")?,

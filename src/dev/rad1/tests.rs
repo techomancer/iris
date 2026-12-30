@@ -1711,3 +1711,17 @@ fn the_octane_counter_waits_for_its_control_word() {
     at(&r, 10_000);
     assert_eq!(rd(&r, 0x30), a);
 }
+
+/// The driver reads the counter twice at start-up and raises an alert when
+/// its delay between them, short under the JIT, was under three ticks.
+#[test]
+fn the_second_reading_of_the_counter_has_moved() {
+    let r = card_on(Arc::new(TimerManager::new()));
+    r.clock().start();
+    for _ in 0..20 {
+        r.reset();
+        start_ust(&r);
+        let first = rd(&r, 0x30);
+        assert!(rd(&r, 0x30).wrapping_sub(first) >= 3);
+    }
+}
