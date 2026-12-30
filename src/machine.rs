@@ -264,24 +264,11 @@ impl Machine {
         // and a motherboard chip wired to HPC3 (MISC_EEPROM_DATA @
         // 0x1fbb0008 — NVRAM/env vars/MAC, see Eeprom93c56::backdoor_set_mac).
         let eerom_path = if cfg.nvram.is_empty() { String::new() } else { format!("{}.cpu-eerom", cfg.nvram) };
-        let eerom_seeded = !std::path::Path::new(&eerom_path).exists();
         let eeprom_mc = Arc::new(Mutex::new(Eeprom93c56::with_path(crate::devlog::LogModule::Eeprom, eerom_path)));
         let eeprom_hpc3 = Arc::new(Mutex::new(Eeprom93c56::with_path(crate::devlog::LogModule::Nveeprom, cfg.nveeprom.clone())));
-        // CACHSZ_REG (word 0x11): secondary cache size in 4KB pages. The PROM reads
-        // it when Config.SC reports no probed L2, which is exactly the case for a
-        // model that has no secondary cache. The EEPROM powers up erased (0xFFFF),
-        // so such a model MUST write 0 here — otherwise the PROM believes in a
-        // 256 MB L2 and IRIX spends the boot flushing a cache that does not exist.
         // Keyed on the configured CPU, not on a cargo feature: the model is a
         // runtime choice, so a feature gate here silently stopped firing.
-        let model_has_l2 = cfg_cpu_model.l2_kb > 0;
-        if !model_has_l2 {
-            eeprom_mc.lock().set_cachsz(0);
-        }
-        // A new file starts big-endian in both bits, as the stock PROM and IRIX expect.
-        if eerom_seeded {
-            eeprom_mc.lock().set_word(0, !crate::dev::mc::EEROM_W0_MC_LITTLE);
-        }
+        crate::dev::mc::fit_cpu_eerom(&mut eeprom_mc.lock(), cfg_cpu_model.l2_kb > 0);
 
         #[cfg(feature = "ci_clock")]
         let timer_manager = Arc::new(TimerManager::with_clock(crate::clock::Clock::counting()));

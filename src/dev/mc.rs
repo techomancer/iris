@@ -55,6 +55,29 @@ pub const CPUCTRL0_WRST: u32 = 1 << 19;
 pub const EEROM_W0_MC_LITTLE: u16 = 0x8000;
 pub const EEROM_W0_CPU_BE: u16 = 0x0400;
 
+/// Bring the CPU-config EEROM in line with the CPU the machine has: the file may be new,
+/// unreadable, or left by a machine that had another CPU.
+///
+/// CACHSZ (word 0x11) is the secondary cache size in 4KB pages. The PROM reads
+/// it when Config.SC reports no probed L2, which is exactly the case for a
+/// model that has no secondary cache. The EEPROM powers up erased (0xFFFF),
+/// so such a model MUST write 0 here — otherwise the PROM believes in a
+/// 256 MB L2 and IRIX spends the boot flushing a cache that does not exist.
+/// That 0 is not a size a model with a cache can have, so it goes back to erased.
+///
+/// An erased word 0 is a little-endian MC with a big-endian R4000, which cannot
+/// work: it becomes big-endian in both bits, as the stock PROM and IRIX expect.
+pub fn fit_cpu_eerom(eerom: &mut Eeprom93c56, has_l2: bool) {
+    if !has_l2 {
+        eerom.set_cachsz(0);
+    } else if eerom.cachsz() == 0 {
+        eerom.set_cachsz(0xFFFF);
+    }
+    if eerom.get_data()[0] == 0xFFFF {
+        eerom.set_word(0, !EEROM_W0_MC_LITTLE);
+    }
+}
+
 /// The MC clock of the IP22/IP24 models (see `MemoryController::set_clock_hz`).
 pub const DEFAULT_CLOCK_HZ: u64 = 50_000_000;
 pub const REG_SEMAPHORE_0: u32 = 0x10000;
@@ -150,7 +173,7 @@ impl MemoryController {
         let regs = Self::init_registers_for(guinness, base_shift);
         let last_ns = clock.now();
 
-        let mc = Self {
+        Self {
             state: Arc::new(Mutex::new(MemoryControllerState {
                 regs,
                 eeprom,
@@ -180,9 +203,7 @@ impl MemoryController {
             vdma_stage: Arc::new(Mutex::new(
                 vec![0u64; crate::dev::mc_vdma::VDMA_CHUNK_QWORDS].into_boxed_slice())),
             gio_aborts: Arc::new(AtomicBool::new(true)),
-        };
-        Self::latch_little(&mut mc.state.lock());
-        mc
+        }
     }
 
     fn init_registers(guinness: bool) -> Vec<u32> {
@@ -272,10 +293,14 @@ impl MemoryController {
         self.state.lock().clock_hz = hz;
     }
 
+    /// Connect the CPU. Which model it is decides whether the EEROM's byte order
+    /// counts, so the MC reads its own bit here, as it does at power-on.
     pub fn set_cpu(&self, cpu: Weak<dyn Device>, r4000_boot_mode: bool) {
         let mut state = self.state.lock();
         state.cpu = Some(cpu);
         state.r4000_boot_mode = r4000_boot_mode;
+        Self::latch_little(&mut state);
+        self.apply_gio_order(&state);
     }
 
     /// The byte order the CPU leaves reset in: an R4000's EndBit, big-endian for other CPUs.
@@ -287,9 +312,11 @@ impl MemoryController {
         !state.r4000_boot_mode || state.eeprom.lock().get_data()[0] & EEROM_W0_CPU_BE != 0
     }
 
-    /// The MC's own byte-order bit, the first one it reads from the EEROM.
+    /// The MC's own byte-order bit, the first one it reads from the EEROM. A CPU that
+    /// does not take its order from word 0 runs big-endian, and an MC of the other
+    /// order cannot work with it, so the bit counts only for an R4000 or R4400.
     fn latch_little(state: &mut MemoryControllerState) {
-        let little = state.eeprom.lock().get_data()[0] & EEROM_W0_MC_LITTLE != 0;
+        let little = state.r4000_boot_mode && state.eeprom.lock().get_data()[0] & EEROM_W0_MC_LITTLE != 0;
         let reg = &mut state.regs[(REG_CPUCTRL0 / 4) as usize];
         *reg = *reg & !CPUCTRL0_LITTLE | if little { CPUCTRL0_LITTLE } else { 0 };
     }
@@ -314,8 +341,9 @@ impl MemoryController {
     }
 
     fn apply_gio_order(&self, state: &MemoryControllerState) {
+        let little = state.regs[(REG_CPUCTRL0 / 4) as usize] & CPUCTRL0_LITTLE != 0;
         if let Some(cb) = self.gio_order_callback.get() {
-            cb(state.regs[(REG_CPUCTRL0 / 4) as usize] & CPUCTRL0_LITTLE != 0);
+            cb(little);
         }
     }
 
@@ -1480,14 +1508,38 @@ mod tests {
         mc.set_cpu(Arc::downgrade(&spy), true);
         assert!(!mc.eerom_big_endian());
         assert_ne!(ctrl0(&mc) & CPUCTRL0_LITTLE, 0);
-        // An R5000 does not read the R4000's EndBit.
-        mc.set_cpu(Arc::downgrade(&spy), false);
-        assert!(mc.eerom_big_endian());
 
         // Power-on latches LITTLE afresh.
         mc.state.lock().eeprom.lock().set_word(0, 0x7FFF);
         mc.power_on();
         assert_eq!(ctrl0(&mc) & CPUCTRL0_LITTLE, 0);
+    }
+
+    /// An R5000 does not read the R4000's EndBit and starts big-endian. The file can
+    /// still say little-endian, from an R4400 the machine had before: the MC then
+    /// stays big-endian with the CPU, from power-on and across a restart.
+    #[test]
+    fn a_cpu_that_ignores_the_eerom_keeps_the_mc_big_endian() {
+        let spy = Arc::new(SpyCpu::default());
+        let dev: Arc<dyn Device> = spy.clone();
+        let mc = mc_with_word0(0xFBFF);
+        let steered = Arc::new(Mutex::new(Vec::new()));
+        let log = steered.clone();
+        mc.set_gio_order_callback(Box::new(move |little| log.lock().push(little)));
+        mc.set_cpu(Arc::downgrade(&dev), false);
+        let little = |mc: &MemoryController| ctrl0(mc) & CPUCTRL0_LITTLE != 0;
+        assert!(mc.eerom_big_endian() && !little(&mc));
+        mc.power_on();
+        assert!(!little(&mc));
+        mc.write32((MC_BASE + 4 + REG_CPUCTRL0) as u64, CPUCTRL0_WR_ST);
+        assert_eq!(*spy.0.lock(), [Signal::ColdReset(true)]);
+        assert!(!little(&mc));
+        assert!(steered.lock().iter().all(|&l| !l), "GIO is never steered little-endian");
+
+        // The same file under an R4400: the order is read once the CPU is known.
+        mc.set_cpu(Arc::downgrade(&dev), true);
+        assert!(!mc.eerom_big_endian() && little(&mc));
+        assert_eq!(steered.lock().last(), Some(&true));
     }
 
     #[test]
@@ -1512,6 +1564,23 @@ mod tests {
         assert_eq!(*spy.0.lock(), [Signal::Reset(true)]);
     }
 
+    /// The file outlives the CPU it was written with, so what follows from the CPU is
+    /// set again at each start, and what a guest wrote is kept.
+    #[test]
+    fn the_eerom_is_fitted_to_the_cpu_at_each_start() {
+        let mut e = Eeprom93c56::new();
+        fit_cpu_eerom(&mut e, true);
+        assert_eq!((e.get_data()[0], e.cachsz()), (0x7FFF, 0xFFFF), "new, with an L2");
+        e.set_word(0, 0xFBFF);
+        fit_cpu_eerom(&mut e, false);
+        assert_eq!((e.get_data()[0], e.cachsz()), (0xFBFF, 0), "a CPU without one says so");
+        fit_cpu_eerom(&mut e, true);
+        assert_eq!((e.get_data()[0], e.cachsz()), (0xFBFF, 0xFFFF), "and its 0 does not outlive it");
+        e.set_cachsz(256);
+        fit_cpu_eerom(&mut e, true);
+        assert_eq!(e.cachsz(), 256, "a size the guest wrote stays");
+    }
+
     #[test]
     fn a_stopped_mc_keeps_the_eerom_in_its_file() {
         use crate::devlog::LogModule;
@@ -1521,8 +1590,8 @@ mod tests {
         eeprom.lock().set_word(0, 0xFBFF);
         MemoryController::new(eeprom, true, [0; 4]).stop();
 
-        let reloaded = Arc::new(Mutex::new(Eeprom93c56::with_path(LogModule::Eeprom, file)));
-        assert_ne!(ctrl0(&MemoryController::new(reloaded, true, [0; 4])) & CPUCTRL0_LITTLE, 0);
+        let reloaded = Eeprom93c56::with_path(LogModule::Eeprom, file);
+        assert_eq!(reloaded.get_data()[0], 0xFBFF);
     }
 
     #[test]
@@ -1539,6 +1608,8 @@ mod tests {
 
         // A restore steers by the restored register.
         let little = mc_with_word0(0xFBFF);
+        let spy: Arc<dyn Device> = Arc::new(SpyCpu::default());
+        little.set_cpu(Arc::downgrade(&spy), true);
         mc.load_state(&little.save_state()).unwrap();
         assert_eq!(seen.lock().last(), Some(&true));
     }
