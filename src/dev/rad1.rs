@@ -725,7 +725,7 @@ impl Inner {
     /// not the host has a sound device at that moment, and follows one
     /// that appears later.
     pub fn enable_output(&self, audio: AudioConfig) {
-        *self.mic.lock() = Some(Microphone::new(audio.input.as_deref().unwrap_or(audio_input::OFF)));
+        *self.mic.lock() = Some(Microphone::new(audio.host_input()));
         *self.audio_cfg.lock() = Some(audio);
         let mut s = self.state.lock();
         self.arm_audio(&mut s);
@@ -837,6 +837,7 @@ impl Inner {
         self.status.set_due(None);
         *s = State::new(now, self.ust_free_running);
         s.status_gen = gen;
+        self.close_mic();
     }
 
     fn startup_index(off: u32) -> Option<usize> {
@@ -1345,10 +1346,16 @@ impl Inner {
             self.sync_chan(s, idx, now);
             s.chan[idx].running = false;
             if idx == CH_IN {
-                if let Some(mic) = self.mic.lock().as_mut() {
-                    mic.close();
-                }
+                self.close_mic();
             }
+        }
+    }
+
+    /// The analog input stopped: the host's microphone is let go. Taken with
+    /// the state lock held, before the microphone's.
+    fn close_mic(&self) {
+        if let Some(mic) = self.mic.lock().as_mut() {
+            mic.close();
         }
     }
 
@@ -1446,6 +1453,9 @@ impl Inner {
         let due = s.rate(idx).frames_in(now - c.start_ns);
         if due > c.frames && !self.chan_move(s, idx, due - c.frames) {
             s.chan[idx].running = false;
+            if idx == CH_IN {
+                self.close_mic();
+            }
         }
     }
 
@@ -1461,9 +1471,7 @@ impl Device for Rad1 {
     fn start(&self) { self.inner.resume() }
     fn stop(&self) {
         self.inner.pause();
-        if let Some(mic) = self.inner.mic.lock().as_mut() {
-            mic.close();
-        }
+        self.inner.close_mic();
     }
     fn is_running(&self) -> bool { self.inner.armed.load(Ordering::SeqCst) }
 

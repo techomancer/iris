@@ -171,7 +171,13 @@ struct State {
     /// What the outputs played since the pump last took it: per
     /// catch-up, each output's pairs and rate.
     played: Vec<([Vec<(i16, i16)>; 2], [u32; 2])>,
+    /// What the host recorded for the input, kept for its room: a catch-up
+    /// moves at most a quarter second (`Chan::due`), at most `REC_MAX_RATE`.
+    rec: Vec<i16>,
 }
+
+/// The highest rate the input's room is kept for; a faster ADC grows it once.
+const REC_MAX_RATE: usize = 96000;
 
 impl State {
     fn new() -> Self {
@@ -185,7 +191,7 @@ impl State {
         for r in ad1843::CLOCK_RATE {
             codec[r] = 48000;
         }
-        Self { ctl: 1, codec_ctl: 1 << 16, mask: 0, status_in: 0, ch: [Chan::RESET; 3], codec, played: Vec::new() }
+        Self { ctl: 1, codec_ctl: 1 << 16, mask: 0, status_in: 0, ch: [Chan::RESET; 3], codec, played: Vec::new(), rec: Vec::with_capacity((REC_MAX_RATE / 4 + 1) * 2) }
     }
 
     fn codec_read(&self, reg: usize) -> u16 {
@@ -333,7 +339,7 @@ impl MaceAudio {
     /// Play and record through the host with `audio`'s settings. Without this (tests,
     /// `no_audio`) the channels still run and count, silently.
     pub fn enable_output(&self, audio: AudioConfig) {
-        *self.mic.lock() = Some(Microphone::new(audio.input.as_deref().unwrap_or(audio_input::OFF)));
+        *self.mic.lock() = Some(Microphone::new(audio.host_input()));
         *self.config.lock() = Some(audio);
     }
 
@@ -499,11 +505,13 @@ impl MaceAudio {
         let mut mic = self.mic.lock();
         match st.adc_rate() {
             Some(rate) if st.ch[0].running() => {
+                let mut sound = std::mem::take(&mut st.rec);
                 let c = &mut st.ch[0];
                 let (due, stale) = c.due(now, rate);
                 self.meter.skipped(0, Skip::Stale, stale);
                 let mut moved = 0;
-                let mut sound = vec![0i16; due as usize * 2];
+                sound.clear();
+                sound.resize(due as usize * 2, 0);
                 if let Some(mic) = mic.as_mut() {
                     mic.read(rate, &mut sound);
                 }
@@ -530,6 +538,7 @@ impl MaceAudio {
                 }
                 self.meter.add(0, moved);
                 self.meter.skipped(0, Skip::Full, due - moved);
+                st.rec = sound;
             }
             _ => {
                 st.ch[0].start = None;
