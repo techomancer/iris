@@ -770,6 +770,7 @@ impl Shared {
 
     fn spawn(shared: Arc<Shared>) {
         crate::thread_affinity::pin_current(crate::thread_affinity::PerfRole::Rex3Refresh);
+        crate::thread_affinity::keep_time(VideoTiming::HZ60.field_period_ns());
         while !shared.shutdown.load(Ordering::Acquire) {
             match shared.step() {
                 Some(next) => {
