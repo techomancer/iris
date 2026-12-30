@@ -16,6 +16,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 ### Machines
 
 - Memory reused for data after holding code no longer stalls the JIT for up to a minute and several GB.
+- With `jitv2`, IRIX no longer hangs with a busy CPU after an interrupt that ends while it is being handled; seen on the O2 when a video program quit.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
 - Indigo2: IRIX 4.0.5 no longer stands still for seconds at a time, once a minute, after a snapshot is loaded.

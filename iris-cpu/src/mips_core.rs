@@ -56,6 +56,11 @@ pub const CAUSE_IP4: u32 = 1 << 12;
 pub const CAUSE_IP5: u32 = 1 << 13;
 pub const CAUSE_IP6: u32 = 1 << 14;
 pub const CAUSE_IP7: u32 = 1 << 15;            // Timer interrupt (IP7)
+/// The IP bits other threads raise through `hot.interrupts`, which the step
+/// preamble mirrors into Cause. IP7 (Count == Compare) is among them: the
+/// compare timer fires on the hptimer thread and raises it like a device
+/// line, and writing Compare clears it again (`write_cp0`).
+pub const EXT_INT_MASK: u32 = CAUSE_IP7 | CAUSE_IP6 | CAUSE_IP5 | CAUSE_IP4 | CAUSE_IP3 | CAUSE_IP2;
 
 /// Moved to `traits` with `CyclesPtr`.
 pub use crate::traits::DEFAULT_COUNT_HZ;
@@ -1567,7 +1572,7 @@ impl MipsCore {
             10 => self.cp0_entryhi,
             11 => self.cp0_compare,
             12 => self.cp0_status as u64,
-            13 => self.cp0_cause as u64,
+            13 => self.cause_now() as u64,
             14 => self.cp0_epc,
             15 => self.cp0_prid as u64,
             16 => self.cp0_config as u64,
@@ -1585,7 +1590,16 @@ impl MipsCore {
             30 => self.cp0_errorepc,
             _ => 0, // Unimplemented registers read as 0
         }
+    }    /// Cause as it reads now: IP2 to IP7 are the lines themselves, not what
+    /// was latched. `cp0_cause` gets them only when the interpreter's step
+    /// preamble finds something pending, so in compiled code a line that has
+    /// dropped would read as up until the next interrupt.
+    #[inline]
+    fn cause_now(&self) -> u32 {
+        (self.cp0_cause & !EXT_INT_MASK) | (self.hot.interrupts.load(Ordering::SeqCst) as u32 & EXT_INT_MASK)
     }
+
+
 
     /// Read CP0 register by index (non-mutating, for debugger use — skips Random update)
     pub fn read_cp0_debug(&self, reg: u32) -> u64 {
@@ -1602,7 +1616,7 @@ impl MipsCore {
             10 => self.cp0_entryhi,
             11 => self.cp0_compare,
             12 => self.cp0_status as u64,
-            13 => self.cp0_cause as u64,
+            13 => self.cause_now() as u64,
             14 => self.cp0_epc,
             15 => self.cp0_prid as u64,
             16 => self.cp0_config as u64,
@@ -2750,6 +2764,21 @@ mod ip7_ticket_tests {
         core.write_cp0(13, 0);
         assert_eq!(core.hot.interrupts.load(Ordering::SeqCst), CAUSE_IP7 as u64);
         assert_eq!(core.cp0_cause & (CAUSE_IP0 | CAUSE_IP1), 0);
+    }
+
+    /// Compiled code polls only the pending word, so once a line has dropped
+    /// nothing merges it into Cause again, and a compiled `mfc0 Cause` read
+    /// the line as still up. IRIX's O2 dispatcher rereads Cause until it is
+    /// clear, and went round until the next clock tick, every tick.
+    #[test]
+    fn cause_reads_the_lines_as_they_are_now() {
+        let mut core = MipsCore::default();
+        core.cp0_cause = CAUSE_IP2 | CAUSE_IP0 | (1 << 28);     // as the last interrupt left it
+        core.hot.interrupts.store(CAUSE_IP0 as u64, Ordering::SeqCst);
+        assert_eq!(core.read_cp0_debug(13) as u32, CAUSE_IP0 | (1 << 28), "the monitor's view of a dropped line");
+        assert_eq!(core.read_cp0(13) as u32, CAUSE_IP0 | (1 << 28), "a dropped line");
+        core.hot.interrupts.fetch_or(CAUSE_IP3 as u64 | crate::smp::HOST_PARK_BIT, Ordering::SeqCst);
+        assert_eq!(core.read_cp0(13) as u32, CAUSE_IP3 | CAUSE_IP0 | (1 << 28), "a line that has just come up");
     }
 
     fn ip7_pending(core: &MipsCore) -> bool {

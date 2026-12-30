@@ -512,17 +512,7 @@ pub use instrument::*;
 pub use gdb::*;
 use monitor::*;
 
-// Externally-raised interrupt mask (IP7..IP2): the IP bits that other
-// threads deliver through `hot.interrupts` and the step() preamble mirrors
-// into Cause. IP7 (CP0 Count==Compare) is included since the compare timer
-// fires on the hptimer thread and raises it exactly like a device line;
-// writing Compare clears the pending bit again (mips_core.rs write_cp0).
-const EXT_INT_MASK: u32 = crate::mips_core::CAUSE_IP7 |
-                          crate::mips_core::CAUSE_IP6 |
-                          crate::mips_core::CAUSE_IP5 |
-                          crate::mips_core::CAUSE_IP4 |
-                          crate::mips_core::CAUSE_IP3 |
-                          crate::mips_core::CAUSE_IP2;
+use crate::mips_core::EXT_INT_MASK;
 
 // Bit 63 of the interrupts word = soft-reset request. The Hub sets it too.
 pub const SOFT_RESET_BIT: u64 = 1u64 << 63;
