@@ -435,6 +435,9 @@ fn prepare_multi_entry_compile(
             stats.record_reject(crate::jitv2::RejectReason::EntryExcluded);
         }
     }
+    if candidates.iter().any(|o| !analyzer.covered().contains(o)) {
+        page.note_denied(&words);
+    }
     if analyzer.covered().is_empty() {
         return PrepareOutcome::Done(false); // every candidate was excluded at its own entry
     }
