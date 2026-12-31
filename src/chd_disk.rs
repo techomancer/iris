@@ -137,15 +137,28 @@ impl ChdHd {
 
     pub fn read_blocks(&mut self, lba: u64, count: usize, block_size: u64) -> io::Result<Vec<u8>> {
         let ss = u64::from(self.sector_size);
+        let mut buf = vec![0u8; count * ss as usize];
+        self.read_blocks_into(lba, count, block_size, &mut buf)?;
+        Ok(buf)
+    }
+
+    /// [`read_blocks`](Self::read_blocks) into a caller's buffer: no
+    /// allocation and no second copy of the sectors on the way out.
+    pub fn read_blocks_into(&mut self, lba: u64, count: usize, block_size: u64, out: &mut [u8]) -> io::Result<()> {
+        let ss = u64::from(self.sector_size);
         if block_size != ss {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("CHD HD sector size {} != requested block size {}", ss, block_size),
             ));
         }
-        let mut buf = vec![0u8; count * ss as usize];
-        self.chd.read_bytes(lba * ss, &mut buf).map_err(map_err)?;
-        Ok(buf)
+        if out.len() != count * ss as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("CHD HD read buffer {} != {} sectors of {}", out.len(), count, ss),
+            ));
+        }
+        self.chd.read_bytes(lba * ss, out).map_err(map_err)
     }
 
     pub fn write_sectors(&mut self, lba: u64, data: &[u8]) -> io::Result<()> {
