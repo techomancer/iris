@@ -287,12 +287,50 @@ Octane2's Crossbow (revision code 5, 1.4 in hinv) and Bridge (revision 4).
 iris warns at start-up when the PROM image is older than the board needs;
 the built-in 4.17 is new enough for all four.
 
+### Display modes past 1920 x 1200
+
 A VPro presents any display mode up to 2560 x 2048, and the window, VNC
 and screenshots follow it. IRIX's own video formats for the board stop at
-1920 x 1200. A larger desktop, such as 2560 x 1440 for a 1440p monitor,
-needs a timing built in the guest with IRIX's video format compiler
-(`vfc`) and chosen with `setmon`. The timing must keep within the board's
-202.6 MHz pixel clock: 2560 x 1440 fits at 50 Hz, not at 60.
+1920 x 1200, so a larger desktop, such as 2560 x 1440 for a 1440p monitor,
+needs a format of your own, built in the guest with IRIX's video format
+compiler (`vfc`, the Video Format Compiler product, subsystem
+`vfc.sw.base`; check with `versions vfc`). The VPro's rules files, in
+`/usr/gfx/ucode/vfc/rules`, come with the VPro graphics software.
+
+`data/vfs/` holds ready sources, each at the fastest refresh the board's
+202.6 MHz pixel clock allows:
+
+| Format | Refresh | Pixel clock |
+|---|---|---|
+| `2560x1440_50rb` | 49.95 Hz | 200.25 MHz |
+| `2560x1600_45rb` | 45 Hz | 200 MHz |
+| `2560x2048_35rb` | 34.96 Hz | 198 MHz |
+| `1920x1200_60rb` | 59.95 Hz | 154 MHz |
+
+`tools/vfs-cvt.py WIDTH HEIGHT` writes a source for any other size, with
+VESA CVT reduced-blanking timing (`--hz` asks for a refresh, `-o` names
+the file). The `rb` formats suit flat panels; IRIX's own formats are CRT
+timings.
+
+To install one, put the source where the guest can read it (the `[nfs]`
+share is easiest) and, as root in the guest:
+
+```sh
+vfc -c chip=/usr/gfx/ucode/vfc/rules/VPro_Chip.def,board=/usr/gfx/ucode/vfc/rules/VPro_Board.def \
+    -o 2560x1440_50rb.vfo 2560x1440_50rb.vfs
+cp 2560x1440_50rb.vfo /usr/gfx/ucode/ODSY/vof/
+/usr/gfx/setmon -x 2560x1440_50rb
+/usr/gfx/stopgfx; /usr/gfx/startgfx
+```
+
+`setmon -x` makes the format the X server's default; a format larger than
+the one running cannot be loaded on the fly, so X has to restart.
+`gfxinfo` then shows the new video output, and `setmon -x 1280x1024_60`
+goes back. The same `.vfo` works on any VPro: Octane, Fuel and Tezro.
+
+2560 x 1440 and 2560 x 1600 desktops run. With 2560 x 2048 the X server
+keeps the format it had: `setmon` records it, but X comes back at the old
+size and logs nothing.
 
 ## Networking
 

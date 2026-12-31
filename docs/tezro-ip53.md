@@ -300,6 +300,8 @@ Each PI keeps its graphics flow-control registers as written, as on the Fuel;
 nothing counts a processor's stores into the graphics page or returns credits
 for them. IRIX 6.5.30 with the VPro driver reaches the X desktop on the V12
 that way.
+Desktops larger than IRIX's own formats (up to 2560 x 2048) need a format
+built in the guest: see "Display modes past 1920 x 1200" in `octane-ip30.md`.
 Without the V12 the machine has no graphics.
 
 The interface board of the two- and four-processor Tezro has a second XIO slot, for an optional
