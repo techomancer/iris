@@ -62,6 +62,10 @@ transfers and fills: unaligned start and end, non-zero stride, and zoom repeats.
   to fit REX3's `HOSTRW_BUF_QWORDS` and the GFIFO depth.
 * A line longer than the whole staging buffer is refused by `line_bulk_ok()` and
   falls to the generic engine.
+* So is a first line with a length of its own (`byte_count != line_width`). COUNT
+  written after SIZE does that, to resume a transfer in the middle of a line: only
+  the first pass has that length, and a zoom repeat goes back by `line_width`, to
+  the start of the line. The line engine used to send whole lines instead.
 
 ### The repeat counter must cross the chunk boundary
 

@@ -358,6 +358,9 @@ impl VdmaJob {
     /// * **a line that fits the staging buffer** — one line is the indivisible
     ///   unit here (see `dma_lines_bulk`), so a line longer than the buffer
     ///   cannot be chunked and must fall to the generic engine.
+    /// * **a first line as long as the others** — COUNT, written after SIZE,
+    ///   gives the first line a length of its own, to resume a transfer in the
+    ///   middle of a line. Rare enough to leave to the generic engine.
     ///
     /// Zoom and stride are both handled, so neither appears in this test.
     fn line_bulk_ok(&self) -> bool {
@@ -367,6 +370,7 @@ impl VdmaJob {
             && self.line_width > 0
             && self.zoom_count > 0
             && self.line_zoom > 0
+            && self.byte_count == self.line_width
             && self.qwords_per_line() <= VDMA_CHUNK_QWORDS
     }
 
@@ -905,7 +909,7 @@ impl MemoryController {
     /// [`line_bulk_ok`](VdmaJob::line_bulk_ok) and falls to the generic engine.
     fn dma_lines_bulk(&self, phys: &dyn crate::traits::BusDevice, job: &VdmaJob) -> VdmaResult {
         let qpl = job.qwords_per_line();
-        debug_assert!(qpl > 0 && qpl <= VDMA_CHUNK_QWORDS);
+        debug_assert!(qpl > 0 && qpl <= VDMA_CHUNK_QWORDS && job.byte_count == job.line_width);
         // At least one line per chunk — guaranteed by the gate above.
         let lines_per_chunk = (VDMA_CHUNK_QWORDS / qpl).max(1);
 
@@ -2341,6 +2345,38 @@ mod line_bulk_tests_support {
         }
         for (name, job) in shapes() {
             compare_read(name, &VdmaJob { little: true, to_host: true, ..job });
+        }
+    }
+
+    /// COUNT written after SIZE, as when a transfer is resumed in the middle of a line: only the
+    /// first pass over the first line has that length, and a zoom repeat goes back to the line's start.
+    #[test]
+    fn a_first_line_of_its_own_length_matches_generic() {
+        let shape = |lines, width, first, stride, zoom| VdmaJob {
+            line_count: lines, line_width: width, byte_count: first, stride,
+            line_zoom: zoom, zoom_count: zoom, mem_vaddr: 0x2100, ..base_job() };
+        for (lines, width, first, stride, zoom) in [
+            (3, 24, 8, 8, 1), (3, 24, 8, 0, 1), (4, 164, 100, 0, 1), (1, 164, 100, 0, 1), (4, 20, 3, 12, 1),
+            (3, 24, 16, 8, 3), (2, 24, 0, 8, 1), (3, 16, 40, 8, 1),
+        ] {
+            for to_host in [false, true] {
+                let job = VdmaJob { to_host, ..shape(lines, width, first, stride, zoom) };
+                let run = |generic: bool| {
+                    let s = Arc::new(GioSink::new(true));
+                    if to_host {
+                        *s.feed.lock().unwrap() = (1..=256u64).map(|k| k.wrapping_mul(0x9E37_79B9_7F4A_7C15)).collect();
+                    } else {
+                        for i in 0..0x1000u32 { s.mem.write8(0x2000 + i as u64, pattern(i)); }
+                    }
+                    let mc = mc_with(s.clone());
+                    let r = if generic { mc.dma_generic_bytes(s.as_ref(), &job) } else { mc.dma_dispatch(&job) };
+                    let mem: Vec<u64> = (0..0x200u64).map(|i| s.mem.read64(0x2000 + i * 8).data).collect();
+                    let (wire, read) = (s.seen.lock().unwrap().clone(), *s.feed_pos.lock().unwrap());
+                    (r.mem_vaddr, wire, read, mem)
+                };
+                assert_eq!(run(false), run(true),
+                    "{lines} lines of {width}, the first {first}, stride {stride}, zoom {zoom}, to_host {to_host}");
+            }
         }
     }
 
