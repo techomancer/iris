@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
-use crate::config::{CameraDevice, VinoSource, VinoStandard};
-use crate::dev::camera::{camera_number, CameraSource};
+use crate::config::{CameraDevice, VinoStandard};
 use crate::dev::i2c::I2cTarget;
 use crate::devlog::LogModule;
 use crate::dlog;
 use crate::snapshot::{field_bytes, field_u8, StateTable};
 use crate::traits::Saveable;
-use crate::video_source::{BlackSource, TestPatternSource, VideoSource, VideoStandard};
+use crate::video_source::{BlackSource, VideoSource, VideoStandard};
+use crate::video_switch::{Switch, Switched};
 
 /// How long the source stays open after the last channel is done with it, so
 /// a camera is on only while something captures.
@@ -130,7 +130,7 @@ impl Saveable for RegisterChip {
 
 /// The picture at a board's video inputs.
 pub struct Input {
-    camera: CameraDevice,
+    switch: Arc<Switch>,
     pub standard: VideoStandard,
 }
 
@@ -140,7 +140,7 @@ impl Input {
             VinoStandard::Ntsc => VideoStandard::Ntsc,
             VinoStandard::Pal => VideoStandard::Pal,
         };
-        Self { camera, standard }
+        Self { switch: Switch::new(camera), standard }
     }
 
     /// A field as the decoder samples it, at 13.5 MHz.
@@ -148,29 +148,9 @@ impl Input {
         (720, standard.field_size().1)
     }
 
-    /// The picture; `board` names the board in a message about a camera that will not open.
-    pub fn open(&self, board: &str) -> Box<dyn VideoSource> {
-        let size = Self::field_size(self.standard);
-        let (source, index) = self.camera.end().expect("the config was checked");
-        match source {
-            VinoSource::Camera => match CameraSource::with_field_size(self.standard, index, size, self.camera.fit) {
-                Ok(c) => return Box::new(c),
-                Err(e) => eprintln!("{board}: camera {index} unavailable ({e}); the picture stays black"),
-            },
-            VinoSource::NamedCamera(name) => {
-                match camera_number(&name).and_then(|n| CameraSource::with_field_size(self.standard, n, size, self.camera.fit)) {
-                    Ok(c) => return Box::new(c),
-                    Err(e) => eprintln!("{board}: {e}; the picture stays black"),
-                }
-            }
-            VinoSource::Syphon(name) => match CameraSource::syphon(self.standard, &name, size, self.camera.fit) {
-                Ok(c) => return Box::new(c),
-                Err(e) => eprintln!("{board}: Syphon server {name}: {e}; the picture stays black"),
-            },
-            VinoSource::TestPattern => return Box::new(TestPatternSource::with_field_size(self.standard, size)),
-            VinoSource::Black | VinoSource::Off => {}
-        }
-        black(self.standard)
+    /// The picture the input is turned to; `board` names the board in a message about a camera that will not open.
+    pub fn open(&self, board: &'static str) -> Box<dyn VideoSource> {
+        Box::new(Switched::new(self.switch.clone(), self.standard, Self::field_size(self.standard), board))
     }
 
     /// What the SAA7111's status register says of this input, or of none.

@@ -28,6 +28,7 @@ const ITEMS: &[&str] = &[
     tb::INSERT_DISC,
     tb::DISC,
     tb::CAPTURE,
+    tb::VIDEO_SOURCE,
     tb::AUDIO_SOURCE,
     tb::BROWSE_FILES,
     tb::DUPLICATE,
@@ -174,13 +175,13 @@ fn make_item(mtm: MainThreadMarker, id: &NSString) -> Option<Retained<NSToolbarI
     // A graceful power action with its forced version in a menu beside it
     // (Shut Down / Power Off, Restart / Reset), as VMware has them.
     let forced = commands::toolbar_menu(&key);
-    let item: Retained<NSToolbarItem> = if forced.is_empty() && key != tb::AUDIO_SOURCE {
+    let item: Retained<NSToolbarItem> = if forced.is_empty() && source_key(&key).is_none() {
         NSToolbarItem::initWithItemIdentifier(mtm.alloc(), id)
     } else {
         let m = objc2_app_kit::NSMenuToolbarItem::initWithItemIdentifier(mtm.alloc(), id);
         let menu = objc2_app_kit::NSMenu::new(mtm);
-        if key == tb::AUDIO_SOURCE {
-            menu.setDelegate(Some(ProtocolObject::from_ref(&*source_delegate(mtm))));
+        if let Some(source) = source_key(&key) {
+            menu.setDelegate(Some(ProtocolObject::from_ref(&*source_delegate(mtm, source))));
         }
         if let Some(held) = commands::held(&key) {
             menu.setDelegate(Some(ProtocolObject::from_ref(&*hold_delegate(mtm, held))));
@@ -210,7 +211,7 @@ fn make_item(mtm: MainThreadMarker, id: &NSString) -> Option<Retained<NSToolbarI
     unsafe {
         item.setTarget(Some(&t));
         // With no action of its own, a click anywhere on it opens the menu.
-        if key != tb::DISPLAY_SIZE && key != tb::AUDIO_SOURCE {
+        if key != tb::DISPLAY_SIZE && source_key(&key).is_none() {
             item.setAction(Some(sel!(act:)));
         }
     }
@@ -243,10 +244,12 @@ define_class!(
 );
 
 define_class!(
-    /// The audio source menu, filled as it opens: sound devices come and go.
+    /// The video or audio source menu, filled as it opens: applications,
+    /// cameras and sound devices come and go.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "IRISSourceDelegate"]
+    #[ivars = &'static str]
     pub struct SourceDelegate;
 
     unsafe impl NSObjectProtocol for SourceDelegate {}
@@ -255,7 +258,12 @@ define_class!(
         #[unsafe(method(menuNeedsUpdate:))]
         fn needs_update(&self, menu: &NSMenu) {
             menu.removeAllItems();
-            let Some((entries, on)) = commands::audio_menu() else { return };
+            let (filled, tip) = if *self.ivars() == tb::AUDIO_SOURCE {
+                (commands::audio_menu(), t!("tb-audio-reconnect-tip"))
+            } else {
+                (commands::video_menu(), t!("tb-video-reconnect-tip"))
+            };
+            let Some((entries, on)) = filled else { return };
             for (i, e) in entries.iter().enumerate() {
                 let it = crate::menu::command_item(self.mtm(), &e.label, &e.id);
                 if i == on {
@@ -265,8 +273,8 @@ define_class!(
             }
             // Choosing what is on opens it again; say so.
             menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(self.mtm()));
-            let again = crate::menu::command_item(self.mtm(), &t!("tb-audio-reconnect"), &entries[on].id);
-            again.setToolTip(Some(&ns(&t!("tb-audio-reconnect-tip"))));
+            let again = crate::menu::command_item(self.mtm(), &t!("tb-video-reconnect"), &entries[on].id);
+            again.setToolTip(Some(&ns(&tip)));
             menu.addItem(&again);
             // The button takes the first entry of a menu that was empty for its
             // own title, and hides it.
@@ -277,16 +285,24 @@ define_class!(
     }
 );
 
-/// The delegate of the source menu, kept: a menu does not retain its own.
-fn source_delegate(mtm: MainThreadMarker) -> Retained<SourceDelegate> {
-    thread_local!(static KEPT: std::cell::OnceCell<Retained<SourceDelegate>> = const { std::cell::OnceCell::new() });
-    KEPT.with(|kept| {
-        kept.get_or_init(|| {
-            let this = mtm.alloc::<SourceDelegate>().set_ivars(());
-            // SAFETY: NSObject's plain init.
-            unsafe { msg_send![super(this), init] }
-        })
-        .clone()
+/// `key`, if its button is a source menu.
+fn source_key(key: &str) -> Option<&'static str> {
+    [tb::VIDEO_SOURCE, tb::AUDIO_SOURCE].into_iter().find(|k| *k == key)
+}
+
+/// The delegate of a source menu, kept: a menu does not retain its own.
+fn source_delegate(mtm: MainThreadMarker, key: &'static str) -> Retained<SourceDelegate> {
+    type Kept = std::cell::RefCell<Vec<(&'static str, Retained<SourceDelegate>)>>;
+    thread_local!(static KEPT: Kept = const { std::cell::RefCell::new(Vec::new()) });
+    KEPT.with_borrow_mut(|kept| {
+        if let Some((_, d)) = kept.iter().find(|(k, _)| *k == key) {
+            return d.clone();
+        }
+        let this = mtm.alloc::<SourceDelegate>().set_ivars(key);
+        // SAFETY: NSObject's plain init.
+        let d: Retained<SourceDelegate> = unsafe { msg_send![super(this), init] };
+        kept.push((key, d.clone()));
+        d
     })
 }
 

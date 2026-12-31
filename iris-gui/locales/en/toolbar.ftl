@@ -41,10 +41,14 @@ tb-new-machine = New Machine
 tb-duplicate = Duplicate Machine
 tb-delete = Delete Machine
 tb-disc = Discs
+tb-video-source = Video Source
+# A picture from another application, in the video source menu.
+tb-video-syphon = { $name } (Syphon)
+tb-video-reconnect = Reconnect Source
+tb-video-reconnect-tip = Close the source that is on and open it again, if its picture has stopped.
 tb-audio-source = Audio Source
 tb-audio-off = No Sound
 tb-audio-default = Default Input
-tb-audio-reconnect = Reconnect Source
 tb-audio-reconnect-tip = Close the source that is on and open it again, if its sound has stopped.
 tb-capture = Capture Mouse and Keyboard
 tb-start-machine = Start { $name }

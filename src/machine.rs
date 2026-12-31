@@ -667,50 +667,15 @@ impl Machine {
         if board.mgras_head1.is_some() {
             eprintln!("iris: host GL is not available on the IMPACT board in gio0");
         }
-        let vino = cfg.vino();
-        let standard = match vino.standard {
-            crate::config::VinoStandard::Ntsc => crate::video_source::VideoStandard::Ntsc,
-            crate::config::VinoStandard::Pal  => crate::video_source::VideoStandard::Pal,
-        };
-        let source: Option<Arc<dyn crate::video_source::VideoSource>> = match vino.source {
-            crate::config::VinoSource::NamedCamera(name) => {
-                let camera = crate::dev::camera::camera_number(&name)
-                    .and_then(|n| crate::dev::camera::CameraSource::with_field_size(standard, n, standard.field_size(), vino.fit));
-                Some(match camera {
-                    Ok(c) => Arc::new(c),
-                    Err(e) => {
-                        eprintln!("VINO: {e}; using black source");
-                        Arc::new(crate::video_source::BlackSource::new(standard))
-                    }
-                })
-            }
-            crate::config::VinoSource::Camera => {
-                {
-                    let idx = vino.camera_index;
-                    match crate::dev::camera::CameraSource::with_field_size(standard, idx, standard.field_size(), vino.fit) {
-                        Ok(c)  => Some(Arc::new(c)),
-                        Err(e) => {
-                            eprintln!("VINO: camera {} unavailable ({}); using black source", idx, e);
-                            Some(Arc::new(crate::video_source::BlackSource::new(standard)))
-                        }
-                    }
-                }
-            }
-            crate::config::VinoSource::Syphon(name) =>
-                Some(match crate::dev::camera::CameraSource::syphon(standard, &name, standard.field_size(), vino.fit) {
-                    Ok(c) => Arc::new(c),
-                    Err(e) => {
-                        eprintln!("VINO: Syphon server {name}: {e}; using black source");
-                        Arc::new(crate::video_source::BlackSource::new(standard))
-                    }
-                }),
-            crate::config::VinoSource::TestPattern =>
-                Some(Arc::new(crate::video_source::TestPatternSource::new(standard))),
-            crate::config::VinoSource::Black =>
-                Some(Arc::new(crate::video_source::BlackSource::new(standard))),
-            // Video-In disabled: no source, no DMA thread. VINO stays mapped.
-            crate::config::VinoSource::Off => None,
-        };
+        // Without a `camera` entry: no source and no DMA thread. VINO stays mapped.
+        let source: Option<Arc<dyn crate::video_source::VideoSource>> = cfg.camera().map(|camera| {
+            let standard = match camera.standard {
+                crate::config::VinoStandard::Ntsc => crate::video_source::VideoStandard::Ntsc,
+                crate::config::VinoStandard::Pal => crate::video_source::VideoStandard::Pal,
+            };
+            let switch = crate::video_switch::Switch::new(camera);
+            Arc::new(crate::video_switch::Switched::new(switch, standard, standard.field_size(), "VINO")) as _
+        });
         if let Some(source) = source {
             let adjusted: Arc<dyn crate::video_source::VideoSource> =
                 Arc::new(crate::video_source::CdmcAdjustedSource::new(source, board.vino.clone()));
