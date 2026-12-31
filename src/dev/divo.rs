@@ -744,7 +744,7 @@ impl Device for Pipe {
         }
         let Some(pipe) = self.me.upgrade() else { return };
         let name = format!("divo-video{}", self.n);
-        *self.worker.lock() = Some(std::thread::Builder::new().name(name).spawn(move || pipe.work()).expect("a thread for the video board"));
+        *self.worker.lock() = Some(std::thread::Builder::new().name(name).spawn(move || { crate::thread_affinity::favour(); pipe.work() }).expect("a thread for the video board"));
     }
 
     fn stop(&self) {
