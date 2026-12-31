@@ -38,6 +38,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - With `idle-pause`, a one-processor machine no longer crawls for a minute or more at "The system is coming up" or while shutting down.
 - macOS: virtual cameras that give only BGRA pictures work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
 - macOS: a VPro machine keeps its frame rate better beside other busy programs.
+- macOS: beside other busy programs the O2's processor no longer stands still for milliseconds while it waits for the graphics engine.
 - macOS: every machine's display refreshes at its own rate again; a 60 Hz one ran at about 52 Hz, and double-buffered programs with it.
 - macOS: sound no longer drops out, or falls up to 90 ms behind, while other programs keep the Mac busy (measured on the Octane).
 - macOS: other busy programs slow the emulated machine down far less. With 8 busy threads beside it, an Octane sending live pictures went from 7 to 22 a second.

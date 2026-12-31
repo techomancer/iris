@@ -554,7 +554,12 @@ impl CrimeRe {
             if std::time::Instant::now() >= until {
                 return false;
             }
-            backoff.snooze();
+            if limit > RE_STATUS_POLL_WAIT {
+                // For a recording or a saved state, and maybe seconds long.
+                backoff.snooze();
+            } else {
+                iris_base::sync::snooze(&backoff);
+            }
         }
         true
     }
@@ -573,7 +578,7 @@ impl CrimeRe {
             if std::time::Instant::now() >= until {
                 return false;
             }
-            backoff.snooze();
+            iris_base::sync::snooze(&backoff);
         }
         true
     }
