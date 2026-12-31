@@ -916,8 +916,11 @@ impl MemoryController {
         let mut stage = self.vdma_stage().lock();
         let mut mem_vaddr = job.mem_vaddr;
         // One line as bytes, up to a whole qword: past `line_width` it stays 0,
-        // the zero-filled tail of a ragged final qword.
-        let mut line = vec![0u8; qpl * 8];
+        // the zero-filled tail of a ragged final qword. The scratch is reused,
+        // so clear that tail first.
+        let mut line_guard = self.vdma_line().lock();
+        let line = &mut line_guard[..qpl * 8];
+        line[job.line_width as usize..].fill(0);
 
         // The generic engine's nest, flattened: the first source line repeats
         // `zoom_count` times and every later one `line_zoom` times, because
@@ -978,7 +981,7 @@ impl MemoryController {
                     // Scatter: replay the same line walk the gather would have,
                     // writing only the valid bytes of each line.
                     if let Some(bad) = self.scatter_lines(
-                        phys, job, &stage[..n], pending, qpl, chunk_mem, chunk_reps)
+                        phys, job, &stage[..n], line, pending, qpl, chunk_mem, chunk_reps)
                     {
                         return VdmaResult { mem_vaddr: bad, exc: true };
                     }
@@ -1053,6 +1056,7 @@ impl MemoryController {
         phys: &dyn crate::traits::BusDevice,
         job: &VdmaJob,
         buf: &[u64],
+        line: &mut [u8],
         lines: usize,
         qpl: usize,
         start_mem: u32,
@@ -1060,7 +1064,6 @@ impl MemoryController {
     ) -> Option<u32> {
         let mut mem_vaddr = start_mem;
         let mut reps = start_reps;
-        let mut line = vec![0u8; qpl * 8];
         for li in 0..lines {
             let base = li * qpl;
             for (bytes, &data) in line.chunks_exact_mut(8).zip(&buf[base..base + qpl]) {

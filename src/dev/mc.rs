@@ -151,6 +151,9 @@ pub struct MemoryController {
     /// is per-controller, not per-transfer — uncontended in practice, since
     /// only that one thread runs transfers.
     vdma_stage: Arc<Mutex<Box<[u64]>>>,
+    /// One VDMA line as bytes for the per-line engine, allocated once.
+    /// Taken only after `vdma_stage`.
+    vdma_line: Arc<Mutex<Box<[u8]>>>,
     /// Cleared by the `gio_timeout_aborts = false` quirk: a GIO timeout is then
     /// recorded but never aborts, whatever CPUCTRL1.ABORT_EN says.
     gio_aborts: Arc<AtomicBool>,
@@ -205,6 +208,8 @@ impl MemoryController {
             event_tx: Arc::new(OnceLock::new()),
             vdma_stage: Arc::new(Mutex::new(
                 vec![0u64; crate::dev::mc_vdma::VDMA_CHUNK_QWORDS].into_boxed_slice())),
+            vdma_line: Arc::new(Mutex::new(
+                vec![0u8; crate::dev::mc_vdma::VDMA_CHUNK_QWORDS * 8].into_boxed_slice())),
             gio_aborts: Arc::new(AtomicBool::new(true)),
         }
     }
@@ -653,6 +658,7 @@ impl MemoryController {
     pub(crate) fn dma_running(&self) -> bool { self.running.load(Ordering::Relaxed) }
 
     pub(crate) fn vdma_stage(&self) -> &Mutex<Box<[u64]>> { &self.vdma_stage }
+    pub(crate) fn vdma_line(&self) -> &Mutex<Box<[u8]>> { &self.vdma_line }
 
     pub fn register_locks(&self) {
         use crate::locks::{register_mutex, register_mutex_fn};
@@ -663,6 +669,7 @@ impl MemoryController {
         // wait_idle), so it must be visible to the deadlock detector even
         // though only the MC-DMA thread ever acquires it.
         register_mutex("mc::vdma_stage", &self.vdma_stage);
+        register_mutex("mc::vdma_line", &self.vdma_line);
     }
 }
 
