@@ -391,7 +391,7 @@ impl BusDevice for MaceRtc {
         let b = self.peek(rtc_reg::B);
         if r == rtc_reg::XCTRL4A && self.peek(rtc_reg::A) & rtc_reg::A_DV0 != 0 {
             if val & rtc_reg::XCTRL4A_PAB != 0 && !self.powered_off.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                eprintln!("iris: the O2 switched itself off");
+                eprintln!("iris: the machine switched itself off");
                 if let Some(tx) = self.events.get() {
                     let _ = tx.try_send(crate::traits::MachineEvent::PowerOff);
                 }
