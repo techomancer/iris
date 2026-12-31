@@ -171,6 +171,81 @@ pub fn audio_menu() -> Option<(Vec<MenuEntry>, usize)> {
     on.map(|on| (all.into_iter().map(entry).collect(), on))
 }
 
+/// One row of a line's submenu: an entry, or a device whose groups of
+/// channels are the entries.
+pub enum SourceRow {
+    One(MenuEntry, bool),
+    Channels(String, Vec<(MenuEntry, bool)>),
+}
+
+/// An input or output of a sound card: what it is on now, and what there is.
+pub struct AudioLine {
+    pub label: String,
+    pub rows: Vec<SourceRow>,
+}
+
+/// The audio source button's menu on a machine with digital sound, one part
+/// for each kind of connection, its title first. Empty without any. The analog
+/// input is among them unless the sound goes through a card without one.
+pub fn digital_audio_menus() -> Vec<(String, Vec<AudioLine>)> {
+    use super::ids::item::{AUDIO_OUT, AUDIO_PORT};
+    use iris::{audio_input, audio_output};
+    let ports = audio_input::ports();
+    let mut parts = Vec::new();
+    if !ports.is_empty() && !ports.iter().any(|p| p.alone) {
+        if let Some((entries, on)) = audio_menu() {
+            let label = t!("tb-audio-line-in", place = entries[on].label.as_str());
+            let rows = entries.into_iter().enumerate().map(|(i, e)| SourceRow::One(e, i == on)).collect();
+            parts.push((t!("tb-audio-analog"), vec![AudioLine { label, rows }]));
+        }
+    }
+    for port in ports {
+        let (place, rows) = audio_rows(&format!("{AUDIO_PORT}{}", port.name), port.channels, &port.source, port.first, audio_input::port_choices(&port), t!("tb-audio-default"));
+        let mut lines = vec![AudioLine { label: t!("tb-audio-line-in", place = place), rows }];
+        if let Some((device, first)) = audio_output::place(port.name) {
+            let all = audio_output::choices(port.name);
+            let (place, rows) = audio_rows(&format!("{AUDIO_OUT}{}", port.name), audio_output::channels(port.name), &device, first, all, t!("tb-audio-default-out"));
+            lines.push(AudioLine { label: t!("tb-audio-line-out", place = place), rows });
+        }
+        parts.push((if port.name == "aes" { t!("tb-audio-aes") } else { t!("tb-audio-adat") }, lines));
+    }
+    parts
+}
+
+/// What a line `channels` wide is on, in words, and its rows. `id` begins
+/// each entry's.
+fn audio_rows(id: &str, channels: usize, on: &str, at: usize, devices: Vec<(String, Vec<usize>)>, default: String) -> (String, Vec<SourceRow>) {
+    use iris::audio_input::{DEFAULT, OFF};
+    let entry = |label: String, device: &str, first: usize| (
+        MenuEntry { id: format!("{id}:{first}:{device}"), label, tooltip: None, enabled: Enabled::Yes },
+        on == device && (device == OFF || at == first),
+    );
+    let one = |(e, on)| SourceRow::One(e, on);
+    let range = |first: usize| ((first + 1).to_string(), (first + channels).to_string());
+    let mut place = match on {
+        OFF => t!("tb-audio-off"),
+        DEFAULT => default.clone(),
+        _ => on.to_string(),
+    };
+    let mut rows = vec![one(entry(t!("tb-audio-off"), OFF, 0)), one(entry(default, DEFAULT, 0))];
+    for (device, starts) in devices {
+        if let [first] = starts[..] {
+            rows.push(one(entry(device.clone(), &device, first)));
+            continue;
+        }
+        if on == device {
+            let (from, to) = range(at);
+            place = t!("tb-audio-place", device = device.as_str(), from = from, to = to);
+        }
+        let groups = starts.iter().map(|&first| {
+            let (from, to) = range(first);
+            entry(t!("tb-audio-channels", from = from, to = to), &device, first)
+        }).collect();
+        rows.push(SourceRow::Channels(device, groups));
+    }
+    (place, rows)
+}
+
 /// What pressing and holding the toolbar button `id` runs, as holding a
 /// machine's own power button does: on Shut Down, the forced Power Off, which
 /// always asks first.
@@ -433,7 +508,7 @@ impl AppController {
         if id == tb::DISC {
             return self.command_enabled(tb::INSERT_DISC);
         }
-        if [tb::VIDEO_SOURCE, tb::AUDIO_SOURCE].contains(&id) || id.starts_with(item::VIDEO_SOURCE) || id.starts_with(item::AUDIO_SOURCE) {
+        if [tb::VIDEO_SOURCE, tb::AUDIO_SOURCE].contains(&id) || id.starts_with(item::VIDEO_SOURCE) || id.starts_with(item::AUDIO_SOURCE) || id.starts_with(item::AUDIO_PORT) || id.starts_with(item::AUDIO_OUT) {
             return self.command_enabled(tb::SERIAL_CONSOLE);
         }
         if let Some(name) = id.strip_prefix(item::START_MACHINE) {
@@ -589,6 +664,22 @@ impl AppController {
         if let Some(backend) = id.strip_prefix(item::VIDEO_SOURCE) {
             if let Err(e) = iris::video_switch::set(backend) {
                 r.effects.push(Effect::Toast(e));
+            }
+            return r;
+        }
+        let line = |prefix, out| id.strip_prefix(prefix).map(|rest| (rest, out));
+        if let Some((rest, out)) = line(item::AUDIO_PORT, false).or_else(|| line(item::AUDIO_OUT, true)) {
+            let mut parts = rest.splitn(3, ':');
+            if let (Some(port), Some(Ok(first)), Some(device)) = (parts.next(), parts.next().map(str::parse), parts.next()) {
+                let turned = if out { iris::audio_output::set(port, device, first) } else { iris::audio_input::set_port(port, device, first) };
+                match turned {
+                    // The next start has it too.
+                    Ok(()) => {
+                        self.config_mut().set_digital(port, out, device, first);
+                        r.effects.extend(self.mark_dirty());
+                    }
+                    Err(e) => r.effects.push(Effect::Toast(e)),
+                }
             }
             return r;
         }

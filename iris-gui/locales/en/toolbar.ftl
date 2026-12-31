@@ -46,9 +46,19 @@ tb-video-source = Video Source
 tb-video-syphon = { $name } (Syphon)
 tb-video-reconnect = Reconnect Source
 tb-video-reconnect-tip = Close the source that is on and open it again, if its picture has stopped.
-tb-audio-source = Audio Source
+tb-audio-source = Audio
 tb-audio-off = No Sound
 tb-audio-default = Default Input
+# A sound card's connections, as headings in the audio menu, and a line under
+# each for its input and output; { $place } is a device, or one of the two above.
+tb-audio-default-out = Default Output
+tb-audio-analog = Analog
+tb-audio-aes = AES (Stereo)
+tb-audio-adat = ADAT (8 Channels)
+tb-audio-line-in = Input: { $place }
+tb-audio-line-out = Output: { $place }
+tb-audio-place = { $device }, { $from }–{ $to }
+tb-audio-channels = Channels { $from } to { $to }
 tb-audio-reconnect-tip = Close the source that is on and open it again, if its sound has stopped.
 tb-capture = Capture Mouse and Keyboard
 tb-start-machine = Start { $name }

@@ -258,6 +258,11 @@ define_class!(
         #[unsafe(method(menuNeedsUpdate:))]
         fn needs_update(&self, menu: &NSMenu) {
             menu.removeAllItems();
+            let digital = if *self.ivars() == tb::AUDIO_SOURCE { commands::digital_audio_menus() } else { Vec::new() };
+            if !digital.is_empty() {
+                fill_digital(self.mtm(), menu, digital);
+                return;
+            }
             let (filled, tip) = if *self.ivars() == tb::AUDIO_SOURCE {
                 (commands::audio_menu(), t!("tb-audio-reconnect-tip"))
             } else {
@@ -284,6 +289,52 @@ define_class!(
         }
     }
 );
+
+/// A sound card's connections, each under its own heading: a line for its
+/// input and its output, whose submenus have the devices.
+fn fill_digital(mtm: MainThreadMarker, menu: &NSMenu, parts: Vec<(String, Vec<commands::AudioLine>)>) {
+    use objc2_app_kit::{NSControlStateValueMixed, NSControlStateValueOn, NSMenuItem};
+    let item = |e: &commands::MenuEntry, on: bool| {
+        let it = crate::menu::command_item(mtm, &e.label, &e.id);
+        if on {
+            it.setState(NSControlStateValueOn);
+        }
+        it
+    };
+    let under = |title: &str, sub: &NSMenu| {
+        let host = NSMenuItem::new(mtm);
+        host.setTitle(&ns(title));
+        host.setSubmenu(Some(sub));
+        host
+    };
+    for (i, (title, lines)) in parts.into_iter().enumerate() {
+        if i > 0 {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns(&title), mtm));
+        for line in lines {
+            let choices = NSMenu::new(mtm);
+            for row in line.rows {
+                match row {
+                    commands::SourceRow::One(e, on) => choices.addItem(&item(&e, on)),
+                    commands::SourceRow::Channels(device, groups) => {
+                        let sub = NSMenu::new(mtm);
+                        groups.iter().for_each(|(e, on)| sub.addItem(&item(e, *on)));
+                        let host = under(&device, &sub);
+                        if groups.iter().any(|g| g.1) {
+                            host.setState(NSControlStateValueMixed);
+                        }
+                        choices.addItem(&host);
+                    }
+                }
+            }
+            menu.addItem(&under(&line.label, &choices));
+        }
+    }
+    for it in menu.itemArray().iter() {
+        it.setHidden(false);
+    }
+}
 
 /// `key`, if its button is a source menu.
 fn source_key(key: &str) -> Option<&'static str> {
