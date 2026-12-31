@@ -64,7 +64,9 @@ apply to BUZZ). Nothing models more than one raster unit.
   object store; watch Smoke & Mirrors, where the wait cost up to 180 ms.)
 - **The display** takes nothing from any of them. It composes whole
   frames from board memory through the same pointer (`DisplayShared::vram`,
-  reader.rs), as the MGRAS display does. See "The display" below.
+  reader.rs), as the MGRAS display does. Before a frame it may wait a moment
+  for the drawing to pause (`Scan::settle`), which holds up nobody else. See
+  "The display" below.
 
 Both rings are the shared `GFifo`, 64K entries. The IMPACT model's raster
 FIFO has a head per raster engine with scanline interleave; the VPro's has
@@ -124,7 +126,8 @@ other, as MGRAS's producers take its `submit` lock (below).
   job itself only with no raster thread (tests, a stopped machine); the
   raster thread can still publish its rows after `pending` falls to 0, and
   nothing else touches the state then.
-- **The display** takes no board or raster state and waits for no drawing.
+- **The display** takes no board or raster state. Its wait for a pause in the
+  drawing reads counters only, takes no lock, and ends after half a refresh.
 - What remains are the queues' own locks: the command ring's, the ring
   consumer's accounting against reset (`CommandFifo::pop`), the raster
   queue's wake and idle condition variables, and the thread handles.
@@ -139,7 +142,9 @@ wrong frame or a lost register store, not as a model that hides it.
 
 The display thread (`Odyssey::frame`) polls the retrace, composes the whole
 frame (`Frame::snapshot`, `Frame::compose`) and presents it, with nothing
-held against the board. A frame reads:
+held against the board. If something was drawn since the last frame and no
+swap came, it first waits until no store has arrived for 400 us, for half a
+refresh at most (`half-drawn-frames-while-x-repaints.md`). A frame reads:
 
 | What | How it is shared | Ordering it relies on |
 | --- | --- | --- |

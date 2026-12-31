@@ -27,6 +27,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS: every machine's display refreshes at its own rate again; a 60 Hz one ran at about 52 Hz, and double-buffered programs with it.
 - O2: video captured straight into OpenGL buffers (Digital Media pbuffers) is no longer black.
 - O2: IRIX no longer panics at boot ("KERNEL FAULT", "Data Bus Error") with the Analog A/V board (`av1`) fitted.
+- VPro: half-drawn text, such as while `winterm` redraws, reaches the screen less often.
 - macOS, O2, Octane and Indy: live video to and from other applications through Syphon: `backend = "syphon:App/Server"` for a `camera`, `[graphics] syphon = true` for the screen and single windows.
 - macOS: the O2, Octane and Onyx2 record sound from the host: choose any input device in the Mac app's toolbar, with the monitor's `audio-source`, or as `input` of the `audio` entry. Off by default.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
