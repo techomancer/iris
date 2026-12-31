@@ -286,7 +286,9 @@ impl VdmaJob {
             // would have skipped.
             && self.zoom_count == 1
             && self.line_zoom == 1
-            && (self.stride == 0 || self.stride == self.line_width as i32)
+            // The stride is added after the line has been walked, so any other
+            // value leaves a gap, `line_width` too: it is every other line.
+            && self.stride == 0
             // After the first line, byte_count reloads from line_width, so a
             // multi-line flat run needs them to agree.
             && (self.line_count <= 1 || self.byte_count == self.line_width)
@@ -1402,7 +1404,7 @@ mod tests {
 
     #[test]
     fn qword_flat_accepts_contiguous_multiline() {
-        let j = job(|j| { j.line_count = 4; j.stride = 0x40; });
+        let j = job(|j| j.line_count = 4);
         assert!(j.qword_flat());
         assert_eq!(j.flat_len(), 0x100);
     }
@@ -1415,7 +1417,7 @@ mod tests {
     fn qword_flat_accepts_translated_transfers() {
         assert!(job(|j| j.xlate = true).qword_flat(),
             "translated flat runs must still take the qword path");
-        let j = job(|j| { j.xlate = true; j.line_count = 4; j.stride = 0x40; });
+        let j = job(|j| { j.xlate = true; j.line_count = 4; });
         assert!(j.qword_flat(), "translated multiline too");
     }
 
@@ -1553,6 +1555,7 @@ mod tests {
         assert!(!job(|j| j.dir_up = false).qword_flat(), "descending");
         assert!(!job(|j| { j.zoom_count = 2; j.line_zoom = 2; }).qword_flat(), "zoom repeats");
         assert!(!job(|j| { j.line_count = 4; j.stride = 0x80; }).qword_flat(), "line gaps");
+        assert!(!job(|j| { j.line_count = 4; j.stride = 0x40; }).qword_flat(), "gaps as wide as a line");
         assert!(!job(|j| j.mem_vaddr = 0x1004).qword_flat(), "unaligned mem");
         assert!(!job(|j| j.gio_addr = 0x1f0f_0004).qword_flat(), "unaligned gio");
         assert!(!job(|j| { j.byte_count = 0x44; j.line_width = 0x44; }).qword_flat(), "ragged length");
@@ -1574,7 +1577,7 @@ mod zoom_tests {
     fn zoomed_blocks_are_excluded_from_the_flat_paths() {
         let mut j = VdmaJob {
             line_count: 4, line_width: 0x40, line_zoom: 1, zoom_count: 1,
-            byte_count: 0x40, stride: 0x40, gio_addr: 0x1f0f_0000, mem_vaddr: 0x1000,
+            byte_count: 0x40, stride: 0, gio_addr: 0x1f0f_0000, mem_vaddr: 0x1000,
             mode: 0, ctl: 0, to_host: false, fill: false, dir_up: true,
             ie: false, xlate: false, word_aligned: true, gio32: false, gio_addr32: 0, little: false,
         };
@@ -2184,6 +2187,36 @@ mod line_bulk_tests_support {
             compare_read(name, &VdmaJob { little: true, to_host: true, ..job });
         }
     }
+
+    /// The stride is added after a line has been walked, so only a stride of 0 leaves no gap. A
+    /// stride equal to the line width is every other line: a window part half as wide as its image.
+    fn check_stride_equal_to_line_width(to_host: bool) {
+        let job = VdmaJob {
+            line_count: 16, line_width: 1280, byte_count: 1280, stride: 1280, to_host, ..base_job() };
+        let run = |generic: bool| {
+            let s = Arc::new(GioSink::new(true));
+            if to_host {
+                *s.feed.lock().unwrap() = (0..16 * 160u64).map(|k| (k + 1) * 0x0101_0101_0101).collect();
+            } else {
+                for i in 0..0x1_0000u32 { s.mem.write8(0x2000 + i as u64, pattern(i)); }
+            }
+            let mc = mc_with(s.clone());
+            let r = if generic { mc.dma_generic_bytes(s.as_ref(), &job) } else { mc.dma_dispatch(&job) };
+            let mem: Vec<u64> = (0..0x2000u64).map(|i| s.mem.read64(0x2000 + i * 8).data).collect();
+            let wire = s.seen.lock().unwrap().clone();
+            (if to_host { mem } else { wire }, r.mem_vaddr)
+        };
+        let (got, want) = (run(false), run(true));
+        let wrong = got.0.iter().zip(&want.0).filter(|(a, b)| a != b).count();
+        assert!(wrong == 0 && got.0.len() == want.0.len() && got.1 == want.1,
+            "{wrong} of {} qwords wrong, final address {:#x} for {:#x}", want.0.len(), got.1, want.1);
+    }
+
+    #[test]
+    fn upload_with_a_stride_equal_to_the_line_width() { check_stride_equal_to_line_width(false); }
+
+    #[test]
+    fn readback_with_a_stride_equal_to_the_line_width() { check_stride_equal_to_line_width(true); }
 
     /// mem -> GIO: the qword stream must match the reference engine exactly.
     #[test]
