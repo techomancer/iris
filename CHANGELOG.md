@@ -33,6 +33,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS: virtual cameras that give only BGRA pictures work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
 - macOS: every machine's display refreshes at its own rate again; a 60 Hz one ran at about 52 Hz, and double-buffered programs with it.
 - macOS: other busy programs slow the emulated machine down far less. With 8 busy threads beside it, an Octane sending live pictures went from 7 to 22 a second.
+- macOS: a machine no longer runs at half speed, with broken sound, once its window has been covered for half a minute.
 - O2: video captured straight into OpenGL buffers (Digital Media pbuffers) is no longer black.
 - VPro: programs that read their picture back (`glReadPixels`) run faster with GPU drawing.
 - O2: IRIX no longer panics at boot ("KERNEL FAULT", "Data Bus Error") with the Analog A/V board (`av1`) fitted.

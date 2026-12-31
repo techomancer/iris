@@ -424,6 +424,8 @@ IRIS slows the guest to a fraction of its speed. A new thread the guest's
 picture or clock waits for calls it first thing; one that wakes to a schedule
 calls `keep_time` as well; one that may wait, such as a compile pool, calls
 neither. Sound runs on the host's own real-time threads.
+macOS would still slow the whole program once nothing of its window can be seen
+(App Nap): each processor's thread holds a `thread_affinity::Awake` against that.
 
 Both VINO DMA channels can select one physical input. The worker samples that
 input once and delivers the field to each enabled channel. Pausing the machine
