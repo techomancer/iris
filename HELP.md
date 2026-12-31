@@ -669,6 +669,22 @@ MIDI bytes as they are, so a USB MIDI cable or a USB keyboard becomes the
 guest's MIDI in and out. A host serial port with a MIDI interface on it
 (`/dev/ttyUSB0`) works too, set up as `hostserial` does.
 
+On macOS `path` names a CoreMIDI device or bus, as Audio MIDI Setup and music
+programs show it, or `coremidi` alone for ports of the machine's own:
+
+```toml
+[[devices]]
+type = "midi_raw"
+at = "serial2"                          # IRIX's /dev/ttyd2 on most machines
+path = "coremidi"                       # ports named IRIS, in every program's MIDI list
+# path = "coremidi:IAC Driver Bus 1"    # or a device or bus that is there
+```
+
+With `coremidi`, choose IRIS as a MIDI output in the Mac program to play into
+the guest, and as an input to hear from it. Clock, notes, controllers and
+SysEx pass both ways. A named device may be switched on or plugged in after
+the machine starts, and is found again when it comes back.
+
 In the guest, start MIDI on the port as on the real machine, from the
 System Manager's serial device panel or with `startmidi`; a plain RS-232
 port needs `-p rs232` (`startmidi -n synth -d /dev/ttyd3 -p rs232`, with the `ttydN` IRIX
