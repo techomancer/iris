@@ -495,6 +495,7 @@ impl Pool {
     /// workers looking without pause made the desktop replay three times
     /// slower than two.
     fn run_worker(&self, mem: &mut RamWindow) {
+        iris_base::thread_affinity::favour();
         let mut idle_since = None;
         let backoff = crossbeam_utils::Backoff::new();
         loop {

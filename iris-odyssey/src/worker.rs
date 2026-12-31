@@ -100,6 +100,7 @@ impl BoardLocks {
     }
 
     fn work_run(&self) {
+        iris_base::thread_affinity::favour();
         while self.fifo.wait_for_work() {
             // Let a burst of stores land before the run, unless the
             // processor waits for it.

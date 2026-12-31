@@ -518,7 +518,7 @@ impl Device for MaceVideo {
             return;
         }
         let Some(video) = self.me.upgrade() else { return };
-        *self.worker.lock() = Some(std::thread::Builder::new().name("mace-video".into()).spawn(move || video.run()).expect("a thread for MACE video"));
+        *self.worker.lock() = Some(std::thread::Builder::new().name("mace-video".into()).spawn(move || { crate::thread_affinity::favour(); video.run() }).expect("a thread for MACE video"));
     }
 
     fn stop(&self) {

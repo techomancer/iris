@@ -393,6 +393,7 @@ impl CrimeRe {
         let worker = std::thread::Builder::new()
             .name("CRIME-RE".into())
             .spawn(move || {
+                iris_base::thread_affinity::favour();
                 let re = get(&owner);
                 let _ = re.engine.set(std::thread::current());
                 re.run();

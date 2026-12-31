@@ -1280,8 +1280,8 @@ impl Device for Gr2 {
         // threads are joined in stop() before it could be dropped.
         let me: &'static Gr2 = unsafe { std::mem::transmute::<&Gr2, &'static Gr2>(self) };
         let mut threads = self.threads.lock();
-        threads.push(thread::Builder::new().name("GR2-HQ2".into()).spawn(move || me.hq_loop()).unwrap());
-        threads.push(thread::Builder::new().name("GR2-RE3".into()).spawn(move || me.re3_loop()).unwrap());
+        threads.push(thread::Builder::new().name("GR2-HQ2".into()).spawn(move || { iris_base::thread_affinity::favour(); me.hq_loop() }).unwrap());
+        threads.push(thread::Builder::new().name("GR2-RE3".into()).spawn(move || { iris_base::thread_affinity::favour(); me.re3_loop() }).unwrap());
         drop(threads);
         self.head.start();
     }

@@ -816,7 +816,10 @@ impl Device for Kona {
         *t = Some(
             std::thread::Builder::new()
                 .name("kona-hip".into())
-                .spawn(move || s.thread_main())
+                .spawn(move || {
+                    iris_base::thread_affinity::favour();
+                    s.thread_main()
+                })
                 .expect("kona thread"),
         );
     }

@@ -333,7 +333,7 @@ impl Tiles {
         let workers = (0..threads)
             .map(|n| {
                 let s = shared.clone();
-                std::thread::Builder::new().name(format!("kona-tile-{n}")).spawn(move || s.worker()).expect("a thread")
+                std::thread::Builder::new().name(format!("kona-tile-{n}")).spawn(move || { iris_base::thread_affinity::favour(); s.worker() }).expect("a thread")
             })
             .collect();
         Ok(Tiles { shared, workers, screen: Rect { x0: 0, y0: 0, x1: w, y1: h }, tile: t, cols, mask: ring as u64 - 1, head: 0, tail: 0, costs: vec![0; ring], slot_state: vec![0; ring], refs: vec![0; STATES], held: None, inflight: 0, budget, throttled: false, scratch: RasterJob::default(), stats: TileStats::default(), handle })

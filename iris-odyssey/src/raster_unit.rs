@@ -666,6 +666,7 @@ impl RasterQueue {
     /// The raster thread: sleep until a job is pushed, then run the ring in
     /// slices.
     fn run(&self) {
+        iris_base::thread_affinity::favour();
         loop {
             // SAFETY: this is the raster thread, which owns the context
             // while it runs (see the Sync impl).

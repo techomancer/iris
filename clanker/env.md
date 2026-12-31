@@ -12,6 +12,7 @@ and empty are off, anything else on. Numbers are decimal or `0x` hex.
 
 | Variable | Kind | What it does |
 |---|---|---|
+| `IRIS_CPU_FAVOUR` | flag (on) | macOS: serve the guest's processors, its timers and the threads that draw or carry video before other programs' ordinary work (0: like any thread) |
 | `IRIS_CPU_FETCH_VERIFY` | flag (on) | fetchverify builds: check each fetched word against memory (0: skip the check) |
 | `IRIS_CPU_SIMD` | text | `sse4.2`: use nothing above SSE4.2 even where the host has AVX2; default: what the host has |
 
