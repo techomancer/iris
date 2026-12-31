@@ -30,7 +30,7 @@ pub fn is_blank_disk(key: u8, d: &ScsiDeviceConfig) -> bool {
 }
 
 /// The most node boards a machine takes.
-pub(super) const MAX_NODES: u8 = 2;
+pub(super) const MAX_NODES: u8 = iris::sn::MAX_NODES as u8;
 
 /// The processor count and, where it can be chosen, the node board count:
 /// the same two choices here and in the new-machine form, under `ids`.

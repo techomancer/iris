@@ -19,10 +19,10 @@ pub struct NewMachineSpec {
     pub name: String,
     pub profile: MachineProfile,
     pub cpu: &'static Part,
-    /// The board; none for no board.
     /// Processors on each node board, and the node boards.
     pub cpus: u8,
     pub nodes: u8,
+    /// The board; none for no board.
     pub graphics: Option<BoardConfig>,
     pub resolution: NewportResolution,
     pub use_embedded_prom: bool,
