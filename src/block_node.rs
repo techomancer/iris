@@ -994,7 +994,7 @@ impl BlockNode for CowNode {
                 "cannot determine base path from overlay path",
             )
         })?;
-        let mut base_rw = OpenOptions::new().read(true).write(true).open(&base_path)?;
+        let base_rw = OpenOptions::new().read(true).write(true).open(&base_path)?;
         let mut buf = [0u8; SECTOR_BYTES];
         let mut committed = 0usize;
         for &lba in &self.dirty {
