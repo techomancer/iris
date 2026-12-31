@@ -435,7 +435,9 @@ impl EvoCard {
         if let Some(host) = self.host.get() {
             for (chip, scale) in transfers.iter().zip(&scales) {
                 for t in chip.iter().flatten() {
-                    let moved = if t.to_video() { work.show(t, standard, scale, &*host.dma) } else { t.run(field, scale, &*host.dma, &mut work.scratch) };
+                    // Only a host that can publish the picture builds it; elsewhere
+                    // an output field moves as it did before.
+                    let moved = if t.to_video() && Picture::POSSIBLE { work.show(t, standard, scale, &*host.dma) } else { t.run(field, scale, &*host.dma, &mut work.scratch) };
                     if let Err(e) = moved {
                         dlog!(LogModule::Evo, "evo: field not moved: {e}");
                     }
