@@ -366,6 +366,11 @@ impl Board {
             }
         }
         let obj = memory.then_some(());
+        // A texture's or a scratch image's upload by the transform path takes
+        // glPixelTransfer's scale and bias on the way (traced: block 0x203b,
+        // then this), as an image drawn into the window does.
+        let transform = memory && hdr[dma::HDR_CONTROL] & dma::DRAW_TRANSFORM != 0;
+        let through = |s: &Self, word: u32, index: bool| if transform { s.image_transfer(word, index) } else { word };
         // The texture packing check: a backing-store page (dma_raw) is
         // no texture and is not checked.
         #[cfg(feature = "vprodiag")]
@@ -501,18 +506,19 @@ impl Board {
                             f.decode(px)
                         };
                         if obj.is_some() {
-                            to.store_word(ox, oy, word);
+                            to.store_word(ox, oy, through(self, word, f.is_index()));
                         } else {
                             self.dma_put_word(&to, ox as i64, oy as i64, word, f.is_index());
                         }
                         continue;
                     }
                     if let (true, Some(())) = (texel12, obj) {
-                        to.store_word(ox, oy, decode_texel12(code, px, bpp != comps));
+                        to.store_word(ox, oy, through(self, decode_texel12(code, px, bpp != comps), false));
                         continue;
                     }
                     if obj.is_some() {
-                        to.store_word(ox, oy, self.decode_pixel(code, px).unwrap_or(0));
+                        let word = self.decode_pixel(code, px).unwrap_or(0);
+                        to.store_word(ox, oy, through(self, word, code_is_index(code)));
                         continue;
                     }
                     self.dma_put(&to, ox as i64, oy as i64, px, code);
