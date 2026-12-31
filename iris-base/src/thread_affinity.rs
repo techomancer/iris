@@ -88,6 +88,43 @@ pub fn favour() {
 #[cfg(not(target_os = "macos"))]
 pub fn favour() {}
 
+/// Keeps the whole program out of macOS's App Nap while it lives: a guest
+/// processor's thread holds one. Half a minute after nothing of a program's
+/// window can be seen, App Nap lowers the priority of all its threads,
+/// favoured or not, and the guest's picture and sound break up. Only an
+/// activity that is latency-critical holds that off
+/// (clanker/macos/app-nap-throttles-background-work.md).
+#[cfg(target_os = "macos")]
+pub struct Awake(objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>);
+
+#[cfg(target_os = "macos")]
+impl Awake {
+    pub fn begin() -> Self {
+        use objc2_foundation::{ns_string, NSActivityOptions as Options, NSProcessInfo};
+        let options = Options::UserInitiatedAllowingIdleSystemSleep | Options::LatencyCritical;
+        let begin = || NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, ns_string!("a machine is running"));
+        Self(objc2::rc::autoreleasepool(|_| begin()))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Awake {
+    fn drop(&mut self) {
+        // SAFETY: the activity `begin` got, ended once.
+        objc2::rc::autoreleasepool(|_| unsafe { objc2_foundation::NSProcessInfo::processInfo().endActivity(&self.0) })
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub struct Awake;
+
+#[cfg(not(target_os = "macos"))]
+impl Awake {
+    pub fn begin() -> Self {
+        Self
+    }
+}
+
 /// Have the current thread's timed waits end on time, for one that wakes
 /// every `period_ns` to keep a schedule. macOS puts off an ordinary thread's
 /// timers, by milliseconds for a wait of a frame

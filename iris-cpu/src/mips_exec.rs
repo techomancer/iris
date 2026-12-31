@@ -11655,6 +11655,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
         *self.thread.lock() = Some(thread::Builder::new().name(name).stack_size(16 * 1024 * 1024).spawn(move || {
             crate::smp::set_current_cpu(cpu_id);
             crate::thread_affinity::favour();
+            let _awake = crate::thread_affinity::Awake::begin();
             // `[perf] cpu_core` is one core: the first CPU's.
             if cpu_id == 0 {
                 crate::thread_affinity::pin_current(crate::thread_affinity::PerfRole::MipsCpu);

@@ -46,6 +46,11 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 [target.'cfg(not(windows))'.dependencies]
 libc = "0.2"
 
+# thread_affinity.rs: a running machine is kept out of App Nap.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObjCRuntime", "NSProcessInfo", "NSString"] }
+
 # sync.rs swaps in loom's types under --cfg loom (`cargo loom`), in library code.
 [target.'cfg(loom)'.dependencies]
 loom = "0.7"

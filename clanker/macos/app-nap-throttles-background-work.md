@@ -1,20 +1,36 @@
-# App Nap throttles the Mac app's background work unless it holds an activity
+# App Nap throttles a running machine and background work unless the program holds the right activity
 
-**Symptom.** Converting a 4.3 GB CHD to zlib took about 390 s in the
-Mac app with it in the background, against 86–116 s for the same work
-from a command-line tool. A disk sync after a stop was not slowed.
+**Symptom.** Two cases.
 
-**Cause.** macOS App Nap lowers the CPU and I/O priority of an app that is
-not in front and shows no sign of working. A running machine usually has its
-audio output open, which keeps the app awake, so the syncs that follow a stop
-ran at full speed; a conversion with no machine running had nothing.
+- A running machine, 2026-12-31 on macOS 27: half a minute after nothing of its
+  window can be seen any more (measured under the screen saver), the guest runs
+  at about half speed and its sound breaks up. `ps -M` shows the threads at
+  `20T` in the Mac app and at `4T` in `iris` started from a terminal, where
+  `46T` is right.
+- Converting a 4.3 GB CHD to zlib took about 390 s in the Mac app with it in the
+  background, against 86 to 116 s for the same work from a command-line tool.
 
-**Fix.** The AppKit shell holds
-`NSProcessInfo.beginActivityWithOptions(UserInitiatedAllowingIdleSystemSleep)`
-while a machine runs, disks synchronize, a disk converts or the disk browser
-writes (`keep_awake` in `frontends/appkit/src/app.rs`), and ends it when the
-work stops. The same conversion then took 95 s. The option still lets the
-Mac sleep when idle.
+**Cause.** App Nap. An activity (`NSProcessInfo.beginActivityWithOptions`) holds
+it off only in part, and open audio output does not hold it off at all. Busy
+threads of the class user-interactive, 40 s after the window was covered:
 
-**Rule.** Any new long-running job in the Mac app must count in `keep_awake`.
-A command-line timing of the same work is the reference to compare against.
+| Activity | priority |
+|---|---|
+| none | 4 |
+| `UserInitiatedAllowingIdleSystemSleep` | 20 |
+| `UserInitiated` | 20 |
+| `UserInitiatedAllowingIdleSystemSleep` + `LatencyCritical` | 46 |
+
+`/usr/bin/log show` has it under `runningboardd` ("Set AppNap state: ... cpu:Y").
+
+**Fix.** Each guest processor's thread holds the last kind while it runs
+(`iris_base::thread_affinity::Awake`), so every front end and every machine has
+it. The Mac app holds the second kind too (`keep_awake` in
+`iris-gui/frontends/appkit/src/app.rs`) while a machine runs, disks
+synchronize, a disk converts or the disk browser writes: enough for disk work,
+the conversion took 95 s. Both let the Mac sleep when idle.
+
+**Rule.** Any new long-running job in the Mac app must count in `keep_awake`; one
+that keeps a schedule holds an `Awake`.
+Measure the app with its window covered for a minute, not only in front. A
+bundle with `LSAppNapIsDisabled`, as the test machines use, does not show this.
