@@ -242,6 +242,9 @@ Switching profiles selects the new machine's default processor, graphics and
 RAM preset. Review attached disks and expansion boards before starting; a board
 that does not fit the new machine is reported by configuration validation.
 
+A new Octane has a DIVO, SGI's digital video board, whatever its graphics.
+Settings → Cards takes it out, adds others and chooses what its input sees.
+
 Use **Advanced** for platform flash stores and serial-console selection.
 Optional or diagnostic keys can also be edited in **Complete configuration
 (TOML)**. **Validate and apply** checks the draft before replacing the saved
@@ -408,7 +411,9 @@ preferences, so use one or the other at a time. The Mac app has the library, the
 page, the guest display (Metal), the machine settings, the new-machine
 window, saved states, the serial console, Check Networking, the benchmark,
 the camera test and Preferences, with SF Symbols and the system's light and
-dark appearance. The machine settings include Video In (the Indy's camera)
+dark appearance. The machine settings include Video In (the Indy's camera),
+Cards (the option cards a machine has a slot for, such as the O2's Analog A/V,
+Octane Personal Video, DIVO and RAD, with a source for each video input)
 and Performance (thread pinning, the JIT, the VNC server), and the rows the
 Linux app's section lists: blank disk images, scratch volumes, the write
 cache, CD changers, DaynaPort addresses, the guest clock, TFTP and
