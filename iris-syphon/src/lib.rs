@@ -4,7 +4,8 @@
 //! be made.
 //!
 //! Servers find each other through notifications that macOS delivers on the
-//! main thread, so its run loop has to run, as an application's does.
+//! main thread, so its run loop has to run, as an application's does:
+//! [`run_loop`] for a program that has no window.
 
 /// Splits `App/Server`; without a slash it is the application's name.
 pub fn split_name(s: &str) -> (&str, &str) {
@@ -31,6 +32,22 @@ mod mac {
 
     fn c(s: &str) -> CString {
         CString::new(s.replace('\0', "")).expect("no NUL is left")
+    }
+
+    /// Give the main thread to its run loop, for good. Without one a client
+    /// that starts after the server never finds it.
+    pub fn run_loop() -> ! {
+        extern "C" {
+            static kCFRunLoopDefaultMode: *const c_void;
+            fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, after_one: u8) -> i32;
+        }
+        const FINISHED: i32 = 1;
+        loop {
+            // It returns at once while nothing listens on it yet.
+            if unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1e9, 0) } == FINISHED {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
     }
 
     /// A picture other applications can take.
