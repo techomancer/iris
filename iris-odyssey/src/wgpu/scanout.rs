@@ -85,8 +85,8 @@ impl DisplaySlot {
     }
 }
 
-/// The frame's pixels the scanout can hold.
-const MAX_PIXELS: u32 = 2048 * 2048;
+/// The frame's pixels the scanout can hold: the largest display.
+const MAX_PIXELS: u32 = crate::board::ODSY_MAX_WIDTH * crate::board::ODSY_MAX_HEIGHT;
 
 /// The display thread's scan-out on the GPU over the board's memory.
 pub(crate) struct VproScanout {

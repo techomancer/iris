@@ -42,9 +42,10 @@ use super::view::{Kind, Rows, View, MAX_DIM};
 use super::vram::{VramPtr, DIRTY_BLOCK_SHIFT};
 use super::reader::{fail_gpu, GpuFault};
 
-/// The plane the batch grid covers, per axis, in pixels: records beyond
-/// it are dropped and counted.
-pub(crate) const PLANE_SPAN: u32 = 2048;
+/// The plane the batch grid covers, width and height in pixels: the
+/// largest display the board presents. Records beyond it are dropped and
+/// counted.
+pub(crate) const PLANE_SPAN: (u32, u32) = (crate::board::ODSY_MAX_WIDTH, crate::board::ODSY_MAX_HEIGHT);
 
 pub(crate) const VRAM: Fragment = Fragment::new("vram.wgsl", include_str!("shaders/vram.wgsl"));
 /// The word operations vram.wgsl includes: plain atomics on board memory.
@@ -170,8 +171,8 @@ const BLIT_CONST: u32 = 4;
 const STAGE_WORDS: usize = 1 << 20;
 
 /// Pixels the copy kernel's scratch holds (two words each): a larger copy
-/// stays on the CPU. Covers up to 2048 x 2048.
-const COPY_SCRATCH_PIXELS: u32 = 1 << 22;
+/// stays on the CPU. Covers the largest display, a whole-screen copy.
+const COPY_SCRATCH_PIXELS: u32 = crate::board::ODSY_MAX_WIDTH * crate::board::ODSY_MAX_HEIGHT;
 // Copy flags (shaders/copy.wgsl).
 const COPY_MIRROR_X: u32 = 1;
 const COPY_MIRROR_Y: u32 = 2;

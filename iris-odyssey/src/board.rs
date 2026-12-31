@@ -57,13 +57,22 @@ pub(super) const ODSY_GL_PROGRAM_REPORTS: u32 = 16;
 pub(super) const ODSY_GL_PROGRAM_ENTRIES: u32 = 2048;
 pub(super) const ODSY_GL_WINDOW_ENTRIES: u32 = 0xc7;
 
-/// The default boot mode (1280x1024) and the maximum modelled display size
-/// (2048x2048, matching the GPU scanout and batch grid and covering 1920x1200
-/// video formats).
+/// The default boot mode (1280x1024).
 pub(super) const ODSY_WIDTH: u32 = 1280;
 pub(super) const ODSY_HEIGHT: u32 = 1024;
-pub(super) const ODSY_MAX_WIDTH: u32 = 2048;
+/// The largest display the board presents, and the size of the planes
+/// sized to it: the polygon marks and the GPU raster's batch grid. A larger
+/// display channel is cut to it. It covers every video format IRIX ships
+/// (the largest is 1920x1200), 2048x2048, and 2560 wide for the 2560x1440
+/// and 2560x1600 timings a guest can build with `vfc` (2560x1440 at 50 Hz is
+/// about 200 MHz, inside the board's 202.6 MHz pixel clock). It is well
+/// within the scan-out's own limit (`SCANOUT_MAX_DIM`) and a real V10's
+/// 3840 viewport.
+pub(super) const ODSY_MAX_WIDTH: u32 = 2560;
 pub(super) const ODSY_MAX_HEIGHT: u32 = 2048;
+/// The polygon marks' row length in snapshots taken before the board went
+/// past 2048 wide; such marks are laid out again on restore.
+const ODSY_OLD_MARK_WIDTH: usize = 2048;
 
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct OpenVertex {
@@ -1349,7 +1358,7 @@ impl Board {
             return Err("the GPU unit must be chosen before the board's threads start".into());
         }
         let gpu = iris_display::wgpu::gate::open_raster_gpu(iris_display::wgpu::gate::RasterBoard::Vpro, opts)?;
-        let mut unit = GpuRaster::new(&gpu, self.vram.size(), PLANE_SPAN, PLANE_SPAN)?;
+        let mut unit = GpuRaster::new(&gpu, self.vram.size(), PLANE_SPAN.0, PLANE_SPAN.1)?;
         unit.attach_fault(self.gpu_fault.clone());
         self.vram.track_dirty();
         unit.attach_mirror(self.vram.ptr());
@@ -1891,7 +1900,19 @@ impl BoardSnapshot {
 }
 
 impl Board {
-    pub(super) fn restore_snapshot(&mut self, snapshot: BoardSnapshot) -> Result<(), String> {
+    pub(super) fn restore_snapshot(&mut self, mut snapshot: BoardSnapshot) -> Result<(), String> {
+        // Marks from a board that stopped at 2048x2048: the same rows,
+        // each moved to its place in the wider plane.
+        let marks = &mut snapshot.stream.poly_marks;
+        let (wide, tall) = (ODSY_MAX_WIDTH as usize, ODSY_MAX_HEIGHT as usize);
+        if marks.len() == ODSY_OLD_MARK_WIDTH * ODSY_OLD_MARK_WIDTH && marks.len() != wide * tall {
+            let mut laid = vec![0u8; wide * tall];
+            for (row, old) in marks.chunks_exact(ODSY_OLD_MARK_WIDTH).take(tall).enumerate() {
+                let n = ODSY_OLD_MARK_WIDTH.min(wide);
+                laid[row * wide..row * wide + n].copy_from_slice(&old[..n]);
+            }
+            *marks = laid;
+        }
         snapshot.validate(self)?;
         let geom = snapshot.geom.into_geometry()?;
         let (slot_tex, slot_dirty) = super::pipe::slot::Slots::decode_snapshot(&snapshot.slots)?;
@@ -1947,5 +1968,31 @@ impl Board {
             self.image_box_loaded();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod wide_plane_tests {
+    use super::*;
+
+    /// Polygon marks saved by a board that stopped at 2048x2048 restore
+    /// into the wider plane with every mark at its row and column.
+    #[test]
+    fn marks_from_a_2048_wide_board_restore_in_place() {
+        let vpro = crate::tests::octane_board(11, "v12", crate::gfx_display::RasterUnit::Cpu).expect("VPro board");
+        vpro.state.with_stopped_board(|board| {
+            let mut snapshot = BoardSnapshot::capture(board).expect("capture");
+            let mut old = vec![0u8; ODSY_OLD_MARK_WIDTH * ODSY_OLD_MARK_WIDTH];
+            old[3 * ODSY_OLD_MARK_WIDTH + 5] = 1;
+            old[2047 * ODSY_OLD_MARK_WIDTH + 2047] = 1;
+            snapshot.stream.poly_marks = old;
+            board.restore_snapshot(snapshot).expect("restore");
+            let wide = ODSY_MAX_WIDTH as usize;
+            let marks = &board.stream.poly_marks;
+            assert_eq!(marks.len(), wide * ODSY_MAX_HEIGHT as usize);
+            assert_eq!(marks[3 * wide + 5], 1);
+            assert_eq!(marks[2047 * wide + 2047], 1);
+            assert_eq!(marks.iter().map(|&m| m as usize).sum::<usize>(), 2);
+        });
     }
 }
