@@ -18,6 +18,7 @@ macro_rules! vars {
 vars! {
     // ---- CPU and host ----
     Text CPU_SIMD = "IRIS_CPU_SIMD", Cpu, "`sse4.2`: use nothing above SSE4.2 even where the host has AVX2; default: what the host has";
+    Flag CPU_FAVOUR = "IRIS_CPU_FAVOUR", Cpu, true, "macOS: serve the guest's processors, its timers and the threads that draw or carry video before other programs' ordinary work (0: like any thread)";
     Flag CPU_FETCH_VERIFY = "IRIS_CPU_FETCH_VERIFY", Cpu, true, "fetchverify builds: check each fetched word against memory (0: skip the check)";
 
     // ---- Idle park ----

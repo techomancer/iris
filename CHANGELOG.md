@@ -25,6 +25,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
 - macOS: virtual cameras that give only BGRA pictures work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
 - macOS: every machine's display refreshes at its own rate again; a 60 Hz one ran at about 52 Hz, and double-buffered programs with it.
+- macOS: other busy programs slow the emulated machine down far less. With 8 busy threads beside it, an Octane sending live pictures went from 7 to 22 a second.
 - O2: video captured straight into OpenGL buffers (Digital Media pbuffers) is no longer black.
 - O2: IRIX no longer panics at boot ("KERNEL FAULT", "Data Bus Error") with the Analog A/V board (`av1`) fitted.
 - macOS, O2, Octane and Indy: live video to and from other applications through Syphon: `backend = "syphon:App/Server"` for a `camera`, `[graphics] syphon = true` for the screen and single windows.

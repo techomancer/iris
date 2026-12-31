@@ -74,6 +74,20 @@ fn apply_core(_core: u32) -> bool {
     false
 }
 
+/// Put the current thread among those macOS serves first, on the fast cores
+/// while there are any: for the guest's processors and what draws their
+/// picture, which a busy program beside IRIS would else slow down.
+#[cfg(target_os = "macos")]
+pub fn favour() {
+    if iris_env::CPU_FAVOUR.on() {
+        // SAFETY: it changes the calling thread and nothing else.
+        unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) };
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn favour() {}
+
 /// Have the current thread's timed waits end on time, for one that wakes
 /// every `period_ns` to keep a schedule. macOS puts off an ordinary thread's
 /// timers, by milliseconds for a wait of a frame

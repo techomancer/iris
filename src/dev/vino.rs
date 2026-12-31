@@ -1227,7 +1227,7 @@ impl Vino {
         *self.thread.lock() = Some(
             thread::Builder::new()
                 .name("VINO-DMA".to_string())
-                .spawn(move || vino.process_dma())
+                .spawn(move || { crate::thread_affinity::favour(); vino.process_dma() })
                 .unwrap()
         );
     }

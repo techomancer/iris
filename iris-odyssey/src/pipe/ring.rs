@@ -526,6 +526,7 @@ impl QuadRing {
     // The pool.
 
     fn run_worker(&self) {
+        iris_base::thread_affinity::favour();
         let mut spins = 0u32;
 
         loop {

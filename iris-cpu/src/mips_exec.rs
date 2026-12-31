@@ -11637,6 +11637,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
         let name = if cpu_id == 0 { "MIPS-CPU".to_string() } else { format!("MIPS-CPU{cpu_id}") };
         *self.thread.lock() = Some(thread::Builder::new().name(name).stack_size(16 * 1024 * 1024).spawn(move || {
             crate::smp::set_current_cpu(cpu_id);
+            crate::thread_affinity::favour();
             // `[perf] cpu_core` is one core: the first CPU's.
             if cpu_id == 0 {
                 crate::thread_affinity::pin_current(crate::thread_affinity::PerfRole::MipsCpu);

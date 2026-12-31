@@ -2002,6 +2002,7 @@ impl Rex3 {
         unsafe { (*self.context.get()).host = rex3 as *const Rex3; }
         match thread::Builder::new().name("REX3-Resident-Processor".into())
             .spawn(move || {
+                crate::thread_affinity::favour();
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rex3.register_processor())).is_err() {
                     rex3.fail_resident(ResidentError::Failed("resident GFIFO worker panicked".into()));
                 }
@@ -4341,6 +4342,7 @@ impl Device for Rex3 {
         unsafe { (*self.context.get()).host = rex3 as *const Rex3; }
 
         *self.processor_thread.lock() = Some(thread::Builder::new().name(self.tag("REX3-Processor")).spawn(move || {
+            crate::thread_affinity::favour();
             crate::thread_affinity::pin_current(crate::thread_affinity::PerfRole::Rex3Processor);
             rex3.register_processor()
         }).unwrap());

@@ -2066,7 +2066,7 @@ impl Mgras {
         }
         let mut threads = self.threads.lock();
         let me = Arc::clone(self);
-        threads.push(thread::Builder::new().name("MGRAS-HQ3".into()).spawn(move || me.hq_loop()).expect("spawn MGRAS HQ3 thread"));
+        threads.push(thread::Builder::new().name("MGRAS-HQ3".into()).spawn(move || { iris_base::thread_affinity::favour(); me.hq_loop() }).expect("spawn MGRAS HQ3 thread"));
         self.pio_advances.store(0, Ordering::Release);
         // SAFETY: the engine threads are not running yet.
         unsafe {
@@ -2077,7 +2077,7 @@ impl Mgras {
         for id in 0..self.nrss {
             let me = Arc::clone(self);
             let name = if self.nrss == 1 { "MGRAS-RSS".to_string() } else { format!("MGRAS-RSS{id}") };
-            threads.push(thread::Builder::new().name(name).spawn(move || me.rss_loop(id)).expect("spawn MGRAS RSS thread"));
+            threads.push(thread::Builder::new().name(name).spawn(move || { iris_base::thread_affinity::favour(); me.rss_loop(id) }).expect("spawn MGRAS RSS thread"));
         }
     }
 

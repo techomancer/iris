@@ -537,7 +537,7 @@ impl Device for EvoCard {
             return;
         }
         let Some(card) = self.me.upgrade() else { return };
-        *self.worker.lock() = Some(std::thread::Builder::new().name("evo-video".into()).spawn(move || card.capture()).expect("a thread for the video board"));
+        *self.worker.lock() = Some(std::thread::Builder::new().name("evo-video".into()).spawn(move || { crate::thread_affinity::favour(); card.capture() }).expect("a thread for the video board"));
     }
 
     fn stop(&self) {

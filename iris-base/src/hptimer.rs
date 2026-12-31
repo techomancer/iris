@@ -128,6 +128,7 @@ impl TimerManager {
         let thread_added = new_timer_added.clone();
 
         let thread_handle = thread::Builder::new().name("hptimer".into()).spawn(move || {
+            crate::thread_affinity::favour();
             let waiter = Waiter::new();
             {
                 let mut guard = thread_inner.lock();
