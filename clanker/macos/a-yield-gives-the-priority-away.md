@@ -17,6 +17,10 @@ raster thread waking a pool worker, 840 to 1070, because the worker it had just 
 lock; the raster thread waiting for the pool, 75 to 3500; the front end waking the raster thread,
 140 to 180, for the same reason. All others together: about 45.
 
+**The O2's processor** waits up to 100 us for the drawing engine at a status read, with crossbeam's
+`Backoff`. Beside 12 busy threads 2 % of these waits took over 1 ms, the longest 10.3 ms; with
+`sync::snooze`, which only spins on macOS, 0.1 % and 2.0 ms.
+
 **Rule.** A thread the picture or a deadline waits for does not yield on macOS
 (`sync::YIELD_KEEPS_PRIORITY`): it parks, naps or spins. Wake a thread with `unpark`, or after
 letting go of the lock it takes next. A wait that already sleeps on a condition variable is fine
