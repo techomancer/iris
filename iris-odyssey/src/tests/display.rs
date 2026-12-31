@@ -547,15 +547,61 @@ fn the_display_channel_size_sets_the_scanout_mode() {
     backend(&mut s, 1200);
     assert_eq!(size(&s), (1920, 1200));
 
-    // Larger than the 2048x2048 modelled planes: kept to them.
+    // 2560x1440, a timing built with vfc, presents at full size.
     backend(&mut s, 0x3000_0000 | 0x2802 << 14 | 2);
     backend(&mut s, 2560);
+    backend(&mut s, 1440);
+    assert_eq!(size(&s), (2560, 1440));
+
+    // Larger than the 2560x2048 planes: kept to them, per axis.
+    backend(&mut s, 0x3000_0000 | 0x2802 << 14 | 2);
+    backend(&mut s, 2600);
     backend(&mut s, 2160);
-    assert_eq!(size(&s), (2048, 2048));
+    assert_eq!(size(&s), (2560, 2048));
 
     backend_entry(&mut s, ODSY_CHANNEL_HEIGHT, 720);
     s.reset();
     assert_eq!(size(&s), (1280, 1024));
+}
+
+/// A display channel wider than the smallest screen grows the screen to
+/// it: the frame reaches the screen at the channel's full width, pixel for
+/// pixel what the board's own scan-out composes.
+#[test]
+fn a_wide_display_channel_grows_the_screen() {
+    use crate::frame::{pbj, to_screen};
+    use iris_display::display::Want;
+    let v = super::fault::board_on(crate::gfx_display::RasterUnit::Cpu).expect("board");
+    let want = v.state.with_stopped_board(|s| {
+        s.test_screen();
+        display_identity(s, 0);
+        for (k, x) in [0u32, 600, 1100].into_iter().enumerate() {
+            let k = k as u32;
+            rgb_fill(s, 0x40 + k, 0x80 - k, 0x20 * k, x, 10 + 40 * k, x + 150, 300 + 40 * k);
+        }
+        // 2560 x 1440, the scan-out's rows 160 tiles apart to match.
+        backend(s, 0x3000_0000 | 0x2802 << 14 | 2);
+        backend(s, 2560);
+        backend(s, 1440);
+        backend(s, 0x3000_0000 | (0x2800 + pbj::STRIDE as u32) << 14 | 1);
+        backend(s, 160);
+        assert_eq!((s.scanout_mode().width, s.scanout_mode().height), (2560, 1440));
+        s.scanout_update();
+        assert_eq!((s.reader.frame_width, s.reader.frame_height), (2560, 1440));
+        s.reader.frame.clone()
+    });
+    assert!(want.iter().any(|&p| p & 0xff_ffff != 0), "the board shows a picture");
+    let mut screen = v.display.screen().lock();
+    let _ = v.display.compose(&v.state.shared, &mut screen, Want::readback());
+    assert_eq!((screen.width, screen.height), (2560, 1440));
+    assert!(screen.stride() >= 2560, "stride {}", screen.stride());
+    assert!(screen.layout() > 0, "the screen grew");
+    let stride = screen.stride();
+    for y in 0..1440 {
+        for x in 0..2560 {
+            assert_eq!(screen.fb_rgb[y * stride + x], to_screen(want[y * 2560 + x] & 0xff_ffff), "({x}, {y})");
+        }
+    }
 }
 
 /// A reset clears the framebuffer along with the registers.

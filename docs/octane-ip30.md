@@ -287,6 +287,13 @@ Octane2's Crossbow (revision code 5, 1.4 in hinv) and Bridge (revision 4).
 iris warns at start-up when the PROM image is older than the board needs;
 the built-in 4.17 is new enough for all four.
 
+A VPro presents any display mode up to 2560 x 2048, and the window, VNC
+and screenshots follow it. IRIX's own video formats for the board stop at
+1920 x 1200. A larger desktop, such as 2560 x 1440 for a 1440p monitor,
+needs a timing built in the guest with IRIX's video format compiler
+(`vfc`) and chosen with `setmon`. The timing must keep within the board's
+202.6 MHz pixel clock: 2560 x 1440 fits at 50 Hz, not at 60.
+
 ## Networking
 
 The IOC3 Ethernet (an ICS1890 PHY at MII address 1) is on iris's NAT
