@@ -2304,8 +2304,8 @@ impl Core {
 
         let (status, moved);
         if to_device {
-            // Read each segment straight into the payload buffer: a scratch
-            // allocation, a zero-fill and a copy per segment bought nothing.
+            // Read each segment straight into the payload buffer, with
+            // no scratch allocation and no copy per segment.
             let total: usize = segs.iter().map(|&(_, l)| l as usize).sum();
             let mut buf = Vec::with_capacity(total);
             for &(addr, len) in &segs {

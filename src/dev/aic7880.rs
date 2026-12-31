@@ -505,12 +505,11 @@ impl Aic7880 {
         b
     }
 
-    /// [`dma_read_bytes`](Self::dma_read_bytes) appended to `out`: the
-    /// gather loops read segment by segment, and a scratch allocation, a
-    /// zero-fill and a copy per segment bought nothing over extending the
-    /// output (already reserved for the whole transfer) and reading into
-    /// the extension. A failed read leaves the same bytes as before: the
-    /// zeros (and any prefix the bridge filled) stay.
+    /// [`dma_read_bytes`](Self::dma_read_bytes) appended to `out`,
+    /// which the gather loops have reserved for the whole transfer: no
+    /// scratch allocation and no copy per segment. The extension is still
+    /// zeroed before it is read into, so a failed read leaves zeros (and any
+    /// prefix the bridge filled).
     fn dma_read_append(&self, addr: u32, out: &mut Vec<u8>, n: usize) {
         let start = out.len();
         out.resize(start + n, 0);
