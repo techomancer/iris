@@ -428,6 +428,8 @@ pub(super) struct Board {
     pub pixel_map_lut: [u32; 2],
     /// Board::dest_views() for the words it was built from.
     pub dest_cache: std::cell::Cell<Option<([u32; 6], super::view::DestViews)>>,
+    /// The picture the guest is reading back strip by strip.
+    pub read_strips: super::dma::ReadStrips,
     /// Board::gpu_dest_slot() for the destination, clip list and id test
     /// it was built from.
     pub slot_cache: std::cell::Cell<Option<(super::draw::SlotKey, Option<super::gpu_unit::Slot>)>>,
@@ -628,6 +630,7 @@ impl Default for Board {
             pixel_mode: [0; 4],
             pixel_map_lut: [0; 2],
             dest_cache: Default::default(),
+            read_strips: Default::default(),
             slot_cache: Default::default(),
             slots: Default::default(),
             tex: TexState {
@@ -1962,6 +1965,7 @@ impl Board {
         self.image = snapshot.image.into_image();
         self.gl_light_scratch = None;
         self.dest_cache.set(None);
+        self.read_strips = Default::default();
         self.slot_cache.set(None);
         self.fifo.set_threshold_6b2(self.widget.fifo_setup[2]);
         if self.image.active {

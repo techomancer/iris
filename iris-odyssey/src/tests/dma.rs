@@ -757,3 +757,27 @@ fn packed_and_swapped_texture_dma_uploads_decode_and_pack() {
     #[cfg(feature = "vprodiag")]
     assert_eq!((s.diag.packing.checked, s.diag.packing.mismatch_count), (4, 0));
 }
+
+/// Strips of a picture, top down or bottom up, are fetched as one from the
+/// second picture on; another place, width or a stray row is fetched alone.
+#[test]
+fn the_strips_of_a_picture_are_fetched_together_from_the_second_picture_on() {
+    use crate::dma::ReadStrips;
+    use crate::view::View;
+    let v = [View::default(); 2];
+    for up in [false, true] {
+        let mut s = ReadStrips::default();
+        let strips: Vec<(i64, i64)> = (0..8).map(|i| if up { 7 - i } else { i }).map(|i| (i * 72, i * 72 + 71)).collect();
+        for &(a, b) in &strips {
+            assert_eq!(s.rows(v, 0, 1024, a, b), (a, b), "first picture");
+        }
+        for picture in 0..2 {
+            for &(a, b) in &strips {
+                assert_eq!(s.rows(v, 0, 1024, a, b), (0, 575), "picture {picture} after it");
+            }
+        }
+        assert_eq!(s.rows(v, 0, 1024, 600, 610), (600, 610));
+        assert_eq!(s.rows(v, 0, 512, 0, 71), (0, 71));
+        assert_eq!(s.rows(v, 4, 512, 0, 71), (0, 71));
+    }
+}

@@ -77,6 +77,37 @@ pub(super) struct DmaSource {
     pub y: i64,
 }
 
+/// A host read of a picture comes as transfers of a few rows each, and with
+/// the GPU unit every one would wait for the GPU. The rows the last such run
+/// of transfers covered are kept, so the first transfer of the next picture
+/// brings them all into the mirror in one wait. Only what is copied early
+/// changes: a draw between two transfers marks its blocks again, and the
+/// next transfer fetches those.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ReadStrips {
+    /// The colour fields, first column and width of the run.
+    of: Option<([super::view::View; 2], i64, u32)>,
+    /// Rows of the run so far, and of the one before it (y0 to y1).
+    run: (i64, i64),
+    last: (i64, i64),
+}
+
+impl ReadStrips {
+    /// The rows to bring in for a transfer of rows y0 to y1.
+    pub fn rows(&mut self, views: [super::view::View; 2], x: i64, w: u32, y0: i64, y1: i64) -> (i64, i64) {
+        let of = Some((views, x, w));
+        if self.of != of {
+            *self = ReadStrips { of, run: (y0, y1), last: (y0, y1) };
+        } else if y0 == self.run.1 + 1 || y1 + 1 == self.run.0 {
+            self.run = (self.run.0.min(y0), self.run.1.max(y1));
+        } else {
+            self.last = self.run;
+            self.run = (y0, y1);
+        }
+        if y0 >= self.last.0 && y1 <= self.last.1 { self.last } else { (y0, y1) }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct DmaPiece {
     pub map: DmaMap,
@@ -1118,6 +1149,28 @@ impl Board {
         let index_max: u32 = if first == dma::BYTE_INDEX_HIGH { 0xfff } else { 0xff };
         let mut o: usize = 0;
 
+        // Whole colour bytes from one buffer for every pixel: no window to
+        // ask, so no look at the pixel's id either.
+        if l.plane == ReadPlane::Colour && !packed && !index_read && !index_or_red
+            && l.from[..l.bytes as usize].iter().all(|&f| f as u32 <= dma::BYTE_ZERO)
+            && (!src.drawable || self.read_drawable_offscreen())
+        {
+            let b = if src.drawable { self.read_buffer(src.front, src.x, src.y) as usize } else { (!src.front) as usize };
+            let field = src.fields[b & 1];
+            let n = l.bytes as usize;
+            for r in 0..h {
+                let y = src.y + if bottom_up { h - 1 - r } else { r } as i64;
+                for c in 0..w {
+                    let word = field.load_word((src.x + c as i64) as i32, y as i32).unwrap_or(0);
+                    for (d, &from) in out[o..o + n].iter_mut().zip(&l.from[..n]) {
+                        *d = if from as u32 == dma::BYTE_ZERO { 0 } else { (word >> (24 - 8 * from as u32)) as u8 };
+                    }
+                    o += n;
+                }
+            }
+            return true;
+        }
+
         for r in 0..h {
             let board_row = if bottom_up { h - 1 - r } else { r };
 
@@ -1281,6 +1334,7 @@ impl Board {
         if self.gpu_unit() {
             // What the read covers, current in the mirror.
             let (x0, y0, x1, y1) = (src.x, src.y, src.x + w as i64 - 1, src.y + h as i64 - 1);
+            let (y0, y1) = self.read_strips.rows([src.fields[0].v, src.fields[1].v], x0, w, y0, y1);
             let planes = super::pipe::backend::DestMem { colour: src.fields, depth: src.depth, stencil: src.stencil, did: src.fields[0], overlay: src.fields[1] };
             self.gpu_read_back(&planes, x0, y0, x1, y1, super::gpu_unit::Observation::DmaRead);
         }
