@@ -2304,13 +2304,16 @@ impl Core {
 
         let (status, moved);
         if to_device {
-            let mut buf = Vec::new();
+            // Read each segment straight into the payload buffer: a scratch
+            // allocation, a zero-fill and a copy per segment bought nothing.
+            let total: usize = segs.iter().map(|&(_, l)| l as usize).sum();
+            let mut buf = Vec::with_capacity(total);
             for &(addr, len) in &segs {
-                let mut chunk = vec![0u8; len as usize];
-                if !self.dma_read(addr, &mut chunk) {
+                let start = buf.len();
+                buf.resize(start + len as usize, 0);
+                if !self.dma_read(addr, &mut buf[start..]) {
                     return Some(dma_error);
                 }
-                buf.extend_from_slice(&chunk);
             }
             moved = buf.len() as u64;
             status = self.scsi(gen, cancel, id, cdb, Some(buf))?.1;

@@ -1612,14 +1612,17 @@ impl<P: IspPart> Core<P> {
         }
         let (status, moved);
         if to_dev {
-            let mut buf = Vec::new();
+            // Read each segment straight into the payload buffer: a scratch
+            // allocation, a zero-fill and a copy per segment bought nothing.
+            let total: usize = segs.iter().map(|&(_, l)| l as usize).sum();
+            let mut buf = Vec::with_capacity(total);
             for &(a, l) in &segs {
-                let mut chunk = vec![0u8; l as usize];
-                if !self.dma_read(a, &mut chunk) {
+                let start = buf.len();
+                buf.resize(start + l as usize, 0);
+                if !self.dma_read(a, &mut buf[start..]) {
                     self.note(format!("payload DMA for handle {handle:#x} refused by the fabric; command stopped"));
                     return None;
                 }
-                buf.extend_from_slice(&chunk);
             }
             moved = buf.len() as u64;
             if self.cancel.load(Ordering::Acquire) != cancel { return None; }
