@@ -1668,8 +1668,6 @@ mod snapshot_tests {
         OctaneMachine::new(&cfg).expect("an Octane")
     }
 
-    /// The monitor answers `audio status` on the Octane for RAD1, which the
-    /// machine registers with it.
     #[test]
     fn the_onboard_digital_outputs_are_off_until_told_where() {
         let mut cfg: MachineConfig = toml::from_str("[machine]\nprofile = \"octane_ip30\"\n").unwrap();
@@ -1683,6 +1681,8 @@ mod snapshot_tests {
         assert!(again.digital_inputs().iter().all(|(source, _)| source == "off"));
     }
 
+    /// The monitor answers `audio status` on the Octane for RAD1, which the
+    /// machine registers with it.
     #[test]
     fn the_monitor_answers_audio_status_with_the_rad1_card() {
         std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
