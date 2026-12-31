@@ -209,6 +209,7 @@ hashes are given where a change is easiest to understand by reading the commit.
   so. All machines, in the Mac, iPad, Linux and Windows apps.
 - The library's warning dot updates as soon as a machine's disks change, and also marks a missing Fibre Channel
   or NVMe image. All machines.
+- All apps: a new Octane comes with a DIVO, and a Cards page in the machine settings adds and removes option cards (Analog A/V, Personal Video, DIVO, RAD, ICE1724, Ultra64), with a video source for each video board.
 - The New Machine wizard is as big as its tallest step and no bigger, and
   Cancel, Back and Continue keep their places from the first step to the last.
   They used to follow the form down the window, and the window left most of

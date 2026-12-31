@@ -37,6 +37,8 @@ pub enum Icon {
     Audio,
     Microphone,
     Camera,
+    /// Option cards.
+    Extension,
     InputCapture,
     DisplayScale,
     // Generic
@@ -85,6 +87,7 @@ impl Icon {
             Icon::Audio => "audio",
             Icon::Microphone => "microphone",
             Icon::Camera => "camera",
+            Icon::Extension => "card",
             Icon::InputCapture => "capture",
             Icon::DisplayScale => "scale",
             Icon::Warning => "warning",
@@ -140,6 +143,7 @@ impl Icon {
             Icon::Audio => art!("audio"),
             Icon::Microphone => art!("microphone"),
             Icon::Camera => art!("camera"),
+            Icon::Extension => art!("card"),
             Icon::InputCapture => art!("capture"),
             Icon::DisplayScale => art!("scale"),
             Icon::Warning => art!("warning"),
@@ -166,7 +170,7 @@ impl Icon {
         Icon::SaveState, Icon::SavedStates, Icon::Screenshot, Icon::InsertDisc, Icon::BrowseFiles,
         Icon::DetachDisplay, Icon::FullScreen, Icon::SerialConsole, Icon::MachineSettings,
         Icon::NewMachine, Icon::NewFolder, Icon::Folder, Icon::Disk, Icon::CdRom, Icon::Network,
-        Icon::Audio, Icon::Microphone, Icon::Camera, Icon::InputCapture, Icon::DisplayScale, Icon::Warning,
+        Icon::Audio, Icon::Microphone, Icon::Camera, Icon::Extension, Icon::InputCapture, Icon::DisplayScale, Icon::Warning,
         Icon::Error, Icon::Info, Icon::Delete, Icon::Duplicate, Icon::Rename, Icon::Restore, Icon::Export,
         Icon::Import, Icon::Edit, Icon::Permissions, Icon::Check, Icon::Up, Icon::Refresh,
         Icon::Cancel,
