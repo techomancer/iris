@@ -1114,7 +1114,7 @@ thread_affinity = false     # pin threads to cores
 # refresh_core = 4
 
 [jitv2]
-# threads = 1               # compile-pool threads, --features jitv2 (unset: one per guest CPU, at most 4, capped by the host's CPUs)
+# threads = 1               # compile-pool threads, --features jitv2 (unset: 4 on a host with more than 5 CPUs, else one per guest CPU, capped by the host)
 # compile = "async"         # "sync" compiles on the CPU thread, so a run executes the same host code every time (one CPU only)
 cache = false               # reuse compiled pages across runs (opt-in)
 # cache_dir = ""            # blank: platform user cache directory / iris/jitv2
@@ -1271,8 +1271,8 @@ Automation and debugging
   --validate                  Check the --config file and exit; 0 if iris would start
   --device serial@serial2,backend=tcp:8890   Serve a serial port; repeat backend= for tcp:, unix: and log: ends
   --gdb-port <PORT>           Start the GDB stub
-  --jitv2-threads <N>         jitv2 compile-pool threads (default: one per guest CPU, at most 4,
-                              capped by the host's usable CPUs)
+  --jitv2-threads <N>         jitv2 compile-pool threads (default: 4 on a host with more than 5
+                              CPUs, else one per guest CPU, fewer on a small host)
   --jitv2-compile <MODE>      async (default) or sync (compile on the CPU thread; one CPU only)
   --jitv2-intrun <N>          guest instructions per interrupt check in compiled code, 1-32
                               (default 1; 8 can be faster on a host with few cores)
