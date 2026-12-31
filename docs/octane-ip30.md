@@ -141,9 +141,22 @@ type = "personal_video"
 at = "slot_b"
 ```
 
+Beside a VPro use `slot_c`: the VPro takes `slot_b`. The camera entry below then
+goes at `slot_c/video`.
+
 IRIX needs its software (the `evo` product and, on 6.5.30, its `evo_6530m`
 update; both are in `dist/unbundled` on the second 6.5.30 overlay disc)
-and a kernel rebuilt with it. With both, `hinv` lists `Personal Video: unit 1,
+and a kernel rebuilt with it. If `hinv` does not list the board, the driver is
+not in the kernel; if `videod` says `no devices found`, it does not find the
+board's module. As root, then reboot:
+
+```
+echo "USE: evo" > /var/sysgen/system/evo.sm
+ln -s mips4/evo.so /usr/lib32/dmedia/video/evo.so
+autoconfig -f
+```
+
+With both, `hinv` lists `Personal Video: unit 1,
 revision 2.0`, and with `/usr/etc/videod` running, `vlinfo` lists the board's
 video sources, drains and controls.
 
@@ -174,7 +187,12 @@ clipping. With a PAL source, set the board's timing to 625 lines in IRIX too.
 On macOS, `[graphics] syphon = true` publishes the Octane's screen to other
 applications; see [o2-ip32.md](o2-ip32.md#syphon-video-to-and-from-other-mac-applications).
 
-Not modelled: video out, capturing the screen (its node shows the camera), and
+What IRIX sends to the board's video output, with `memtovid` for example, is the
+Syphon server `Personal Video` on macOS (in builds with the `syphon` feature). It
+needs no setting, and appears with the first field. Pictures go out whole, both
+fields together.
+
+Not modelled: capturing the screen (its node shows the camera), and
 the input's brightness, contrast and colour controls.
 
 `--log evo` traces the board's registers. What is modelled, and what the model is

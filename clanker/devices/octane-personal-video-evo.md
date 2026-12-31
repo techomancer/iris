@@ -1,4 +1,4 @@
-# Octane Personal Video: detection and capture work, video out is not modelled
+# Octane Personal Video: detection, capture and video out work
 
 Status: open. 2026-12-22: IRIX 6.5.30 attaches the driver with no console
 warnings, `hinv` lists the board, `videod` opens it, `vlinfo` shows 11 nodes and
@@ -9,6 +9,15 @@ bits and page lists are in their headers). Everything here is from disassembly o
 kernel objects; there is no public hardware manual.
 
 ## Traps met
+
+- 2026-12-30, on a 6.5.30f + V12 install: `evo_6530m` alone leaves no
+  `/var/sysgen/system/evo.sm` (no `USE: evo`, so `evo_*` is absent from
+  `nm /unix` and the board shows only as `/hw/node/xtalk/N/gio`) and no
+  `/usr/lib32/dmedia/video/evo.so` (videod opens `%s/%s.so` there; the module
+  is in `mips3/` and `mips4/`). With both added: hinv, vlinfo's 11 nodes and a
+  `vidtomem` frame. With a V12 the board goes in `slot_c` (`slot_b` is the
+  VPro's); evodd then prints "Couldn't find gfx! Default to IMPACT", effect on
+  screen capture unknown.
 
 - `giobr` and `xbridge` share the Bridge's widget ID. Status bit 0x20 (PCI mode)
   clear sends it to `giobr`; it must survive a link reset (`Bridge::attach_gio`).
@@ -61,8 +70,10 @@ the desktop first: `clogin` holds the display.
 ## Left
 
 - Muxes (0x6000, 0x6800): all channels see the one source, the screen's too.
-- Video out: memory-to-video channels (setup bit 6) get their fields and
-  interrupts, and nothing is read.
+- Video out: memory-to-video channels (setup bit 6) are read and shown as the
+  Syphon server `Personal Video`; `memtovid` and a VL program played whole
+  frames through it. Which scaler and mux feed the output, and the origins of its
+  window, are assumed to be those of capture.
 - The SAA7111's picture controls, `freeze`, the VOC interrupt (channel status
   bit 4), and the alpha a real board writes (0xff here).
 - The driver polls the SAA7111 status register (0x1f) about once a second: bit 6
