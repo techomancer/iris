@@ -356,14 +356,13 @@ pub fn arena_flush_threshold() -> u64 {
 const ARENA_STALL_POLL: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// Default page-pool capacity for `Jitv2::new()` as embedded in `MipsExecutor`.
-/// Sizing is a Phase 0 measurement per the design doc (§9, "Max live entries per
-/// epoch"); `mega_flush` absorbs it being wrong in either direction. Now that
-/// the whole pool is a single array allocated once at this capacity, a larger
-/// capacity is a real memory cost, not just reserved address space — 4096 is a
-/// deliberately modest working-set size rather than a generous upper bound;
-/// `mega_flush`'s cost of getting this wrong low (a pool-exhaustion flush) is
-/// cheap relative to permanently carrying a much larger array.
-pub const JITV2_INITIAL_PAGE_CAPACITY: usize = 4096;
+/// The pool is one array allocated once, about 5 KB a page: 80 MB. A desktop
+/// needs it: IRIX 6.5 on an Octane uses about 4300 pages once logged in and
+/// 6300 after a minute of starting programs. In a full pool every new page of
+/// code takes the slot of one that then compiles again when it is next
+/// entered (`Jitv2::recycle_slot`). `j2 status` shows the pages used and the
+/// slots recycled.
+pub const JITV2_INITIAL_PAGE_CAPACITY: usize = 16384;
 
 /// [`JITV2_INITIAL_PAGE_CAPACITY`], or `IRIS_JIT_PAGES`: a low value makes
 /// the pool recycle page slots often enough to test.
@@ -5181,10 +5180,9 @@ mod tests {
         // The churn-avoidance `CompileSnapshot` (see its own doc comment)
         // deliberately put ~4.25KB of that back: a 4KB copy of the page
         // bytes plus two bitmaps. That is the dominant term now — roughly
-        // 20MB across the default 4096-slot pool, traded knowingly against
-        // the analyze+codegen+finalize passes it avoids. Slots that never
-        // compile never touch their copy, so it stays untouched zero pages
-        // rather than resident memory. If this assert fires, check whether
+        // 80MB across the default 16384-slot pool, traded knowingly against
+        // the analyze+codegen+finalize passes it avoids. The slots a machine
+        // never uses cost it too. If this assert fires, check whether
         // something OTHER than that snapshot grew before raising the
         // ceiling.
         let page_size = std::mem::size_of::<PhysicalCodePage>();
