@@ -55,6 +55,9 @@ Indy 12, all with 0 mega-flushes (each was a full flush before).
 
 `jitv2::share_pool` (IP27, IP35 family) puts every CPU on one `Jitv2`: CPU
 numbers in the pool are dense (not the board's CPU ids), each node is a space.
+The CPUs of a group are built on the pool of its first (`cpu::build::PoolGroup`),
+numbered in that order, before `share_pool` gives each its space and its world: a
+pool is resident in full from the start, and one per CPU was 20 MB each.
 Nodes with different `CpuModule`s get separate pools: `JitConsts`, the ISA
 level and the D-cache geometry are per pool.
 

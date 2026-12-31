@@ -1562,7 +1562,9 @@ code into host code with Cranelift. The concepts:
   only through its core pointer, and a page is keyed by its memory, so one page
   pool, one compile queue and one body of code serve every CPU, on whichever
   node (`share_pool`; nodes with different processor modules get a pool each,
-  because code is specific to the module). Dispatch reads pages lock-free, a
+  because code is specific to the module). Every page of a pool is resident
+  from the start, so the first CPU makes it and the others are built on it, each
+  with its number there (`PoolGroup`). Dispatch reads pages lock-free, a
   frame table publishes a slot after its claim, and inline stores bump generations
   atomically. Compiled code is freed an arena at a time, with no CPU stopped
   (next item), or all at once by an explicit flush, which parks every CPU

@@ -87,6 +87,34 @@ pub struct CpuSpec {
     /// The machine's parking (`World::parking`): every CPU of a machine
     /// shares one, or a device's wake misses the CPU.
     pub parking: Arc<crate::smp::Parking>,
+    /// See [`MipsCpuConfig::pool`]; [`PoolGroup`] fills it in.
+    #[cfg(feature = "jitv2")]
+    pub pool: Option<crate::mips_exec::PoolSeat>,
+}
+
+/// The CPUs of a machine that will share one pool of compiled code, built one
+/// after the other: the first makes the pool and the rest are built on it.
+/// The machine then calls `CpuDevice::share_jitv2` on each, before any runs.
+#[derive(Default)]
+pub struct PoolGroup {
+    #[cfg(feature = "jitv2")]
+    next: Option<crate::mips_exec::PoolSeat>,
+}
+
+impl PoolGroup {
+    /// [`build`] the group's next CPU. `#[inline]` for the reason `build` is.
+    #[inline]
+    pub fn build(&mut self, spec: CpuSpec) -> Arc<dyn CpuDevice> {
+        #[cfg(feature = "jitv2")]
+        let spec = CpuSpec { pool: self.next.clone(), ..spec };
+        let cpu = build(spec);
+        #[cfg(feature = "jitv2")]
+        {
+            let next = self.next.as_ref().map_or(1, |seat| seat.cpu + 1);
+            self.next = Some(crate::mips_exec::PoolSeat { pool: cpu.jitv2(), cpu: next });
+        }
+        cpu
+    }
 }
 
 impl CpuSpec {
@@ -110,6 +138,8 @@ impl CpuSpec {
             symbol_maps: &[],
             batch_hook: None,
             parking,
+            #[cfg(feature = "jitv2")]
+            pool: None,
         }
     }
 
@@ -154,7 +184,11 @@ pub fn build_exec<C>(spec: CpuSpec) -> Box<MipsExecutor<MipsTlb, C>>
 where
     C: CpuModel + From<Arc<dyn BusDevice>>,
 {
-    let cfg = MipsCpuConfig::for_model::<C>(spec.memory).with_prid(spec.part.prid());
+    let cfg = MipsCpuConfig {
+        #[cfg(feature = "jitv2")]
+        pool: spec.pool,
+        ..MipsCpuConfig::for_model::<C>(spec.memory).with_prid(spec.part.prid())
+    };
     let mut exec = Box::new(MipsExecutor::new(spec.sysad, MipsTlb::new(cfg.tlb_entries), &cfg));
     if let Some(mask) = spec.phys_mask {
         exec.phys_mask = mask;
@@ -279,5 +313,34 @@ mod tests {
             assert_eq!((name, bytes >> 20), ("R12000", mib), "{}", part.name());
         }
         assert_eq!(R12000_400_8M.prid(), R12000_360.prid());
+    }
+
+    /// The first CPU of a group makes the pool and the others are built on it,
+    /// each in a place of its own: the first keeps its bus and its world.
+    #[cfg(feature = "jitv2")]
+    #[test]
+    fn a_pool_group_makes_one_pool_and_gives_each_cpu_a_place_in_it() {
+        use super::*;
+        struct NoBus;
+        impl BusDevice for NoBus {}
+        let body = || {
+            let memory = MipsCpuConfig::indy().memory;
+            let parking = Arc::new(crate::smp::Parking::new());
+            let mut group = PoolGroup::default();
+            let mut build = |bus: &Arc<dyn BusDevice>| group.build(CpuSpec::new(&R12000_360, bus.clone(), memory.clone(), parking.clone()));
+            let buses: [Arc<dyn BusDevice>; 3] = std::array::from_fn(|_| Arc::new(NoBus) as _);
+            let first = build(&buses[0]);
+            let jit = first.jitv2();
+            let world = jit.lock().compile_queue.world().unwrap();
+            let rest = [build(&buses[1]), build(&buses[2])];
+            assert_eq!(crate::jitv2::jitv2::POOLS_MADE.with(|n| n.get()), 1);
+            assert!(rest.iter().all(|cpu| Arc::ptr_eq(&cpu.jitv2(), &jit)));
+            let pool = jit.lock();
+            for (cpu, bus) in buses.iter().enumerate() {
+                assert!(Arc::ptr_eq(&pool.buses().uncached(cpu).unwrap(), bus), "CPU {cpu}");
+            }
+            assert!(Arc::ptr_eq(&pool.compile_queue.world().unwrap(), &world));
+        };
+        std::thread::Builder::new().stack_size(64 << 20).spawn(body).unwrap().join().unwrap();
     }
 }

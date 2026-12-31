@@ -648,10 +648,11 @@ impl OctaneMachine {
         let mut ticks = vec![fasttick];
         ticks.extend((1..cpu_count).map(|_| Arc::new(AtomicU64::new(0))));
         let memory = Arc::new(crate::ip30::memory_map(&cfg.banks[..4]));
+        let mut pool = crate::cpu::build::PoolGroup::default();
         let cpus: Vec<Arc<dyn CpuDevice>> = (0..cpu_count)
             .map(|id| {
                 let (sysad, cached, tm, fasttick) = (phys.phys.clone(), flash_lines[id as usize].clone(), &timer_manager, ticks[id as usize].clone());
-                Self::build_cpu(part, id, cpu_count, memory.clone(), sysad, cached, tm, count_hz.max(1), fasttick, (cfg.machine.prid, cfg.machine.fpu_prid), world.parking().clone())
+                Self::build_cpu(&mut pool, part, id, cpu_count, memory.clone(), sysad, cached, tm, count_hz.max(1), fasttick, (cfg.machine.prid, cfg.machine.fpu_prid), world.parking().clone())
             })
             .collect();
         let cpu = cpus[0].clone();
@@ -901,6 +902,7 @@ impl OctaneMachine {
     /// An Octane's processor `id` of `cpu_count` over cache type `C`.
     #[allow(clippy::too_many_arguments)]
     fn build_cpu(
+        pool: &mut crate::cpu::build::PoolGroup,
         part: &'static crate::cpu::parts::Part,
         id: u8,
         cpu_count: u8,
@@ -914,7 +916,7 @@ impl OctaneMachine {
         parking: Arc<crate::cpu::smp::Parking>,
     ) -> Arc<dyn CpuDevice> {
         let tm = tm.clone();
-        crate::cpu::build::build(crate::cpu::build::CpuSpec {
+        pool.build(crate::cpu::build::CpuSpec {
             ids,
             // The R10000 drives 40 physical address bits; HEART decodes them all.
             // EntryLo bits 33:32 are physical 39:38; a guest that keeps software

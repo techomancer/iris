@@ -120,6 +120,32 @@ fn build_rejects_newport_wgpu_raster_without_the_feature() {
     assert!(error.contains("wgpu feature"), "{error}");
 }
 
+/// Processors that share compiled code do so from the start: a machine makes
+/// one pool for them, however many it has.
+#[cfg(all(test, feature = "jitv2"))]
+#[test]
+fn a_machine_of_several_processors_makes_one_pool() {
+    use crate::config::MachineProfile::{OctaneIp30, Onyx2Ip27};
+    use crate::{display_stop_tests, ip27, ip35};
+    let dirs = ["octane", "onyx2", "origin3200", "tezro"].map(|name| crate::test_temp::TempPath::dir(&format!("one-pool-{name}")));
+    let mut octane = display_stop_tests::config(&dirs[0], OctaneIp30, None);
+    octane.machine.cpus = Some(2);
+    let mut onyx2 = ip27::test_support::config(Onyx2Ip27, &dirs[1], 2);
+    onyx2.machine.cpus = Some(2);
+    crate::dev::serial_host::tests::free_ports(&mut onyx2);
+    let mut origin3200 = ip35::test_support::config(&dirs[2], 2);
+    origin3200.machine.cpus = Some(4);
+    let tezro = ip35::test_support::tezro_config(&dirs[3], 4);
+    for (cfg, cpus) in [(octane, 2), (onyx2, 4), (origin3200, 8), (tezro, 4)] {
+        let profile = cfg.machine.profile;
+        let made = display_stop_tests::big_stack(move || {
+            let machine = build(cfg).expect("a machine");
+            (machine.cpu_counters().len(), crate::cpu::jitv2::jitv2::POOLS_MADE.with(|n| n.get()))
+        });
+        assert_eq!(made, (cpus, 1), "{profile:?}");
+    }
+}
+
 /// The line a machine that takes `[machine] emu_id` prints at start-up: the
 /// host id its guest will print, and where it comes from. `None` for other
 /// machines, and for a configuration the machine itself will refuse.

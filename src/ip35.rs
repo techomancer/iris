@@ -34,7 +34,7 @@ use crate::dev::timekeeper::Timekeeper;
 use crate::dev::xbridge::{HEAD_E, HEAD_F, HOST_WIDGET};
 use crate::pci::{BoardIrq, DevFn, PciBus};
 use crate::config::MachineConfig;
-use crate::cpu::build::{build, CpuSpec};
+use crate::cpu::build::{CpuSpec, PoolGroup};
 use crate::cpu::mips_exec::{CpuDevice, MipsCpu};
 use crate::cpu::smp::World;
 use crate::dev::bedrock_flash::Flash;
@@ -202,7 +202,10 @@ pub(crate) fn machine(
     let memory = Arc::new(crate::sn::machine_memory(&maps, crate::dev::bedrock::NODE_SHIFT));
     let smp = specs.iter().map(|s| s.processors.count()).sum::<usize>() > 1;
     let mut node_cpus = Vec::new();
+    // Nodes with the same module share the pool of the first (`share_pool`).
+    let mut pools: Vec<_> = specs.iter().map(|_| PoolGroup::default()).collect();
     for (index, (node, spec)) in nodes.iter().zip(&specs).enumerate() {
+        let pool = &mut pools[specs.iter().position(|s| s.module == spec.module).expect("its own, if no other")];
         let count_hz = cfg.clock.count_hz(spec.module.part).max(1);
         let several = spec.processors.count() > 1;
         let cpus: Vec<_> = (0..spec.processors.count())
@@ -227,7 +230,7 @@ pub(crate) fn machine(
                     }));
                 }
                 spec.batch_hook = Some(Box::new(move |_| hook()));
-                build(spec)
+                pool.build(spec)
             })
             .collect();
         node_cpus.push(cpus);

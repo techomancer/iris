@@ -87,7 +87,8 @@ Two more costs sat on the same path:
   releases it — because the pool may recycle a slot no CPU holds, and a late
   fold would count against whatever memory the slot holds now. The executor
   forgets the page once folded, so its pointer never outlives the tenancy
-  (`jitv2_share` drops the executor's own pool right after its `clear_pcp`).
+  (`jitv2_share`, which may put the executor on another pool, calls
+  `clear_pcp` first).
   Without that fold a page the CPU visits in short
   bursts — alternating between two pages, say — would never accumulate a
   batch, its counter would stay at zero and it would never be promoted: the

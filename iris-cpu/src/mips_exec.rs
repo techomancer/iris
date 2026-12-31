@@ -917,10 +917,24 @@ impl TranslateResult {
     }
 }
 
+/// A CPU's place in a pool of compiled code that another CPU made
+/// (`CpuDevice::share_jitv2`).
+#[cfg(feature = "jitv2")]
+#[derive(Clone)]
+pub struct PoolSeat {
+    pub pool: Arc<Mutex<crate::jitv2::Jitv2>>,
+    /// The CPU's number in the pool. The one that made it is 0.
+    pub cpu: usize,
+}
+
 /// Configuration for the MIPS CPU: TLB and cache hierarchy sizes.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MipsCpuConfig {
     pub tlb_entries: usize,
+    /// The pool of compiled code to join. `None` makes one: every page of it
+    /// is resident from then on, so CPUs that will share are built on one.
+    #[cfg(feature = "jitv2")]
+    pub pool: Option<PoolSeat>,
     /// Where the machine has memory.
     pub memory: Arc<crate::memory_map::MemoryMap>,
     /// The PRId a guest reads: the cache type's unless the machine sets its
@@ -932,7 +946,7 @@ impl MipsCpuConfig {
     /// Default configuration matching SGI Indy (R4400): 48-entry TLB.
     /// Cache geometry is fixed at compile time via constants in mips_cache_v2.
     pub fn indy() -> Self {
-        Self { tlb_entries: 48, memory: Arc::new(crate::memory_map::ip22::memory_map(false)), prid: None }
+        Self::of(48, Arc::new(crate::memory_map::ip22::memory_map(false)))
     }
 
     /// The JTLB size the CPU model declares.
@@ -944,7 +958,17 @@ impl MipsCpuConfig {
     /// 48, and SGI's IP28 diagnostic writes index 48 on its first cache-alias
     /// test — every one of its reported failures was that write going nowhere.
     pub fn for_model<C: crate::mips_cache_v2::CpuModel>(memory: Arc<crate::memory_map::MemoryMap>) -> Self {
-        Self { tlb_entries: C::TLB_ENTRIES, memory, prid: None }
+        Self::of(C::TLB_ENTRIES, memory)
+    }
+
+    fn of(tlb_entries: usize, memory: Arc<crate::memory_map::MemoryMap>) -> Self {
+        Self {
+            tlb_entries,
+            #[cfg(feature = "jitv2")]
+            pool: None,
+            memory,
+            prid: None,
+        }
     }
 
     pub fn with_prid(mut self, prid: u32) -> Self {
@@ -2960,14 +2984,6 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
             l2_size / 1024, l2_line,
             config);*/
 
-        // Built before `jitv2` moves into its `Arc<Mutex<_>>` below, so the
-        // hot dispatch-gate path (`exec_decoded`'s compile_queue.send) can
-        // hold these two `Arc` handles directly and never has to take
-        // `jitv2.lock()` just to push a compile request or bump a stats
-        // counter — see `jitv2_compile_queue_handle`/`jitv2_stats`'s own
-        // doc comments on the struct fields.
-        #[cfg(feature = "jitv2")]
-        let mut jitv2 = crate::jitv2::Jitv2::for_memory(crate::jitv2::jitv2::page_pool_capacity(), &cfg.memory);
         // The ISA level travels as data rather than through a global: the
         // model's `MIPS4` const goes to the compile pool here and to this
         // executor's own inline analyzer below, and from there into
@@ -2977,13 +2993,21 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
         // MIPS IV encodings where an R5000/R10000 may execute them, and one
         // binary serves both.
         #[cfg(feature = "jitv2")]
-        jitv2.compile_queue.set_isa(C::MIPS4);
+        let PoolSeat { pool: jitv2, cpu: jitv2_cpu } = cfg.pool.clone().unwrap_or_else(|| {
+            let mut own = crate::jitv2::Jitv2::for_memory(crate::jitv2::jitv2::page_pool_capacity(), &cfg.memory);
+            own.compile_queue.set_isa(C::MIPS4);
+            PoolSeat { pool: Arc::new(Mutex::new(own)), cpu: 0 }
+        });
+        // The hot dispatch-gate path (`exec_decoded`'s compile_queue.send)
+        // holds these `Arc` handles directly and never has to take
+        // `jitv2.lock()` just to push a compile request or bump a stats
+        // counter — see `jitv2_compile_queue_handle`/`jitv2_stats`'s own
+        // doc comments on the struct fields.
         #[cfg(feature = "jitv2")]
-        let jitv2_compile_queue_handle = jitv2.compile_queue.queue_handle();
-        #[cfg(feature = "jitv2")]
-        let jitv2_hot_queue_handle = jitv2.compile_queue.hot_handle();
-        #[cfg(feature = "jitv2")]
-        let jitv2_stats = jitv2.stats.clone();
+        let (jitv2_compile_queue_handle, jitv2_hot_queue_handle, jitv2_stats) = {
+            let j = jitv2.lock();
+            (j.compile_queue.queue_handle(), j.compile_queue.hot_handle(), j.stats.clone())
+        };
 
         let mut executor = Self {
             core,
@@ -3041,19 +3065,11 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
             cached_pending: 0,
             #[cfg(feature = "instr_stats")]
             instr_stats: crate::mips_instr_stats::InstrStats::default(),
-            // Standalone default — production (`Machine::new`) immediately
-            // replaces this with its own shared `Arc<Mutex<Jitv2>>` (mirrors
-            // the `l1i_fetch_count`/`rebind_atomic_ptrs` Arc-injection pattern
-            // right below `Arc::new(MipsCpu::new(executor))` — `Jitv2` can't
-            // be constructed before `MipsExecutor::new` returns here, since
-            // `Machine`'s own field ordering needs `executor` to exist
-            // first). Kept as a real, working default rather than an empty
-            // placeholder so every non-`Machine` caller (equiv_test.rs's
-            // ~30 direct `MipsExecutor::new()` sites, none of which go
-            // through `Machine` at all) still gets a fully functional,
-            // self-contained jitv2 pool with no special-casing.
+            // A CPU with no pool to join has a working one of its own, so
+            // callers that are no machine (equiv_test.rs's ~30 direct
+            // `MipsExecutor::new()` sites) need no special-casing.
             #[cfg(feature = "jitv2")]
-            jitv2: std::sync::Arc::new(Mutex::new(jitv2)),
+            jitv2,
             #[cfg(feature = "jitv2")]
             jitv2_pfn_map: std::ptr::null(),
             #[cfg(feature = "jitv2")]
@@ -3122,7 +3138,7 @@ impl<T: Tlb, C: CpuModel> MipsExecutor<T, C> {
             #[cfg(feature = "jitv2")]
             jitv2_split: false,
             #[cfg(feature = "jitv2")]
-            jitv2_cpu: 0,
+            jitv2_cpu,
             #[cfg(feature = "jitv2")]
             jitv2_space: 0,
             #[cfg(feature = "jitv2")]
@@ -11003,9 +11019,10 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> MipsCpu<T, C> {
         // several: by parking it, and taking turns with the CPU's own flushes.
         // Halting it instead joins the CPU thread, which may itself be joining
         // the worker for a flush of its own. A machine whose CPUs share a pool,
-        // or that has a world of its own, replaces this one (`share_jitv2`).
+        // or that has a world of its own, replaces this one (`share_jitv2`),
+        // so a CPU built on another's pool makes none.
         #[cfg(feature = "jitv2")]
-        {
+        if executor_arc.lock().jitv2_cpu == 0 {
             let mut exec = executor_arc.lock();
             let world = Arc::new(crate::smp::World::solo(park.clone()));
             exec.jitv2.lock().compile_queue.set_world(world.clone());
@@ -12566,7 +12583,7 @@ mod undo_range_tests {
     impl BusDevice for NoBus {}
 
     fn tracked(ranges: Vec<MemRange>, virt: u64) -> usize {
-        let cfg = MipsCpuConfig { tlb_entries: 48, memory: Arc::new(MemoryMap::new(ranges)), prid: None };
+        let cfg = MipsCpuConfig { memory: Arc::new(MemoryMap::new(ranges)), ..MipsCpuConfig::indy() };
         let mut exec: MipsExecutor<PassthroughTlb, PassthroughCache> =
             MipsExecutor::new(Arc::new(NoBus), PassthroughTlb::default(), &cfg);
         exec.core.cp0_status |= STATUS_KX;

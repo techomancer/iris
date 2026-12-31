@@ -258,10 +258,13 @@ pub fn machine(
     let smp = specs.iter().map(|s| usize::from(s.hub.cpus)).sum::<usize>() > 1;
     // A node's processors, slice A first, numbered from the node's first.
     let mut node_cpus = Vec::new();
+    // Nodes with the same module share the pool of the first (`share_pool`).
+    let mut pools: Vec<_> = specs.iter().map(|_| crate::cpu::build::PoolGroup::default()).collect();
     for (node, spec) in nodes.iter().zip(&specs) {
+        let pool = &mut pools[specs.iter().position(|s| s.module == spec.module).expect("its own, if no other")];
         let mut cpus = Vec::new();
         for slice in 0..usize::from(spec.hub.cpus) {
-            let cpu = build_cpu(cfg, spec, node, slice, &memory, &timers, smp, world.parking())?;
+            let cpu = build_cpu(pool, cfg, spec, node, slice, &memory, &timers, smp, world.parking())?;
             // The Hub publishes its lines straight into the processor's
             // interrupt word, which `Drop` lets go of before the processor goes.
             node.chip.pi.set_cpu_interrupts(slice, cpu.irq());
@@ -313,6 +316,7 @@ pub fn machine(
 /// `parking` is the machine's (`World::parking`). `smp` when the board carries more than one node: the processors then
 /// share memory, and a store-conditional has to be a compare-and-swap.
 fn build_cpu(
+    pool: &mut crate::cpu::build::PoolGroup,
     cfg: &MachineConfig,
     spec: &NodeSpec,
     node: &NodeBoard<Hub, NodeFlash>,
@@ -328,8 +332,8 @@ fn build_cpu(
     let module = spec.module;
     // `[clock] fixed_mhz` overrides the module's Count rate.
     let count_hz = cfg.clock.count_hz(module.part).max(1);
-    use crate::cpu::build::{build, CpuSpec};
-    let cpu = build(CpuSpec {
+    use crate::cpu::build::CpuSpec;
+    let cpu = pool.build(CpuSpec {
         ids: (cfg.machine.prid, cfg.machine.fpu_prid),
         ..CpuSpec::sn(bus, cached, memory, module, timers, count_hz, node.first_cpu + slice, smp, parking.clone())
     });
