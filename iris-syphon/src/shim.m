@@ -7,6 +7,7 @@
 #import "SyphonServerDirectory.h"
 #import "SyphonSubclassing.h"
 #import <IOSurface/IOSurface.h>
+#import <objc/runtime.h>
 
 void *iris_syphon_server_new(const char *name)
 {
@@ -31,25 +32,35 @@ bool iris_syphon_server_has_clients(void *p)
     }
 }
 
-// `pixels` are 0xAABBGGRR words, rows of `stride` of them.
+// `pixels` are 0xAABBGGRR words, rows of `stride` of them. They are put in the
+// surface's order first and copied in at one go: a client may read the
+// surface at any moment, and sees two frames if it does so during the copy.
 bool iris_syphon_server_publish(void *p, const uint32_t *pixels, size_t stride, size_t width, size_t height)
 {
     @autoreleasepool {
         SyphonServerBase *s = (__bridge SyphonServerBase *)p;
         IOSurfaceRef surface = [s newSurfaceForWidth:width height:height options:nil];
         if (!surface) return false;
+        static const char key;
+        size_t row = IOSurfaceGetBytesPerRow(surface);
+        NSMutableData *ready = objc_getAssociatedObject(s, &key);
+        if (!ready) {
+            ready = [NSMutableData data];
+            objc_setAssociatedObject(s, &key, ready, OBJC_ASSOCIATION_RETAIN);
+        }
+        if (ready.length != row * height) ready.length = row * height;
+        uint8_t *base = ready.mutableBytes;
+        for (size_t y = 0; y < height; y++) {
+            const uint32_t *from = pixels + y * stride;
+            uint32_t *to = (uint32_t *)(base + (height - 1 - y) * row);
+            for (size_t x = 0; x < width; x++) {
+                uint32_t c = from[x];
+                to[x] = 0xff000000 | (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff);
+            }
+        }
         bool ok = IOSurfaceLock(surface, 0, NULL) == kIOReturnSuccess;
         if (ok) {
-            uint8_t *base = IOSurfaceGetBaseAddress(surface);
-            size_t row = IOSurfaceGetBytesPerRow(surface);
-            for (size_t y = 0; y < height; y++) {
-                const uint32_t *from = pixels + y * stride;
-                uint32_t *to = (uint32_t *)(base + (height - 1 - y) * row);
-                for (size_t x = 0; x < width; x++) {
-                    uint32_t c = from[x];
-                    to[x] = 0xff000000 | (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff);
-                }
-            }
+            memcpy(IOSurfaceGetBaseAddress(surface), base, row * height);
             IOSurfaceUnlock(surface, 0, NULL);
             [s publish];
         }
