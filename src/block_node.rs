@@ -541,14 +541,12 @@ impl BlockNode for RawNode {
 
     fn read(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         check_range(self.size, offset, buf.len() as u64)?;
-        self.file.seek(SeekFrom::Start(offset))?;
-        self.file.read_exact(buf)
+        crate::chd_disk::read_exact_at(&self.file, buf, offset)
     }
 
     fn write(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
         check_range(self.size, offset, buf.len() as u64)?;
-        self.file.seek(SeekFrom::Start(offset))?;
-        self.file.write_all(buf)?;
+        crate::chd_disk::write_all_at(&self.file, buf, offset)?;
         if let Some(bg) = &self.bg {
             bg.mark();
         }
@@ -1001,8 +999,7 @@ impl BlockNode for CowNode {
         let mut committed = 0usize;
         for &lba in &self.dirty {
             read_overlay(&self.overlay, lba * SECTOR_SIZE, &mut buf)?;
-            base_rw.seek(SeekFrom::Start(lba * SECTOR_SIZE))?;
-            base_rw.write_all(&buf)?;
+            crate::chd_disk::write_all_at(&base_rw, &buf, lba * SECTOR_SIZE)?;
             committed += 1;
         }
         base_rw.sync_all()?;
@@ -1158,6 +1155,11 @@ impl BlockNode for ChdNode {
         }
         let first = offset / ss;
         let end = (offset + buf.len() as u64).div_ceil(ss);
+        if offset % ss == 0 && buf.len() as u64 % ss == 0 {
+            // Whole sectors (every guest read): straight into the caller's
+            // buffer, no allocation and no second copy.
+            return self.hd_mut().read_blocks_into(first, buf.len() / ss as usize, ss, buf);
+        }
         let data = self.hd_mut().read_blocks(first, (end - first) as usize, ss)?;
         let skip = (offset - first * ss) as usize;
         buf.copy_from_slice(&data[skip..skip + buf.len()]);
