@@ -8,7 +8,7 @@
 //!
 //! **Numbers.** IRIX numbers its calls from 1000; the highest in 6.5 is
 //! `linkfollow`, 1234. [`FIRST`]..=[`LAST`] (3000-3009) are ours: 3000 is GL,
-//! the rest are reserved for later services. On a real Indy, or IRIS built
+//! 3001 video, the rest are reserved for later services. On a real Indy, or IRIS built
 //! without this, an indirect call to any of them fails with EINVAL -- measured
 //! on real IRIX, not assumed -- which is how a library finds out it is not
 //! running here and falls back.
@@ -53,6 +53,9 @@ pub const FIRST: u32 = 3000;
 pub const LAST: u32 = 3009;
 /// Host-accelerated OpenGL.
 pub const GL: u32 = 3000;
+/// The host's video in progressive frames of any size, for programs that take
+/// more than a video board gives (`iris::host_video`).
+pub const VIDEO: u32 = 3001;
 /// A self-test service: see [`SelfTest`].
 pub const SELFTEST: u32 = 3009;
 

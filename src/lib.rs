@@ -188,6 +188,8 @@ pub mod memory_map;
 pub mod machine;
 pub mod workstation;
 pub mod video_switch;
+#[cfg(feature = "hostcall")]
+pub mod host_video;
 pub mod audio_input;
 pub mod audio_output;
 /// The SGI O2 (IP32): its bus and devices -- see `docs/o2-ip32.md` (and, for how it was built, `clanker/devices/ip32-o2-bringup-log.md`).

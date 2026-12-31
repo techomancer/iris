@@ -1,8 +1,9 @@
 //! The picture at the video input, changed while the machine runs.
 //!
-//! A `camera` entry says what a machine starts with. Its video board holds a
-//! [`Switch`] made from it, and [`set`] turns it: the guest keeps capturing and
-//! sees the picture change. Nothing is written to the configuration.
+//! A `camera` entry says what a machine starts with. Its video board and host
+//! call 3001 each hold a [`Switch`] made from it, and [`set`] turns them all:
+//! the guest keeps capturing and sees the picture change. Nothing is written
+//! to the configuration.
 //!
 //! Choosing the source that is on already opens it anew, which is what helps
 //! when a camera or its application hangs.
