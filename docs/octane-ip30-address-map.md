@@ -143,7 +143,7 @@ correctly only as 32-bit halves, one bank per word.
 
 | Offset | Register |
 |---|---|
-| 0x00000 | mode: bit 23 cold reset, bit 22 soft reset, bit 13 interrupt enable, bit 17 cached PROM, bit 18 cached PIO, bits 63:60 disable processor n; error enables in bits 10:0 |
+| 0x00000 | mode: bit 26 warm reset, sent on to every board, bit 23 cold reset, bit 22 soft reset, bit 13 interrupt enable, bit 17 cached PROM, bit 18 cached PIO, bits 63:60 disable processor n; error enables in bits 10:0 |
 | 0x00008 | SDRAM mode |
 | 0x00010 | memory refresh (bits 19:16 refresh count, 15:0 period) |
 | 0x00018 | memory request arbitration |

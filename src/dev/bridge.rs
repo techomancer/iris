@@ -981,6 +981,17 @@ impl Bridge {
         self.bus.reset();
     }
 
+    /// The Crossbow's warm reset arriving, which it passes to everything
+    /// attached and which counts as a power-on (Crossbow specification rev
+    /// 12.0, p. 133): the core, and RST# to the PCI functions. That the pins
+    /// follow is inferred. The PROM never drives them on a restart, and a
+    /// card nothing stopped would go on writing over what the PROM loads.
+    pub fn warm_reset(&self) {
+        crate::dlog!(LogModule::Bridge, "bridge: inbound warm reset");
+        self.reset();
+        self.reset_pci();
+    }
+
     /// The Crossbow's link reset arriving. IRIX saves the control and link
     /// configuration registers around it and rebuilds the rest, so the whole
     /// core is taken as lost: registers, translation entries and latched

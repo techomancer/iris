@@ -20,6 +20,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - Memory reused for data after holding code no longer stalls the JIT for up to a minute and several GB.
 - With `jitv2`, IRIX no longer hangs with a busy CPU after an interrupt that ends while it is being handled; seen on the O2 when a video program quit.
 - Octane: IRIX no longer reports "RAD UST not incrementing" at some boots.
+- Octane: restarting IRIX (`shutdown -i6`) no longer stops at "Unable to boot" now and then.
 - O2: IRIX's clock no longer stands still for up to 20 ms at a time while an OpenGL program waits for the graphics.
 - With `jitv2`, IRIX switching between programs no longer keeps a host core busy recompiling the same code; seen on the O2.
 - VPro: Motif slider handles and other small pictures with rows of 15, 31 or 47 pixels are no longer drawn slanted.

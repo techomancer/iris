@@ -66,6 +66,9 @@ const CAUSE_SHIFT: u32 = 10;
 const MODE_INTERRUPT_ENABLE: u64 = 1 << 13;
 /// Software reset, of the whole machine.
 const MODE_SOFT_RESET: u64 = 1 << 22;
+/// Warm reset of the Crosstalk: a pulse here goes out of HEART's link to the
+/// Crossbow. The PROM sends one first thing on every start.
+const MODE_WARM_RESET: u64 = 1 << 26;
 /// Processor n stops being served while bit `60 + n` is set, and continues
 /// where it stopped when it clears.
 const MODE_PROC_DISABLE_SHIFT: u32 = 60;
@@ -208,6 +211,8 @@ pub struct Heart {
     parking: std::sync::OnceLock<Arc<Parking>>,
     /// The guest asked for a software reset.
     reset_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// The guest sent a warm reset out of HEART's link.
+    warm_reset_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Where descriptor writes go: the machine points it at
     /// `Ip30Bus::remap_banks`.
     memcfg_hook: Mutex<Option<Box<dyn Fn([u32; BANKS]) + Send + Sync>>>,
@@ -235,6 +240,7 @@ impl Heart {
             cpu_park: Mutex::new(Default::default()),
             parking: std::sync::OnceLock::new(),
             reset_hook: Mutex::new(None),
+            warm_reset_hook: Mutex::new(None),
             memcfg_hook: Mutex::new(None),
             mlan: Mutex::new(w1::Bus::new()),
             unsupported: Mutex::new(Vec::new()),
@@ -274,6 +280,13 @@ impl Heart {
     /// CPU's thread, outside HEART's lock.
     pub fn on_soft_reset(&self, f: Box<dyn Fn() + Send + Sync>) {
         *self.reset_hook.lock() = Some(f);
+    }
+
+    /// Call `f` when the guest sends a warm reset out of HEART's link: where
+    /// the machine hands it to the Crossbow. On the writing CPU's thread,
+    /// outside HEART's lock.
+    pub fn on_warm_reset(&self, f: Box<dyn Fn() + Send + Sync>) {
+        *self.warm_reset_hook.lock() = Some(f);
     }
 
     /// Hold or release the CPUs whose disable bits changed from `old` to `new`.
@@ -522,10 +535,12 @@ impl Heart {
                     let old = std::mem::replace(&mut r.mode, val);
                     self.apply_disables(old, val);
                     self.update_irq(&mut r);
-                    if val & !old & MODE_SOFT_RESET != 0 {
-                        drop(r);
-                        if let Some(f) = self.reset_hook.lock().as_ref() {
-                            f();
+                    drop(r);
+                    for (bit, hook) in [(MODE_WARM_RESET, &self.warm_reset_hook), (MODE_SOFT_RESET, &self.reset_hook)] {
+                        if val & !old & bit != 0 {
+                            if let Some(f) = hook.lock().as_ref() {
+                                f();
+                            }
                         }
                     }
                     return true;
@@ -1025,6 +1040,27 @@ mod tests {
         wq(&h, 0, MODE_SOFT_RESET);
         wq(&h, 0, MODE_SOFT_RESET);
         assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// The PROM sets the warm-reset bit and clears it again with the next
+    /// write; each pulse is one reset, and not the machine's.
+    #[test]
+    fn a_pulse_of_the_warm_reset_bit_asks_once() {
+        let TwoCpus { h, .. } = &two_cpu_heart();
+        let [warm, soft] = [(); 2].map(|_| Arc::new(AtomicU64::new(0)));
+        let (w, s) = (warm.clone(), soft.clone());
+        h.on_warm_reset(Box::new(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        }));
+        h.on_soft_reset(Box::new(move || {
+            s.fetch_add(1, Ordering::SeqCst);
+        }));
+        for pulses in 1..=2 {
+            wq(h, 0, 0xc000_0000_0603_fdff);
+            wq(h, 0, 0xc000_0000_0603_fdff);
+            wq(h, 0, 0xc000_0000_0203_fdff);
+            assert_eq!((warm.load(Ordering::SeqCst), soft.load(Ordering::SeqCst)), (pulses, 0));
+        }
     }
 
     #[test]
