@@ -1019,7 +1019,12 @@ pub(crate) mod tests {
         c.connect(&b.listener.local_addr().unwrap().into()).unwrap();
         let mut client: TcpStream = c.into();
         client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        let _ = b.recv_byte();
+        // On a busy host the connection reaches the listener a moment after `connect` returns.
+        let until = Instant::now() + Duration::from_secs(10);
+        while b.conns.lock().is_empty() && Instant::now() < until {
+            let _ = b.recv_byte(); // accepts the client
+            std::thread::sleep(Duration::from_millis(1));
+        }
         SockRef::from(&*b.conns.lock()[0].stream).set_send_buffer_size(4096).unwrap();
         let b2 = b.clone();
         let _pump = host_io().add(move || {
