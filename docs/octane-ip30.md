@@ -151,7 +151,8 @@ output = "default"       # the default device
 ```
 
 A port without an `input` records silence, and one without an `output` is not
-heard. In the monitor `audio-source adat ...` and `audio-output adat ...` change
+heard. In the Mac app the toolbar's Audio menu has a line for each, and keeps what
+is chosen. In the monitor `audio-source adat ...` and `audio-output adat ...` change
 them while IRIX runs. `backend = "file:PATH"` plays into a WAV file instead.
 
 In IRIX, choose the ADAT or AES output in the Audio Panel to make it the one

@@ -560,7 +560,7 @@ impl AppController {
 
     // ---- internals ------------------------------------------------------------
 
-    fn mark_dirty(&mut self) -> Vec<Effect> {
+    pub(super) fn mark_dirty(&mut self) -> Vec<Effect> {
         let mut fx = Vec::new();
         if let Some(dir) = self.machine_dir() {
             if let Err(e) = machines::make_relative(&mut self.cfg, &dir) {

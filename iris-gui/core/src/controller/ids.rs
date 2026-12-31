@@ -90,6 +90,11 @@ pub mod item {
     pub const VIDEO_SOURCE: &str = "video-source:";
     /// Then what to turn the sound input to: `off`, `default` or a device.
     pub const AUDIO_SOURCE: &str = "audio-source:";
+    /// Then a digital sound input, the first channel from 0 and the source,
+    /// with a colon between: `aes:2:off`.
+    pub const AUDIO_PORT: &str = "audio-port:";
+    /// As [`AUDIO_PORT`], for where a digital output plays.
+    pub const AUDIO_OUT: &str = "audio-out:";
     /// Followed by the CD-ROM's `[scsi.KEY]` key.
     pub const INSERT_DISC: &str = "disc.insert:";
     /// Followed by a machine's name: select it and power it on.
