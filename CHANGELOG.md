@@ -24,6 +24,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - O2: IRIX's clock no longer stands still for up to 20 ms at a time while an OpenGL program waits for the graphics.
 - Octane, O2, Onyx2: moving the mouse while IRIX starts no longer leaves IRIX without a mouse until the next start.
 - With `jitv2`, IRIX switching between programs no longer keeps a host core busy recompiling the same code; seen on the O2.
+- VPro: large `glDrawPixels` pictures of `GL_STENCIL_INDEX` are stored; they came out as zeros.
 - VPro: Motif slider handles and other small pictures with rows of 15, 31 or 47 pixels are no longer drawn slanted.
 - O2: copying pictures between a window and a program (`glReadPixels`, `glDrawPixels`, X pixmaps) keeps the graphics engine busy for a small part of the time it did.
 - O2: SGI's RAD digital audio card (`rad`) in the PCI slot; IRIX's sound on its AES output is heard on the host.

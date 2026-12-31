@@ -11,7 +11,7 @@ use super::board::{Board, ODSY_CMD_OPERANDS_MAX};
 use super::consts::{
     clip, cmd_arity, dma, gl_cmd, image, intr, mode, query, route, tex, write,
     ODSY_DEPTH24_MAX, ODSY_DRAW_WORD_STATE, ODSY_F32_ONE, ODSY_F32_SCALE_16, ODSY_F32_SCALE_32,
-    ODSY_F32_SCALE_8, ODSY_GAMMA_GROUP,
+    ODSY_F32_SCALE_8, ODSY_GAMMA_GROUP, ODSY_BURST_STENCIL_SHIFT,
 };
 use super::context::{
     ODSY_QUERY_COLOUR, ODSY_QUERY_EDGE, ODSY_QUERY_INDEX, ODSY_QUERY_NORMAL, ODSY_QUERY_TEXCOORD,
@@ -563,13 +563,13 @@ pub(super) enum DepthStencil {
 ///   colour and the depth word alone;
 /// - a write passes the same clip-rectangle and window-ID tests as a GL
 ///   fragment;
-/// - a write ignores the stencil write mask (register 0x0452). The library's
-///   burst does not: it sends the mask (draw.rs, image_depth_stencil_word()).
-///   The library sends no depth or stencil by DMA (every depth and stencil
-///   step takes the burst: ESTABLISHED), so this path has no
-///   software evidence and the mask's effect on it is UNKNOWN; the choice
-///   stands;
+/// - a write ignores the write mask (register 0x0452). The library sends a
+///   full stencil mask before a stencil image, whatever glStencilMask says
+///   (traced), so the choice shows only under glDepthMask(GL_FALSE);
 /// - a depth write is always the 24-bit word, bits 23:0 of each value.
+///
+/// The library packs the stencil index at bits 23:16, as for the burst: one
+/// image's strips go by DMA and its last rows by burst (traced).
 pub(super) fn dma_depth_stencil_write(hdr: &[u32]) -> Option<DepthStencil> {
     if hdr[dma::HDR_CONTROL] & write::CODE_MASK != image::CODE_DEPTH_STENCIL {
         return None;
@@ -729,7 +729,7 @@ impl Board {
                         if plane == DepthStencil::Depth {
                             self.depth_store(px, py, value & ODSY_DEPTH24_MAX);
                         } else {
-                            self.stencil_store(px, py, value as u8);
+                            self.stencil_store(px, py, (value >> ODSY_BURST_STENCIL_SHIFT) as u8);
                         }
                     }
                     continue;
