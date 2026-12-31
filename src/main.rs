@@ -193,6 +193,9 @@ fn main() {
         // Park the main thread so background threads (CPU, REX3 refresh,
         // CI socket) keep running. `quit` via the CI socket calls
         // std::process::exit.
+        #[cfg(all(feature = "syphon", target_os = "macos"))]
+        iris_syphon::run_loop();
+        #[cfg(not(all(feature = "syphon", target_os = "macos")))]
         std::thread::park();
     } else {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]

@@ -8,6 +8,8 @@ Status: current (2026-12-29). `iris-syphon`, `src/dev/camera_syphon.rs`, `src/sy
 - Servers are announced by distributed notifications, delivered on the process's main thread only.
   A libtest process never sees a server. Use the examples: `cargo run -p iris-syphon --example
   syphon -- send|take|list` and `cargo run --features syphon --example syphon_source -- App/Server`.
+- winit runs that loop. Without a window (`headless`, `--ci`) `main` calls `iris_syphon::run_loop`;
+  with the main thread parked, only a client that was there before the server found it.
 - Row 0 of a surface is taken as the picture's bottom, as for OpenGL applications. Checked between
   our own server and client only; not yet against another vendor's.
 - A client that connects to a still picture needs one publish: the tap is called on the display's

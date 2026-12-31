@@ -32,6 +32,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - VPro: programs that read their picture back (`glReadPixels`) run faster with GPU drawing.
 - O2: IRIX no longer panics at boot ("KERNEL FAULT", "Data Bus Error") with the Analog A/V board (`av1`) fitted.
 - macOS, O2, Octane and Indy: live video to and from other applications through Syphon: `backend = "syphon:App/Server"` for a `camera`, `[graphics] syphon = true` for the screen and single windows.
+- macOS: without a window (`headless`, `--ci`), the Syphon screen is found by applications started after it too.
 - macOS: the O2, Octane and Onyx2 record sound from the host: choose any input device in the Mac app's toolbar, with the monitor's `audio-source`, or as `input` of the `audio` entry. Off by default.
 - macOS: a picture that another application takes from IRIS through Syphon is now rarely made of two.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
