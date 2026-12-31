@@ -440,18 +440,17 @@ fn timer_thread_loop(inner: Arc<Mutex<TimerManagerInner>>, new_timer_added: Arc<
                 }
             }
 
-            // 2. Fetch the highest priority (oldest expired) timer callback.
-            if let Some((idx, generation)) = guard.fifo.pop_front() {
-                if let Some(slot) = guard.slots.get_mut(idx) {
-                    if slot.generation == generation {
-                        if let Some(t) = &mut slot.timer {
-                            let cb = t.callback.take();
-                            to_call = Some((idx, generation, cb, t.period, t.next_expiration));
-                            // Processed, take it out of the fifo queue logic
-                            t.in_fifo = false;
-                        }
-                    }
-                }
+            // 2. Fetch the highest priority (oldest expired) timer callback. One
+            // removed while it was queued is passed over: step 3 does not look
+            // at the queue, so those behind it would wait for another deadline.
+            while let Some((idx, generation)) = guard.fifo.pop_front() {
+                let Some(slot) = guard.slots.get_mut(idx).filter(|s| s.generation == generation) else { continue };
+                let Some(t) = &mut slot.timer else { continue };
+                let cb = t.callback.take();
+                to_call = Some((idx, generation, cb, t.period, t.next_expiration));
+                // Processed, take it out of the fifo queue logic
+                t.in_fifo = false;
+                break;
             }
 
             // 3. Evaluate next wakeup if we don't have something to call right away.
@@ -950,5 +949,32 @@ mod timer_tests {
         assert!(crate::test_board::until(|| done.load(Ordering::SeqCst)), "blocked on the timer lock");
         drop(held);
         t.join().unwrap();
+    }
+
+    #[test]
+    fn timers_removed_while_queued_do_not_strand_those_behind_them() {
+        let tm = Arc::new(TimerManager::new());
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (last, ran) = std::sync::mpsc::channel();
+        // Holds the thread, so that the next four run out together.
+        tm.add_one_shot(Duration::ZERO, move || {
+            let _ = wait.recv();
+            TimerReturn::Delete
+        });
+        let gone = Arc::new(Mutex::new(Vec::new()));
+        let (mine, ids) = (Arc::downgrade(&tm), gone.clone());
+        tm.add_one_shot(Duration::ZERO, move || {
+            let tm = mine.upgrade().unwrap();
+            assert!(ids.lock().iter().all(|id| tm.remove(*id)));
+            TimerReturn::Delete
+        });
+        // Two: the wake-up the last timer's arrival left behind ends one wait.
+        gone.lock().extend([(); 2].map(|_| tm.add_one_shot(Duration::ZERO, || panic!("it was removed"))));
+        tm.add_one_shot(Duration::ZERO, move || {
+            let _ = last.send(());
+            TimerReturn::Delete
+        });
+        go.send(()).unwrap();
+        ran.recv_timeout(Duration::from_secs(10)).expect("the last timer never ran");
     }
 }
