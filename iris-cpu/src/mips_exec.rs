@@ -2718,9 +2718,7 @@ macro_rules! step_preamble {
                 let im = $self.core.cp0_status & crate::mips_core::STATUS_IM_MASK;
                 if (ip & im) != 0 {
                     crate::pf_instant!(crate::perfetto::events::INT_TAKEN, (ip & im) >> 8);
-                    if (ip & im) & !crate::mips_core::CAUSE_IP7 != 0 {
-                        $self.core.irqs_taken = $self.core.irqs_taken.wrapping_add(1);
-                    }
+                    $self.core.note_interrupt(ip & im);
                     let s = exec_exception(EXC_INT);
                     return $self.handle_exception(s);
                 }
@@ -7902,6 +7900,11 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
     }
 
     fn handle_cp0_side_effects(&mut self, reg: u32, old_entryhi: u64) {
+        // Status (reg 12): the end of an interrupt's handler, as in `exec_eret`.
+        #[cfg(feature = "idle-pause")]
+        if reg == 12 && self.core.irq_lines_untold != 0 {
+            crate::idle_park::status_changed(&mut self.core);
+        }
         // EntryHi (reg 10) carries the current ASID in bits [7:0]. The nanotlb
         // tags hold only a VA, so their validity depends on the ASID that was
         // live when they were filled. Every *other* invalidation site is a
@@ -8344,6 +8347,12 @@ va={:#018x} phys={:#010x} (code pfn {:#x}, page {:#010x}, word {}/{})",
         // code through the kernel translator. The flush alone cannot cover it: it
         // *guarantees* the next access misses and therefore calls `translate_fn`.
         self.resync_privilege_state();
+
+        // An interrupt's handler may have queued a thread on a sleeping CPU.
+        #[cfg(feature = "idle-pause")]
+        if self.core.irq_lines_untold != 0 {
+            crate::idle_park::status_changed(&mut self.core);
+        }
 
         // ERET jumps immediately without delay slot
         self.core.pc = target;

@@ -174,9 +174,32 @@ ran its batches interpreted. Idle host CPU 130–137% (jitv2), 98–119%
   clock, and each idle CPU takes it about 77 times a second, so each polls on
   its own tick anyway. Kicking on it tripled the parks (1,060/s against
   445/s); what a tick wakes is due only at tick granularity.
+- A *fast* timer does count (`FAST_TICK`, 2026-12-31): two IP7 ticks of one
+  CPU less than 8 ms apart are not the scheduling clock. IRIX hangs periodic
+  kernel threads on it (`xthread_periodic_timeout`): the sound layer's
+  `kdsp_1ms`, which refills the RAD's 10.7 ms ring, and tserialio's (MIDI),
+  each due every millisecond on whatever CPU's run queue it sits.
+- The kick goes out when the interrupt's *handler is done*, not when the CPU
+  parks again (`idle_park::status_changed`): it may have interrupted a
+  program and not park for 100 ms, while the CPU with the thread on its queue
+  counts it as idle and sleeps the full 10 ms. "Done" means that the CPU could
+  take the same line again. That is an `ERET` when it interrupted a program,
+  but a write to Status when it interrupted the idle loop: IRIX does not
+  return into that loop, `resumeidle` calls `idle`, which opens with `spl0`.
+  Hooked to `ERET` alone, the fix made a quiet desktop worse.
 - `wake()` unparks every parked CPU on any device interrupt. A
   multiprocessor's park sleeps on to its deadline when the wake was not for
   it (no line of its own, no kick).
+
+**The sound of a missing kick** (two-CPU Octane, 2026-12-31). A terminal's
+0.17 s beep played for 0.2 to 4 s with up to 500 breaks in the wave
+("grinding"), a 5 s tone for 8 to 25 s: `kdsp_1ms` ran on the other CPU's
+100 Hz tick and the card replayed its ring. `idle off` cured it. Which CPU
+gets the sound timer is chance at every boot, the one that opens the sound
+device first (`xthread_periodic_timeout` with cpu -1), and it stays there. On
+CPU 1 everything is clean, so a test must force it: `runon 0 playaiff FILE`
+right after the boot. Without that, two of three wrong conclusions ("only when
+busy", "fixed") came from machines that had the timer on CPU 1.
 
 **Counting trap.** The old park loop broke out right after `park_timeout`
 returned, so a CPU woken by its own clock tick counted as `wake_slice`, not

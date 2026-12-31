@@ -8858,12 +8858,70 @@ mod tests {
             exec.step_int();
             assert_ne!(exec.core.cp0_status & crate::mips_core::STATUS_EXL, 0, "the interrupt was taken");
         };
+        exec.core.smp = true;
         take(&mut exec, CAUSE_IP7);
         assert_eq!(exec.core.irqs_taken, 0, "a timer tick alone is not counted");
+        assert_eq!(exec.core.irq_lines_untold, 0, "nor are the other CPUs told of it");
+        // The next is too early for a clock's, unless the host stalls.
+        for _ in 0..50 {
+            if exec.core.irq_lines_untold == 0 {
+                take(&mut exec, CAUSE_IP7);
+            }
+        }
+        assert_eq!(exec.core.irqs_taken, 0);
+        assert_eq!(exec.core.irq_lines_untold, CAUSE_IP7, "they are when it is a fast timer's");
         take(&mut exec, CAUSE_IP2);
         assert_eq!(exec.core.irqs_taken, 1);
         take(&mut exec, CAUSE_IP2 | CAUSE_IP7);
         assert_eq!(exec.core.irqs_taken, 2, "a device line with the tick is counted");
+        assert_eq!(exec.core.irq_lines_untold, CAUSE_IP2 | CAUSE_IP7);
+        // A machine with one CPU has nobody to tell.
+        (exec.core.smp, exec.core.irq_lines_untold) = (false, 0);
+        take(&mut exec, CAUSE_IP2);
+        assert_eq!((exec.core.irqs_taken, exec.core.irq_lines_untold), (3, 0));
+    }
+
+    /// The end of an interrupt's handler has the other CPUs look for work:
+    /// the `ERET` back into a program, or the write to Status with which IRIX
+    /// starts its idle loop again. An exception inside the handler (a TLB
+    /// refill) and a change of level there do not yet.
+    #[cfg(feature = "idle-pause")]
+    #[test]
+    fn the_end_of_an_interrupt_handler_tells_the_other_cpus() {
+        use crate::mips_core::{CAUSE_IP2, CAUSE_IP7, STATUS_EXL, STATUS_IE, STATUS_IM_SHIFT};
+        use std::sync::atomic::Ordering;
+        const BASE: u64 = 0xFFFF_FFFF_8000_0000;
+        let all = 0xFF << STATUS_IM_SHIFT;
+        for by_eret in [true, false] {
+            let (mut exec, mem) = create_executor();
+            mem.set_word(0x1000, make_r(OP_COP0, RS_TLB, 0, 0, 0, FUNCT_ERET));
+            mem.set_word(0x1100, make_r(OP_COP0, RS_MTC0, 2, 12, 0, 0));
+            exec.core.smp = true;
+            let parking = exec.core.parking.clone();
+            parking.seen.store(0b11, Ordering::SeqCst);
+            // The timer's interrupt came in the middle of a device's handler.
+            exec.core.irq_lines_untold = CAUSE_IP2 | CAUSE_IP7;
+            let mut to = |status: u32| {
+                if by_eret {
+                    exec.core.cp0_status = status | STATUS_EXL;
+                    exec.core.cp0_epc = BASE + 0x2000;
+                    exec.core.pc = BASE + 0x1000;
+                } else {
+                    exec.core.cp0_status = 0;
+                    exec.core.write_gpr(2, status as u64);
+                    exec.core.pc = BASE + 0x1100;
+                }
+                exec.step_int();
+                assert_eq!(exec.core.cp0_status & (STATUS_IE | all), status, "the instruction ran");
+                parking.kicked.swap(0, Ordering::SeqCst)
+            };
+            assert_eq!(to(STATUS_IE | all & !(CAUSE_IP2 | CAUSE_IP7)), 0, "in the timer's handler: its line is masked");
+            assert_eq!(to(STATUS_IE | all & !CAUSE_IP2), 0b10, "back in the device's");
+            assert_eq!(to(STATUS_IE | all & !CAUSE_IP2), 0, "told once");
+            assert_eq!(to(all), 0, "no interrupt is taken yet");
+            assert_eq!(to(STATUS_IE | all), 0b10, "and that is done too");
+            assert_eq!(to(STATUS_IE | all), 0);
+        }
     }
 
     /// The kernel pattern that hung a real IRIX 6.5.22 boot after hours:

@@ -479,8 +479,10 @@ multiprocessor polls its run queue instead of waiting for an interrupt, so
 there every park ends after a slice: 100 µs, doubling to 800 µs, while another
 CPU is busy (`IRIS_IDLE_PEER_US`), and up to 10 ms while all are idle
 (`IRIS_IDLE_SLICE_US`). A CPU parks only where another CPU's idle loop lies
-within 2 KB of its own, and one that took a device interrupt or ran a few
-batches since its last park kicks the others to poll when it parks again.
+within 2 KB of its own. The others are kicked to poll when a CPU has handled an
+interrupt, except the scheduling clock's (two CP0 timer ticks less than 8 ms
+apart are a fast timer's: IRIX's sound layer runs a thread on one), and when it
+parks after such an interrupt or a few batches of work.
 Compiled code keeps a loop's back edges inside its region, so under jitv2 a
 stationary compiled loop starts a probe: the next batches run interpreted so
 the detector sees the loop's own PCs, and a loop found idle is remembered by
