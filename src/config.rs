@@ -1658,8 +1658,8 @@ pub use iris_cpu::JitCompile;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Jitv2Config {
-    /// Compile-pool threads. Unset, one per guest CPU, at most
-    /// `AUTO_JITV2_THREADS_MAX`, and capped by the host's usable CPUs with
+    /// Compile-pool threads. Unset, `AUTO_JITV2_THREADS_MAX` on a host
+    /// with more usable CPUs than that; otherwise one per guest CPU, capped by the host's usable CPUs with
     /// one held back for the device threads (see
     /// [`MachineConfig::settle_jitv2_threads`] and [`auto_jitv2_threads`]).
     #[serde(default = "default_jitv2_threads")]
@@ -2999,8 +2999,9 @@ impl MachineConfig {
 
     /// Give an unset `[jitv2] threads` a size that fits both the guest and
     /// the host, and record why (for `j2 threads`). Each CPU asks for its
-    /// own pages, so the pool wants one worker per guest CPU — the host's
-    /// usable CPUs cap that, one held back for the device threads; see
+    /// own pages, so the pool wants one worker per guest CPU, or the cap on a
+    /// host with cores to spare; the host's usable CPUs cap that, one held
+    /// back for the device threads; see
     /// [`auto_jitv2_threads`].
     pub fn settle_jitv2_threads(&mut self) {
         let (threads, reason) = self.jitv2_pool_size();
@@ -3941,8 +3942,8 @@ pub struct Cli {
     #[arg(long)]
     pub bank3: Option<u32>,
 
-    /// jitv2 compile-pool threads (default: one per guest CPU, at most 4,
-    /// fewer on a small host; see jitv2.threads)
+    /// jitv2 compile-pool threads (default: 4 on a host with more than 5
+    /// CPUs, else one per guest CPU, fewer on a small host; see jitv2.threads)
     #[arg(long = "jitv2-threads", value_name = "N")]
     pub jitv2_threads: Option<usize>,
 
