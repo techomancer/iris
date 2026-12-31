@@ -1575,3 +1575,36 @@ fn a_shape_0_pattern_quad_paints_the_glyph_anchored_at_the_plane() {
     }
     assert_eq!(pixel(&s, 0, 88, 117 + 2), 0xff00_00ff);
 }
+
+/// A header count of 15 is fifteen pixels, not sixteen. The X server sends a
+/// 31-byte row (a Motif slider's handle) as two full bursts, then for each
+/// later row a header with count 15, a burst whose last byte is pad, and a
+/// full burst. Traced on IRIX 6.5; as sixteen, each row began a pixel late.
+#[test]
+fn a_row_of_thirty_one_bytes_skips_its_pad_byte() {
+    let (mut s, _) = window();
+    let row = |r: u32| (0..31).map(move |x| r * 0x40 + x + 1);
+    let words = |v: Vec<u32>| v.chunks(4).map(|c| c.iter().fold(0, |w, b| w << 8 | b)).collect::<Vec<u32>>();
+    let (a, b, c) = (row(0).collect::<Vec<_>>(), row(1).collect::<Vec<_>>(), row(2).collect::<Vec<_>>());
+    let pad = |v: &[u32]| words(v.iter().copied().chain([0xff]).collect());
+    let first = words(a[..16].to_vec());
+    let (end_a, start_b) = (pad(&a[16..]), words(b[..16].to_vec()));
+    let (end_b, start_c) = (pad(&b[16..]), words(c[..16].to_vec()));
+    let end_c = pad(&c[16..]);
+    let code = image::CODE_LUM;
+    burst_image_groups(
+        &mut s,
+        (40, 10, 71, 13),
+        &[
+            (0x0f00_1000 | code, &[(image::FMT_CI, &first)]),
+            (0x0ff3_1000 | code, &[(image::FMT_CI, &end_a), (image::FMT_CI, &start_b)]),
+            (0x0ff3_1000 | code, &[(image::FMT_CI, &end_b), (image::FMT_CI, &start_c)]),
+            (0x0ff3_1000 | code, &[(image::FMT_CI, &end_c)]),
+        ],
+    );
+    for r in 0..3 {
+        for (x, l) in row(r).enumerate() {
+            assert_eq!(pixel(&s, 0, 40 + x as i32, 10 + r as i32), l << 24 | l << 16 | l << 8 | 0xff, "row {r} pixel {x}");
+        }
+    }
+}

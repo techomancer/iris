@@ -673,8 +673,8 @@ impl Board {
                 }
             }
             cmd::IMAGE_HEADER => {
-                // The transfer header opens a pixel group: its count (bits 23:20, 15
-                // standing for 16, 0 meaning a full burst) is how many byte-format
+                // The transfer header opens a pixel group: its count (bits 23:20,
+                // 0 meaning a full burst of 16) is how many byte-format
                 // pixels or SHORT-format words the group's first burst carries; any
                 // more words in that burst are padding, and the bursts after it are
                 // full, running on to the box edge. Reset the per-group count and
@@ -687,13 +687,11 @@ impl Board {
                 // burst finishing the previous row, and three 16-pixel bursts. A
                 // count that bounded the whole group drew 8 pixels of every 56 and
                 // left the root window's background in grey bands.
-                let glen = (self.cmd.operand[0] >> image::HEADER_GROUP_SHIFT) & image::HEADER_GROUP_MASK;
-
-                self.image.group_len = if glen == image::HEADER_GROUP_MASK {
-                    image::HEADER_GROUP_FULL
-                } else {
-                    glen
-                };
+                //
+                // A count of 15 is 15: the X server sends it for rows of 31 and 47
+                // bytes (traced), and 0 for the full burst of a row of 32. Read as
+                // 16 it painted the pad byte, and each row began a pixel late.
+                self.image.group_len = (self.cmd.operand[0] >> image::HEADER_GROUP_SHIFT) & image::HEADER_GROUP_MASK;
                 self.image.group_painted = 0;
                 self.image.code = self.cmd.operand[0] & image::CODE_MASK;
                 self.image.write_code = self.cmd.operand[0] & write::CODE_MASK;
