@@ -129,6 +129,9 @@ catalogue! {
     /// The Octane's Personal Video board: board and DMA chip registers and
     /// its I2C chips.
     Evo "evo" &[],
+    /// The Digital Video Option: the driver's commands to the board and
+    /// the messages it is sent.
+    Divo "divo" &[],
     /// The O2's video: MACE's video channels and I2C controller, and the
     /// Analog A/V board's chips.
     Mvp "mvp" &[],
