@@ -4785,8 +4785,7 @@ fn emit_mem_read_ext(ctx: &mut EmitCtx, vaddr: Value, size: MemSize, extend: Loa
             let value = ctx.builder.append_block_param(path.join_block, i64t);
 
             // --- fast: load from the swizzled host address ---
-            let raw = ctx.builder.ins().load(size.ir_type(), mem, path.fast_data_ptr,
-                                             ir::immediates::Offset32::new(0));
+            let raw = emit_guest_load(ctx, size, path.fast_data_ptr);
             let raw = if size == MemSize::B8 {
                 // tcache's window stores doublewords word-swapped; the cache
                 // data array does not (see tc_read vs dc_read).
@@ -4846,8 +4845,7 @@ fn emit_mem_read_split(
     let status = ctx.builder.append_block_param(path.join_block, ir::types::I32);
 
     // --- fast: load from the swizzled host address ---
-    let raw = ctx.builder.ins().load(size.ir_type(), mem, path.fast_data_ptr,
-                                     ir::immediates::Offset32::new(0));
+    let raw = emit_guest_load(ctx, size, path.fast_data_ptr);
     let raw = if size == MemSize::B8 {
         // tcache's window stores doublewords word-swapped; the cache data
         // array does not (see tc_read vs dc_read).
@@ -5238,6 +5236,34 @@ fn emit_mem_write(ctx: &mut EmitCtx, vaddr: Value, value: Value, size: MemSize) 
     emit_check_mem_status(ctx, status);
 }
 
+/// Whether compiled loads and stores keep the guest's order themselves: on a
+/// multiprocessor, on a host that does not do it for plain accesses
+/// (`iris_mem::order` has the rule, and the interpreter's side of it).
+fn orders_guest_memory(ctx: &EmitCtx) -> bool {
+    ctx.dc_geometry.atomic_gen && !cfg!(target_arch = "x86_64")
+}
+
+/// Load guest memory at its host address. The guard checked the alignment an
+/// ordered access needs.
+fn emit_guest_load(ctx: &mut EmitCtx, size: MemSize, at: Value) -> Value {
+    let mem = MemFlagsData::trusted();
+    if orders_guest_memory(ctx) {
+        ctx.builder.ins().atomic_load(size.ir_type(), mem, at)
+    } else {
+        ctx.builder.ins().load(size.ir_type(), mem, at, ir::immediates::Offset32::new(0))
+    }
+}
+
+/// [`emit_guest_load`]'s store, of a value already of the access's width.
+fn emit_guest_store(ctx: &mut EmitCtx, value: Value, at: Value) {
+    let mem = MemFlagsData::trusted();
+    if orders_guest_memory(ctx) {
+        ctx.builder.ins().atomic_store(mem, value, at);
+    } else {
+        ctx.builder.ins().store(mem, value, at, ir::immediates::Offset32::new(0));
+    }
+}
+
 /// Fast/slow join for an inline store. On entry the builder sits in the fast
 /// block with `path.fast_data_ptr` live.
 fn emit_mem_write_split(
@@ -5283,8 +5309,7 @@ fn emit_mem_write_fast(ctx: &mut EmitCtx, value: Value, size: MemSize, path: &In
     } else {
         ctx.builder.ins().ireduce(size.ir_type(), value)
     };
-    ctx.builder.ins().store(mem, narrowed, path.fast_data_ptr,
-                            ir::immediates::Offset32::new(0));
+    emit_guest_store(ctx, narrowed, path.fast_data_ptr);
 
     // mark_l1d_dirty: one byte store into the tag we already located. Set
     // unconditionally rather than read-modify-write — it is idempotent, and a
@@ -11618,13 +11643,13 @@ fn emit_tnei(ctx: &mut EmitCtx) { emit_trap_ri(ctx, IntCC::NotEqual); }
 fn emit_nop(_ctx: &mut EmitCtx) {}
 
 /// SYNC: a full host fence on a multiprocessor, as the interpreter's
-/// `exec_sync`. Compiled loads and stores are plain host accesses: on
-/// AArch64 another CPU may see a CPU's stores in another order, and on
-/// every host, x86 included, a CPU's later load may pass its earlier store
+/// `exec_sync`. On an x86 host a CPU's later load may pass its earlier store
 /// to another address (Dekker-style handshakes, store a flag then read the
-/// peer's) unless SYNC fences them. `atomic_gen` is set when the machine
-/// has several CPUs (`MipsExecutor`'s geometry, or `IRIS_JIT_ATOMIC_GEN`),
-/// so one CPU pays nothing.
+/// peer's) unless SYNC fences them; elsewhere `emit_guest_load` and
+/// `emit_guest_store` keep that order already, but not with a block a device
+/// moves. `atomic_gen` is set when the machine has several CPUs
+/// (`MipsExecutor`'s geometry, or `IRIS_JIT_ATOMIC_GEN`), so one CPU pays
+/// nothing.
 fn emit_sync(ctx: &mut EmitCtx) {
     if ctx.dc_geometry.atomic_gen {
         ctx.builder.ins().fence();

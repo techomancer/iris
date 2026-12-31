@@ -313,9 +313,17 @@ models:
 
 DRAM is directly reachable by every device: DMA engines read and write guest
 memory without going through the CPU or taking a lock. That works because
-aligned 32- and 64-bit host accesses are atomic (though unordered), and the
-hardware synchronisation points (descriptor ownership bits, interrupts) are
-kept where the real hardware has them.
+aligned 32- and 64-bit host accesses are atomic, and the hardware
+synchronisation points (descriptor ownership bits, interrupts) are kept where
+the real hardware has them.
+
+Guest software also counts on the *order* of those accesses: an SGI machine's
+processors see each other's stores, and a device's, in the order they were
+made, with no `SYNC` between them. An ARM host keeps no such order for plain
+accesses, so the interpreter, the bus and the DMA engines go through
+`iris-mem/src/order.rs`: `ldar` and `stlr` on ARM, plain accesses on x86, whose
+own order is close enough. Do not read or write guest RAM through a raw
+pointer where another thread may be looking.
 
 ### The memory map
 
@@ -1550,10 +1558,11 @@ code into host code with Cranelift. The concepts:
   frame table publishes a slot after its claim, and inline stores bump generations
   atomically. Compiled code is freed an arena at a time, with no CPU stopped
   (next item), or all at once by an explicit flush, which parks every CPU
-  first (`jitv2_flush_from_here`). Compiled loads
-  and stores are plain host accesses, so on a multiprocessor a guest `SYNC`
-  compiles to a host fence on hosts that are not x86 (the interpreter's
-  `SYNC` does the same).
+  first (`jitv2_flush_from_here`). On a multiprocessor on an ARM host,
+  compiled loads and stores are ordered ones, as `order.rs`'s are
+  (`emit_guest_load`, `emit_guest_store`); with one CPU, and on x86, they are
+  plain. On a multiprocessor a guest `SYNC` compiles to a host fence (the
+  interpreter's `SYNC` does the same).
 - **Code lives in a ring of three arenas, and the oldest is retired without
   stopping anything** (`iris-cpu/src/jitv2/arena_ring.rs`, with a loom model).
   Nothing in an arena is freed singly: a recompile leaves the old function

@@ -5627,6 +5627,52 @@ mod tests {
         assert_eq!(CoreSnapshot::capture(&exec.core), interp);
     }
 
+    /// How many `ldar` and `stlr` of each width (1, 2, 4, 8 bytes) are in the
+    /// code for one guest load and one guest store of each.
+    #[cfg(target_arch = "aarch64")]
+    fn ordered_accesses(atomic_gen: bool) -> ([u32; 4], [u32; 4]) {
+        use crate::mips_isa::*;
+        let mut page = [0u32; ENTRIES_PER_PAGE];
+        let ops = [OP_LBU, OP_LH, OP_LW, OP_LD, OP_SB, OP_SH, OP_SW, OP_SD];
+        for (i, op) in ops.into_iter().enumerate() {
+            page[i] = make_i(op, 1, 2 + i as u32, 8 * i as u16);
+        }
+        page[ops.len()] = JIT_REGION_BOUNDARY_SENTINEL;
+        let mut analyzer = Analyzer::new();
+        let (walked, some) = analyzer.walk_bounded(&page, 0, 0x8000_1000, ops.len());
+        assert!(some);
+        let mut instrs = *walked;
+        let mut codegen = Codegen::new();
+        codegen.dc_geometry = crate::mips_cache_v2::JitDcGeometry {
+            supported: true, tagless: true, atomic_gen, ..crate::mips_cache_v2::JitDcGeometry::unsupported()
+        };
+        let code: JitFn = codegen.compile_region(&mut instrs, 0, true, false).expect("loads and stores compile");
+        let words = unsafe { std::slice::from_raw_parts(code as *const u32, codegen.last_code_size() as usize / 4) };
+        let (mut loads, mut stores) = ([0; 4], [0; 4]);
+        for w in words {
+            match w & 0x3FFF_FC00 {
+                0x08DF_FC00 => loads[(w >> 30) as usize] += 1,
+                0x089F_FC00 => stores[(w >> 30) as usize] += 1,
+                _ => {}
+            }
+        }
+        std::mem::forget(codegen);
+        (loads, stores)
+    }
+
+    /// The CPUs of an SGI multiprocessor see each other's plain loads and
+    /// stores in order. An ARM host does that only for ordered accesses. One
+    /// CPU's own stores each bump the page generation with a `stlr` anyway.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_multiprocessors_loads_and_stores_are_ordered_on_arm() {
+        let ((loads, stores), (one_cpu_loads, one_cpu_stores)) = (ordered_accesses(true), ordered_accesses(false));
+        // The interrupt checks between instructions are `ldar`s of 8 bytes too.
+        assert_eq!(std::array::from_fn(|i| loads[i] - one_cpu_loads[i]), [1; 4]);
+        assert_eq!(stores, [1; 4]);
+        assert_eq!((one_cpu_loads[..3].to_vec(), one_cpu_stores), (vec![0; 3], [0, 0, 0, 4]), "one CPU: only the generations");
+    }
+
     #[test]
     fn pref_is_a_true_noop_matches_interpreter() {
         let mut gpr = [0u64; 32];

@@ -10,6 +10,7 @@ use crate::traits::{BusRead64, BusDevice, Resettable, BUS_OK, BUS_BUSY, BUS_ERR,
 use crate::state_toml::{u32_slice_to_toml, u64_slice_to_toml, load_u32_slice, load_u64_slice, get_field, toml_bool, toml_u32, toml_u64, hex_u32, hex_u64};
 use crate::mips_exec::{DecodedInstr, ExecStatus, EXEC_COMPLETE, EXEC_RETRY, exec_exception_const, EXC_VCEI, EXC_VCED, EXC_IBE, FLAG_NOT_DECODED, FLAG_IMM_IS_NEXT, EXEC_CACHE_ERR};
 use crate::devlog::{event, LogModule};
+use crate::order;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::cell::{Cell, UnsafeCell};
@@ -316,9 +317,11 @@ pub struct JitDcGeometry {
     /// on this model and take no exception in kernel mode: compiled code runs
     /// them in place (`jitv2::cacheop`).
     pub cache_noops: u32,
-    /// Inline stores bump the page generation with an atomic add: other writers
-    /// are active, and a plain add landing after theirs would move the counter
-    /// backwards and let stale code publish.
+    /// The machine has several CPUs. Inline stores bump the page generation
+    /// with an atomic add: other writers are active, and a plain add landing
+    /// after theirs would move the counter backwards and let stale code
+    /// publish. Inline loads and stores keep the guest's order on a host that
+    /// would not (`jitv2::codegen`'s `orders_guest_memory`).
     pub atomic_gen: bool,
     /// The ppmem window's `window_shift`: its bitmap's region size, baked
     /// into the mapped test on every guest load and store.
@@ -1837,13 +1840,13 @@ impl<const IC_SIZE: usize, const IC_LINE: usize, const IC_WAYS: usize, const IC_
             let off = phys_addr as usize;
             unsafe {
                 if ACC == 8 {
-                    (*(base.add(off) as *const u64)).rotate_left(32)
+                    order::load(base.add(off) as *const u64).rotate_left(32)
                 } else if ACC == 4 {
-                    *(base.add(off) as *const u32) as u64
+                    order::load(base.add(off) as *const u32) as u64
                 } else if ACC == 2 {
-                    *((base as *const u16).add((off >> 1) ^ 1)) as u64
+                    order::load((base as *const u16).add((off >> 1) ^ 1)) as u64
                 } else {
-                    *base.add(off ^ 3) as u64
+                    order::load(base.add(off ^ 3)) as u64
                 }
             }
         } else {
@@ -1870,13 +1873,13 @@ impl<const IC_SIZE: usize, const IC_LINE: usize, const IC_WAYS: usize, const IC_
             let off = phys_addr as usize;
             unsafe {
                 if ACC == 8 {
-                    *(base.add(off) as *mut u64) = val.rotate_left(32);
+                    order::store(base.add(off) as *mut u64, val.rotate_left(32));
                 } else if ACC == 4 {
-                    *(base.add(off) as *mut u32) = val as u32;
+                    order::store(base.add(off) as *mut u32, val as u32);
                 } else if ACC == 2 {
-                    *((base as *mut u16).add((off >> 1) ^ 1)) = val as u16;
+                    order::store((base as *mut u16).add((off >> 1) ^ 1), val as u16);
                 } else {
-                    *base.add(off ^ 3) = val as u8;
+                    order::store(base.add(off ^ 3), val as u8);
                 }
             }
             // The store above went straight to RAM, skipping `BusDevice` — so

@@ -14,6 +14,7 @@ use iris_base::{devlog, exp, platform, traits};
 pub(crate) use iris_base::{dlog, dlog_dev};
 
 pub mod mem;
+pub mod order;
 pub mod ppmem;
 pub mod physical;
 pub mod memory_map;
