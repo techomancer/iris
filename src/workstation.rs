@@ -1045,6 +1045,7 @@ impl Device for SystemController {
             ("reset".to_string(),         "Reset all hardware to power-on state".to_string()),
             ("save".to_string(),          "save <name> — Save snapshot to saves/<name>/".to_string()),
             ("load".to_string(),          "load <name> — Load snapshot from saves/<name>/".to_string()),
+            ("video-source".to_string(),  "video-source [next | N | BACKEND] — List what the video input can show, or turn it to one while the guest runs".to_string()),
             #[cfg(all(feature = "jitv2", feature = "developer"))]
             ("jitcheck".to_string(), "jitcheck <n> [skip] — capture live state, run n instructions interpreter-only vs real JIT dispatch, reconverge past the first `skip` divergences and stop at the next one [DEV]".to_string()),
         ]
@@ -1077,6 +1078,7 @@ impl Device for SystemController {
                 }
                 Ok(())
             }
+            "video-source" => crate::video_switch::command(args, &mut *writer),
             "reset" => {
                 let _ = writeln!(writer, "Resetting machine...");
                 self.with_machine(|m| { m.reset(); Ok(()) })

@@ -3817,6 +3817,23 @@ impl MachineConfig {
         }
     }
 
+    /// The first `camera` entry, whether at the machine's own video input or a
+    /// video board's.
+    pub fn any_camera(&self) -> Option<&CameraDevice> {
+        self.devices.iter().find_map(|d| match &d.device {
+            DeviceModel::Camera(c) => Some(c),
+            _ => None,
+        })
+    }
+
+    /// The `camera` entry at the machine's own video input.
+    pub fn camera(&self) -> Option<CameraDevice> {
+        match self.port_device("video") {
+            Some(DeviceModel::Camera(c)) => Some(c.clone()),
+            _ => None,
+        }
+    }
+
     /// Plug `vino`'s source into the video input; `Off` unplugs it.
     pub fn set_vino(&mut self, vino: VinoConfig) {
         let backend = match vino.source {

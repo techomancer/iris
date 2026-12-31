@@ -31,7 +31,9 @@ pub mod toolbar {
     /// The disc menu: insert, change or eject, for each CD-ROM.
     pub const DISC: &str = "toolbar.disc";
     pub const CAPTURE: &str = "toolbar.capture";
-    /// What the sound input records, chosen while the machine runs (the Mac shell).
+    /// What the video input shows, chosen while the machine runs (the Mac shell).
+    pub const VIDEO_SOURCE: &str = "toolbar.video-source";
+    /// What the sound input records, likewise.
     pub const AUDIO_SOURCE: &str = "toolbar.audio-source";
     /// Not an item: the flexible space between the left and right groups.
     pub const GAP: &str = "toolbar.gap";
@@ -84,6 +86,8 @@ pub mod item {
     pub const DELETE_STATE: &str = "state.delete:";
     /// Followed by the disk's `[scsi.KEY]` key.
     pub const BROWSE_DISK: &str = "browse:";
+    /// Then the `backend` to turn the video input to.
+    pub const VIDEO_SOURCE: &str = "video-source:";
     /// Then what to turn the sound input to: `off`, `default` or a device.
     pub const AUDIO_SOURCE: &str = "audio-source:";
     /// Followed by the CD-ROM's `[scsi.KEY]` key.

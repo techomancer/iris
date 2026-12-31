@@ -103,6 +103,7 @@ accepted in every build but do nothing without the feature; `si`, the CPU's
 | `reset` | Reset all hardware to power-on state |
 | `save <name>` / `load <name>` | Save / load a snapshot under `saves/<name>/` (see [STORAGE.md](STORAGE.md#snapshots-and-rollback)) |
 | `testdev` | Bare-metal test device status (`cpu-tests/`, `bench/`) |
+| `video-source [next \| N \| BACKEND]` | List what the video input can show, `*` at what is on, or turn it to one while the guest runs. `BACKEND` is as in a `camera` entry; the one that is on opens again |
 
 The machine lifecycle is one value, and every surface reports it the same way:
 `idle` (not started; the monitor is not listening), `starting` (the monitor

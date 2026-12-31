@@ -1068,6 +1068,10 @@ impl MainWindow {
         // machine.
         if let Some(at) = layout.iter().position(|id| *id == ids::toolbar::SERIAL_CONSOLE) {
             layout.insert(at + 1, ids::toolbar::DISPLAY_SIZE);
+            // Only for a machine with a video input.
+            if app.config().any_camera().is_some() {
+                layout.insert(at, ids::toolbar::VIDEO_SOURCE);
+            }
             if app.config().records_audio() {
                 layout.insert(at, ids::toolbar::AUDIO_SOURCE);
             }
