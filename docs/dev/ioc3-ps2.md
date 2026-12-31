@@ -375,6 +375,12 @@ to answer what these drivers send them.
 | F3 sample rate, E8 resolution, E6 scaling | mouse | FA, FA | IRIX, PROM, Linux |
 | FE resend | both | the last byte again | IRIX on a frame error |
 
+A mouse that is sent a command drops the movement it had not sent yet, so
+its answer comes next. IRIX depends on this. The PROM's menus switch the
+mouse's reports on, and `check_port` reads past at most 18 bytes, six reports,
+before it decides that the port has no mouse; nothing looks again until the
+next boot.
+
 Scan code set 3 matters: IRIX, the PROM and Xsgi all run the keyboard in
 set 3 with per-key modes, so key releases are F0 followed by the set-3
 code, Caps Lock and Num Lock send make and break, and other keys follow

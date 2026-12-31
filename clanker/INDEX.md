@@ -210,6 +210,7 @@ Non-graphics devices: MC/MEMCFG and RAM banks, HPC3, VDMA, EEPROMs and NVRAM, PS
 | [memcfg-limit-is-not-the-bank-size.md](devices/memcfg-limit-is-not-the-bank-size.md) | rule | MEMCFG: `limit` is the slot, `addr_mask+1` is the mirror period — they differ |
 | [nvram-persistence.md](devices/nvram-persistence.md) | design | Battery-backed state on Stop |
 | [ip22-8042-translates-when-command-byte-bit-6-is-set.md](devices/ip22-8042-translates-when-command-byte-bit-6-is-set.md) | rule | Indy/Indigo2: the 8042 must translate set 2 to set 1 while command-byte bit 6 is on (NetBSD sysinst cursor keys, endless repeat, #765); direct-port hosts never translate |
+| [ps2-movement-before-attach-hides-the-mouse.md](devices/ps2-movement-before-attach-hides-the-mouse.md) | rule | IRIX looks for the mouse once, behind at most 18 bytes: a command to the mouse drops its queued movement, or moving it during the start leaves IRIX without a mouse |
 | [ps2-aux-mux-probe-and-status-bit.md](devices/ps2-aux-mux-probe-and-status-bit.md) | rule | PS/2 mouse not detected under Linux 3.2 guests (and keyboard sometimes flaky too) |
 | [vdma-gio-side-is-always-whole-qwords.md](devices/vdma-gio-side-is-always-whole-qwords.md) | rule | The GIO side of a VDMA transfer is always whole qwords — only memory is ragged |
 | [vdma-transfers-are-always-translated.md](devices/vdma-transfers-are-always-translated.md) | rule | VDMA image transfers are always address-translated |

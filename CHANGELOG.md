@@ -19,6 +19,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - With `jitv2`, IRIX no longer hangs with a busy CPU after an interrupt that ends while it is being handled; seen on the O2 when a video program quit.
 - Octane: IRIX no longer reports "RAD UST not incrementing" at some boots.
 - O2: IRIX's clock no longer stands still for up to 20 ms at a time while an OpenGL program waits for the graphics.
+- Octane, O2, Onyx2: moving the mouse while IRIX starts no longer leaves IRIX without a mouse until the next start.
 - With `jitv2`, IRIX switching between programs no longer keeps a host core busy recompiling the same code; seen on the O2.
 - O2: copying pictures between a window and a program (`glReadPixels`, `glDrawPixels`, X pixmaps) keeps the graphics engine busy for a small part of the time it did.
 - O2: SGI's RAD digital audio card (`rad`) in the PCI slot; IRIX's sound on its AES output is heard on the host.
