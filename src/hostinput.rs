@@ -786,7 +786,11 @@ mod tests {
             let first = hash();
             assert_eq!(first.len(), 64);
             assert_eq!(hash(), first, "an unchanged screen hashes the same");
-            display.screen().lock().rgba[crate::disp::FB_STRIDE + 1] ^= 0x01;
+            {
+                let mut screen = display.screen().lock();
+                let stride = screen.stride();
+                screen.rgba[stride + 1] ^= 0x01;
+            }
             assert_ne!(hash(), first, "one changed pixel changes it");
             assert_ne!(frame_hash(4, 2, &[0; 8]), frame_hash(2, 4, &[0; 8]), "the size is part of the hash");
         }).unwrap().join().unwrap();

@@ -25,9 +25,9 @@ const CURSOR_CLUT_BASE: usize = 0x1c00;
 const PD_RGB: u32 = 1;
 const PD_BLACKOUT: u32 = 3;
 
-/// Compose one 1280x1024 frame into `out` (stride `OUT_STRIDE`).
+/// Compose one 1280x1024 frame into `out` (rows of `stride`).
 /// `vram` rows are bottom-up; display row 0 is the top of the screen.
-pub fn compose(vram: &[u32], vc1: &Vc1, xmap: &[Xmap5; 5], dac: &[Bt457; 3], out: &mut [u32]) {
+pub fn compose(vram: &[u32], vc1: &Vc1, xmap: &[Xmap5; 5], dac: &[Bt457; 3], out: &mut [u32], stride: usize) {
     let cursor_on = vc1.cursor_visible();
     let (cur_x, cur_y) = vc1.cursor_pos();
 
@@ -39,7 +39,7 @@ pub fn compose(vram: &[u32], vc1: &Vc1, xmap: &[Xmap5; 5], dac: &[Bt457; 3], out
         let mut did = runs[0].1 as usize;
         let mut next_x = if nruns > 1 { runs[1].0 as usize } else { usize::MAX };
         let src_row = &vram[(FB_H - 1 - dy) * FB_W..(FB_H - dy) * FB_W];
-        let out_row = &mut out[dy * OUT_STRIDE..dy * OUT_STRIDE + FB_W];
+        let out_row = &mut out[dy * stride..dy * stride + FB_W];
         let cy = dy as i32 - cur_y;
         let cursor_row = cursor_on && (0..32).contains(&cy);
 
@@ -211,7 +211,7 @@ mod tests {
             vram[row * FB_W + x] = if (326..940).contains(&x) { 0x0030_2010 } else { 5 };
         }
         let mut out = vec![0u32; OUT_STRIDE * FB_H];
-        compose(&vram, &vc1, &xmap, &dac, &mut out);
+        compose(&vram, &vc1, &xmap, &dac, &mut out, OUT_STRIDE);
         assert_eq!(out[325], 0xff00_00ff, "DID 3: CLUT page 17 red");
         assert_eq!(out[326], 0xff30_2010, "DID 9: 24-bit RGB");
         assert_eq!(out[939], 0xff30_2010);

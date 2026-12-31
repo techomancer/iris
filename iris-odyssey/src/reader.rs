@@ -640,6 +640,14 @@ impl ScanoutReader {
         }
     }
 
+    /// The size of the scan-out's mode the front end last published, for
+    /// the display to fit its screen to before composing.
+    pub fn mode_size(&mut self) -> (u32, u32) {
+        let shared = self.shared();
+        self.sync(&shared);
+        (self.frame_width, self.frame_height)
+    }
+
     /// The retrace the refresh thread scheduled, if the mode has one.
     pub fn retrace(&mut self) {
         let shared = self.shared();

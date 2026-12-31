@@ -358,7 +358,7 @@ impl Gr2 {
 
         let r = self.regs();
         let mut out = vec![0u32; gr2comp::OUT_STRIDE * FB_H];
-        gr2comp::compose(&re.vram, &r.vc1, &r.xmap, &r.dac, &mut out);
+        gr2comp::compose(&re.vram, &r.vc1, &r.xmap, &r.dac, &mut out, gr2comp::OUT_STRIDE);
         let mut scr = Vec::with_capacity(FB_W * FB_H * 3);
         for y in 0..FB_H {
             for &p in &out[y * gr2comp::OUT_STRIDE..y * gr2comp::OUT_STRIDE + FB_W] {

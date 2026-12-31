@@ -831,6 +831,21 @@ tables, DID runs, XMAP and CMAP snapshots) lives in `Ng1Screen`
 (`iris-ng1/src/screen.rs`) behind the board's `display` lock; the refresh
 thread takes the head's screen lock first, then that one.
 
+The screen follows the board's resolution. Its buffers start at 2048 x 2048
+(`FB_STRIDE` x `FB_MAX_H`) and a head reports each mode it composes with
+`Screen::fit` or `Screen::set_size`, which grow `fb_rgb`, `rgba` and the
+overlay when the mode does not fit (up to `SCREEN_MAX`, 8192, per axis).
+They never shrink, so a board switching modes settles at once, and
+`Screen::layout` changes each time they grow. Everything that reads or
+writes the buffers uses `Screen::stride` for the row length: the
+renderers (the wgpu presenter grows its layers, the GL window remakes its
+textures), the taps, screenshots and the GUI's frame model. VPro and
+InfiniteReality grow their screens; Newport, GR2, IMPACT and the O2 never
+ask for more than 2048 wide, and Newport's overlay and IMPACT's frame code
+still write rows of 2048, asserted in debug builds. The status bar strip
+is `SCREEN_MAX` wide once and for all. A GPU frame carries its own size;
+`Renderer::present_gpu_frame` gets the overlay's stride with it.
+
 A head's overlay is a layer of its own. For each presented frame the
 refresh thread asks `Head::overlay` to draw into `Screen::overlay` (0xAABBGGRR
 with alpha, transparent where it shows nothing); the window blends it over
@@ -1414,7 +1429,7 @@ A new board takes the `Arc<MachineStatus>` in its constructor, answers
 `GfxDisplay` (`iris-display/src/gfx_display.rs`) is what the window, the CI socket, the
 monitor's `screen`/`ptr` commands and the VNC server see of a board, whichever
 board it is. The refresh thread leaves the composed guest frame in
-`screen().rgba` (stride 2048, `0xAABBGGRR`, no status bar) and bumps
+`screen().rgba` (rows of `Screen::stride`, `0xAABBGGRR`, no status bar) and bumps
 `screen().frame_seq` each time it rewrites it. GR2, the O2 and InfiniteReality
 compose on the CPU and do this every frame, as do IMPACT and VPro unless the
 window's renderer takes GPU frames (above). Newport composes inside the window's

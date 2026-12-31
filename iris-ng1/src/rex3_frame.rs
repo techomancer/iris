@@ -444,8 +444,9 @@ impl ResidentCompatibilityDisplay {
             return Err(ResidentError::InvalidState("resident scanout dimensions exceed the Newport planes"));
         }
         // The planes were read back: compose them here, as the CPU raster does.
-        crate::compositor::compose(&ng1.compositor_source(), &mut out.fb_rgb);
-        (out.width, out.height) = (ng1.width, ng1.height);
+        out.set_size(ng1.width, ng1.height);
+        let stride = out.stride();
+        crate::compositor::compose(&ng1.compositor_source(), &mut out.fb_rgb, stride);
         if want.readback {
             // Counts the frames read back for a reader.
             let bytes = (ng1.width * ng1.height * size_of::<u32>()) as u64;
@@ -539,13 +540,10 @@ impl ResidentDirectDisplay {
         rex.resident_frame.capture_delta(ResidentDisplayMode::DirectWgpu, before, after)?;
         result?;
         // A finished frame, as a board that composes on the CPU leaves it.
-        out.width = width;
-        out.height = height;
-        if out.fb_rgb.len() < FB_STRIDE * height {
-            out.fb_rgb.resize(FB_STRIDE * height, 0);
-        }
+        out.set_size(width, height);
+        let stride = out.stride();
         for y in 0..height {
-            let row = y * FB_STRIDE;
+            let row = y * stride;
             for (dst, &src) in out.fb_rgb[row..row + width]
                 .iter_mut().zip(&self.capture[y * width..(y + 1) * width])
             {

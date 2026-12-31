@@ -67,7 +67,7 @@ impl Windows {
             }
             "window" => {
                 let (x, y, w, h) = (number("x")?, number("y")?, number("width")?, number("height")?);
-                let edge = crate::disp::FB_STRIDE as i64;
+                let edge = crate::disp::SCREEN_MAX as i64;
                 if !(1..=edge).contains(&w) || !(1..=edge).contains(&h) || !(-2 * edge..=2 * edge).contains(&x) || !(-2 * edge..=2 * edge).contains(&y) {
                     return Err("not a size and place on the screen".into());
                 }

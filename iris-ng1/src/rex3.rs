@@ -3772,7 +3772,7 @@ impl Rex3 {
         #[cfg_attr(not(feature = "wgpu"), allow(unused_mut))]
         let mut display = self.display.lock();
         let (width, height) = (display.screen.width, display.screen.height);
-        (out.width, out.height) = (width, height);
+        out.set_size(width, height);
         #[cfg(feature = "wgpu")]
         if let Some(device) = &want.gpu {
             if width != 0 && height != 0 {
@@ -3783,7 +3783,8 @@ impl Rex3 {
         }
         let _ = want;
         crate::pf_scope!(crate::perfetto::events::REX3_COMPOSE);
-        super::compositor::compose(&display.screen.compositor_source_from(Some(&**fb_rgb), Some(&**fb_aux)), &mut out.fb_rgb);
+        let stride = out.stride();
+        super::compositor::compose(&display.screen.compositor_source_from(Some(&**fb_rgb), Some(&**fb_aux)), &mut out.fb_rgb, stride);
         crate::display::Composed::Frame
     }
 
@@ -3801,6 +3802,9 @@ impl Rex3 {
         if !overlay.active() {
             return false;
         }
+        // The overlay draws rows of 2048: a Newport screen never grows
+        // past the smallest layout (1280x1024 at most).
+        debug_assert_eq!(out.stride(), crate::disp::FB_STRIDE);
         overlay.render_into(&screen.overlay_source(), out.overlay_buffer());
         true
     }

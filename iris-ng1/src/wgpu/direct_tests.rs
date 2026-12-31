@@ -1405,7 +1405,7 @@ fn resident_frame_gpu_headless_screenshot_png_matches_cpu() {
                 assert_eq!(board.0.head.screen().lock().frame_seq, initial_seq + 1);
                 {
                     let screen = board.0.head.screen().lock();
-                    crate::disp::save_screenshot(path.0.to_str().unwrap(), &screen.rgba, screen.width, screen.height).unwrap();
+                    crate::disp::save_screenshot(path.0.to_str().unwrap(), &screen.rgba, screen.stride(), screen.width, screen.height).unwrap();
                 }
                 let expected = software_frame(&board.0, &rgb, &aux);
                 let deadline = Instant::now() + Duration::from_secs(10);

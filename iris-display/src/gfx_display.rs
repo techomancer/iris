@@ -24,7 +24,7 @@ pub trait GfxDisplay: Send + Sync {
     /// thread presents every frame through whatever is installed here.
     fn renderer_slot(&self) -> &Mutex<Option<Box<dyn Renderer>>>;
 
-    /// Last presented frame state. Screenshots read `rgba` (stride 2048).
+    /// Last presented frame state. Screenshots read `rgba` (rows of `Screen::stride`).
     fn screen(&self) -> &Mutex<Screen>;
 
     /// Ask the display thread to read the next frame back into `screen().rgba`.
@@ -192,7 +192,7 @@ pub fn copy_frame(display: &dyn GfxDisplay, out: &mut Vec<u32>) -> Option<(usize
     out.clear();
     out.reserve(w * h);
     for y in 0..h {
-        let row = y * crate::disp::FB_STRIDE;
+        let row = y * screen.stride();
         out.extend_from_slice(&screen.rgba[row..row + w]);
     }
     Some((w, h, screen.frame_seq))

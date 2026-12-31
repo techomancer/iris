@@ -45,26 +45,35 @@ struct GlState {
     vao:        glow::VertexArray,
     main_vbo:   glow::Buffer,
     status_vbo: glow::Buffer,
-    /// The status bar's texture, made on first use.
-    bar_tex:    Option<glow::Texture>,
+    /// The status bar's texture and its width, made on first use and made
+    /// again when the frame's texture widens.
+    bar_tex:    Option<(glow::Texture, usize)>,
 }
 
 /// Upload a drawn status bar strip (`crate::status::StatusBar`) to `tex`,
-/// making it on first use, and return it.
-unsafe fn upload_bar(gl: &glow::Context, tex: &mut Option<glow::Texture>, bar: &[u32], width: usize) -> glow::Texture {
-    let t = *tex.get_or_insert_with(|| {
+/// `tex_w` pixels wide (the frame texture's width, so both quads share
+/// their texture coordinates), making it when it is missing or narrower,
+/// and return it.
+unsafe fn upload_bar(gl: &glow::Context, tex: &mut Option<(glow::Texture, usize)>, bar: &[u32], width: usize, tex_w: usize) -> glow::Texture {
+    if let Some((t, w)) = *tex {
+        if w != tex_w {
+            gl.delete_texture(t);
+            *tex = None;
+        }
+    }
+    let (t, _) = *tex.get_or_insert_with(|| {
         let t = gl.create_texture().unwrap();
         gl.bind_texture(glow::TEXTURE_2D, Some(t));
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
         gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA as i32,
-            STRIP_STRIDE as i32, STATUS_BAR_HEIGHT as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
-        t
+            tex_w as i32, STATUS_BAR_HEIGHT as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+        (t, tex_w)
     });
     gl.bind_texture(glow::TEXTURE_2D, Some(t));
     gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, STRIP_STRIDE as i32);
     let bytes = std::slice::from_raw_parts(bar.as_ptr() as *const u8, bar.len() * 4);
-    gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, width.min(STRIP_STRIDE) as i32, STATUS_BAR_HEIGHT as i32,
+    gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, width.min(tex_w) as i32, STATUS_BAR_HEIGHT as i32,
         glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(bytes)));
     gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
     t
@@ -111,10 +120,13 @@ enum ResizeRequest {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum GlTier { Core32, Legacy }
 
-/// The GL window's copy of the board's finished frame: a 2048 x FB_MAX_H
-/// RGBA texture, uploaded from `Screen::fb_rgb` when the picture changed.
+/// The GL window's copy of the board's finished frame: an RGBA texture the
+/// size of the screen's buffers, uploaded from `Screen::fb_rgb` when the
+/// picture changed and made again when the buffers grow.
 struct FrameTexture {
     tex: Option<glow::Texture>,
+    /// The texture's size: the screen's stride and rows when it was made.
+    dims: (usize, usize),
     /// The texture holds the picture of this size.
     current: Option<(usize, usize)>,
     /// The last upload changed the picture.
@@ -123,18 +135,23 @@ struct FrameTexture {
 
 impl FrameTexture {
     fn new() -> Self {
-        Self { tex: None, current: None, changed: true }
+        Self { tex: None, dims: (0, 0), current: None, changed: true }
     }
 
     /// The texture holding `screen`'s picture, uploaded unless the screen
     /// says the picture did not change and the texture holds it already.
     unsafe fn upload(&mut self, screen: &Screen, gl: &glow::Context) -> glow::Texture {
-        self.upload_words(&screen.fb_rgb, screen.width, screen.height, screen.status_bar_only, gl)
+        self.upload_words(&screen.fb_rgb, (screen.stride(), screen.rows()), screen.width, screen.height, screen.status_bar_only, gl)
     }
 
-    /// The texture holding `pixels` (rows of `FB_STRIDE`, 0xAABBGGRR),
-    /// uploaded unless `unchanged` and the texture holds that size already.
-    unsafe fn upload_words(&mut self, pixels: &[u32], width: usize, height: usize, unchanged: bool, gl: &glow::Context) -> glow::Texture {
+    /// The texture holding `pixels` (rows of `dims.0` of `dims.1`,
+    /// 0xAABBGGRR), uploaded unless `unchanged` and the texture holds that
+    /// size already. A texture of other dimensions is made again.
+    unsafe fn upload_words(&mut self, pixels: &[u32], dims: (usize, usize), width: usize, height: usize, unchanged: bool, gl: &glow::Context) -> glow::Texture {
+        if self.dims != dims {
+            self.destroy(gl);
+            self.dims = dims;
+        }
         if let Some(tex) = self.tex {
             if unchanged && self.current == Some((width, height)) {
                 self.changed = false;
@@ -147,12 +164,12 @@ impl FrameTexture {
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
             gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA as i32,
-                2048, crate::disp::FB_MAX_H as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+                dims.0 as i32, dims.1 as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
             t
         });
         crate::pf_scope!(crate::perfetto::events::DISPLAY_UPLOAD, width * height * 4);
         gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-        gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, crate::disp::FB_STRIDE as i32);
+        gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, dims.0 as i32);
         let bytes = std::slice::from_raw_parts(pixels.as_ptr() as *const u8, pixels.len() * 4);
         gl.tex_sub_image_2d(
             glow::TEXTURE_2D, 0, 0, 0, width as i32, height as i32,
@@ -218,6 +235,8 @@ struct GlRenderer {
     current_h:     usize,
     current_win_w: usize,
     current_win_h: usize,
+    /// The frame texture's size the quads were computed for.
+    current_dims:  (usize, usize),
     // The main picture texture's mip chain reflects the content the
     // texture holds now. A chain is only wanted when the window shows the
     // picture smaller than the guest drew it; until then it is built when
@@ -611,9 +630,11 @@ impl Renderer for GlRenderer {
             return;
         }
 
-        let width  = screen.width;
-        let height = screen.height;
+        let width  = screen.width.min(screen.stride());
+        let height = screen.height.min(screen.rows());
         if width == 0 || height == 0 { return; }
+        // The frame texture is the size of the screen's buffers.
+        let dims = (screen.stride(), screen.rows());
 
         let state = self.state.as_mut().unwrap();
         let gl    = &state.gl;
@@ -661,23 +682,26 @@ impl Renderer for GlRenderer {
         // Recompute quads when anything changes.
         if width != self.current_w || height != self.current_h
             || win_w != self.current_win_w || win_h != self.current_win_h
+            || dims != self.current_dims
         {
+            self.current_dims  = dims;
             self.current_w     = width;
             self.current_h     = height;
             self.current_win_w = win_w;
             self.current_win_h = win_h;
             // Publish the display resolution for the event thread's aspect lock.
             *self.display_res.lock() = (width as u32, height as u32);
-            // UV coords into the 2048×FB_MAX_H output texture
-            let max_u      = width  as f32 / 2048.0;
-            let max_v_main = height as f32 / crate::disp::FB_MAX_H as f32;
+            // UV coords into the output texture, the size of the buffers.
+            let max_u      = width  as f32 / dims.0 as f32;
+            let max_v_main = height as f32 / dims.1 as f32;
             unsafe {
                 // Main display quad (letterboxed).
                 Self::upload_quad(gl, state.main_vbo,
                     qx0, qy0, qx1, qy1,
                     0.0, 0.0, max_u, max_v_main);
                 // Status bar: same x extent as letterboxed display, scaled height, bottom of window.
-                // Texture is 2048×STATUS_BAR_HEIGHT, so v goes 0..1.
+                // Texture is as wide as the frame's and STATUS_BAR_HEIGHT
+                // tall, so u ends where the frame's does and v goes 0..1.
                 Self::upload_quad(gl, state.status_vbo,
                     qx0, qy1, qx1, qy1 + sb_h_px,
                     0.0, 0.0, max_u, 1.0);
@@ -722,7 +746,7 @@ impl Renderer for GlRenderer {
 
             // ── Pass 2: the head's overlay, alpha-blended ────────────────────
             if let Some(overlay) = screen.overlay() {
-                let ov_tex = self.overlay.upload_words(overlay, width, height, false, gl);
+                let ov_tex = self.overlay.upload_words(overlay, dims, width, height, false, gl);
                 gl.enable(glow::BLEND);
                 gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
                 if use_integer {
@@ -738,7 +762,7 @@ impl Renderer for GlRenderer {
 
             // ── Pass 3: status bar ───────────────────────────────────────────
             gl.scissor(0, 0, win_w_i, win_h_i);
-            let sb_tex = upload_bar(gl, &mut state.bar_tex, bar, width);
+            let sb_tex = upload_bar(gl, &mut state.bar_tex, bar, width, dims.0);
             Self::draw_tex_fallback(gl, state, state.status_vbo, sb_tex, win_w_f, win_h_f,
                 minify, minify);
 
@@ -766,7 +790,7 @@ impl Renderer for GlRenderer {
         if let Some(state) = self.state.take() {
             self.frame.destroy(&state.gl);
             self.overlay.destroy(&state.gl);
-            if let Some(t) = state.bar_tex {
+            if let Some((t, _)) = state.bar_tex {
                 unsafe { state.gl.delete_texture(t); }
             }
             // Hand the context back to `not_current_context` so the next
@@ -795,6 +819,7 @@ impl Renderer for GlRenderer {
         self.current_h     = 0;
         self.current_win_w = 0;
         self.current_win_h = 0;
+        self.current_dims  = (0, 0);
         // The compositor's texture is gone with the context.
         self.main_mip_current = false;
     }
@@ -851,8 +876,9 @@ impl Renderer for WgpuRenderer {
             return;
         }
         self.prepare(width as u32, height as u32);
-        let frame = crate::wgpu::Frame::Cpu { rgba: &screen.fb_rgb, stride: crate::disp::FB_STRIDE, width: width as u32, height: height as u32 };
-        let r = self.presenter.present(frame, screen.overlay(), bar, crate::disp::FB_STRIDE, screen.status_bar_only);
+        let stride = screen.stride();
+        let frame = crate::wgpu::Frame::Cpu { rgba: &screen.fb_rgb, stride, width: width as u32, height: height as u32 };
+        let r = self.presenter.present(frame, screen.overlay(), bar, stride, screen.status_bar_only);
         self.report(r);
     }
 
@@ -872,12 +898,12 @@ impl Renderer for WgpuRenderer {
         Some(Arc::clone(self.presenter.gpu()))
     }
 
-    fn present_gpu_frame(&mut self, frame: &wgpu::Buffer, width: u32, height: u32, overlay: Option<&[u32]>, bar: &[u32], unchanged: bool) {
+    fn present_gpu_frame(&mut self, frame: &wgpu::Buffer, width: u32, height: u32, overlay: Option<&[u32]>, stride: usize, bar: &[u32], unchanged: bool) {
         if width == 0 || height == 0 {
             return;
         }
         self.prepare(width, height);
-        let r = self.presenter.present(crate::wgpu::Frame::Gpu { buffer: frame, width, height }, overlay, bar, crate::disp::FB_STRIDE, unchanged);
+        let r = self.presenter.present(crate::wgpu::Frame::Gpu { buffer: frame, width, height }, overlay, bar, stride, unchanged);
         self.report(r);
     }
 
@@ -1120,6 +1146,7 @@ impl Ui {
             current_h:     0,
             current_win_w: 0,
             current_win_h: 0,
+            current_dims:  (0, 0),
             main_mip_current: false,
         };
 

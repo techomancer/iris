@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 
 use crate::traits::CyclesPtr;
 use iris_display::display::Renderer;
-use crate::disp::{Screen, FB_STRIDE};
+use crate::disp::Screen;
 use iris_display::display::{Composed, Head, HeadHandle, Want};
 
 /// The window the board shows the guest: what `GfxDisplay` hands out.
@@ -79,8 +79,7 @@ impl Display {
         if want.gpu_is(shared.gpu_scanout.get().map(|s| s.lock().gpu()).as_ref()) {
             if let Some((frame, width, height)) = reader.update_on_gpu() {
                 crate::pf_end!(crate::perfetto::events::ODSY_FRAME_PLANES);
-                screen.width = (width as usize).min(FB_STRIDE);
-                screen.height = height as usize;
+                screen.set_size(width as usize, height as usize);
                 return Composed::Gpu { frame, width, height };
             }
         }
@@ -96,7 +95,12 @@ impl Display {
             self.verify.lock().before(screen);
         }
         reader.force = verify;
-        let composed = reader.update_to(Some((&mut screen.fb_rgb, FB_STRIDE)));
+        // The screen follows the scan-out's mode: grown before the reader
+        // composes into it at its stride.
+        let (mode_w, mode_h) = reader.mode_size();
+        screen.fit(mode_w as usize, mode_h as usize);
+        let stride = screen.stride();
+        let composed = reader.update_to(Some((&mut screen.fb_rgb, stride)));
         if shared.gpu_fault.is_set() {
             return Composed::NotReady;
         }
@@ -108,14 +112,14 @@ impl Display {
         if width == 0 || height == 0 {
             return Composed::Unchanged;
         }
-        let (w, h) = (width.min(FB_STRIDE), height.min(screen.fb_rgb.len() / FB_STRIDE));
+        let (w, h) = (width.min(stride), height.min(screen.rows()));
         match composed {
             super::reader::Composed::No => return Composed::Unchanged,
             super::reader::Composed::InTarget => {}
             super::reader::Composed::InFrame => {
                 // 0x00RRGGBB to opaque 0xAABBGGRR: a byte swap with alpha set.
                 for (y, src) in reader.frame[..width * height].chunks_exact(width).enumerate().take(h) {
-                    let at = y * FB_STRIDE;
+                    let at = y * stride;
                     for (d, &rgb) in screen.fb_rgb[at..at + w].iter_mut().zip(&src[..w]) {
                         *d = super::frame::to_screen(rgb);
                     }

@@ -61,6 +61,49 @@ struct Layer {
     last: Quad,
 }
 
+/// What every layer's bind groups are made from, kept so a layer can be
+/// made again larger when a bigger frame arrives.
+struct Layers {
+    layout: wgpu::BindGroupLayout,
+    nearest: wgpu::Sampler,
+    linear: wgpu::Sampler,
+}
+
+impl Layers {
+    fn make(&self, gpu: &Gpu, label: &str, w: u32, h: u32, storage: bool) -> Layer {
+        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        if storage {
+            // COPY_SRC for `picture`.
+            usage |= wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
+        }
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let uniform = gpu.buffer(label, size_of::<Quad>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let group = |s: &wgpu::Sampler| {
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(s) },
+                    wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
+                ],
+            })
+        };
+        let (n, l) = (group(&self.nearest), group(&self.linear));
+        Layer { texture, uniform, nearest: n, linear: l, width: w, height: h, last: Quad::default() }
+    }
+}
+
 /// A window a surface can be made for again and again.
 pub type Window = Arc<dyn wgpu::DisplayAndWindowHandle>;
 
@@ -85,6 +128,7 @@ pub struct Presenter {
     frame: Layer,
     overlay: Layer,
     status: Layer,
+    layers: Layers,
     unpack: wgpu::ComputePipeline,
     unpack_layout: wgpu::BindGroupLayout,
     unpack_size: wgpu::Buffer,
@@ -210,38 +254,8 @@ impl Presenter {
             })
         };
         let (nearest, linear) = (sampler(wgpu::FilterMode::Nearest), sampler(wgpu::FilterMode::Linear));
-        let make_layer = |label: &str, w: u32, h: u32, storage: bool| {
-            let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-            if storage {
-                // COPY_SRC for `picture`.
-                usage |= wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
-            }
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&Default::default());
-            let uniform = gpu.buffer(label, size_of::<Quad>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
-            let group = |s: &wgpu::Sampler| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(label),
-                    layout: &layout,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(s) },
-                        wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
-                    ],
-                })
-            };
-            let (n, l) = (group(&nearest), group(&linear));
-            Layer { texture, uniform, nearest: n, linear: l, width: w, height: h, last: Quad::default() }
-        };
+        let layers = Layers { layout, nearest, linear };
+        let make_layer = |label: &str, w: u32, h: u32, storage: bool| layers.make(gpu, label, w, h, storage);
         let frame = make_layer("present frame", frame_w, frame_h, true);
         let overlay = make_layer("present overlay", frame_w, frame_h, false);
         let status = make_layer("present status bar", status_w, status_rows.max(1), false);
@@ -289,6 +303,7 @@ impl Presenter {
             frame,
             overlay,
             status,
+            layers,
             unpack,
             unpack_layout,
             unpack_size,
@@ -397,6 +412,24 @@ impl Presenter {
         }
     }
 
+    /// Make the layers hold a `width` x `height` frame: the frame and
+    /// overlay layers, and the status bar as wide. They grow and never
+    /// shrink, as the boards' screens do; growing drops the picture held.
+    fn fit(&mut self, width: u32, height: u32) {
+        if width <= self.frame.width && height <= self.frame.height {
+            return;
+        }
+        let (w, h) = (width.max(self.frame.width), height.max(self.frame.height));
+        self.frame = self.layers.make(&self.gpu, "present frame", w, h, true);
+        self.overlay = self.layers.make(&self.gpu, "present overlay", w, h, false);
+        if w > self.status.width {
+            self.status = self.layers.make(&self.gpu, "present status bar", w, self.status_rows.max(1), false);
+        }
+        // Bound to the old frame texture.
+        self.unpack_group = None;
+        self.shown = None;
+    }
+
     /// Words of 0xAABBGGRR, rows of `stride`, into `layer` at the top left.
     fn upload(&self, layer: &Layer, rgba: &[u32], stride: usize, width: u32, height: u32) {
         let (w, h) = (width.min(layer.width), height.min(layer.height));
@@ -407,8 +440,9 @@ impl Presenter {
     }
 
     /// Draw `frame` letterboxed, `overlay` (0xAABBGGRR, stride `stride`)
-    /// over it when given, and `status` (stride `stride`, `status_rows`
-    /// rows) under it, and present. A frame the surface cannot take now
+    /// over it when given, and `status` (stride `STRIP_STRIDE`,
+    /// `status_rows` rows) under it, and present. A frame larger than the
+    /// layers hold grows them. A frame the surface cannot take now
     /// (hidden, minimised, being resized) is kept for the next draw.
     /// `unchanged` says the picture layers already hold is this frame
     /// (the caller's status-bar-only present): the frame is not taken in
@@ -417,8 +451,11 @@ impl Presenter {
     /// the layers do not hold is taken in all the same.
     pub fn present(&mut self, frame: Frame<'_>, overlay: Option<&[u32]>, status: &[u32], stride: usize, unchanged: bool) -> Result<(), String> {
         let (fw, fh) = match frame {
-            Frame::Cpu { width, height, .. } | Frame::Gpu { width, height, .. } => (width.min(self.frame.width), height.min(self.frame.height)),
+            Frame::Cpu { width, height, .. } | Frame::Gpu { width, height, .. } => (width, height),
         };
+        let max = crate::disp::SCREEN_MAX as u32;
+        self.fit(fw.min(max), fh.min(max));
+        let (fw, fh) = (fw.min(self.frame.width), fh.min(self.frame.height));
         if fw == 0 || fh == 0 {
             return Ok(());
         }
@@ -471,7 +508,7 @@ impl Presenter {
         if let Some(o) = overlay {
             self.upload(&self.overlay, o, stride, fw, fh);
         }
-        self.upload(&self.status, status, stride, fw, self.status_rows);
+        self.upload(&self.status, status, crate::status::STRIP_STRIDE, fw, self.status_rows);
         self.shown = Some((fw, fh, overlay.is_some()));
         match target {
             Some(target) => self.draw(target, enc),
@@ -697,6 +734,27 @@ mod tests {
         let (pw, ph, bytes) = p.picture().unwrap().unwrap();
         assert_eq!((pw, ph, bytes.len()), (67, 5, w * h * 4));
         assert_eq!(bytes[(4 * w + 66) * 4..], [66, 4, 0, 255]);
+    }
+
+    /// A frame larger than the layers were made for grows them, and is
+    /// taken in whole: a board whose screen grew is shown at its full size.
+    #[test]
+    fn a_larger_frame_grows_the_layers() {
+        let Some(gpu) = test_gpu::gpu() else { return };
+        let mut p = Presenter::windowless(&gpu, (64, 32), (64, 1)).unwrap();
+        let (w, h, stride) = (300usize, 40usize, 320usize);
+        let mut rgba = vec![0u32; stride * h];
+        for y in 0..h {
+            for x in 0..w {
+                rgba[y * stride + x] = 0xFF00_0000 | (y as u32) << 8 | (x as u32 & 0xFF);
+            }
+        }
+        let bar = vec![0xFF20_2020u32; crate::status::STRIP_STRIDE];
+        p.present(Frame::Cpu { rgba: &rgba, stride, width: w as u32, height: h as u32 }, None, &bar, stride, false).unwrap();
+        assert_eq!(p.frame_size(), Some((300, 40)));
+        let (pw, ph, bytes) = p.picture().unwrap().unwrap();
+        assert_eq!((pw, ph), (300, 40));
+        assert_eq!(bytes[(39 * w + 299) * 4..(39 * w + 299) * 4 + 4], [299u32 as u8, 39, 0, 255]);
     }
 
     /// An unchanged present (the heartbeat) does not take the frame in
