@@ -33,6 +33,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - ARM hosts: on machines with several processors, programs that share memory between them no longer misread or lose something now and then.
 - VPro: small zoomed `glDrawPixels` pictures in RGB or ABGR no longer show the picture drawn before them.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
+- With `idle-pause`, sound on a machine with several processors, such as a dual Octane, no longer breaks up into a grinding noise after some boots.
 - With `idle-pause`, a one-processor machine no longer crawls for a minute or more at "The system is coming up" or while shutting down.
 - macOS: virtual cameras that give only BGRA pictures work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
 - macOS: a VPro machine keeps its frame rate better beside other busy programs.

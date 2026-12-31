@@ -62,6 +62,12 @@ pub const CAUSE_IP7: u32 = 1 << 15;            // Timer interrupt (IP7)
 /// line, and writing Compare clears it again (`write_cp0`).
 pub const EXT_INT_MASK: u32 = CAUSE_IP7 | CAUSE_IP6 | CAUSE_IP5 | CAUSE_IP4 | CAUSE_IP3 | CAUSE_IP2;
 
+/// Ticks of the CP0 timer closer together than this on one CPU are not the
+/// scheduling clock (IRIX's runs at 100 Hz, the IP35 kernel's at about 77)
+/// but a fast timer. IRIX hangs periodic kernel threads on one, whatever
+/// CPU's run queue they are on: the sound layer's is due every millisecond.
+const FAST_TICK: std::time::Duration = std::time::Duration::from_millis(8);
+
 /// Moved to `traits` with `CyclesPtr`.
 pub use crate::traits::DEFAULT_COUNT_HZ;
 
@@ -918,6 +924,13 @@ pub struct MipsCore {
     /// multiprocessor that handler may have queued work for the other CPUs,
     /// so parking again wakes them to poll (`idle_park::IdleParkState::park`).
     pub irqs_taken: u64,
+    /// The lines of the interrupts whose handlers may have made work for the
+    /// other CPUs of a multiprocessor ([`MipsCore::note_interrupt`]) and
+    /// which have not told them yet: they do when they are done
+    /// (`idle_park::status_changed`).
+    pub irq_lines_untold: u32,
+    /// When this CPU last took the CP0 timer's tick alone.
+    last_tick: Option<std::time::Instant>,
     /// The last CP0 Count value handed to the guest by an MFC0 read of reg 9.
     /// A guest programs its next deadline relative to this value, so it is
     /// the reference that separates a deliberate ack (`write_c0_compare(
@@ -1416,6 +1429,8 @@ impl MipsCore {
             #[cfg(feature = "ci_clock")]
             count_fire_cycle: u64::MAX,
             irqs_taken: 0,
+            irq_lines_untold: 0,
+            last_tick: None,
             count_last_guest_read: 0,
             count_write_samples: false,
             ip7_seq: 0,
@@ -1502,6 +1517,7 @@ impl MipsCore {
     }
 
     fn reset_registers(&mut self, soft: bool) {
+        self.irq_lines_untold = 0;
         if !soft {
             self.hot.cycles = 0;
             // Parked time is part of `cycles`; keep it so, or `retired()`
@@ -2309,6 +2325,26 @@ impl MipsCore {
             PrivilegeMode::Supervisor => (self.cp0_status & STATUS_SX) != 0,
             PrivilegeMode::User => (self.cp0_status & STATUS_UX) != 0,
         }
+    }
+
+    /// The CPU takes an interrupt for `lines`. Remember it for the idle
+    /// parker if its handler may make work for another CPU: any but the
+    /// scheduling clock's, which is the CP0 timer's (IP7) alone.
+    pub fn note_interrupt(&mut self, lines: u32) {
+        if lines != CAUSE_IP7 {
+            self.irqs_taken = self.irqs_taken.wrapping_add(1);
+        }
+        if !self.smp {
+            return;
+        }
+        if lines == CAUSE_IP7 {
+            let now = std::time::Instant::now();
+            let last = self.last_tick.replace(now);
+            if !last.is_some_and(|t| now.duration_since(t) < FAST_TICK) {
+                return;
+            }
+        }
+        self.irq_lines_untold |= lines;
     }
 
     /// Check if interrupts are enabled

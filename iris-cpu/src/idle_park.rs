@@ -190,6 +190,30 @@ fn kick_peers(core: &MipsCore) {
     }
 }
 
+/// Status has changed, and this CPU has taken an interrupt whose work the
+/// others have not been told of. If it could take that interrupt again, its
+/// handler is done: have them look for work now. This CPU may not park for a
+/// long time (it returns to a program), and a parked CPU counts it as idle
+/// until it has run a full window of other work, so that one slept on to its
+/// own clock tick: IRIX's sound thread, woken every millisecond, ran every
+/// ten, and the card played its 10.7 ms ring over and over.
+///
+/// A handler ends with an `ERET`, or, when it interrupted the idle loop, with
+/// a write to Status: IRIX does not go back into that loop but starts it
+/// again, and that opens with `spl0`.
+#[cold]
+#[inline(never)]
+pub fn status_changed(core: &mut MipsCore) {
+    let done = core.irq_lines_untold & core.cp0_status;
+    // None yet: an exception inside the handler (a TLB refill) returned, or
+    // the handler moved its own level.
+    if done == 0 || !core.interrupts_enabled() {
+        return;
+    }
+    core.irq_lines_untold &= !done;
+    kick_peers(core);
+}
+
 /// Detects kernel idle loops from a per-instruction PC sample ring.
 ///
 /// The previous detector hashed PC + GPRs at each 1000-instruction batch and
@@ -834,6 +858,8 @@ impl IdleParkState {
         // tick does not count (`irqs_taken`): on IP35 every CPU takes it, so
         // each polls on its own tick anyway, and what a tick wakes is due
         // only to the tick. Kicking on it tripled the parks of an idle Tezro.
+        // (`status_changed` told them as the handler ended; this is for what
+        // a thread the handler woke on this CPU has done since.)
         if core.smp && (core.irqs_taken != self.irqs_at_park || self.batches_since_park >= KICK_AFTER_BATCHES) {
             kick_peers(core);
         }
@@ -1752,30 +1778,39 @@ mod wake_tests {
     /// either, and a kick from another CPU ends it at once.
     #[test]
     fn an_all_idle_multiprocessor_park_sleeps_until_kicked() {
-        let (mut c0, c1) = smp_pair();
-        let running = AtomicBool::new(true);
-        let kicks = c0.parking.stats.wake_kick.load(Ordering::Relaxed);
-        let pk = c0.parking.clone();
-        let kicker = std::thread::spawn(move || {
+        // The slice bounds the park too: on a host that is slow to wake the
+        // kicker, it may be up first. That says nothing, so try again.
+        let slice = Duration::from_nanos(all_idle_slice_ns());
+        for attempt in 0.. {
+            let (mut c0, c1) = smp_pair();
+            let running = AtomicBool::new(true);
+            let kicks = c0.parking.stats.wake_kick.load(Ordering::Relaxed);
+            let pk = c0.parking.clone();
+            let kicker = std::thread::spawn(move || {
+                let t0 = Instant::now();
+                while !pk.any_parked() && t0.elapsed() < Duration::from_secs(2) {
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(Duration::from_millis(2));
+                pk.wake();
+                std::thread::sleep(Duration::from_millis(2));
+                let at = Instant::now();
+                kick_peers(&c1);
+                at
+            });
             let t0 = Instant::now();
-            while !pk.any_parked() && t0.elapsed() < Duration::from_secs(2) {
-                std::thread::yield_now();
+            IdleParkState::ready().park(&mut c0, &running);
+            let returned = Instant::now();
+            let kicked_at = kicker.join().unwrap();
+            if attempt < 50 && returned - t0 >= slice {
+                continue;
             }
-            std::thread::sleep(Duration::from_millis(2));
-            pk.wake();
-            std::thread::sleep(Duration::from_millis(2));
-            let at = Instant::now();
-            kick_peers(&c1);
-            at
-        });
-        let t0 = Instant::now();
-        IdleParkState::ready().park(&mut c0, &running);
-        let returned = Instant::now();
-        let kicked_at = kicker.join().unwrap();
-        assert!(returned >= kicked_at, "the park ended {:?} before the kick", kicked_at - returned);
-        assert!(returned - t0 >= Duration::from_millis(4), "the park ended after {:?}", returned - t0);
-        assert!(returned - kicked_at < Duration::from_millis(5), "the kick took {:?}", returned - kicked_at);
-        assert!(c0.parking.stats.wake_kick.load(Ordering::Relaxed) > kicks);
+            assert!(returned >= kicked_at, "the park ended {:?} before the kick", kicked_at - returned);
+            assert!(returned - t0 >= Duration::from_millis(4), "the park ended after {:?}", returned - t0);
+            assert!(returned - kicked_at < Duration::from_millis(5), "the kick took {:?}", returned - kicked_at);
+            assert!(c0.parking.stats.wake_kick.load(Ordering::Relaxed) > kicks);
+            break;
+        }
     }
 
     /// A park that follows an interrupt handler kicks the other CPUs; one
