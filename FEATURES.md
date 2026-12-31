@@ -52,7 +52,7 @@ Select with `cargo build --release --features <comma-separated-list>`; add
 | `jitv2_lockstep` | Per-dispatch JIT/interpreter verifier for ALU/load-store/CP1; branch/jump verification incomplete. | `jitv2`, `developer` |
 | `jitv2_smc_check` | Report writes to the executing code page; disable inline memory to observe all stores. | `jitv2` |
 | `pcap` | Raw Ethernet bridge backend; needs host capture library/driver and capture permissions. | `dep:pcap` |
-| `hostcall` | Private user-mode guest syscall services 3000–3009; IRIX handles other calls. | `dep:iris-hostcall` |
+| `hostcall` | Private user-mode guest syscall services 3000–3009; IRIX handles other calls. 3001 gives a program the picture at the video input in whole frames of up to 2048x2048, and publishes its own picture through Syphon ([docs/o2-ip32.md](docs/o2-ip32.md#more-than-broadcast-resolution)). | `dep:iris-hostcall` |
 | `hostgl` | Guest replacement-libGL command replay; macOS (CGL) and Linux (EGL) backends. | `hostcall`, `dep:iris-hostgl` |
 | `syphon` | macOS: another application's picture at a video input, and the screen and windows of any machine with graphics for others, through Syphon. On other hosts a configuration that asks for it is refused. | `dep:iris-syphon` |
 | `lineedit` | Terminal console line editing (history, Ctrl-R, cursor keys, Tab completion of command names) when stdin is a terminal. Default on; `--no-default-features` drops rustyline. | `dep:rustyline` |

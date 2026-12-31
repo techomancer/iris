@@ -31,6 +31,12 @@ use crate::video_source::{Field, FieldParity, VideoSource, VideoStandard};
 #[path = "camera_format.rs"]
 pub(crate) mod format;
 
+#[path = "camera_whole.rs"]
+#[cfg_attr(not(feature = "hostcall"), allow(dead_code))]
+mod whole;
+#[cfg(feature = "hostcall")]
+pub use whole::SIZES;
+
 #[path = "camera_handheld.rs"]
 pub mod handheld;
 
@@ -75,6 +81,25 @@ pub(crate) struct Shared {
     /// The camera's Y'CbCr is BT.709, as HD video is; the fields we hand out
     /// are BT.601. The backend sets it if the host says so.
     pub bt709: bool,
+    /// Whole frames are wanted, not fields.
+    pub whole: Option<whole::Frames>,
+}
+
+impl Shared {
+    fn empty(fit: Fit) -> Self {
+        Self {
+            even:        None,
+            odd:         None,
+            next_due:    Instant::now(),
+            next_parity: FieldParity::Even,
+            frame_count: 0,
+            capture_res: None,
+            error:       None,
+            fit,
+            bt709:       false,
+            whole:       None,
+        }
+    }
 }
 
 /// How a camera's picture goes into the 4:3 frame of a broadcast standard.
@@ -168,7 +193,7 @@ impl CameraSource {
     }
 
     pub fn with_field_size(standard: VideoStandard, camera_index: u32, size: (u32, u32), fit: Fit) -> Result<Self, String> {
-        Self::capture(standard, size, fit, move |shared, w, h, running| backend::capture_loop(shared, w, h, camera_index, running))
+        Self::capture(standard, size, Shared::empty(fit), move |shared, w, h, running| backend::capture_loop(shared, w, h, camera_index, running))
     }
 
     /// The picture of the Syphon server `name` (`App/Server`), black while
@@ -177,7 +202,7 @@ impl CameraSource {
         #[cfg(all(feature = "syphon", target_os = "macos"))]
         {
             let name = name.to_string();
-            let c = Self::capture(standard, size, fit, move |shared, w, h, running| syphon::capture_loop(shared, w, h, &name, running))?;
+            let c = Self::capture(standard, size, Shared::empty(fit), move |shared, w, h, running| syphon::capture_loop(shared, w, h, &name, running))?;
             // A server may never come: black is a picture meanwhile.
             c.shared.lock().frame_count = 1;
             Ok(c)
@@ -189,23 +214,13 @@ impl CameraSource {
         }
     }
 
-    fn capture(standard: VideoStandard, size: (u32, u32), fit: Fit,
+    fn capture(standard: VideoStandard, size: (u32, u32), shared: Shared,
                run: impl FnOnce(Arc<Mutex<Shared>>, u32, u32, Arc<AtomicBool>) + Send + 'static) -> Result<Self, String> {
         let (field_w, field_h) = size;
         let frame_w = field_w;
         let frame_h = field_h * 2;
 
-        let shared = Arc::new(Mutex::new(Shared {
-            even:        None,
-            odd:         None,
-            next_due:    Instant::now(),
-            next_parity: FieldParity::Even,
-            frame_count: 0,
-            capture_res: None,
-            error:       None,
-            fit,
-            bt709: false,
-        }));
+        let shared = Arc::new(Mutex::new(shared));
         let s2 = shared.clone();
         let running = Arc::new(AtomicBool::new(true));
         let r2 = running.clone();
@@ -220,6 +235,51 @@ impl CameraSource {
 }
 
 impl CameraSource {
+    /// Whole frames, for [`frame`](Self::frame), in place of a broadcast
+    /// standard's fields. A camera's mode is chosen for `w`x`h`. Never waits: a
+    /// camera that is not there is an [`error`](Self::error).
+    #[cfg(feature = "hostcall")]
+    pub fn progressive(source: &crate::config::VinoSource, index: u32, (w, h): (u32, u32)) -> Result<Self, String> {
+        use crate::config::VinoSource;
+        match source.clone() {
+            VinoSource::Camera => Self::whole_frames((w, h), move |s, w, h, run| backend::capture_loop(s, w, h, index, run)),
+            VinoSource::NamedCamera(name) => Self::whole_frames((w, h), move |s, w, h, run| match camera_number(&name) {
+                Ok(n) => backend::capture_loop(s, w, h, n, run),
+                Err(e) => {
+                    eprintln!("camera: {e}");
+                    s.lock().error = Some(e);
+                }
+            }),
+            #[cfg(all(feature = "syphon", target_os = "macos"))]
+            VinoSource::Syphon(name) => Self::whole_frames((w, h), move |s, w, h, run| syphon::capture_loop(s, w, h, &name, run)),
+            other => Err(format!("{other:?} has no whole frames")),
+        }
+    }
+
+    /// Whole frames of what `run` captures.
+    #[cfg(feature = "hostcall")]
+    pub(crate) fn whole_frames((w, h): (u32, u32), run: impl FnOnce(Arc<Mutex<Shared>>, u32, u32, Arc<AtomicBool>) + Send + 'static) -> Result<Self, String> {
+        let shared = Shared { whole: Some(Default::default()), ..Shared::empty(Fit::Letterbox) };
+        Self::capture(VideoStandard::Ntsc, (w, h / 2), shared, run)
+    }
+
+    /// The newest whole frame of `size`, in square pixels, and its number; or
+    /// how long this size has been asked for in vain. The picture keeps its
+    /// shape, with black around it. Any size can be asked for, several at
+    /// once too; its frames are made from the first time on.
+    #[cfg(feature = "hostcall")]
+    pub fn frame(&self, size: (u32, u32)) -> Result<(u64, Arc<Vec<u8>>), std::time::Duration> {
+        self.shared.lock().whole.get_or_insert_default().ask(size)
+    }
+
+    /// End the capture without waiting for its thread, which closes the camera
+    /// and then finishes: within a frame's time, or never if the camera hangs.
+    #[cfg(feature = "hostcall")]
+    pub fn let_go(mut self) -> Option<thread::JoinHandle<()>> {
+        self.running.store(false, Ordering::Relaxed);
+        self.worker.take()
+    }
+
     /// Why no picture will come, when the backend has said so (no permission,
     /// no such camera). `None` does not promise one: not every backend reports.
     pub fn error(&self) -> Option<String> {
@@ -445,7 +505,10 @@ fn writable(spare: &mut Option<Arc<[u8]>>, len: usize) -> Arc<[u8]> {
 /// publish them.
 pub(crate) fn publish_frame(shared: &Mutex<Shared>, f: &format::YuyvFrame,
                             frame_w: u32, frame_h: u32) -> u64 {
-    let (fit, bt709) = { let s = shared.lock(); (s.fit, s.bt709) };
+    let (fit, bt709, whole) = { let s = shared.lock(); (s.fit, s.bt709, s.whole.is_some()) };
+    if whole {
+        return whole::publish_yuyv(shared, &f.data, bt709 && !f.was_jpeg, f.width, f.height);
+    }
     let (x, y, w, h) = fit.area(f.width, f.height, frame_w, frame_h);
     PUBLISH.with(|p| {
         let Publish { picture, spare } = &mut *p.borrow_mut();
@@ -471,6 +534,9 @@ pub(crate) fn publish_frame(shared: &Mutex<Shared>, f: &format::YuyvFrame,
 /// [`publish_frame`] for a picture of 0xAARRGGBB pixels.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn publish_argb(shared: &Mutex<Shared>, pixels: &[u32], w: u32, h: u32, frame_w: u32, frame_h: u32) -> u64 {
+    if shared.lock().whole.is_some() {
+        return whole::publish(shared, pixels, w, h);
+    }
     publish_frame(shared, &format::argb_to_yuyv(pixels, w, h), frame_w, frame_h)
 }
 
@@ -586,10 +652,7 @@ mod tests {
     /// before, once nobody holds them.
     #[test]
     fn publishing_reuses_fields_nobody_holds() {
-        let shared = Mutex::new(Shared {
-            even: None, odd: None, next_due: Instant::now(), next_parity: FieldParity::Even,
-            frame_count: 0, capture_res: None, error: None, fit: Fit::Stretch, bt709: false,
-        });
+        let shared = Mutex::new(Shared::empty(Fit::Stretch));
         let grey = [128, 128, 128, 128].repeat(2);
         let f = format::to_yuyv(format::PixelFormat::Yuyv, 2, 2, None, &grey).unwrap();
         // On a thread of its own, as a backend's, for a fresh scratch.
@@ -667,10 +730,7 @@ mod tests {
     #[test]
     fn only_a_bt709_camera_is_converted() {
         for (bt709, luma) in [(false, 63), (true, 81)] {
-            let shared = Mutex::new(Shared {
-                even: None, odd: None, next_due: Instant::now(), next_parity: FieldParity::Even,
-                frame_count: 0, capture_res: None, error: None, fit: Fit::Stretch, bt709,
-            });
+            let shared = Mutex::new(Shared { bt709, ..Shared::empty(Fit::Stretch) });
             let red = [63, 102, 63, 240].repeat(2);
             let f = format::to_yuyv(format::PixelFormat::Yuyv, 2, 2, None, &red).unwrap();
             publish_frame(&shared, &f, 2, 2);

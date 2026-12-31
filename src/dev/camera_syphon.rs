@@ -46,5 +46,8 @@ pub(super) fn capture_loop(shared: Arc<Mutex<Shared>>, frame_w: u32, frame_h: u3
         }
         let mut s = shared.lock();
         (s.even, s.odd, s.capture_res) = (None, None, None);
+        if let Some(whole) = &mut s.whole {
+            whole.clear();
+        }
     }
 }

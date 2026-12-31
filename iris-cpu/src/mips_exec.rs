@@ -12315,9 +12315,19 @@ impl<T: Tlb, C: CpuModel> iris_hostcall::PageAccess for HostMemory<'_, T, C> {
         let page = addr & !(iris_hostcall::PAGE - 1);
         debug_assert!(addr + data.len() as u64 <= page + iris_hostcall::PAGE);
         self.usable(page, true)?;
-        for (i, &b) in data.iter().enumerate() {
+        let fault = iris_hostcall::Fault { page, write: true };
+        // Whole doublewords where they lie so: video is megabytes a frame.
+        // As in `read_page`, guest bytes become a guest word here.
+        let words = if addr & 7 == 0 { data.len() & !7 } else { 0 };
+        for (i, chunk) in data[..words].chunks_exact(8).enumerate() {
+            let v = u64::from_be_bytes(chunk.try_into().unwrap());
+            if self.exec.write_data_impl::<true, 8, false>(Self::canon(addr + i as u64 * 8), v) != EXEC_COMPLETE {
+                return Err(fault);
+            }
+        }
+        for (i, &b) in data.iter().enumerate().skip(words) {
             if self.exec.write_data_impl::<true, 1, false>(Self::canon(addr + i as u64), b as u64) != EXEC_COMPLETE {
-                return Err(iris_hostcall::Fault { page, write: true });
+                return Err(fault);
             }
         }
         Ok(())
