@@ -1730,10 +1730,11 @@ pub fn host_parallelism() -> usize {
 ///
 /// The pool wants one worker per guest CPU — each CPU asks for its own
 /// pages, and a single worker kept a 4-CPU Tezro's boot waiting on
-/// compiles — capped at [`AUTO_JITV2_THREADS_MAX`]. The host's CPU count
-/// caps that, one CPU held back for the device threads: a worker needs a
-/// CPU of its own to run on, and the graphics compose, SCSI, ethernet,
-/// audio and timer threads need one too.
+/// compiles — capped at [`AUTO_JITV2_THREADS_MAX`], and on a host with
+/// more usable CPUs than that cap it simply runs at the cap (below). The
+/// host's CPU count caps it either way, one CPU held back for the device
+/// threads: a worker needs a CPU of its own to run on, and the graphics
+/// compose, SCSI, ethernet, audio and timer threads need one too.
 ///
 /// The guest's own CPU threads are **not** subtracted from the pool's
 /// budget. They are the ones waiting for the compiles: a guest CPU that
@@ -1745,14 +1746,29 @@ pub fn host_parallelism() -> usize {
 /// phase the pool exists for, and a rule that also reserved the guest's
 /// CPUs left most of a small host idle through it.
 ///
+/// On a host with more usable CPUs than the cap, the guest's size stops
+/// mattering: boot is compile-bound (four workers cut IRIX login time by
+/// 12-19% against one), and tying a one-CPU guest to a single worker
+/// idles the rest of a large host through exactly that phase. The small
+/// host keeps the guest-tied size: there, extra workers measured slower
+/// again on compute kernels (their compile churn shares the guest's
+/// memory bandwidth and last-level cache), however much they helped
+/// compile-starved ones.
+///
 /// Returns `(threads, reason)`; the reason is what `j2 threads` reports.
 pub fn auto_jitv2_threads(guest_cpus: usize, host_cpus: usize) -> (usize, String) {
-    let want = guest_cpus.clamp(1, AUTO_JITV2_THREADS_MAX);
     // Never zero: a pool with no workers would compile nothing and the
     // guest would run the interpreter forever.
     let usable = host_cpus.saturating_sub(AUTO_JITV2_HOST_RESERVE).max(1);
+    let want = if usable > AUTO_JITV2_THREADS_MAX {
+        AUTO_JITV2_THREADS_MAX
+    } else {
+        guest_cpus.clamp(1, AUTO_JITV2_THREADS_MAX)
+    };
     let threads = want.min(usable);
-    let reason = if usable >= want {
+    let reason = if usable > AUTO_JITV2_THREADS_MAX {
+        format!("auto: {threads} workers (the host's {host_cpus} usable CPUs have cores to spare beyond the guest's own)")
+    } else if usable >= want {
         format!("auto: one worker per guest CPU ({want}); the host's {host_cpus} usable CPUs have room")
     } else {
         format!(
@@ -4946,9 +4962,11 @@ newport_mode = \"readback\"
     /// while the pool works.
     #[test]
     fn the_auto_pool_size_fits_the_host() {
-        // A host with room: one worker per guest CPU, up to the cap.
-        assert_eq!(auto_jitv2_threads(1, 16).0, 1);
-        assert_eq!(auto_jitv2_threads(2, 16).0, 2);
+        // A host with cores to spare beyond the cap: the pool runs at the
+        // cap whatever the guest's size — boot is compile-bound, and a
+        // small guest idling a large host through it helps no one.
+        assert_eq!(auto_jitv2_threads(1, 16).0, AUTO_JITV2_THREADS_MAX);
+        assert_eq!(auto_jitv2_threads(2, 16).0, AUTO_JITV2_THREADS_MAX);
         assert_eq!(auto_jitv2_threads(4, 16).0, 4);
         assert_eq!(auto_jitv2_threads(8, 16).0, AUTO_JITV2_THREADS_MAX);
         // A small host (4 logical CPUs, as an i3-4130 has): the guest's
@@ -4964,7 +4982,8 @@ newport_mode = \"readback\"
         // guest would run the interpreter forever.
         assert_eq!(auto_jitv2_threads(4, 1).0, 1);
         // The reason says where the number came from.
-        assert!(auto_jitv2_threads(2, 16).1.contains("one worker per guest CPU"));
+        assert!(auto_jitv2_threads(2, 4).1.contains("one worker per guest CPU"));
+        assert!(auto_jitv2_threads(1, 16).1.contains("cores to spare"), "{}", auto_jitv2_threads(1, 16).1);
         assert!(auto_jitv2_threads(4, 4).1.contains("3 of 4 workers"), "{}", auto_jitv2_threads(4, 4).1);
         assert!(auto_jitv2_threads(4, 4).1.contains("device threads"), "{}", auto_jitv2_threads(4, 4).1);
     }
