@@ -199,8 +199,10 @@ struct State {
     sequence: u32,
     page_size: u32,
     ns_per_tick: u32,
-    /// Where the board's time counter began, on the machine's clock.
+    /// The board's time counter: `time_base_ns` when `time_from` was, on
+    /// the host's clock. A restored snapshot sets the base.
     time_from: Instant,
+    time_base_ns: u64,
     ctrl: [u64; ctrl::COUNT],
     /// The packer's program, which has the layout of a pixel in memory.
     packer: Vec<u8>,
@@ -224,6 +226,7 @@ impl State {
             page_size: 16384,
             ns_per_tick: 1,
             time_from: Instant::now(),
+            time_base_ns: 0,
             ctrl: [0; ctrl::COUNT],
             packer: Vec::new(),
             descriptors: VecDeque::new(),
@@ -246,7 +249,11 @@ impl State {
     }
 
     fn ticks(&self) -> u64 {
-        self.time_from.elapsed().as_nanos() as u64 / self.ns_per_tick.max(1) as u64
+        self.time_ns() / self.ns_per_tick.max(1) as u64
+    }
+
+    fn time_ns(&self) -> u64 {
+        self.time_base_ns + self.time_from.elapsed().as_nanos() as u64
     }
 
     fn moving(&self) -> bool {
@@ -256,7 +263,7 @@ impl State {
     /// The firmware starts afresh. The LINC's own registers stay.
     fn restart(&mut self) {
         let (regs, flash) = (std::mem::take(&mut self.regs), std::mem::take(&mut self.flash));
-        *self = State { regs, flash, time_from: self.time_from, running: true, ..State::new() };
+        *self = State { regs, flash, time_from: self.time_from, time_base_ns: self.time_base_ns, running: true, ..State::new() };
     }
 }
 
@@ -298,7 +305,14 @@ impl Pipe {
     /// Write a part of the flash to its file, if it has one.
     fn keep_flash(&self, flash: &Flash, part: std::ops::Range<usize>) {
         let Some((file, from)) = &self.store else { return };
-        if let Err(e) = file.lock().write_range(from + part.start, &flash.image()[part]) {
+        let mut file = file.lock();
+        let mut failed = None;
+        flash.each_piece(part, |at, bytes| {
+            if failed.is_none() {
+                failed = file.write_range(from + at, bytes).err();
+            }
+        });
+        if let Some(e) = failed {
             // The driver sees a sector written; the file is only its copy.
             log::warn!("divo: the flash file could not be written: {e}");
         }
@@ -586,12 +600,16 @@ impl Pipe {
         }
         frame.begin(&format);
         self.each_page(&d, page, &mut frame.bytes, false);
-        frame.show(second, &format, self.standard());
-        if server.is_none() {
-            *server = Picture::new(OUTPUT);
-        }
-        if let Some(s) = server {
-            s.publish(&frame.pixels, frame.width, frame.height);
+        // Only a host that can publish the picture builds it (and the tests,
+        // which look at it).
+        if Picture::POSSIBLE || cfg!(test) {
+            frame.show(second, &format, self.standard());
+            if server.is_none() {
+                *server = Picture::new(OUTPUT);
+            }
+            if let Some(s) = server {
+                s.publish(&frame.pixels, frame.width, frame.height);
+            }
         }
         self.done(&d, d.header[0], if format.frames { 2 } else { 1 });
     }
@@ -645,7 +663,7 @@ impl PciFunction for Pipe {
                 _ => _ = st.regs.insert(reg, now),
             }
             match reg {
-                TIME_RESTART => st.time_from = Instant::now(),
+                TIME_RESTART => (st.time_from, st.time_base_ns) = (Instant::now(), 0),
                 CONTROL if now & CONTROL_RESET == 0 && !st.running => st.restart(),
                 CONTROL if now & CONTROL_RESET != 0 => st.running = false,
                 _ => {}
@@ -673,7 +691,7 @@ impl Saveable for Pipe {
         let mut t = StateTable::new();
         t.u64s("regs", &regs).bool("running", st.running).u64("status_addr", st.status_addr).u64("ring_addr", st.ring_addr);
         t.u32("ring_entries", st.ring_entries).u32("ring_at", st.ring_at).u32("sequence", st.sequence).u32("page_size", st.page_size);
-        t.u32("ns_per_tick", st.ns_per_tick).u64("time_ns", st.time_from.elapsed().as_nanos() as u64).u64s("ctrl", &st.ctrl);
+        t.u32("ns_per_tick", st.ns_per_tick).u64("time_ns", st.time_ns()).u64s("ctrl", &st.ctrl);
         t.u8s("packer", &st.packer).u32("next_index", st.next_index).u64("fields", st.fields);
         let descriptors = st.descriptors.iter().map(|d| StateTable::new().u32("index", d.index).u64s("pages", &d.pages).u32s("header", &d.header).build());
         t.value("descriptors", toml::Value::Array(descriptors.collect()));
@@ -698,7 +716,8 @@ impl Saveable for Pipe {
             sequence: field_u32(v, "sequence")?,
             page_size: field_u32(v, "page_size")?,
             ns_per_tick: field_u32(v, "ns_per_tick")?,
-            time_from: Instant::now().checked_sub(Duration::from_nanos(field_u64(v, "time_ns")?)).ok_or("time_ns: too long ago")?,
+            time_from: Instant::now(),
+            time_base_ns: field_u64(v, "time_ns")?,
             ctrl: field_u64_vec(v, "ctrl")?.try_into().map_err(|_| "ctrl: not 64 controls")?,
             packer: crate::snapshot::field_bytes(v, "packer")?,
             descriptors: descriptors.collect::<Result<_, String>>()?,
