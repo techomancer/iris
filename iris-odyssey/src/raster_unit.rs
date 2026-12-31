@@ -282,9 +282,11 @@ pub(super) struct RasterQueue<const HEADS: usize = 1> {
     /// The raster thread runs, so jobs queue.
     running: AtomicBool,
     exit: AtomicBool,
+    /// The raster thread sleeps and nobody has woken it yet: whoever does
+    /// takes this (`rouse`).
     sleeping: AtomicBool,
-    wake: Mutex<()>,
-    kick: Condvar,
+    /// The raster thread, known once it runs.
+    sleeper: Mutex<Option<std::thread::Thread>>,
     idle: Mutex<()>,
     idle_kick: Condvar,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -338,8 +340,7 @@ impl<const HEADS: usize> Default for RasterQueue<HEADS> {
             running: AtomicBool::new(false),
             exit: AtomicBool::new(false),
             sleeping: AtomicBool::new(false),
-            wake: Mutex::new(()),
-            kick: Condvar::new(),
+            sleeper: Mutex::new(None),
             idle: Mutex::new(()),
             idle_kick: Condvar::new(),
             thread: Mutex::new(None),
@@ -494,9 +495,19 @@ impl RasterQueue {
             std::thread::yield_now();
         }
         self.pushed.fetch_add(1, SeqCst);
-        if self.sleeping.load(SeqCst) {
-            let _g = self.wake.lock();
-            self.kick.notify_one();
+        self.rouse();
+    }
+
+    /// Wake the raster thread if it sleeps, after storing what it is woken
+    /// for: it looks for that once more after raising `sleeping`. Only the
+    /// first caller unparks it, so the jobs pushed while it gets up cost the
+    /// front end nothing.
+    #[inline]
+    fn rouse(&self) {
+        if self.sleeping.load(SeqCst) && self.sleeping.swap(false, SeqCst) {
+            if let Some(t) = self.sleeper.lock().as_ref() {
+                t.unpark();
+            }
         }
     }
 
@@ -540,8 +551,7 @@ impl RasterQueue {
     /// count of pending jobs reaches zero.
     pub fn request_flush(&self) {
         if self.held.load(SeqCst) && !self.flush.swap(true, SeqCst) {
-            let _g = self.wake.lock();
-            self.kick.notify_one();
+            self.rouse();
         }
     }
 
@@ -649,10 +659,7 @@ impl RasterQueue {
             self.wait_idle();
             self.running.store(false, SeqCst);
             self.exit.store(true, SeqCst);
-            {
-                let _g = self.wake.lock();
-                self.kick.notify_one();
-            }
+            self.rouse();
             let _ = t.join();
             // SAFETY: the raster thread has stopped, so the context is ours.
             let ctx = unsafe { &mut *self.ctx.get() };
@@ -667,27 +674,29 @@ impl RasterQueue {
     /// slices.
     fn run(&self) {
         iris_base::thread_affinity::favour();
+        *self.sleeper.lock() = Some(std::thread::current());
         loop {
             // SAFETY: this is the raster thread, which owns the context
             // while it runs (see the Sync impl).
             let ctx = unsafe { &mut *self.ctx.get() };
-            {
-                let mut g = self.wake.lock();
+            loop {
+                // Raised before every look: whoever wakes this takes it.
                 self.sleeping.store(true, SeqCst);
-                while self.pushed.load(SeqCst) == self.taken.load(SeqCst) && !self.exit.load(SeqCst) {
-                    if !self.held.load(SeqCst) {
-                        self.kick.wait(&mut g);
-                    } else if self.flush.load(SeqCst) || ctx.completing() || ctx.pipe_idle() {
-                        break;
-                    } else {
-                        // The pipeline gives up its count once it runs dry
-                        // even when no one asks, for the readers of the
-                        // count that do not.
-                        self.kick.wait_for(&mut g, HELD_POLL);
-                    }
+                if self.pushed.load(SeqCst) != self.taken.load(SeqCst) || self.exit.load(SeqCst) {
+                    break;
                 }
-                self.sleeping.store(false, SeqCst);
+                if !self.held.load(SeqCst) {
+                    std::thread::park();
+                } else if self.flush.load(SeqCst) || ctx.completing() || ctx.pipe_idle() {
+                    break;
+                } else {
+                    // The pipeline gives up its count once it runs dry
+                    // even when no one asks, for the readers of the
+                    // count that do not.
+                    std::thread::park_timeout(HELD_POLL);
+                }
             }
+            self.sleeping.store(false, SeqCst);
             if self.pushed.load(SeqCst) == self.taken.load(SeqCst) {
                 if self.held.load(SeqCst) {
                     self.release_held(ctx);

@@ -26,7 +26,7 @@ use super::raster::{triangle_quads, RasterState};
 use super::super::gl::{DrawFrame, GlDrawJob};
 use super::setup::{LiveLine, Tri};
 use super::super::raster_unit::Completion;
-use iris_base::worker_sleep::WorkerSleep;
+use iris_base::worker_sleep::{WorkerSleep, MAX_WORKERS};
 use parking_lot::Mutex;
 use std::cell::UnsafeCell;
 use std::collections::VecDeque;
@@ -202,6 +202,7 @@ impl QuadRing {
     /// power of two, 8 to 256); with `shader` the workers shade filled
     /// triangles.
     pub fn start(shader: bool, workers: usize, tile: u32) -> Arc<QuadRing> {
+        let workers = workers.clamp(1, MAX_WORKERS);
         let tile = (tile.clamp(8, 256).next_power_of_two()) as i32;
         let grid = (GRID_SPAN / tile) as usize;
         let ntiles = grid * grid;
@@ -218,7 +219,7 @@ impl QuadRing {
             queue,
             ready: crossbeam_queue::ArrayQueue::new(ntiles),
             shader,
-            sleep: WorkerSleep::new(workers.max(1)),
+            sleep: WorkerSleep::new(workers),
             exit: AtomicBool::new(false),
             held: Mutex::new(VecDeque::new()),
             held_clears: Mutex::new(VecDeque::new()),
@@ -227,11 +228,11 @@ impl QuadRing {
             threads: Mutex::new(Vec::new()),
         });
         let mut threads = r.threads.lock();
-        for i in 0..workers.max(1) {
+        for i in 0..workers {
             let c = r.clone();
             let name = format!("{ODYSSEY_POOL_THREAD}-{i}");
 
-            threads.push(std::thread::Builder::new().name(name).spawn(move || c.run_worker()).expect("odyssey pool thread"));
+            threads.push(std::thread::Builder::new().name(name).spawn(move || c.run_worker(i)).expect("odyssey pool thread"));
         }
         drop(threads);
         r
@@ -492,7 +493,7 @@ impl QuadRing {
 
     // The pool.
 
-    fn run_worker(&self) {
+    fn run_worker(&self, me: usize) {
         iris_base::thread_affinity::favour();
         let mut spins = 0u32;
 
@@ -510,7 +511,7 @@ impl QuadRing {
             if spins < IDLE_SPINS {
                 std::hint::spin_loop();
             } else {
-                self.sleep.sleep(|| !self.ready.is_empty() || self.exit.load(SeqCst));
+                self.sleep.sleep(me, || !self.ready.is_empty() || self.exit.load(SeqCst));
             }
         }
     }

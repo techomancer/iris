@@ -553,12 +553,17 @@ fn timer_thread_loop(inner: Arc<Mutex<TimerManagerInner>>, new_timer_added: Arc<
                     // it, which returns at once when none is. With few host
                     // cores (a VM with two) the spin otherwise kept one from
                     // the guest's CPU and graphics threads: 37-62% of a core
-                    // while the PROM drew, pinned to two cores.
+                    // while the PROM drew, pinned to two cores. Where a yield
+                    // costs the priority the deadline would pass meanwhile.
                     let deadline = Instant::now() + delay;
                     while Instant::now() < deadline
                         && !new_timer_added.load(Ordering::Acquire)
                     {
-                        std::thread::yield_now();
+                        if crate::sync::YIELD_KEEPS_PRIORITY {
+                            std::thread::yield_now();
+                        } else {
+                            std::hint::spin_loop();
+                        }
                     }
                 }
             }

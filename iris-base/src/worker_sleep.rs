@@ -10,37 +10,40 @@
 //! whether they do as well, so a large primitive has every worker at it
 //! within a few pieces.
 //!
+//! No lock is taken: a worker parks, and whoever wakes it unparks it. Behind a
+//! lock, the producer's next wake met the worker it had just woken, and a
+//! contended lock yields before it sleeps, which on macOS costs the producer
+//! its priority (clanker/macos/a-yield-gives-the-priority-away.md).
+//!
 //! `loom_tests` checks that no piece is left behind with every worker
 //! asleep.
 
-use crate::sync::{Condvar, Mutex};
+use std::sync::OnceLock;
+
 #[cfg(loom)]
-use loom::sync::atomic::{fence, AtomicU32, Ordering::{Relaxed, SeqCst}};
+use loom::{sync::atomic::{fence, AtomicU64, Ordering::{AcqRel, Acquire, Relaxed, SeqCst}}, thread};
 #[cfg(not(loom))]
-use std::sync::atomic::{fence, AtomicU32, Ordering::{Relaxed, SeqCst}};
+use std::{sync::atomic::{fence, AtomicU64, Ordering::{AcqRel, Acquire, Relaxed, SeqCst}}, thread};
 
 /// Pieces ready for each worker awake before another is woken.
 const BACKLOG: usize = 4;
 
+/// The most workers a pool has: each is a bit of `WorkerSleep::asleep`.
+pub const MAX_WORKERS: usize = 64;
+
 pub struct WorkerSleep {
-    workers: u32,
-    /// Workers asleep and not woken yet: whoever wakes one takes it off, so
-    /// nobody signals it again before it runs. Changes under `woken`'s lock.
-    asleep: AtomicU32,
-    /// Workers woken that have not left `sleep` yet.
-    woken: Mutex<u32>,
-    kick: Condvar,
+    /// Bit i: worker i is asleep and not woken yet. Whoever wakes it takes the
+    /// bit off, so nobody wakes it again before it runs.
+    asleep: AtomicU64,
+    /// Each worker's thread, known once it has slept.
+    threads: Box<[OnceLock<thread::Thread>]>,
 }
 
 impl WorkerSleep {
     /// For a pool of `workers`, all awake.
     pub fn new(workers: usize) -> Self {
-        Self {
-            workers: workers as u32,
-            asleep: AtomicU32::new(0),
-            woken: Mutex::new(0),
-            kick: Condvar::new(),
-        }
+        assert!(workers <= MAX_WORKERS, "{workers} workers in a pool");
+        Self { asleep: AtomicU64::new(0), threads: (0..workers).map(|_| OnceLock::new()).collect() }
     }
 
     /// Wake a worker if all sleep or the ones awake fall behind: after a
@@ -51,49 +54,56 @@ impl WorkerSleep {
         // Pairs with `sleep`'s: either this sees the worker counted asleep,
         // or the worker's last look sees the piece.
         fence(SeqCst);
-        let asleep = self.asleep.load(Relaxed);
-        if asleep != 0 && ready() > (self.workers - asleep) as usize * BACKLOG {
+        let asleep = self.asleep();
+        if asleep != 0 && ready() > (self.threads.len() - asleep) * BACKLOG {
             self.wake(1);
         }
     }
 
     /// Wake every worker, to see that the pool stops.
     pub fn wake_all(&self) {
-        self.wake(self.workers);
+        // Pairs with `sleep`'s, as in `wake_another`.
+        fence(SeqCst);
+        self.wake(self.threads.len());
     }
 
     #[cold]
-    fn wake(&self, n: u32) {
-        let mut woken = self.woken.lock();
-        let asleep = self.asleep.load(Relaxed);
-        let n = n.min(asleep);
-        self.asleep.store(asleep - n, Relaxed);
-        *woken += n;
-        for _ in 0..n {
-            self.kick.notify_one();
+    fn wake(&self, n: usize) {
+        let mut left = n;
+        let mut asleep = self.asleep.load(Relaxed);
+        while left != 0 && asleep != 0 {
+            let i = asleep.trailing_zeros();
+            let was = self.asleep.fetch_and(!(1 << i), AcqRel);
+            if was & 1 << i != 0 {
+                self.threads[i as usize].get().expect("a sleeping worker's thread").unpark();
+                left -= 1;
+            }
+            asleep = was & !(1 << i);
         }
     }
 
-    /// Sleep until woken, unless `more`: a last look at the ready queue and
-    /// at whether the pool stops.
-    pub fn sleep(&self, more: impl FnOnce() -> bool) {
-        let mut woken = self.woken.lock();
-        self.asleep.fetch_add(1, Relaxed);
+    /// Worker `me`, counted from 0, sleeps until woken, unless `more`: a last
+    /// look at the ready queue and at whether the pool stops.
+    pub fn sleep(&self, me: usize, more: impl FnOnce() -> bool) {
+        self.threads[me].get_or_init(thread::current);
+        let bit = 1u64 << me;
+        self.asleep.fetch_or(bit, AcqRel);
         fence(SeqCst);
         if more() {
-            self.asleep.fetch_sub(1, Relaxed);
+            // Somebody may have woken it meanwhile: its next park then ends at
+            // once, which the loop below allows for.
+            self.asleep.fetch_and(!bit, AcqRel);
             return;
         }
-        // Counted, since a wait may end with nobody having woken it.
-        while *woken == 0 {
-            self.kick.wait(&mut woken);
+        // A park may also end with nobody having woken it.
+        while self.asleep.load(Acquire) & bit != 0 {
+            thread::park();
         }
-        *woken -= 1;
     }
 
     /// Workers asleep and not woken yet.
     pub fn asleep(&self) -> usize {
-        self.asleep.load(Relaxed) as usize
+        self.asleep.load(Relaxed).count_ones() as usize
     }
 }
 
@@ -114,14 +124,14 @@ mod tests {
     #[test]
     fn a_worker_is_woken_when_all_sleep_or_the_ones_awake_fall_behind() {
         let s = Arc::new(WorkerSleep::new(3));
-        let sleeper = || {
+        let sleeper = |me| {
             let s = s.clone();
-            std::thread::spawn(move || s.sleep(|| false))
+            std::thread::spawn(move || s.sleep(me, || false))
         };
         s.wake_another(|| unreachable!("nobody sleeps, so nobody counts the pieces"));
         let threads: Vec<_> = (1..=3)
             .map(|n| {
-                let t = sleeper();
+                let t = sleeper(n - 1);
                 until("a worker with nothing to do sleeps", || s.asleep() == n);
                 t
             })
@@ -152,15 +162,16 @@ mod tests {
         let sleep = WorkerSleep::new(WORKERS);
         let (ready, ran, stop) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
         std::thread::scope(|scope| {
-            for _ in 0..WORKERS {
-                scope.spawn(|| loop {
+            for me in 0..WORKERS {
+                let (sleep, ready, ran, stop) = (&sleep, &ready, &ran, &stop);
+                scope.spawn(move || loop {
                     if ready.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() {
                         sleep.wake_another(|| ready.load(SeqCst));
                         ran.fetch_add(1, SeqCst);
                     } else if stop.load(SeqCst) {
                         return;
                     } else {
-                        sleep.sleep(|| ready.load(SeqCst) != 0 || stop.load(SeqCst));
+                        sleep.sleep(me, || ready.load(SeqCst) != 0 || stop.load(SeqCst));
                     }
                 });
             }
@@ -185,7 +196,7 @@ mod tests {
     #[test]
     fn a_worker_that_finds_work_after_all_does_not_sleep() {
         let s = WorkerSleep::new(1);
-        s.sleep(|| true);
+        s.sleep(0, || true);
         assert_eq!(s.asleep(), 0);
     }
 }
@@ -212,7 +223,7 @@ mod loom_tests {
         }
 
         /// A worker's loop, as the pools have it.
-        fn work(&self, pieces: usize) {
+        fn work(&self, me: usize, pieces: usize) {
             loop {
                 if self.take() {
                     self.sleep.wake_another(|| self.ready.load(Acquire));
@@ -224,7 +235,7 @@ mod loom_tests {
                 if self.stop.load(Acquire) {
                     return;
                 }
-                self.sleep.sleep(|| self.ready.load(Acquire) != 0 || self.stop.load(Acquire));
+                self.sleep.sleep(me, || self.ready.load(Acquire) != 0 || self.stop.load(Acquire));
             }
         }
     }
@@ -244,9 +255,9 @@ mod loom_tests {
                 done: Notify::new(),
             });
             let threads: Vec<_> = (0..workers)
-                .map(|_| {
+                .map(|me| {
                     let p = p.clone();
-                    thread::spawn(move || p.work(pieces))
+                    thread::spawn(move || p.work(me, pieces))
                 })
                 .collect();
             for _ in 0..pieces {

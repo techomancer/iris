@@ -462,6 +462,12 @@ that raises an interrupt, unparks the thread it is waiting on. See
 `hptimer` sleeps to 50 µs short of its next deadline and spins only the rest,
 so a 1 kHz tick costs a few percent of a core, not all of it.
 
+On macOS a thread that yields may lose its priority for up to 10 ms
+(`iris_base::sync::YIELD_KEEPS_PRIORITY`), and a contended lock yields before it
+sleeps. So a thread that the picture or a deadline waits for parks, naps or
+spins there, and wakes another without holding a lock that one is about to take:
+see `iris_base::worker_sleep` and `RasterQueue::rouse`.
+
 The idle detector samples the guest PC every 32 sample calls (about 320
 instructions in the batch loop) and parks only when one long kernel cluster of
 code dominates the sample ring (at least 12 of 32 samples and 12 distinct PCs,
