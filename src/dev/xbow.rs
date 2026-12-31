@@ -182,8 +182,8 @@ struct Regs {
     eight_bit: u8,
     interrupt_asserted: bool,
     /// Revision code 5 and later: which ports' warm resets may reach the
-    /// core (fence 0) and each link (fences 1 to 8). Kept; iris sends no
-    /// warm resets through the switch.
+    /// core (fence 0) and each link (fences 1 to 8). HEART's warm reset
+    /// goes through them.
     fences: [u32; FENCES],
     /// The resource lock's byte.
     lock: u32,
