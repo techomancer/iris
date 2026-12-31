@@ -470,7 +470,7 @@ impl Ps2Controller {
                 }
                 CommandState::MouseData => {
                     if dbg { dlog!(LogModule::Ps2, "PS2: Mouse data <- {:02x}", val); }
-                    state.rx_queue.push_back((0xFA, Ps2Source::Mouse));
+                    state.rx_queue.push_back((0xFA, Ps2Source::MouseCmd));
                     state.command_state = CommandState::Idle;
                 }
                 CommandState::AuxLoop => unreachable!("handled earlier in write_data"),
