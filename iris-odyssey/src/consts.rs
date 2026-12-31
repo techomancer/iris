@@ -535,12 +535,10 @@ pub(super) mod dma {
     pub const FMT_RAW32: u32 = 0x13002;
     pub const FMT_RAW64: u32 = 0x25004;
 
-    // Source format code 0x6c
-    pub const ABGR_CONTROL_IGNORED: u32 = 0x3e000000;
-
-    // dmplay's movie frames
-    pub const MOVIE_FORMAT: u32 = 0x82233000;
-    pub const MOVIE_CONTROL: u32 = 0x4001004c;
+    /// A draw takes the transform path: for a scale or a bias, for rows that
+    /// run down the screen, and for every image to a window with depth and
+    /// stencil planes. Which way the rows run is in the image's box.
+    pub const DRAW_TRANSFORM: u32 = 1 << 27; // word 7
 
     // A read's host bytes for one pixel
     pub const BYTE_ZERO: u32 = 4;

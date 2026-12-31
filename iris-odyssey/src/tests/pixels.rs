@@ -375,6 +375,71 @@ fn dma_write_sized(s: &mut Board, ram: &Ram, (x, y, w): (u32, u32, u32), word4: 
     descriptor(s, TABLE);
 }
 
+/// glDrawPixels by DMA, as traced: the box, GL_BEGIN, then a transfer a strip
+/// `((box y1, y2), header y, payload)`, one box for all when only the first
+/// names it. The first strip holds the first rows.
+fn dma_image(s: &mut Board, ram: &Ram, (word4, control): (u32, u32), strips: &[(Option<(f32, f32)>, u32, &[u8])]) {
+    for &(corners, y, payload) in strips {
+        if let Some((y1, y2)) = corners {
+            cmd(s, consts::cmd::IMAGE_BOX);
+            for v in [1.0f32, 1.0, 1.0, 1.0, 30.0, y1, 0.0, 31.0, y2, 0.0] {
+                cmd(s, v.to_bits());
+            }
+            cmd(s, select(reg::GL_BEGIN));
+            cmd(s, gl_cmd::PRIMITIVE_IMAGE);
+        }
+        ram.put(PAGE_A, payload);
+        let rows = payload.len() as u32 / 4;
+        put_table(ram, TABLE, [dma::SENTINEL_DRAW, y << 16 | 30, 0x50, rows << 16 | 1, word4, 0, 4, control], &[pte(PAGE_A, rows * 4)]);
+        descriptor(s, TABLE);
+    }
+    cmd(s, select(reg::GL_END));
+}
+
+/// The transform path draws an image's first row at Y1 of its box and its
+/// last at Y2: down the window under glPixelZoom(1, -1), up it for a scale or
+/// a bias and for any image to a window with depth and stencil planes. The
+/// strips are placed as a bottom-up image's either way. The plain path sends
+/// no box and runs up.
+#[test]
+fn an_image_write_runs_the_way_its_box_does() {
+    let row = |r: u8| [0xff, 0x10, 0x20, r]; // A, B, G, R
+    let (first, last) = ([row(1), row(2)].concat(), [row(3), row(4)].concat());
+    let (down, up) = ([1, 2, 3, 4], [4, 3, 2, 1]);
+    // A window without depth and stencil, and one with them.
+    let (plain, deep) = ((0x8003_5000, 0x7201_016c), (0x8223_3000, 0x7201_004c));
+    let transform = |(word4, control): (u32, u32)| (word4, control | dma::DRAW_TRANSFORM);
+
+    for (form, corners, rows) in [
+        (plain, None, up),
+        (transform(plain), Some((40.0, 44.0)), down),
+        (transform(plain), Some((44.0, 40.0)), up),
+        (transform(deep), Some((40.0, 44.0)), down),
+        (transform(deep), Some((44.0, 40.0)), up),
+    ] {
+        let (mut s, ram) = read_window();
+        dma_image(&mut s, &ram, form, &[(corners, 42, &first), (None, 40, &last)]);
+        let got = [40, 41, 42, 43].map(|y| pixel(&s, 0, 30, y) >> 24);
+        assert_eq!(got, rows, "{form:x?} box {corners:?}");
+    }
+}
+
+/// A depth image takes the transform path in both directions, with a box for
+/// each strip.
+#[test]
+fn a_depth_image_by_dma_runs_the_way_its_boxes_do() {
+    let (first, last) = ([0, 0, 0, 1, 0, 0, 0, 2], [0, 0, 0, 3, 0, 0, 0, 4]);
+    let strips: [([(Option<(f32, f32)>, u32, &[u8]); 2], [u32; 4]); 2] = [
+        ([(Some((40.0, 42.0)), 40, &first), (Some((42.0, 44.0)), 42, &last)], [1, 2, 3, 4]),
+        ([(Some((44.0, 42.0)), 42, &first), (Some((42.0, 40.0)), 40, &last)], [4, 3, 2, 1]),
+    ];
+    for (strips, rows) in strips {
+        let (mut s, ram) = read_window();
+        dma_image(&mut s, &ram, (0x8003_3000, 0x7a01_0080), &strips);
+        assert_eq!([40, 41, 42, 43].map(|y| s.depth_load(30, y)), rows);
+    }
+}
+
 fn stencil_at(s: &Board, x: i32, y: i32) -> u32 {
     screen_stencil(s, x, y)
 }
