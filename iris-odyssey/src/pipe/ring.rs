@@ -26,7 +26,8 @@ use super::raster::{triangle_quads, RasterState};
 use super::super::gl::{DrawFrame, GlDrawJob};
 use super::setup::{LiveLine, Tri};
 use super::super::raster_unit::Completion;
-use parking_lot::{Condvar, Mutex};
+use iris_base::worker_sleep::WorkerSleep;
+use parking_lot::Mutex;
 use std::cell::UnsafeCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release, SeqCst}};
@@ -140,40 +141,6 @@ impl Default for RingQuad {
     }
 }
 
-/// The pool's sleep.
-#[derive(Default)]
-struct Waiter {
-    sleepers: AtomicU32,
-    m: Mutex<()>,
-    cv: Condvar,
-}
-
-impl Waiter {
-    /// Sleep unless `more` (read after the count is up) or exit.
-    fn sleep(&self, more: impl Fn() -> bool, exit: &AtomicBool) {
-        let mut g = self.m.lock();
-
-        self.sleepers.fetch_add(1, SeqCst);
-        if !more() && !exit.load(SeqCst) {
-            self.cv.wait(&mut g);
-        }
-        self.sleepers.fetch_sub(1, SeqCst);
-    }
-
-    /// Wake a sleeper, if any; the caller has just published work with
-    /// SeqCst.
-    fn wake(&self, all: bool) {
-        if self.sleepers.load(SeqCst) != 0 {
-            let _g = self.m.lock();
-            if all {
-                self.cv.notify_all();
-            } else {
-                self.cv.notify_one();
-            }
-        }
-    }
-}
-
 /// A draw kept until the tail passes `end`: its job and context.
 type Held = (u64, Box<GlDrawJob>, Box<DrawFrame>);
 
@@ -210,7 +177,7 @@ pub(crate) struct QuadRing {
     /// Workers shade filled triangles; without it the raster thread shades
     /// every quad itself.
     shader: bool,
-    pool: Waiter,
+    sleep: WorkerSleep,
     exit: AtomicBool,
     held: Mutex<VecDeque<Held>>,
     /// Clears' records, kept as the draws are.
@@ -251,7 +218,7 @@ impl QuadRing {
             queue,
             ready: crossbeam_queue::ArrayQueue::new(ntiles),
             shader,
-            pool: Waiter::default(),
+            sleep: WorkerSleep::new(workers.max(1)),
             exit: AtomicBool::new(false),
             held: Mutex::new(VecDeque::new()),
             held_clears: Mutex::new(VecDeque::new()),
@@ -398,7 +365,7 @@ impl QuadRing {
         tile.head.store(head + 1, SeqCst);
         if !tile.scheduled.swap(true, SeqCst) {
             self.ready.push(t as u32).expect("a tile on the ready queue once");
-            self.pool.wake(false);
+            self.sleep.wake_another(|| self.ready.len());
         }
     }
 
@@ -515,7 +482,7 @@ impl QuadRing {
     pub fn stop(&self) {
         self.drain();
         self.exit.store(true, SeqCst);
-        self.pool.wake(true);
+        self.sleep.wake_all();
         for t in self.threads.lock().drain(..) {
             let _ = t.join();
         }
@@ -531,6 +498,7 @@ impl QuadRing {
         loop {
             if let Some(t) = self.ready.pop() {
                 spins = 0;
+                self.sleep.wake_another(|| self.ready.len());
                 self.run_tile(t);
                 continue;
             }
@@ -541,7 +509,7 @@ impl QuadRing {
             if spins < IDLE_SPINS {
                 std::hint::spin_loop();
             } else {
-                self.pool.sleep(|| !self.ready.is_empty(), &self.exit);
+                self.sleep.sleep(|| !self.ready.is_empty() || self.exit.load(SeqCst));
             }
         }
     }
