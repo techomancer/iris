@@ -690,8 +690,9 @@ pub struct ParkStats {
     /// Parks a multiprocessor ended after a slice with every CPU idle, so the
     /// idle loop could poll its run queue.
     pub wake_slice: AtomicU64,
-    /// Idle-looking windows a multiprocessor's CPU did not park on because no
-    /// other CPU was in the same loop.
+    /// Idle-looking windows a CPU did not park on: on a multiprocessor because
+    /// no other CPU was in the same loop, on a uniprocessor because the loop's
+    /// saved registers did not repeat.
     pub alone: AtomicU64,
     /// Interrupt wakes by the lowest pending Cause.IP line (IP0..IP7): which
     /// source keeps parked CPUs from sleeping.

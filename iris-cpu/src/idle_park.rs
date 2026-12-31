@@ -137,6 +137,14 @@ const PARK_WARMUP: Duration = Duration::from_secs(60);
 /// and a 4-CPU boot's rc phase took 88 s against 35 s.
 const SHARED_LOOP_BYTES: u64 = 2048;
 
+/// A uniprocessor has no peer to compare with, so there the idle loop is told
+/// from such a scan by what it does to the callee-saved registers (s0-s7).
+/// The idle loop comes back to the same few sets of them: IRIX 6.5's spends
+/// 85% of its samples in two. A scan keeps its cursor and its current symbol
+/// there, a new set every pass. The commonest set must cover this many of the
+/// ring's kernel samples before a uniprocessor parks.
+const REPEAT_MIN_SAMPLES: usize = PC_RING / 4;
+
 /// Sleep in a `WAIT` whose interrupts are enabled until a line wakes the CPU,
 /// at most [`SLICE_NS`]. `WAIT` is the guest saying that it is idle, so
 /// nothing has to be learned first.
@@ -226,6 +234,9 @@ pub struct IdleParkState {
     /// sample is a region exit, often the entry of a helper on another page,
     /// and the return address says which loop called it.
     ras: [u64; PC_RING],
+    /// Hash of the callee-saved registers at each sample, parallel to `pcs`
+    /// (see [`REPEAT_MIN_SAMPLES`]).
+    saved: [u64; PC_RING],
     /// `core.irqs_taken` when this CPU last parked.
     irqs_at_park: u64,
     /// Batches since this CPU last parked (see [`KICK_AFTER_BATCHES`]).
@@ -297,6 +308,7 @@ impl IdleParkState {
             probe_backoff: 0,
             probe_left: 0,
             ras: [0; PC_RING],
+            saved: [0; PC_RING],
             irqs_at_park: 0,
             batches_since_park: 0,
             known: [(0, 0); KNOWN_PAIRS],
@@ -343,6 +355,7 @@ impl IdleParkState {
         let user = !matches!(core.get_privilege_mode(), crate::mips_core::PrivilegeMode::Kernel);
         self.pcs[self.pc_pos] = core.pc;
         self.ras[self.pc_pos] = core.gpr[31];
+        self.saved[self.pc_pos] = core.gpr[16..24].iter().fold(0u64, |h, &r| (h ^ r).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29));
         self.user[self.pc_pos] = user;
         self.pc_pos = (self.pc_pos + 1) % PC_RING;
         if self.pc_len < PC_RING {
@@ -585,6 +598,14 @@ impl IdleParkState {
         false
     }
 
+    /// Whether the ring's kernel samples keep returning to one set of
+    /// callee-saved registers ([`REPEAT_MIN_SAMPLES`]).
+    fn state_repeats(&self) -> bool {
+        (0..self.pc_len).filter(|&i| !self.user[i]).any(|i| {
+            (0..self.pc_len).filter(|&j| !self.user[j] && self.saved[j] == self.saved[i]).count() >= REPEAT_MIN_SAMPLES
+        })
+    }
+
     /// Publish this CPU's idle-looking cluster (or none) for the others.
     fn publish_cluster(core: &MipsCore, range: Option<(u64, u64)>) {
         let (lo, hi) = range.unwrap_or((0, 0));
@@ -740,6 +761,11 @@ impl IdleParkState {
                         self.streak = 0;
                         return IdleDecision::None;
                     }
+                } else if !self.state_repeats() {
+                    // A busy kernel loop: every pass is at new data.
+                    core.parking.stats.alone.fetch_add(1, Ordering::Relaxed);
+                    self.streak = 0;
+                    return IdleDecision::None;
                 }
                 self.streak += 1;
                 if self.streak >= IDLE_STREAK {
@@ -1071,6 +1097,29 @@ mod tests {
             }
         }
         assert!(matches!(st.update(&core), IdleDecision::Park), "one idle batch must park again");
+    }
+
+    /// On a uniprocessor a kernel scan that covers as many PCs as the idle loop
+    /// does not park: its saved registers move on with every pass, where the
+    /// idle loop's return to a few sets (IRIX's `melf_findaddr` ran 1000
+    /// instructions per clock tick, and a shutdown or boot took minutes).
+    #[test]
+    fn a_uniprocessor_does_not_park_a_scan() {
+        let mut core = kernel_idle();
+        let mut st = IdleParkState::ready();
+        let mut run = |st: &mut IdleParkState, step: u64, sets: u64| {
+            for (i, pc) in six_five_idle_pcs().into_iter().enumerate() {
+                core.pc = pc;
+                core.gpr[18] = 0xa800_0000_2123_0000 + (i as u64 % sets) * step;
+                for _ in 0..SAMPLE_EVERY {
+                    st.sample(&core);
+                }
+            }
+            st.update(&core)
+        };
+        assert!(matches!(run(&mut st, 24, u64::MAX), IdleDecision::None), "a cursor that moves on is work");
+        assert!(matches!(run(&mut st, 24, 4), IdleDecision::Park), "a loop back at the same four sets is idle");
+        assert!(matches!(run(&mut st, 24, u64::MAX), IdleDecision::None), "work after idling is seen again");
     }
 
     /// On a multiprocessor an idle-looking window parks only once another CPU
