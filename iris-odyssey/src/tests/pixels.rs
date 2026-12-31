@@ -126,6 +126,19 @@ fn a_depth_tested_image_takes_the_box_depth() {
     assert_eq!(pixel(&s, 0, 42, 10), 0x0000_ffff);
 }
 
+/// The nine-bit codes carry a type of 8 or more, and their low byte can be
+/// another format's: 0x169 is R, G, B bytes and 0x16c A, B, G, R bytes, a
+/// small zoomed image to its scratch surface (traced). 0x69 and 0x6c are
+/// 16-bit components, which the RGB tag does not carry.
+#[test]
+fn a_burst_under_a_nine_bit_code_is_not_taken_for_its_low_byte() {
+    let (mut s, _) = window();
+    burst_image_groups(&mut s, (40, 20, 42, 21), &[(0x0f00_116c, &[(image::FMT_RGB, &[0xff30_2010, 0x8060_5040])])]);
+    assert_eq!([40, 41].map(|x| pixel(&s, 0, x, 20)), [0x1020_30ff, 0x4050_6080]);
+    burst_image_groups(&mut s, (40, 22, 42, 23), &[(0x0f00_1169, &[(image::FMT_RGB, &[0x1020_3040, 0x5060_5a5a])])]);
+    assert_eq!([40, 41].map(|x| pixel(&s, 0, x, 22)), [0x1020_30ff, 0x4050_60ff]);
+}
+
 /// Luminance-alpha bytes (0x48) and A, B, G, R bytes (0x4c) keep their
 /// alpha too; RGB bytes (0x49) carry none and store 255.
 #[test]

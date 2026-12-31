@@ -1069,8 +1069,17 @@ impl Board {
     /// and for any other code, whatever the write table (pixel_write.rs)
     /// takes, under any tag.
     pub fn image_burst_supported(&self, fmt: u32) -> bool {
-        image_pairing_supported(self.image.code, fmt)
+        self.wide_code()
+            || image_pairing_supported(self.image.code, fmt)
             || (pixel_bytes(self.image.code) == 0 && texel12_components(self.image.code) == 0 && write_form(self.image.write_code).is_some())
+    }
+
+    /// Whether the open image's code is one of type 8 or more, whose low byte
+    /// alone can name another format: UNSIGNED_SHORT_5_6_5 is 0x149 under RGB
+    /// and 0x49 is RGB bytes; 0x16c is A, B, G, R bytes for a surface of four
+    /// 12-bit lanes and 0x6c 16-bit components (both traced).
+    fn wide_code(&self) -> bool {
+        self.image.write_code & 0x100 != 0 && write_form(self.image.write_code).is_some()
     }
 
     /// One word of a format-0, type-4 burst: a pixel of the depth and
@@ -1143,10 +1152,8 @@ impl Board {
     pub fn image_burst_word(&mut self, word: u32) {
         let mut code = self.image.code;
         // Swapped pixels go through the write table, which swaps them; so
-        // does a code of type 8 or more, whose low byte alone can name a
-        // byte format (UNSIGNED_SHORT_5_6_5 is 0x149 under RGB, traced,
-        // and 0x49 is RGB bytes).
-        let wide = self.image.write_code & 0x100 != 0 && write_form(self.image.write_code).is_some();
+        // does a code whose low byte alone can name another format.
+        let wide = self.wide_code();
         let mut n = if self.image.swap || wide { 0 } else { pixel_bytes(code) };
         let mut b = [0u8; 4];
 
@@ -1157,7 +1164,7 @@ impl Board {
             self.image_depth_stencil_word(word);
             return;
         }
-        if self.image.fmt == image::FMT_RGBA16 && texel12_components(code) != 0 {
+        if !wide && self.image.fmt == image::FMT_RGBA16 && texel12_components(code) != 0 {
             // A stream of 16-bit components, high half first, a pixel every
             // texel12_components() halves: two words for 0x6b and 0x6c, a
             // word and a half for 0x69. At most two halves wait between words;
