@@ -52,6 +52,7 @@ use crate::mips_cache_v2::{
     C_HINV, C_HWBINV, C_ILT, C_IST, C_IWBINV, C_R10K_CBARRIER, C_R10K_ILD, C_R10K_ISD, CACH_PD, CACH_PI,
     CACH_SD, CACH_SI,
 };
+use crate::order;
 use crate::ppmem::PpMemSpace;
 use crate::traits::{BusDevice, BusRead64, SecondaryInvalidate, BUS_OK};
 use crate::devlog::{devlog_on, LogModule};
@@ -1029,13 +1030,13 @@ impl<
             let off = phys_addr as usize;
             let data = unsafe {
                 if SIZE == 8 {
-                    (*(base.add(off) as *const u64)).rotate_left(32)
+                    order::load(base.add(off) as *const u64).rotate_left(32)
                 } else if SIZE == 4 {
-                    *(base.add(off) as *const u32) as u64
+                    order::load(base.add(off) as *const u32) as u64
                 } else if SIZE == 2 {
-                    *((base as *const u16).add((off >> 1) ^ 1)) as u64
+                    order::load((base as *const u16).add((off >> 1) ^ 1)) as u64
                 } else {
-                    *base.add(off ^ 3) as u64
+                    order::load(base.add(off ^ 3)) as u64
                 }
             };
             return BusRead64::ok(data);
@@ -1062,13 +1063,13 @@ impl<
             let off = phys_addr as usize;
             unsafe {
                 if SIZE == 8 {
-                    *(base.add(off) as *mut u64) = val.rotate_left(32);
+                    order::store(base.add(off) as *mut u64, val.rotate_left(32));
                 } else if SIZE == 4 {
-                    *(base.add(off) as *mut u32) = val as u32;
+                    order::store(base.add(off) as *mut u32, val as u32);
                 } else if SIZE == 2 {
-                    *((base as *mut u16).add((off >> 1) ^ 1)) = val as u16;
+                    order::store((base as *mut u16).add((off >> 1) ^ 1), val as u16);
                 } else {
-                    *base.add(off ^ 3) = val as u8;
+                    order::store(base.add(off ^ 3), val as u8);
                 }
             }
             self.bump_gen(phys_addr);

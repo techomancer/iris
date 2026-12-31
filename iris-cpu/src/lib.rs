@@ -17,7 +17,7 @@ pub(crate) use iris_base::test_temp;
 #[cfg(feature = "perfetto")]
 pub(crate) use iris_base::perfetto;
 pub(crate) use iris_base::{dlog, dlog_dev, dlog_unconditional, notice, pf_begin, pf_counter, pf_end, pf_instant, pf_level, pf_scope, pf_value, PfBits, PfLevel, PfValue};
-pub(crate) use iris_mem::{memory_map, physical, ppmem};
+pub(crate) use iris_mem::{memory_map, order, physical, ppmem};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use iris_mem::mem;
 

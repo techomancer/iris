@@ -101,10 +101,12 @@ These are the real MP work; the CAS is a dozen lines.
   Not a no-op on x86, as this note first said: x86 TSO lets a later load
   pass an earlier store to another address, which `SYNC` forbids (fixed
   2026-12-19). On aarch64 the `SC` CAS also needs acquire-release. Plain
-  guest loads and stores between `SYNC`s still get the host's ordering: an
-  R10000 multiprocessor is sequentially consistent, x86 is TSO, so guest
-  code that relies on store-then-load order without a `SYNC` could still
-  differ; none is known in IRIX.
+  guest loads and stores between `SYNC`s: an R10000 multiprocessor is
+  sequentially consistent. On aarch64 they are `ldar`/`stlr` since 2026-12-31
+  ([arm-hosts-need-ordered-guest-accesses.md](arm-hosts-need-ordered-guest-accesses.md));
+  before that a test program in IRIX saw the order broken. x86 is TSO, so guest
+  code that relies on store-then-load order without a `SYNC` could still differ
+  there; none is known in IRIX.
 - **Cross-CPU code invalidation.** The per-page generation counters in
   `Memory` are atomic already, but a compiled page running on CPU B must see
   CPU A's write before B's `CACHE` flush completes. IRIX flushes explicitly

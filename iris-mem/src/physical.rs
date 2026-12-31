@@ -28,6 +28,7 @@ use crate::devlog::LogModule;
 use crate::exp::eval_const_expr;
 use iris_base::mips_dis;
 use crate::mem::{BlackHoleRegion, UnmappedRam};
+use crate::order;
 use crate::ppmem::{MappedMemory, PpMemSpace, PpMemory};
 use crate::ppmem::devmap::{entry_eq, Entry, SparseDeviceMap, PHYS_MASK, SLOTS, SLOT_SHIFT};
 
@@ -1099,6 +1100,7 @@ impl BusDevice for Physical {
                     *slot = (*p.add(i)).rotate_left(32);
                 }
             }
+            order::after_block_read();
             return BUS_OK;
         }
         let device_ptr = self.dev_at(addr);
@@ -1109,6 +1111,7 @@ impl BusDevice for Physical {
     fn write_block(&self, addr: u64, buf: &[u64]) -> u32 {
         let addr = addr & PHYS_MASK;
         if let Some(p) = self.ppmem_ptr(addr) {
+            order::before_block_write();
             unsafe {
                 for (i, &val) in buf.iter().enumerate() {
                     *p.add(i) = val.rotate_left(32);

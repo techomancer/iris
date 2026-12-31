@@ -37,6 +37,7 @@ use std::sync::Arc;
 use std::cell::UnsafeCell;
 
 use super::map::{granularity, AddrSpace, Prot, SharedMem};
+use crate::order;
 use crate::traits::{
     BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, Resettable, BUS_OK,
 };
@@ -412,12 +413,12 @@ impl Resettable for PpMemory {
 impl BusDevice for PpMemory {
     #[inline(always)]
     fn read8(&self, addr: u64) -> BusRead8 {
-        unsafe { BusRead8::ok(*self.base.add(self.off(addr) ^ 3)) }
+        unsafe { BusRead8::ok(order::load(self.base.add(self.off(addr) ^ 3))) }
     }
 
     #[inline(always)]
     fn write8(&self, addr: u64, val: u8) -> u32 {
-        unsafe { *self.base.add(self.off(addr) ^ 3) = val };
+        unsafe { order::store(self.base.add(self.off(addr) ^ 3), val) };
         #[cfg(feature = "jitv2")]
         self.bump_gen(addr);
         BUS_OK
@@ -427,7 +428,7 @@ impl BusDevice for PpMemory {
     fn read16(&self, addr: u64) -> BusRead16 {
         unsafe {
             let p = self.base as *const u16;
-            BusRead16::ok(*p.add((self.off(addr) >> 1) ^ 1))
+            BusRead16::ok(order::load(p.add((self.off(addr) >> 1) ^ 1)))
         }
     }
 
@@ -435,7 +436,7 @@ impl BusDevice for PpMemory {
     fn write16(&self, addr: u64, val: u16) -> u32 {
         unsafe {
             let p = self.base as *mut u16;
-            *p.add((self.off(addr) >> 1) ^ 1) = val;
+            order::store(p.add((self.off(addr) >> 1) ^ 1), val);
         }
         #[cfg(feature = "jitv2")]
         self.bump_gen(addr);
@@ -446,7 +447,7 @@ impl BusDevice for PpMemory {
     fn read32(&self, addr: u64) -> BusRead32 {
         unsafe {
             let p = self.base as *const u32;
-            BusRead32::ok(*p.add(self.off(addr) >> 2))
+            BusRead32::ok(order::load(p.add(self.off(addr) >> 2)))
         }
     }
 
@@ -454,7 +455,7 @@ impl BusDevice for PpMemory {
     fn write32(&self, addr: u64, val: u32) -> u32 {
         unsafe {
             let p = self.base as *mut u32;
-            *p.add(self.off(addr) >> 2) = val;
+            order::store(p.add(self.off(addr) >> 2), val);
         }
         #[cfg(feature = "jitv2")]
         self.bump_gen(addr);
@@ -465,7 +466,7 @@ impl BusDevice for PpMemory {
     fn read64(&self, addr: u64) -> BusRead64 {
         unsafe {
             let p = self.base as *const u64;
-            BusRead64::ok((*p.add(self.off(addr) >> 3)).rotate_left(32))
+            BusRead64::ok(order::load(p.add(self.off(addr) >> 3)).rotate_left(32))
         }
     }
 
@@ -473,7 +474,7 @@ impl BusDevice for PpMemory {
     fn write64(&self, addr: u64, val: u64) -> u32 {
         unsafe {
             let p = self.base as *mut u64;
-            *p.add(self.off(addr) >> 3) = val.rotate_left(32);
+            order::store(p.add(self.off(addr) >> 3), val.rotate_left(32));
         }
         #[cfg(feature = "jitv2")]
         self.bump_gen(addr);
@@ -497,11 +498,13 @@ impl BusDevice for PpMemory {
                 *slot = (*p.add(off + i)).rotate_left(32);
             }
         }
+        order::after_block_read();
         BUS_OK
     }
 
     #[inline]
     fn write_block(&self, addr: u64, buf: &[u64]) -> u32 {
+        order::before_block_write();
         unsafe {
             let p = self.base as *mut u64;
             let off = self.off(addr) >> 3;
