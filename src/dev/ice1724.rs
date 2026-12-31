@@ -925,7 +925,7 @@ impl Inner {
             n @ (2 | 4 | 6 | 8) => n.min(MAX_HOST_CHANNELS),
             _ => 2,
         };
-        let host = crate::host_audio::open_output(&cfg, "ICE1724 audio", channels, rate, &iris_env::AUDIO_CAPTURE_ICE1724);
+        let host = crate::host_audio::open_output(&cfg, "ICE1724 audio", channels, rate, Some(&iris_env::AUDIO_CAPTURE_ICE1724));
         crate::dlog!(LogModule::Ice1724, "ice1724: host audio {}", if host.is_some() { "open" } else { "failed to open" });
         let mut out = PcmOut::new(host);
         out.dump = crate::dev::audio_dump::AudioDump::from_env();

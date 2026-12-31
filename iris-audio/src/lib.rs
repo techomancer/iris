@@ -69,8 +69,22 @@ pub use stream::{Output, OutputConfig, Renderer, Stats};
 /// The host's devices that can be recorded from, by name; empty where
 /// input is not implemented.
 pub fn input_devices() -> Vec<String> {
+    input_devices_wide().into_iter().map(|d| d.0).collect()
+}
+
+/// [`input_devices`], each with the number of its channels.
+pub fn input_devices_wide() -> Vec<(String, usize)> {
     #[cfg(all(target_os = "macos", feature = "coreaudio"))]
     return backend::coreaudio::input_devices();
+    #[cfg(not(all(target_os = "macos", feature = "coreaudio")))]
+    Vec::new()
+}
+
+/// The host's devices that can be played to, by name, each with the number
+/// of its channels; empty where a device cannot be chosen.
+pub fn output_devices_wide() -> Vec<(String, usize)> {
+    #[cfg(all(target_os = "macos", feature = "coreaudio"))]
+    return backend::coreaudio::output_devices();
     #[cfg(not(all(target_os = "macos", feature = "coreaudio")))]
     Vec::new()
 }
@@ -240,6 +254,8 @@ impl Audio {
             rate: first.rate,
             latency: first.device_latency,
             null_fallback: configs.iter().any(|c| c.null_fallback),
+            device: first.device.clone(),
+            first: first.first,
         };
         let handle = Arc::new(Mutex::new(self.backend.open_output(&request, render)?));
         for output in &mut outputs {

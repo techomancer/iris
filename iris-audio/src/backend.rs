@@ -55,6 +55,11 @@ pub struct OutputRequest {
     /// there is one; a failure that no device arriving would cure is still
     /// returned. A backend that does not honour it fails as usual.
     pub null_fallback: bool,
+    /// The host's device by its name, or `None` for the default one.
+    /// CoreAudio on macOS only; the others play to the default.
+    pub device: Option<String>,
+    /// The device's channel to begin at, from 0. As `device`.
+    pub first: usize,
 }
 
 /// What the library asks of a backend when it opens an input.
@@ -64,6 +69,8 @@ pub struct InputRequest {
     /// The device by name, or `None` for the default one.
     pub device: Option<String>,
     pub channels: usize,
+    /// The device's channel to begin at, from 0.
+    pub first: usize,
     pub rate: u32,
     pub latency: Option<Duration>,
 }

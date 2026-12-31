@@ -1287,12 +1287,31 @@ mod drop_tests {
         drop(machine);
     }
 
-    /// The digital audio card in the option slot, its output at its own port.
+    /// The digital audio card in the option slot, its ADAT input on eight
+    /// channels of a wide device.
     #[test]
-    fn a_rad_card_takes_the_option_slot() {
+    fn choices_of_the_rad_cards_devices_are_kept_in_its_entry() {
+        let text = "[machine]\nprofile = \"o2_ip32\"\n[[devices]]\ntype = \"rad\"\n";
+        let mut cfg: MachineConfig = toml::from_str(text).unwrap();
+        cfg.set_digital("aes", false, "Desk", 0);
+        cfg.set_digital("aes", true, "Desk", 16);
+        cfg.set_digital("adat", false, "Desk", 8);
+        let again: MachineConfig = toml::from_str(&cfg.to_toml(crate::config::Dump::Full).unwrap()).unwrap();
+        again.validate().unwrap();
+        let audio: Vec<_> = again.devices.iter().filter_map(|d| match &d.device { crate::devices::DeviceModel::Audio(a) => Some(a.clone()), _ => None }).collect();
+        assert_eq!(audio.len(), 2, "one entry a port");
+        let aes = audio.iter().find(|a| a.output.is_some()).unwrap();
+        assert_eq!((aes.input.as_deref(), aes.input_first, aes.output.as_deref(), aes.output_first), (Some("Desk"), None, Some("Desk"), Some(17)));
+        assert!(audio.iter().any(|a| a.input_first == Some(9)));
+        cfg.set_digital("aes", true, "default", 0);
+        assert!(cfg.devices.iter().all(|d| !matches!(&d.device, crate::devices::DeviceModel::Audio(a) if a.output.is_some())));
+    }
+
+    #[test]
+    fn a_rad_card_takes_the_option_slot_and_its_inputs_their_sources() {
         let dir = scratch("o2-rad");
         let mut cfg = config(&dir, MachineProfile::O2Ip32, None);
-        for d in ["type = \"rad\"", "type = \"audio\"\nat = \"pci_slot/aes\"\nbackend = \"null\""] {
+        for d in ["type = \"rad\"", "type = \"audio\"\nat = \"pci_slot/adat\"\ninput = \"BlackHole 16ch\"\ninput_first = 9"] {
             cfg.devices.push(crate::devices::ConfiguredDevice::from_table(toml::from_str(d).unwrap()).unwrap());
         }
         let machine = big_stack(move || O2Machine::new(&cfg).expect("O2"));

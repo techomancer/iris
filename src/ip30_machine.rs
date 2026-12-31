@@ -85,6 +85,9 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
     crate::topology::pci_bus_slots(s, &format!("xio{}/pci0", crate::ip30::WIDGET_BRIDGE), "Octane system board", SYSTEM_SLOTS);
     crate::topology::open_slot(s, &format!("xio{}/pci0/2/ethernet", crate::ip30::WIDGET_BRIDGE), &[DeviceFamily::Net], &["ethernet"]);
     crate::topology::open_slot(s, &format!("xio{}/pci0/3/audio", crate::ip30::WIDGET_BRIDGE), &[DeviceFamily::Audio], &["audio"]);
+    for port in ["aes", "adat"] {
+        crate::topology::open_slot(s, &format!("xio{}/pci0/3/{port}", crate::ip30::WIDGET_BRIDGE), &[DeviceFamily::Audio], &[port]);
+    }
     for (w, aliases) in XIO_SLOTS {
         crate::topology::open_slot(s, &format!("xio{w}"), &[DeviceFamily::Xio, DeviceFamily::Gfx], aliases);
     }
@@ -491,6 +494,10 @@ impl OctaneMachine {
         let rad = Arc::new(Rad1::new(&timer_manager));
         if !cfg.no_audio {
             rad.enable_output(cfg.audio());
+            let [adat, aes] = cfg.digital_inputs();
+            rad.connect_digital(adat, aes);
+            let [adat, aes] = cfg.digital_outputs();
+            rad.connect_digital_outputs(adat, aes);
         }
         pci.attach(slot(3), rad.clone());
         // The status bar's activity bits and the CPU's Compare matches,
@@ -1663,6 +1670,19 @@ mod snapshot_tests {
 
     /// The monitor answers `audio status` on the Octane for RAD1, which the
     /// machine registers with it.
+    #[test]
+    fn the_onboard_digital_outputs_are_off_until_told_where() {
+        let mut cfg: MachineConfig = toml::from_str("[machine]\nprofile = \"octane_ip30\"\n").unwrap();
+        let places = |cfg: &MachineConfig| cfg.digital_outputs().map(|a| (a.output.unwrap_or_default(), a.output_first));
+        assert_eq!(places(&cfg), [("off".into(), None), ("off".into(), None)]);
+        cfg.set_digital("adat", true, "Desk", 8);
+        cfg.set_digital("aes", true, "default", 0);
+        let again: MachineConfig = toml::from_str(&cfg.to_toml(crate::config::Dump::Full).unwrap()).unwrap();
+        again.validate().unwrap();
+        assert_eq!(places(&again), [("Desk".into(), Some(9)), ("default".into(), None)]);
+        assert!(again.digital_inputs().iter().all(|(source, _)| source == "off"));
+    }
+
     #[test]
     fn the_monitor_answers_audio_status_with_the_rad1_card() {
         std::thread::Builder::new().stack_size(64 << 20).spawn(|| {

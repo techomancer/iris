@@ -101,6 +101,12 @@ pub struct OutputConfig {
     pub max_adjust: f64,
     /// Also write what the device is given to this WAV file.
     pub tee: Option<PathBuf>,
+    /// The host's device by its name ([`crate::output_devices_wide`]), or
+    /// `None` for the default one. A named device may come and go. Only
+    /// CoreAudio on macOS follows this.
+    pub device: Option<String>,
+    /// The device's channel to begin at, from 0. As `device`.
+    pub first: usize,
 }
 
 impl Default for OutputConfig {
@@ -116,6 +122,8 @@ impl Default for OutputConfig {
             null_fallback: false,
             max_adjust: 0.005,
             tee: None,
+            device: None,
+            first: 0,
         }
     }
 }

@@ -129,6 +129,34 @@ More storage goes on an option board in a spare XIO slot (a `pci_shoehorn` or
 an [NVMe controller](nvme.md) (`type = "nvme"`), or a
 [Fibre Channel adapter](fibre-channel.md) with a loop of disks (`type = "qla2200"`).
 
+## Digital sound
+
+The Octane's own RAD has stereo AES3 and eight channels of ADAT, in and out,
+beside its analog sound. An `audio` entry connects a port to a device of the
+host (macOS):
+
+```toml
+[[devices]]
+type = "audio"
+at = "adat"
+input = "BlackHole 16ch"
+input_first = 1          # records channels 1 to 8
+output = "BlackHole 16ch"
+output_first = 9         # plays to channels 9 to 16
+
+[[devices]]
+type = "audio"
+at = "aes"
+output = "default"       # the default device
+```
+
+A port without an `input` records silence, and one without an `output` is not
+heard. In the monitor `audio-source adat ...` and `audio-output adat ...` change
+them while IRIX runs. `backend = "file:PATH"` plays into a WAV file instead.
+
+In IRIX, choose the ADAT or AES output in the Audio Panel to make it the one
+programs use. The digital inputs run at 48 kHz.
+
 ## Personal Video
 
 The OCTANE Personal Video option board ("EVO") goes in a spare XIO slot:

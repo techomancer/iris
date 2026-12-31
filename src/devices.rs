@@ -152,7 +152,7 @@ pub const DEVICE_TYPES: &[DeviceTypeSpec] = &[
         family: DeviceFamily::Pci,
         keys: &[],
         parse: |_, _| Ok(DeviceModel::RadCard),
-        slots: Some(|_, at, s| open_slot(s, &format!("{at}/aes"), &[DeviceFamily::Audio], &[])),
+        slots: Some(|_, at, s| ["adat", "aes"].iter().for_each(|p| open_slot(s, &format!("{at}/{p}"), &[DeviceFamily::Audio], &[]))),
     },
     DeviceTypeSpec { name: "qla2200", family: DeviceFamily::Pci, keys: &[], parse: |_, _| Ok(DeviceModel::Qla2200), slots: Some(|_, at, s| loop_slots(s, at)) },
     DeviceTypeSpec { name: "nvme", family: DeviceFamily::Pci, keys: &["path", "overlay", "write_cache"], parse: nvme, slots: None },
@@ -189,7 +189,7 @@ pub const DEVICE_TYPES: &[DeviceTypeSpec] = &[
     },
     DeviceTypeSpec { name: "net", family: DeviceFamily::Net, keys: &["backend", "mac"], parse: |_, o| options(o).and_then(|n: NetDevice| n.check().map(|_| DeviceModel::Net(n))), slots: None },
     DeviceTypeSpec { name: "camera", family: DeviceFamily::Video, keys: &["backend", "standard", "fit"], parse: |_, o| options(o).and_then(|c: CameraDevice| c.end().map(|_| DeviceModel::Camera(c))), slots: None },
-    DeviceTypeSpec { name: "audio", family: DeviceFamily::Audio, keys: &["backend", "prebuf_ms", "latency_ms", "channels", "input"], parse: |_, o| options(o).and_then(|a: AudioDevice| a.config().map(|_| DeviceModel::Audio(a))), slots: None },
+    DeviceTypeSpec { name: "audio", family: DeviceFamily::Audio, keys: &["backend", "prebuf_ms", "latency_ms", "channels", "input", "input_first", "output", "output_first"], parse: |_, o| options(o).and_then(|a: AudioDevice| a.config().map(|_| DeviceModel::Audio(a))), slots: None },
     DeviceTypeSpec { name: "serial", family: DeviceFamily::Serial, keys: &["backend"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "hostserial", family: DeviceFamily::Serial, keys: &["path"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "midi_synth", family: DeviceFamily::Serial, keys: &["path", "gain", "backend"], parse: serial_device, slots: None },
@@ -588,6 +588,11 @@ pub fn build_cards(&mut self, cfg: &MachineConfig, timers: &Arc<TimerManager>) -
                 // MACE passes bytes in address order; the other bridges swap words themselves.
                 let card = Arc::new(Rad1::digital(timers, profile == crate::config::MachineProfile::O2Ip32));
                 if !cfg.no_audio {
+                    let port = |name: &str| crate::config::digital_source(self.port(&format!("{at}/{name}")).map(|p| &p.1.device));
+                    card.connect_digital(port("adat"), port("aes"));
+                    let out = |name: &str| crate::config::digital_output(self.port(&format!("{at}/{name}")).map(|p| &p.1.device));
+                    card.connect_digital_outputs(out("adat"), out("aes"));
+                    crate::audio_output::register("aes", card.speaker());
                     card.enable_output(AudioConfig::at_port(self.port(&format!("{at}/aes")).map(|p| &p.1.device)));
                 }
                 bus.attach(slot, card.clone());

@@ -261,6 +261,17 @@ fn the_io9_has_a_ti_bridge_with_an_empty_bus_at_device_2() {
     }
 }
 
+/// The RAD digital card takes a slot of the Tezro and reports its sound.
+#[test]
+fn the_tezro_takes_the_rad_card() {
+    let dir = TempPath::dir("tezro-rad");
+    let mut cfg = tezro_config(&dir, 1);
+    cfg.devices.push(crate::devices::ConfiguredDevice { at: None, ..crate::devices::ConfiguredDevice::new("", crate::devices::DeviceModel::RadCard) });
+    assert!(cfg.records_audio());
+    let report = with_machine(cfg, |m| m.io.monitor.iter().filter_map(|d| d.audio_report()).any(|r| r.contains("RAD digital")));
+    assert!(report);
+}
+
 /// With an `ice1724` entry, the ICE1724 answers at device 2 of the TI bridge's secondary bus and
 /// nowhere else on it, and its reset state is the DM8 board's; without it the bus stays empty.
 #[test]

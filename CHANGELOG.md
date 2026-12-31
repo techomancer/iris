@@ -38,6 +38,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - On an Octane with a VPro, the PROM's menu comes back on the screen after a failed start ("Unable to boot; press any
   key to continue"): it had moved to the serial console, and the screen looked frozen.
 - Onyx2: the X server no longer loses drawing commands while an OpenGL program runs, which could end the desktop session.
+- The RAD's digital sound, stereo AES3 and 8-channel ADAT, in and out: on the Octane and the Onyx2, and with a `rad` card on the O2, Fuel, Tezro and Origin 3000. On macOS each input and output takes any channels of any device of the host.
 - Onyx2: long triangle strips are drawn whole when back faces are culled; every other triangle was missing.
 - Onyx2: while an OpenGL program runs, a covered window's frame is no longer drawn now and then as black lines over the
   windows in front of it.

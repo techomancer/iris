@@ -179,6 +179,10 @@ pub(super) const SLOT_FLAGS_OFFSET: u64 = 0x78;
 pub(super) const SLOT_DONE_OFFSET: u64 = 0x7c;
 /// Done, with the AES3 "no input connected" bit set.
 pub(super) const SLOT_DONE_WORD: u32 = 0x8000_0000 | 0x0008_0000;
+/// The done word's "no AES3 input connected", and the input's rate from bit
+/// 24: 1 is 48 kHz.
+pub(super) const SLOT_NO_AES: u32 = 0x0008_0000;
+pub(super) const SLOT_AES_48K: u32 = 1 << 24;
 /// The flags word's "no ADAT input": the receiver has nothing to lock to.
 pub(super) const SLOT_NO_ADAT: u32 = 0x40;
 /// Where a slot carries each channel's DMA pointer.
