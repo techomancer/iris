@@ -45,13 +45,14 @@ it before assuming what the guest does.
 The generic byte engine calls `translate_addr()` **per byte** — a µTLB walk, a
 `giodma.state` lock acquisition and a PTE bus read for each of the 8 bytes in a
 qword. That is how it has always worked and it is correct, just wasteful.
-`mc_vdma.rs`'s flat 64-bit paths translate once per qword (safe: `qword_flat()`
-requires an 8-byte-aligned vaddr, and pages are 4K/16K, so no qword straddles a
-page). Hoisting translation to once per *page* is the next optimisation and is
-not done yet.
+The other engines translate once per page: `dma_page_runs` hands out pieces that
+never cross a 4 KB boundary, and each is copied in one go (`read_bytes`,
+`read_block`). Per byte, a line engine cost 15 ns/byte, so a 632x480 part of a
+picture took 18 ms of DMA; per page it takes 0.8 ms (IRIX 6.5.22m, Indy, R4400,
+2026-12-31, `log mc on`).
 
 ## Test
 
 `mc_vdma::tests::translated_qword_path_reads_through_the_page_table` builds a
 real µTLB entry + page table and asserts the fast path resolves through it.
-Verified non-vacuous: stubbing `dma_xlate_qword()` to the identity fails it.
+Verified non-vacuous: stubbing `dma_xlate()` to the identity fails it.

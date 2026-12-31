@@ -16,6 +16,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 ### Machines
 
 - Indy and Indigo2 with Newport: a part of a shared-memory image exactly half as wide as the image (`XShmPutImage`) is no longer garbled.
+- Indy and Indigo2 with Newport: showing a large part of an image is about ten times faster, and a whole image about twice.
 - Memory reused for data after holding code no longer stalls the JIT for up to a minute and several GB.
 - With `jitv2`, IRIX no longer hangs with a busy CPU after an interrupt that ends while it is being handled; seen on the O2 when a video program quit.
 - Octane: IRIX no longer reports "RAD UST not incrementing" at some boots.
