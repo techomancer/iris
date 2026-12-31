@@ -198,3 +198,8 @@ The workload differences have no consistent sign across slot orders and lie
 within the ±5% run-to-run spread of this host. The intermediate build that
 also kicked on the timer tick took 1,040–1,070 parks a second (jitv2, 59%
 and 80% idle).
+
+**Short batches after a park** (`SHORT_BATCH_ROUNDS`, 2026-12-31). A full batch
+of a `lightning` build is 10,000 steps, not the 1,000 instructions the older
+text here says, and takes 0.25 to 0.9 ms; a poll of the run queue or a clock
+tick needs about 45 us. So the ten batches after a park are a tenth as long.

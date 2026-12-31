@@ -11730,6 +11730,12 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
                 #[cfg(all(feature = "idle-pause", feature = "jitv2"))]
                 let jit_on = jit_on && !probing;
 
+                // A CPU that has just been asleep looks about in short batches.
+                #[cfg(all(feature = "lightning", feature = "idle-pause"))]
+                let rounds = idle_state.next_batch();
+                #[cfg(all(feature = "lightning", not(feature = "idle-pause")))]
+                let rounds = 1000;
+
                 #[cfg(feature = "lightning")]
                 {
                     // No breakpoints possible in lightning mode; 10x manual
@@ -11748,7 +11754,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
                         });
                     } else if jit_on {
                         #[cfg(feature = "jitv2")]
-                        for _ in 0..1000 {
+                        for _ in 0..rounds {
                             guard.step_jit(); guard.step_jit(); guard.step_jit(); guard.step_jit(); guard.step_jit();
                             guard.step_jit(); guard.step_jit(); guard.step_jit(); guard.step_jit(); guard.step_jit();
                             #[cfg(feature = "idle-pause")]
@@ -11756,7 +11762,7 @@ impl<T: Tlb + Send + 'static, C: CpuModel + Send + 'static> Device for MipsCpu<T
                         }
                     } else {
                         // is this going to be a problem for netbsd?
-                        for _ in 0..1000 {
+                        for _ in 0..rounds {
                             guard.step_int_in::<false>(); guard.step_int_in::<false>(); guard.step_int_in::<false>(); guard.step_int_in::<false>(); guard.step_int_in::<false>();
                             guard.step_int_in::<false>(); guard.step_int_in::<false>(); guard.step_int_in::<false>(); guard.step_int_in::<false>(); guard.step_int_in::<false>();
                             #[cfg(feature = "idle-pause")]
