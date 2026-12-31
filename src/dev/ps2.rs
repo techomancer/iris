@@ -242,6 +242,12 @@ impl Ps2Controller {
             return;
         }
         if state.next_write_is_mouse {
+            // A mouse drops what it had left to send when a command arrives,
+            // so its answer is the next thing the guest reads. IRIX looks for
+            // the mouse behind at most 18 bytes of old movement, and one it
+            // does not find then stays missing until the next boot.
+            state.rx_queue.retain(|(_, src)| !matches!(src, Ps2Source::Mouse));
+            state.mouse_queue_bytes = 0;
             if state.command_state == CommandState::MouseData {
                 if dbg { dlog!(LogModule::Ps2, "PS2: Mouse data <- {:02x}", val); }
                 dlog!(LogModule::Ps2, "PS2: Mouse Set Sample Rate value <- {:02x} (history: [{:02x}, {:02x}])",
@@ -1853,6 +1859,30 @@ mod tests {
         ps2.write_command(0xAE);
         ps2.write_command(0x20);
         assert_eq!(ps2.read_data() & 0x10, 0, "CTR bit 4 must clear after 0xAE (KBD enable)");
+    }
+
+    /// The movement a guest has not read is gone once it sends the mouse a
+    /// command; what the keyboard has sent is not.
+    #[test]
+    fn a_mouse_command_is_answered_ahead_of_unread_movement() {
+        for ps2 in [Ps2Controller::new(None), netbsd_8042()] {
+            ps2.start();
+            for mouse in [false, true] {
+                ps2.write_to(0xF4, mouse);
+                assert_eq!(ps2.pop_from(mouse), Some(0xFA));
+            }
+            ps2.push_kb(KeyCode::KeyA, true);
+            for i in 0..20 {
+                ps2.push_mouse_input(0, if i % 2 == 0 { 100 } else { -100 }, 60, 0);
+            }
+            assert!(ps2.mouse_pending() > 18);
+            ps2.write_to(0xF2, true);
+            assert_eq!(ps2.mouse_pending(), 0);
+            assert_eq!([(); 3].map(|_| ps2.pop_from(true)), [Some(0xFA), Some(0), None]);
+            assert!(ps2.pop_from(false).is_some(), "the key is still there");
+            ps2.push_mouse_input(0, 5, 0, 0);
+            assert_eq!(ps2.mouse_pending(), 3, "and the mouse still reports");
+        }
     }
 
     /// The mouse's queued packets as (dx, dy), PS/2 Y up, read through the

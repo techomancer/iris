@@ -336,4 +336,28 @@ mod tests {
         assert!(!k.write(reg::KBD_TRANSMIT, 0xff, &ps2));
         assert_eq!(k.read(reg::KBD_RECEIVE, &ps2), (0, false));
     }
+
+    /// IRIX looks for the mouse once, at boot, after the PROM has turned it
+    /// on for its menus: three times over it discards what the port holds,
+    /// asks for the identity and reads the port once. Movement from before
+    /// that must not hide the answer.
+    #[test]
+    fn irix_finds_a_mouse_that_moved_before_it_looked() {
+        let (mut k, ps2) = kbc();
+        crate::traits::Device::start(&ps2);
+        k.write(reg::CONTROL, ctrl::K_CLAMP_3 | ctrl::M_CLAMP_3, &ps2);
+        k.write(reg::AUX_TRANSMIT, 0xf4, &ps2);
+        k.read(reg::AUX_RECEIVE, &ps2);
+        for i in 0..40 {
+            ps2.push_mouse_input(0, if i % 2 == 0 { 90 } else { -90 }, 40, 0);
+            k.fill_all(&ps2);
+        }
+        assert!(ps2.mouse_pending() > 18, "more than three tries read past");
+        let found = (0..3).any(|_| {
+            k.read(reg::AUX_RECEIVE, &ps2);
+            k.write(reg::AUX_TRANSMIT, 0xf2, &ps2);
+            k.read(reg::AUX_RECEIVE, &ps2).0 & 0x00ff_ff00 == 0x00fa_0000
+        });
+        assert!(found);
+    }
 }
