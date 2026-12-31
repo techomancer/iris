@@ -461,6 +461,13 @@ over UDP only, so on 6.5.30 add `-o proto=udp`:
 # mount -o proto=udp 192.168.0.1:/ /shared
 ```
 
+To have it at every boot, add this line to `/etc/fstab` (`bg` lets IRIX start
+without the share):
+
+```
+192.168.0.1:/ /shared nfs rw,bg,proto=udp,vers=2 0 0
+```
+
 Use the gateway address shown in the GUI (it tracks your NAT subnet). The server
 fakes uid/gid/mode so the export behaves the same regardless of the host OS. The one
 mode bit it keeps is the execute bit (on Unix hosts): a file the host marks

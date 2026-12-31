@@ -413,6 +413,7 @@ Odyssey (VPro V6/V8/V10/V12): the Octane2/Fuel/Tezro graphics board. Modelled on
 | [quake-replay-is-fragment-bound.md](odyssey/quake-replay-is-fragment-bound.md) | measure | Whole Quake replay at 2 workers: ~550 cycles per textured fragment (texture 48%), front end waits most of the run, fences moved onto the ring (no wall change); quads as lanes plus fearless_simd kernels took the full replay from ~193 s to 152 s; unpinned workers on the 2990WX cost 60% more CPU across dies |
 | [a-refused-command-store-answers-busy-never-spins.md](odyssey/a-refused-command-store-answers-busy-never-spins.md) | rule | RAD "thread held off" under Quake: the room check counted retired stores while the GFifo head is published lazily, so `write_command` spun on the host with no interrupts; check the ring's own view and answer busy |
 | [sharegroup-warning-at-gl-exit-is-normal.md](odyssey/sharegroup-warning-at-gl-exit-is-normal.md) | rule | `odsy: attempted sharegroup operation from unbound gfxp` at GL program exit is normal: a real V10 logs it 57 times when tyrquake quits; only a sign of trouble mid-run or after a teardown |
+| [dma-o2p-warning-at-x-start-is-harmless.md](odyssey/dma-o2p-warning-at-x-start-is-harmless.md) | rule | "odsy board 0: dma: o2p:2 csv:0x2" at X start: a swap's softsync during the first DMA, before its mark is written; nothing to fix |
 | [packed-dma-texture-uploads-use-write-code.md](odyssey/packed-dma-texture-uploads-use-write-code.md) | rule | VPro direct DMA texture uploads without `DEST_SELECT` (e.g. `GL_RGB5_A1`/`GL_UNSIGNED_SHORT_5_5_5_1`, `fmt 0x80001000`, `ctl 0x320000eb`) decode via `write_form` and pack via `write_codec` (`FIELD_PACKED`); dropping them left ioquake3 baked lightmaps black/corrupted |
 | [ioquake3-profile-2026-12-26.md](odyssey/ioquake3-profile-2026-12-26.md) | measure | Live ioquake3 on Octane VPro V12: `step_jit` 10 KiB -> 40 B frame, `CommandFifo` exclusive push & cache-line split, cached `TexSlot` cut wgpu render-thread time 22-29% (16.6 fps, 18.4 fps with `IRIS_JIT_PAGES=16384`); `--raster cpu` (4 threads) is raster-bound at 7.3 fps (800x600) and ~3.7 fps (1280x1024) |
 | [a-readback-is-one-gpu-wait-a-picture.md](odyssey/a-readback-is-one-gpu-wait-a-picture.md) | measure | Strips of a glReadPixels are fetched in one GPU wait (79 -> 67 ms a picture); CPU raster is faster still for a program that reads every frame (39.5 ms) |
@@ -613,12 +614,14 @@ Test harnesses: cpu-tests and bench, JIT equivalence tests, CI flakiness, disk h
 | [equiv-test-isa-level-must-match-jit.md](testing/equiv-test-isa-level-must-match-jit.md) | rule | `equiv_test`'s reference interpreter must sit at the JIT's ISA level |
 | [fetchverify-stale-code-detector.md](testing/fetchverify-stale-code-detector.md) | design | `fetchverify`: catching stale code that lockstep cannot see |
 | [installed-probe-test-is-load-flaky.md](testing/installed-probe-test-is-load-flaky.md) | history | `installed_probe_round_trips_to_the_compile_side` is load-flaky |
+| [macos-utility-priority-slows-guest-disks.md](testing/macos-utility-priority-slows-guest-disks.md) | rule | `taskpolicy -c utility` on a test machine lowers its disk tier: X took 30-40 s to start; use `nice` alone |
 | [loading-code-before-post-ram-is-unmapped.md](testing/loading-code-before-post-ram-is-unmapped.md) | rule | Loading code before POST: RAM is unmapped, and the write is silent |
 | [piglit-on-irix.md](testing/piglit-on-irix.md) | howto | piglit's IRIX branch against IRIS: the board lists, moving files in and out of guests and real machines, comparing emulated and real VPro runs |
 | [running-cpu-tests-on-real-hardware.md](testing/running-cpu-tests-on-real-hardware.md) | howto | Running cpu-tests on a real SGI Indy |
 | [scc-serial-output-from-bare-metal-code.md](testing/scc-serial-output-from-bare-metal-code.md) | rule | Getting serial output out of bare-metal guest code |
 | [sgi-volume-directory-layout-verified-on-real-media.md](testing/sgi-volume-directory-layout-verified-on-real-media.md) | rule | SGI volume directory: layout verified against real media |
 | [silent-app-quit-debug.md](testing/silent-app-quit-debug.md) | howto | Silent IRIX app quit — debug capture checklist |
+| [one-syphon-name-per-test-machine.md](testing/one-syphon-name-per-test-machine.md) | rule | Two machines of one build publish the same Syphon name: a frame counter watches the wrong one. A hard link per machine gives each its own |
 
 ## irix/
 

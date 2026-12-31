@@ -267,6 +267,16 @@ guide and changelog when it lands.
   Sources: [checklist](video/vino-verification-checklist.md),
   [capture investigation](video/vino-capture-on-6.5-progress.md),
   [VINO](../src/dev/vino.rs), [host sources](../src/video_source.rs).
+- [ ] **Investigation — an HD video board for the Octane (DMediaPro DM2).** The DM2
+  is the Octane2 V10/V12 board, the DM3 the same design for Onyx2/3000 and Origin:
+  1080p/1080i/720p and SD, in and out at once, XIO, an "XG" ASIC and FPGAs (GIF,
+  VIF, HDOC, CLINK), and a separate breakout box (VBOB) for the connectors.
+  Programs use dmSDK (`ml`), not the VL, so VL programs do not see it. IRIX 6.5.11
+  or later; its software (`ml`, `ml_xtdigvid`) is on its own CD (812-1083-006,
+  1.1.3ml), not on the 6.5.30 discs. The older HD I/O option uses the VL, but SGI
+  lists it for Onyx2 and Origin 2000 only. No register manual is known: the driver
+  is the source, as for the DIVO. Complete when dmSDK's own example programs capture
+  and play. Sources: SGI 007-4505-001, 007-3968-002.
 - [ ] **Implementation — serial interrupt vector modification.** Implement
   Z85C30 WR9 Status Affects Vector rather than only reporting its TODO.
   Validate channel interrupts, baud/framing expectations, and reset behavior.
