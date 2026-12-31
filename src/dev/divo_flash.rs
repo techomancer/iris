@@ -69,6 +69,20 @@ impl Flash {
         Self { sectors: sectors.map(|(n, s)| (n as u32, s.to_vec())).collect(), ..Self::default() }
     }
 
+    /// The bytes of `part`, a sector or less at a time, in order, without
+    /// building the whole image.
+    pub fn each_piece(&self, part: std::ops::Range<usize>, mut f: impl FnMut(usize, &[u8])) {
+        const BLANK: [u8; SECTOR] = [0xff; SECTOR];
+        let mut at = part.start;
+        while at < part.end.min(SIZE as usize) {
+            let n = at / SECTOR;
+            let end = ((n + 1) * SECTOR).min(part.end);
+            let sector = self.sectors.get(&(n as u32)).map_or(&BLANK[..], |s| &s[..]);
+            f(at, &sector[at % SECTOR..][..end - at]);
+            at = end;
+        }
+    }
+
     pub fn image(&self) -> Vec<u8> {
         let mut image = vec![0xff; SIZE as usize];
         for (&n, s) in &self.sectors {
