@@ -37,6 +37,7 @@ use crate::dev::sflash::{CfiFlash, FLASH_SIZE};
 use crate::dev::w1;
 use crate::dev::w1::sgi::{board_record_part, BoardRecord};
 use crate::dev::xbow::Xbow;
+use crate::dev::divo::DivoBoard;
 use crate::dev::evo::EvoBoard;
 use crate::dev::xio_pci::XioPciBoard;
 use crate::hptimer::TimerManager;
@@ -306,6 +307,7 @@ pub struct OctaneMachine {
     pub xio_boards: Vec<XioPciBoard>,
     /// The Personal Video boards, in config order.
     pub evo_boards: Vec<EvoBoard>,
+    pub divo_boards: Vec<DivoBoard>,
     pub ioc3: Arc<Ioc3>,
     /// The clock on IOC3's byte bus, which IOC3 starts and stops.
     rtc: Arc<Ds1685>,
@@ -400,8 +402,9 @@ impl OctaneMachine {
                 _ => None,
             })
             .collect();
-        let evos: Vec<(u8, Option<crate::config::CameraDevice>)> = resolved.placed()
-            .filter(|(d, _)| matches!(d.device, crate::devices::DeviceModel::PersonalVideo))
+        // The video boards of one kind, each with the camera at its input.
+        let video_boards = |kind: &str| -> Vec<(u8, Option<crate::config::CameraDevice>)> { resolved.placed()
+            .filter(|(d, _)| d.device.spec().name == kind)
             .filter_map(|(_, at)| {
                 let camera = match resolved.port(&format!("{at}/video")).map(|(_, d)| &d.device) {
                     Some(crate::devices::DeviceModel::Camera(c)) => Some(c.clone()),
@@ -409,8 +412,10 @@ impl OctaneMachine {
                 };
                 Some((at.last_number()?, camera))
             })
-            .collect();
-        let xio_links = xio_widgets.iter().map(|(_, w)| w).chain(evos.iter().map(|(w, _)| w)).fold(0u16, |m, w| m | 1 << w);
+            .collect() };
+        let evos = video_boards(crate::dev::evo::NAME);
+        let divos = video_boards(crate::dev::divo::NAME);
+        let xio_links = xio_widgets.iter().map(|(_, w)| w).chain(evos.iter().chain(&divos).map(|(w, _)| w)).fold(0u16, |m, w| m | 1 << w);
         let xbow = Arc::new(Xbow::new(xbow_revision, (1 << WIDGET_HEART) | (1 << WIDGET_BRIDGE) | gfx_link | xio_links));
         xbow.connect_host(crate::ip30::HEART_HOST, heart.clone());
 
@@ -447,6 +452,16 @@ impl OctaneMachine {
             eprintln!("iris: {} in XIO slot {w}", crate::dev::evo::LABEL);
             board
         }).collect();
+        let divo_flash = |w: u8| resolved.placed().filter(|(_, at)| at.last_number() == Some(w)).find_map(|(d, _)| match &d.device {
+            crate::devices::DeviceModel::Divo(d) => d.flash.clone(),
+            _ => None,
+        });
+        let divo_boards = divos.into_iter().map(|(w, camera)| -> Result<DivoBoard, String> {
+            let board = DivoBoard::new(w, xbow.upstream(vec![HostPort::new(crate::ip30::HEART_HOST, mem.clone(), heart.clone())]), camera, divo_flash(w).as_deref())?;
+            xbow.serve_bridge(w, board.bridge());
+            eprintln!("iris: {} in XIO slot {w}", crate::dev::divo::LABEL);
+            Ok(board)
+        }).collect::<Result<Vec<_>, _>>()?;
         resolved.bind_pci(&format!("xio{WIDGET_BRIDGE}/pci0"), bridge.bus().clone())?;
         for b in &xio_boards {
             resolved.bind_pci(&format!("xio{}/pci0", b.widget()), b.bus().clone())?;
@@ -547,10 +562,11 @@ impl OctaneMachine {
             phys.attach_long_window(b.widget(), b.bridge().long_window());
             phys.attach_huge_window(b.widget(), b.bridge().huge_window());
         }
-        for b in &evo_boards {
-            phys.attach_widget(b.widget(), b.bridge().clone(), false);
-            phys.attach_long_window(b.widget(), b.bridge().long_window());
-            phys.attach_huge_window(b.widget(), b.bridge().huge_window());
+        let video_bridges = || evo_boards.iter().map(|b| (b.widget(), b.bridge())).chain(divo_boards.iter().map(|b| (b.widget(), b.bridge())));
+        for (w, bridge) in video_bridges() {
+            phys.attach_widget(w, bridge.clone(), false);
+            phys.attach_long_window(w, bridge.long_window());
+            phys.attach_huge_window(w, bridge.huge_window());
         }
         for (&&(.., w), (_, g)) in impacts.iter().zip(&gfx) {
             phys.attach_widget(w, g.clone(), false);
@@ -745,8 +761,8 @@ impl OctaneMachine {
         for b in &xio_boards {
             b.bridge().register_locks();
         }
-        for b in &evo_boards {
-            b.bridge().register_locks();
+        for (_, bridge) in video_bridges() {
+            bridge.register_locks();
         }
         flash.register_locks();
         ioc3.register_locks();
@@ -802,6 +818,7 @@ impl OctaneMachine {
             bridge,
             xio_boards,
             evo_boards,
+            divo_boards,
             ioc3,
             rtc,
             scsi,
@@ -927,6 +944,7 @@ impl OctaneMachine {
         ];
         d.extend(self.cards.devices());
         d.extend(self.evo_boards.iter().map(|b| b.card().clone() as Arc<dyn Device>));
+        d.extend(self.divo_boards.iter().flat_map(|b| b.pipes()).map(|p| p.clone() as Arc<dyn Device>));
         d.extend(self.vpro.iter().map(|(_, v)| v.clone() as Arc<dyn Device>));
         d.extend(self.gfx.iter().map(|(_, g)| g.clone() as Arc<dyn Device>));
         d
@@ -1007,6 +1025,9 @@ impl OctaneMachine {
             b.bridge().reset_pci();
         }
         for b in &self.evo_boards {
+            b.power_on();
+        }
+        for b in &self.divo_boards {
             b.power_on();
         }
         self.ioc3.power_on();
@@ -1126,6 +1147,10 @@ impl OctaneMachine {
             let boards = self.evo_boards.iter().map(|b| (format!("xio{}", b.widget()), b.save_state()));
             t.value("evo_boards", toml::Value::Table(boards.collect()));
         }
+        if !self.divo_boards.is_empty() {
+            let boards = self.divo_boards.iter().map(|b| (format!("xio{}", b.widget()), b.save_state()));
+            t.value("divo_boards", toml::Value::Table(boards.collect()));
+        }
         t
             .value("ioc3", self.ioc3.save_state())
             .value("eth", self.eth.save_state())
@@ -1174,6 +1199,11 @@ impl OctaneMachine {
             let at = format!("xio{}", b.widget());
             let saved = field(v, "evo_boards").and_then(|boards| field(boards, &at)).map_err(|_| format!("snapshot has no state for the Personal Video board at {at}"))?;
             b.load_state(saved).map_err(|e| format!("evo_boards: {e}"))?;
+        }
+        for b in &self.divo_boards {
+            let at = format!("xio{}", b.widget());
+            let saved = field(v, "divo_boards").and_then(|boards| field(boards, &at)).map_err(|_| format!("snapshot has no state for the DIVO board at {at}"))?;
+            b.load_state(saved).map_err(|e| format!("divo_boards: {e}"))?;
         }
         load("xbow", &*self.xbow)?;
         Self::sync_links(&self.phys, &self.xbow);

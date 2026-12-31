@@ -131,7 +131,9 @@ an [NVMe controller](nvme.md) (`type = "nvme"`), or a
 
 ## Personal Video
 
-The OCTANE Personal Video option board ("EVO") goes in a spare XIO slot:
+The OCTANE Personal Video option board ("EVO") goes in a spare XIO slot. One
+video board is enough for most uses, and the [DIVO](#divo-the-digital-video-board)
+is the better one: digital, and in and out at once.
 
 ```toml
 [[devices]]
@@ -177,6 +179,46 @@ the input's brightness, contrast and colour controls.
 
 `--log evo` traces the board's registers. What is modelled, and what the model is
 based on, is described at the top of `src/dev/evo.rs` and `src/dev/evo_vgi1.rs`.
+
+## DIVO, the digital video board
+
+SGI's Digital Video Option takes and gives standard-definition serial digital
+video (720 by 486 or 576), without the scaling and filtering of an analog
+input, and does both at the same time.
+It fits beside a Personal Video board and a VPro:
+
+```toml
+[[devices]]
+type = "divo"
+at = "slot_a"
+flash = "divo.flash.bin"   # keeps what IRIX writes into the board
+
+[[devices]]
+type = "camera"
+at = "slot_a/video"
+backend = "webcam:0"       # as for Personal Video
+```
+
+Give it the `flash` file: IRIX updates the board's flash in the first two starts,
+and `videod` does without the board in both. With the file kept, the board is
+there from the third start on.
+
+IRIX 6.5.30 has only an update of the board's software, `divo_6530m` in
+`dist/unbundled` on the second overlay disc. Install it, then run
+`tools/irix/divo/setup.sh` once as root and reboot; it makes up the files
+that SGI's first DIVO CD would have brought. Then `hinv` lists
+`DIVO Video: controller 0 unit 0: Input, Output`, and `vlinfo` has `DIVO_0`.
+
+SGI's test programs are in `/usr/dmedia/bin/DIVO`:
+
+```
+divo_vidtomem -c 2 -F 3 -f picture     # two frames, to picture_00000.rgba and on
+divo_memtovid -c 1 -F 1 -f picture -l  # picture_00000.rgb to the output, until stopped
+```
+
+What goes to the output is the Syphon server `DIVO` on macOS. Not modelled: the
+board's sound, compressed video (DV, DVCPRO, SDTI, Rice), 10- and 12-bit pixels,
+and high definition, which was another SGI board. `--log divo` traces the board.
 
 ## Shared directory and virtio-serial
 
