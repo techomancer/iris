@@ -7,7 +7,7 @@
 //! mark, which the next frame's verdict then reports; it counts as late.
 //! One the next verdict still does not report is missed.
 
-use crate::disp::{Screen, FB_STRIDE};
+use crate::disp::Screen;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static ON: AtomicBool = AtomicBool::new(false);
@@ -44,8 +44,9 @@ impl Check {
     pub fn before(&mut self, screen: &Screen) {
         self.size = (screen.width, screen.height);
         self.prev.clear();
+        let stride = screen.stride();
         for y in 0..screen.height {
-            self.prev.extend_from_slice(&screen.fb_rgb[y * FB_STRIDE..y * FB_STRIDE + screen.width]);
+            self.prev.extend_from_slice(&screen.fb_rgb[y * stride..y * stride + screen.width]);
         }
     }
 
@@ -68,8 +69,9 @@ impl Check {
         self.checked += 1;
         if self.size == (screen.width, screen.height) {
             let (w, mut b) = (screen.width, None::<(usize, usize, usize, usize)>);
+            let stride = screen.stride();
             for y in 0..screen.height {
-                let (new, old) = (&screen.fb_rgb[y * FB_STRIDE..y * FB_STRIDE + w], &self.prev[y * w..(y + 1) * w]);
+                let (new, old) = (&screen.fb_rgb[y * stride..y * stride + w], &self.prev[y * w..(y + 1) * w]);
                 if new != old {
                     let x0 = new.iter().zip(old).position(|(a, b)| a != b).unwrap_or(0);
                     let x1 = new.iter().zip(old).rposition(|(a, b)| a != b).unwrap_or(w - 1);

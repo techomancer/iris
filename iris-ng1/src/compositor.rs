@@ -36,8 +36,8 @@ pub struct CompositorSource<'a> {
     pub height:           usize,
 }
 
-/// Compose one frame into `out` (rows of 2048, `0xFFBBGGRR`: R in the low
-/// byte). The `r_*`/`b_*` names follow Newport's CMAP layout, whose bits
+/// Compose one frame into `out` (rows of `stride`, at least 2048 since the
+/// screen never shrinks below it, `0xFFBBGGRR`: R in the low byte). The `r_*`/`b_*` names follow Newport's CMAP layout, whose bits
 /// 23:16 are blue.
 ///
 /// Each display row is walked in runs of one window ID, so the XMAP mode is
@@ -45,10 +45,10 @@ pub struct CompositorSource<'a> {
 /// map goes through the RAMDAC's gamma once a frame; the cursor, which wins
 /// over every plane, is drawn over the result afterwards. The pixels are
 /// those of the per-pixel model (`compose_reference`, kept in the tests).
-pub fn compose(src: &CompositorSource<'_>, out: &mut [u32]) {
+pub fn compose(src: &CompositorSource<'_>, out: &mut [u32], stride: usize) {
     use crate::rex3::ModeEntry;
 
-    let (width, height) = (src.width.min(2048), src.height);
+    let (width, height) = (src.width.min(2048).min(stride), src.height);
     if width == 0 || height == 0 {
         return;
     }
@@ -77,7 +77,7 @@ pub fn compose(src: &CompositorSource<'_>, out: &mut [u32]) {
         let rgb = &src.fb_rgb[fb_row..fb_row + width];
         let aux = &src.fb_aux[fb_row..fb_row + width];
         let did = &src.did[y * 2048..y * 2048 + width];
-        let out = &mut out[y * 2048..y * 2048 + width];
+        let out = &mut out[y * stride..y * stride + width];
         let mut x = 0;
         while x < width {
             let id = did[x];
@@ -107,7 +107,7 @@ pub fn compose(src: &CompositorSource<'_>, out: &mut [u32]) {
             x = end;
         }
     }
-    draw_cursor(src, &gcmap, black, width, height, out);
+    draw_cursor(src, &gcmap, black, width, height, out, stride);
 }
 
 /// One run of a row in one window ID.
@@ -146,7 +146,7 @@ impl Run<'_> {
 }
 
 /// The VC2 cursor over the composed frame: it wins over every plane.
-fn draw_cursor(src: &CompositorSource<'_>, gcmap: &[u32; 8192], black: u32, width: usize, height: usize, out: &mut [u32]) {
+fn draw_cursor(src: &CompositorSource<'_>, gcmap: &[u32; 8192], black: u32, width: usize, height: usize, out: &mut [u32], stride: usize) {
     use crate::vc2::{
         VC2_REG_CURRENT_CURSOR_X, VC2_REG_WORKING_CURSOR_Y, VC2_REG_CURSOR_ENTRY_PTR,
         VC2_REG_DISPLAY_CONTROL, VC2_CTRL_CURSOR_EN, VC2_CTRL_CURSOR_SIZE,
@@ -181,7 +181,7 @@ fn draw_cursor(src: &CompositorSource<'_>, gcmap: &[u32; 8192], black: u32, widt
                 if addr + 64 < ram.len() { ((ram[addr] >> shift & 1) | (ram[addr + 64] >> shift & 1) << 1) as usize } else { 0 }
             };
             if pixel != 0 {
-                out[y as usize * 2048 + x as usize] = *gcmap.get(base | pixel).unwrap_or(&black);
+                out[y as usize * stride + x as usize] = *gcmap.get(base | pixel).unwrap_or(&black);
             }
         }
     }
@@ -334,7 +334,7 @@ impl SwCompositor {
 
     /// Compose `src` into this compositor's buffer.
     pub fn compose_pixels(&mut self, src: &CompositorSource<'_>) {
-        compose(src, &mut self.buf);
+        compose(src, &mut self.buf, crate::disp::FB_STRIDE);
     }
 
     /// The composed frame (stride 2048, 0xFFBBGGRR: R in the low byte).
@@ -406,7 +406,7 @@ mod equivalence {
             let mut want = vec![0u32; 2048 * 1024];
             let mut got = vec![0u32; 2048 * 1024];
             compose_reference(&src, &mut want);
-            compose(&src, &mut got);
+            compose(&src, &mut got, 2048);
             for y in 0..height {
                 let r = y * 2048..y * 2048 + width;
                 if let Some(x) = want[r.clone()].iter().zip(&got[r]).position(|(a, b)| a != b) {
@@ -449,7 +449,7 @@ mod cost {
         for (i, p) in screen.fb_rgb.iter_mut().enumerate() {
             *p = (i as u32).wrapping_mul(2654435761);
         }
-        time("plain, runs", &screen.compositor_source(), super::compose);
+        time("plain, runs", &screen.compositor_source(), |s, o| super::compose(s, o, 2048));
         time("plain, per pixel", &screen.compositor_source(), super::compose_reference);
         for (i, p) in screen.fb_aux.iter_mut().enumerate() {
             *p = (i as u32).wrapping_mul(40503) & 0x00FF_FF0C & if i % 7 == 0 { !0 } else { 0x00FF_FF00 };
@@ -462,7 +462,7 @@ mod cost {
             *m = [0x0400, 0x0500, 0x0900, 0x0D00, 0x0800, 0x0400 | 2 << 16, 0x0D00 | 6 << 16, 0x0500 | 7 << 16][k];
         }
         screen.vc2_regs[crate::vc2::VC2_REG_DISPLAY_CONTROL as usize] = crate::vc2::VC2_CTRL_CURSOR_EN;
-        time("busy, runs", &screen.compositor_source(), super::compose);
+        time("busy, runs", &screen.compositor_source(), |s, o| super::compose(s, o, 2048));
         time("busy, per pixel", &screen.compositor_source(), super::compose_reference);
     }
 }

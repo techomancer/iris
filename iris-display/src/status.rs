@@ -535,8 +535,9 @@ pub struct BarStats {
 
 /// Height of the status bar in pixels (one VGA glyph row).
 pub const STATUS_BAR_HEIGHT: usize = 16;
-/// Row stride of a bar strip, in pixels: the widest display.
-pub const STRIP_STRIDE: usize = 2048;
+/// Row stride of a bar strip, in pixels: the widest display a screen may
+/// grow to (16 rows of it are half a megabyte, so it is not resized).
+pub const STRIP_STRIDE: usize = crate::disp::SCREEN_MAX;
 
 const FADE_FRAMES: u8 = 15;
 

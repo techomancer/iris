@@ -206,12 +206,12 @@ fn compose_textport_pixel_through_clut_and_dac() {
 
     let r = g.regs();
     let mut out = vec![0u32; gr2comp::OUT_STRIDE * 1024];
-    gr2comp::compose(g.vram(), &r.vc1, &r.xmap, &r.dac, &mut out);
+    gr2comp::compose(g.vram(), &r.vc1, &r.xmap, &r.dac, &mut out, gr2comp::OUT_STRIDE);
     // Screen format is 0xAABBGGRR: R=0x10, G=0x80, B=0xf0.
     assert_eq!(out[0], 0xfff0_8010);
     // A blanked DAC (read mask 0) shows black.
     r.dac[0].readmask = 0;
-    gr2comp::compose(g.vram(), &r.vc1, &r.xmap, &r.dac, &mut out);
+    gr2comp::compose(g.vram(), &r.vc1, &r.xmap, &r.dac, &mut out, gr2comp::OUT_STRIDE);
     assert_eq!(out[0], 0xfff0_8000);
 }
 

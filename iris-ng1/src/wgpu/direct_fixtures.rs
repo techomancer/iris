@@ -414,6 +414,7 @@ impl crate::rex3::Renderer for QueuePresenter {
         width: u32,
         height: u32,
         _overlay: Option<&[u32]>,
+        _stride: usize,
         _bar: &[u32],
         _unchanged: bool,
     ) {

@@ -941,7 +941,9 @@ impl crate::display::Head for O2Display {
     fn compose(&self, screen: &mut Screen, _want: crate::display::Want) -> crate::display::Composed {
         let mut scan = self.scan.lock();
         let Scan { window, size, memo, black } = &mut *scan;
-        let stride = crate::disp::FB_STRIDE;
+        // GBE's modes are all narrower than the smallest screen layout, so
+        // the screen is not grown before the picture goes in.
+        let stride = screen.stride();
         let (w, h, new) = match self.bus.gbe.render_direct(window, &mut screen.fb_rgb, stride, memo) {
             Some((w, h, wrote)) => {
                 *black = false;
@@ -961,8 +963,7 @@ impl crate::display::Head for O2Display {
             }
         };
         let new = new || (w, h) != *size || screen.width == 0;
-        screen.width = w;
-        screen.height = h;
+        screen.set_size(w, h);
         *size = (w, h);
         if new { crate::display::Composed::Frame } else { crate::display::Composed::Unchanged }
     }

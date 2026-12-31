@@ -49,12 +49,12 @@ impl Head for Gr2 {
     /// There is nothing smaller to take than the composed frame.
     fn capture(&self, screen: &mut Screen, _want: Want) -> bool {
         let r = self.regs();
-        gr2comp::compose(self.vram(), &r.vc1, &r.xmap, &r.dac, &mut screen.fb_rgb);
+        screen.set_size(FB_W, FB_H);
+        let stride = screen.stride();
+        gr2comp::compose(self.vram(), &r.vc1, &r.xmap, &r.dac, &mut screen.fb_rgb, stride);
         self.presentation_frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.presentation_host_read_pixels
             .fetch_add((FB_W * FB_H) as u64, std::sync::atomic::Ordering::Relaxed);
-        screen.width = FB_W;
-        screen.height = FB_H;
         true
     }
 

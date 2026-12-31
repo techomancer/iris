@@ -409,6 +409,10 @@ impl crate::display::Head for Mgras {
             crate::pf_end!(crate::perfetto::events::MGRAS_CAPTURE);
             return false;
         }
+        // The frame code writes rows of `OUT_STRIDE`: IMPACT's modes are
+        // at most 2048 wide, so its screen never grows past the smallest
+        // layout.
+        debug_assert_eq!(screen.stride(), frame::OUT_STRIDE);
         if matches!(scan.taken, Taken::None) {
             scan.taken = match self.compose_gpu_into(rss, &mut screen.fb_rgb) {
                 Some((w, h)) => Taken::Read(w, h),
@@ -475,16 +479,17 @@ impl crate::display::Head for Mgras {
                 // SAFETY: a read-only view of the framebuffer, read while
                 // the engines draw, as the board's scan-out reads it.
                 let rss = unsafe { &*self.rss.get() };
-                (screen.width, screen.height) = frame::compose_direct(rss, &self.front_view().dcb, &mut screen.fb_rgb);
+                let (w, h) = frame::compose_direct(rss, &self.front_view().dcb, &mut screen.fb_rgb);
+                screen.set_size(w, h);
                 Composed::Frame
             }
             Taken::Read(w, h) => {
-                (screen.width, screen.height) = (w, h);
+                screen.set_size(w, h);
                 Composed::Frame
             }
             #[cfg(feature = "wgpu")]
             Taken::Gpu(frame, width, height) => {
-                (screen.width, screen.height) = (width as usize, height as usize);
+                screen.set_size(width as usize, height as usize);
                 Composed::Gpu { frame, width, height }
             }
         }

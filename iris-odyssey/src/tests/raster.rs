@@ -757,7 +757,7 @@ fn assert_frame_is_whole_resolve(h: &BoardLocks, display: &Display, what: &str) 
     let mut want = vec![0u32; w * ht];
     frame.compose(s.vram.ptr_shared(), &regs, &mut want, w, ht);
     let screen = display.screen().lock();
-    let stride = crate::disp::FB_STRIDE;
+    let stride = screen.stride();
     for y in 0..ht {
         assert_eq!(&screen.fb_rgb[y * stride..y * stride + w], &want[y * w..(y + 1) * w], "{what}: row {y}");
     }
@@ -887,7 +887,7 @@ fn swap_atomicity() {
                 Odyssey::frame(&h, &display);
                 let reader = display.reader.lock();
                 let screen = display.screen().lock();
-                let stride = crate::disp::FB_STRIDE;
+                let stride = screen.stride();
                 let w = reader.frame_width as usize;
                 let bit = (h.front.lock().displayed_buffer & 1) as usize;
                 let want = colours[bit].load(SeqCst) as u32;

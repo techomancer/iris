@@ -44,7 +44,7 @@
 //! `Screen::rgba`, which the display thread fills from the finished frame
 //! when someone outside this process is looking.
 
-use iris::disp::{Screen, FB_STRIDE};
+use iris::disp::Screen;
 use iris::dev::ng1::rex3::Renderer;
 use crate::model::job::Notify;
 use parking_lot::Mutex;
@@ -281,6 +281,7 @@ impl Renderer for CaptureRenderer {
     fn present(&mut self, screen: &Screen, _bar: &[u32]) {
         let width  = screen.width;
         let height = screen.height;
+        let stride = screen.stride();
         if width == 0 || height == 0 { return; }
 
         // Heartbeat-only refresh: nothing in the guest display changed and
@@ -294,7 +295,7 @@ impl Renderer for CaptureRenderer {
                 if self.blended.len() < screen.fb_rgb.len() {
                     self.blended.resize(screen.fb_rgb.len(), 0);
                 }
-                iris::disp::blend_overlay(&screen.fb_rgb, overlay, width, height, &mut self.blended);
+                iris::disp::blend_overlay(&screen.fb_rgb, overlay, stride, width, height, &mut self.blended);
                 &self.blended
             }
             None if screen.status_bar_only && self.sink.seq() > 0 => return,
@@ -304,23 +305,23 @@ impl Renderer for CaptureRenderer {
         // Band of scanlines that changed since the frame the GUI is showing.
         // `None` = nothing moved at all: no pack, no publish, no wake. The GUI
         // keeps the texture it already has and goes back to sleep.
-        let Some((dirty_y, dirty_h)) = self.damage.diff(pixels, width, height)
+        let Some((dirty_y, dirty_h)) = self.damage.diff(pixels, stride, width, height)
             else { return };
 
         let mut frame = self.sink.take_free();
-        pack_frame(&mut frame, pixels, width, height, dirty_y, dirty_h);
+        pack_frame(&mut frame, pixels, stride, width, height, dirty_y, dirty_h);
         self.seq = self.seq.wrapping_add(1);
         frame.seq = self.seq;
         if self.sink.publish(frame) {
             // Only now does the GUI's texture come to match this frame.
-            self.damage.remember(pixels, width, height);
+            self.damage.remember(pixels, stride, width, height);
         }
     }
 
     fn resize(&mut self, _width: usize, _height: usize) {}
 }
 
-/// Convert `pixels` (stride 2048, `0xFFBBGGRR`) into `frame.rgba` (tightly packed
+/// Convert `pixels` (rows of `stride`, `0xFFBBGGRR`) into `frame.rgba` (tightly packed
 /// RGBA bytes), filling only the band `dirty_y..dirty_y + dirty_h`.
 ///
 /// Whether the band covers the whole picture decides what the GUI does with the
@@ -331,6 +332,7 @@ impl Renderer for CaptureRenderer {
 fn pack_frame(
     frame:   &mut Frame,
     pixels:  &[u32],
+    stride:  usize,
     width:   usize,
     height:  usize,
     dirty_y: u32,
@@ -348,7 +350,7 @@ fn pack_frame(
     let first = dirty_y as usize;
     let last  = (first + dirty_h as usize).min(height);
     for y in first..last {
-        let src_row = &pixels[y * FB_STRIDE..y * FB_STRIDE + width];
+        let src_row = &pixels[y * stride..y * stride + width];
         let dst_row = &mut frame.rgba[y * width * 4..(y + 1) * width * 4];
         for (dst_px, &word) in dst_row.chunks_exact_mut(4).zip(src_row) {
             dst_px.copy_from_slice(&(word | 0xFF00_0000).to_le_bytes());
@@ -363,8 +365,9 @@ fn pack_frame(
 /// is taken and uploaded before the next is composed — so a band of changed rows
 /// is exactly the region the GUI still has to upload.
 struct RowDamage {
-    /// Previous frame, stride 2048 (same layout as `Screen::fb_rgb`).
+    /// Previous frame, rows of `stride` (the layout of `Screen::fb_rgb`).
     prev: Vec<u32>,
+    stride: usize,
     w: usize,
     h: usize,
     /// `prev` holds a frame at `w`×`h`. False until the second frame, so the
@@ -373,20 +376,21 @@ struct RowDamage {
 }
 
 impl RowDamage {
-    fn new() -> Self { Self { prev: Vec::new(), w: 0, h: 0, primed: false } }
+    fn new() -> Self { Self { prev: Vec::new(), stride: 0, w: 0, h: 0, primed: false } }
 
     /// `(first_row, row_count)` of the band that differs from the previous
     /// frame, or `None` when nothing did. A full frame when there is no previous
-    /// frame to compare against, or when the resolution changed.
-    fn diff(&self, pixels: &[u32], w: usize, h: usize) -> Option<(u32, u32)> {
-        if !self.primed || self.w != w || self.h != h {
+    /// frame to compare against, or when the resolution or the screen's
+    /// layout changed.
+    fn diff(&self, pixels: &[u32], stride: usize, w: usize, h: usize) -> Option<(u32, u32)> {
+        if !self.primed || self.w != w || self.h != h || self.stride != stride {
             return Some((0, h as u32));
         }
         let mut first = usize::MAX;
         let mut last = 0usize;
         for y in 0..h {
-            let a = &pixels[y * FB_STRIDE..y * FB_STRIDE + w];
-            let b = &self.prev[y * FB_STRIDE..y * FB_STRIDE + w];
+            let a = &pixels[y * stride..y * stride + w];
+            let b = &self.prev[y * stride..y * stride + w];
             if a != b {
                 if first == usize::MAX { first = y; }
                 last = y;
@@ -403,11 +407,12 @@ impl RowDamage {
     /// frame has actually been published: a dropped frame must not move the
     /// baseline, or the next band would be diffed against a screen the GUI never
     /// received.
-    fn remember(&mut self, pixels: &[u32], w: usize, h: usize) {
-        if self.prev.len() < pixels.len() {
-            self.prev.resize(pixels.len(), 0);
-        }
+    fn remember(&mut self, pixels: &[u32], stride: usize, w: usize, h: usize) {
+        // The screen's buffers grow with its board; nothing changes here
+        // when they did not.
+        self.prev.resize(pixels.len(), 0);
         self.prev.copy_from_slice(pixels);
+        self.stride = stride;
         self.w = w;
         self.h = h;
         self.primed = true;
@@ -417,7 +422,7 @@ impl RowDamage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iris::disp::FB_MAX_H;
+    use iris::disp::{FB_MAX_H, FB_STRIDE};
 
     /// `screen.rgba` words are `0xAABBGGRR`, so R sits in the low byte — the
     /// opposite of the `0x00RRGGBB` a reader might expect.
@@ -691,7 +696,7 @@ mod tests {
         fill_pixels_row(&mut pixels, 4, 64, RED);
         fill_pixels_row(&mut pixels, 5, 64, RED);
 
-        pack_frame(&mut frame, &pixels, 64, 32, 4, 2);
+        pack_frame(&mut frame, &pixels, FB_STRIDE, 64, 32, 4, 2);
 
         assert_eq!((frame.dirty_y, frame.dirty_h), (4, 2));
         assert_eq!(frame.rgba.len(), 64 * 32 * 4, "the buffer is reused, not reallocated");

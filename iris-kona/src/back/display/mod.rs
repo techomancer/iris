@@ -282,9 +282,9 @@ impl Compositor {
         let (w, h) = (self.store.width() as usize, self.store.height() as usize);
         let tables = self.tables.lock().snapshot();
         compose(&self.store, self.word, &map, &tables, &mut self.frame, w);
-        let stride = crate::disp::FB_STRIDE;
-        let width = w.min(stride);
-        let height = h.min(screen.fb_rgb.len() / stride);
+        // The screen follows the store's size.
+        let (width, height, _) = screen.fit(w, h);
+        let stride = screen.stride();
         for (y, src) in self.frame.chunks_exact(w.max(1)).take(height).enumerate() {
             screen.fb_rgb[y * stride..y * stride + width].copy_from_slice(&src[..width]);
         }

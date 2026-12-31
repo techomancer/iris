@@ -437,6 +437,7 @@ Host GL pass-through for guest GL programs (`iris-hostgl`).
 
 | Note | Kind | Title |
 |---|---|---|
+| [screen-follows-the-board.md](gui/screen-follows-the-board.md) | design | The board's `Screen` grows to its mode (`fit`/`set_size`, never shrinks, up to 8192); read and write it with `screen.stride()`; Newport/IMPACT still write rows of 2048 (asserted); VPro's 2560x2048 limits and the snapshot marks conversion |
 | [a-restore-waits-through-the-start-questions.md](gui/a-restore-waits-through-the-start-questions.md) | rule | Restoring a stopped machine survives the questions Power On stops for (convert a slow CHD, missing disks, grant); it used to boot fresh |
 | [01-overview.md](gui/01-overview.md) | design | iris-gui — overview |
 | [debug-builds-never-start-the-cpu.md](gui/debug-builds-never-start-the-cpu.md) | rule | Debug front-end builds park the CPU at reset; `start` on the monitor |

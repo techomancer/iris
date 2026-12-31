@@ -1418,7 +1418,7 @@ mod tests {
         let mut bad = 0;
         for y in 0..theirs.1 {
             for x in 0..theirs.0 {
-                let p = screen.rgba[y * crate::disp::FB_STRIDE + x];
+                let p = screen.rgba[y * screen.stride() + x];
                 let ours = [p as u8, (p >> 8) as u8, (p >> 16) as u8];
                 let at = (y * theirs.0 + x) * 3;
                 bad += ours.iter().zip(&theirs.2[at..at + 3]).any(|(a, b)| a.abs_diff(*b) > 8) as usize;

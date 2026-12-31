@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
-use crate::disp::{Screen, FB_STRIDE};
+use crate::disp::Screen;
 use crate::status::{MachineStatus, StatusBar};
 use crate::gfx_display::DisplayStop;
 
@@ -1071,9 +1071,9 @@ impl Slot {
             #[cfg(feature = "wgpu")]
             Composed::Gpu { frame, width, height } => {
                 // A frame on the GPU carries its own size; the screen's
-                // buffers hold nothing of it.
-                screen.width = *width as usize;
-                screen.height = *height as usize;
+                // buffers hold nothing of it but the overlay, which they
+                // must still fit.
+                screen.set_size(*width as usize, *height as usize);
                 self.cpu_frame = false;
                 self.gpu_frame = Some((frame.clone(), *width, *height));
                 self.rgba_current = false;
@@ -1093,7 +1093,10 @@ impl Slot {
         }
 
         let screen = &mut *screen;
-        let size = (screen.width, screen.height);
+        // A board that set a size its screen does not hold, without `fit`,
+        // is shown cut to the buffers rather than read past them.
+        let size = (screen.width.min(screen.stride()), screen.height.min(screen.rows()));
+        let stride = screen.stride();
         if size.0 == 0 || size.1 == 0 {
             // No video mode: nothing to show, and nothing for a reader.
             h.frame_request.serve(frame_ticket);
@@ -1114,7 +1117,7 @@ impl Slot {
         }
         if fill {
             for y in 0..size.1 {
-                let row = y * FB_STRIDE;
+                let row = y * stride;
                 screen.rgba[row..row + size.0].copy_from_slice(&screen.fb_rgb[row..row + size.0]);
             }
             screen.frame_seq = screen.frame_seq.wrapping_add(1);
@@ -1123,7 +1126,7 @@ impl Slot {
         screen.status_bar_only = !new_frame && self.shown;
         if self.cpu_frame {
             if let Some(tap) = h.tap.lock().as_mut() {
-                tap.frame(&screen.fb_rgb, FB_STRIDE, size.0, size.1, new_frame);
+                tap.frame(&screen.fb_rgb, stride, size.0, size.1, new_frame);
             }
         }
 
@@ -1140,13 +1143,13 @@ impl Slot {
             screen.overlay_on = head.overlay(screen);
             match composed {
                 #[cfg(feature = "wgpu")]
-                Composed::Gpu { frame, width, height } => r.present_gpu_frame(&frame, width, height, screen.overlay(), bar.pixels(), false),
+                Composed::Gpu { frame, width, height } => r.present_gpu_frame(&frame, width, height, screen.overlay(), stride, bar.pixels(), false),
                 // No new frame and the one on screen is on the GPU: show it
                 // again (with a fresh bar), not the screen's buffer.
                 #[cfg(feature = "wgpu")]
                 _ if !self.cpu_frame && self.gpu_frame.is_some() => {
                     let (frame, width, height) = self.gpu_frame.as_ref().expect("checked");
-                    r.present_gpu_frame(frame, *width, *height, screen.overlay(), bar.pixels(), true);
+                    r.present_gpu_frame(frame, *width, *height, screen.overlay(), stride, bar.pixels(), true);
                 }
                 _ => r.present(screen, bar.pixels()),
             }
@@ -1156,13 +1159,12 @@ impl Slot {
 
         if self.rgba_current && !waiting {
             if h.screenshot.serve(shot) && h.screenshot_files.load(Ordering::Relaxed) {
-                // Only the rows the PNG reads, not the whole
-                // FB_STRIDE x FB_MAX_H buffer.
-                let pixels = screen.rgba[..FB_STRIDE * size.1].to_vec();
+                // Only the rows the PNG reads, not the whole buffer.
+                let pixels = screen.rgba[..stride * size.1].to_vec();
                 let (w, hgt) = size;
                 let n = shared.screenshots.fetch_add(1, Ordering::Relaxed);
                 let path = format!("screenshot_{:04}.png", n);
-                std::thread::spawn(move || match crate::disp::save_screenshot(&path, &pixels, w, hgt) {
+                std::thread::spawn(move || match crate::disp::save_screenshot(&path, &pixels, stride, w, hgt) {
                     Ok(()) => println!("iris: screenshot saved to {}", path),
                     Err(e) => println!("iris: screenshot failed: {}", e),
                 });

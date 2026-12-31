@@ -608,7 +608,7 @@ fn a_tap_gets_new_frames_and_the_heartbeat() {
     struct Tap(Log);
     impl FrameTap for Tap {
         fn frame(&mut self, pixels: &[u32], stride: usize, w: usize, h: usize, new: bool) {
-            assert_eq!(stride, FB_STRIDE);
+            assert_eq!(stride, crate::disp::FB_STRIDE);
             self.0.lock().push(format!("tap {w}x{h} {:x} {new}", pixels[0]));
         }
     }
