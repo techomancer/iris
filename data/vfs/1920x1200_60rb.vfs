@@ -1,0 +1,64 @@
+/* 1920x1200 at 59.95 Hz, CVT reduced blanking, 154.0 MHz pixel clock.
+   Written by tools/vfs-cvt.py for the VPro (vfc with VPro_Chip.def and VPro_Board.def). */
+
+General {
+FormatName = "1920x1200_60rb";
+FieldsPerFrame          = 1;
+FramesPerSecond         = 59.9502;
+TotalLinesPerFrame      = 1235;
+TotalPixelsPerLine      = 2080;
+ActiveLinesPerFrame     = 1200;
+ActivePixelsPerLine     = 1920;
+}
+Active Line {
+HorizontalBackPorch     = 80 pixels;
+HorizontalSync          = 32 pixels;
+HorizontalFrontPorch    = 48 pixels;
+}
+Field
+{
+Vertical Sync =
+{
+{
+Length = 1.0H;
+Low = 0.0 usec;
+}
+repeat 5
+{
+Length = 1.0H;
+}
+}
+Initial Low;
+Vertical Back Porch =
+{
+{
+Length = 1.0H;
+High = HorizontalSync;
+}
+repeat 25
+{
+Length = 1.0H;
+Low = 0.0 usec;
+High = HorizontalSync;
+}
+}
+Initial High;
+Active =
+{
+repeat 1200
+{
+Length = 1.0H;
+Low = 0.0 usec;
+High = HorizontalSync;
+}
+}
+Vertical Front Porch =
+{
+repeat 3
+{
+Length = 1.0H;
+Low = 0.0 usec;
+High = HorizontalSync;
+}
+}
+}

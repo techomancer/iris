@@ -57,6 +57,7 @@ static int dither = 1;                /* --nodither */
 static int no_clear = 0;              /* --noclear */
 static int hold_ms = 2000;            /* --hold MS */
 static int delay_ms = 0;              /* --delay MS */
+static int fullscreen = 0;            /* --fullscreen */
 /* Generic raster state, applied after the clear, just before drawing (the
    clear colour is the destination for blend / logic op / mask tests). */
 static float vtx_alpha = -1.0f;       /* --alpha A: vertex alpha (glColor4f) */
@@ -885,6 +886,7 @@ static void usage(void) {
            "  --stipple test|half  polygon stipple: test = row 0 solid, other rows\n"
            "                       only the leftmost pixel of each 32; half = checker\n"
            "  --size WxH           window size (default 400x300)\n"
+           "  --fullscreen         an override-redirect window covering the root at 0,0\n"
            "  --hold MS            keep the window up this long before exit (default 2000)\n"
            "  --delay MS           wait this long after the window maps before drawing\n"
            "  --nofinish           no glFinish between clear and draw\n");
@@ -1069,7 +1071,8 @@ static void parse_args(int argc, char **argv) {
         else if (!strcmp(a, "--size")) {
             NEED();
             if (sscanf(next, "%dx%d", &win_w, &win_h) != 2) { fprintf(stderr, "bad --size\n"); exit(2); }
-        } else if (!strcmp(a, "--hold")) { NEED(); hold_ms = atoi(next); }
+        } else if (!strcmp(a, "--fullscreen")) fullscreen = 1;
+        else if (!strcmp(a, "--hold")) { NEED(); hold_ms = atoi(next); }
         else if (!strcmp(a, "--delay")) { NEED(); delay_ms = atoi(next); }
         else if (!strcmp(a, "--nofinish")) finish_first = 0;
         else if (!strcmp(a, "--texfilter")) {
@@ -1660,6 +1663,10 @@ int main(int argc, char **argv) {
 
     dpy = XOpenDisplay(NULL);
     if (!dpy) { printf("Cannot connect to X server\n"); return 1; }
+    if (fullscreen) {
+        win_w = DisplayWidth(dpy, DefaultScreen(dpy));
+        win_h = DisplayHeight(dpy, DefaultScreen(dpy));
+    }
     root = DefaultRootWindow(dpy);
     if (list_visuals) { list_configs(dpy); XCloseDisplay(dpy); return 0; }
 
@@ -1717,8 +1724,10 @@ int main(int argc, char **argv) {
         swa.colormap = XCreateColormap(dpy, root, vi->visual, AllocNone);
         swa.event_mask = ExposureMask | StructureNotifyMask;
         swa.border_pixel = 0;
-        win = XCreateWindow(dpy, root, 100, 100, win_w, win_h, 0, vi->depth, InputOutput,
-                            vi->visual, CWColormap | CWEventMask | CWBorderPixel, &swa);
+        swa.override_redirect = fullscreen;
+        win = XCreateWindow(dpy, root, fullscreen ? 0 : 100, fullscreen ? 0 : 100, win_w, win_h, 0,
+                            vi->depth, InputOutput, vi->visual,
+                            CWColormap | CWEventMask | CWBorderPixel | CWOverrideRedirect, &swa);
         XStoreName(dpy, win, "glprim");
         XMapWindow(dpy, win);
         /* Draw only once the window is really on screen. */

@@ -202,6 +202,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 - VPro shows desktops up to 2560×2048, such as 2560×1440 from a timing built in the guest with `vfc`; the window,
   VNC and screenshots follow the board's resolution past 2048 wide. Octane, Fuel, Tezro and the other VPro machines;
   InfiniteReality's screen follows its store's size the same way.
+- Ready VPro video formats for 2560×1440, 2560×1600, 2560×2048 and flat-panel 1920×1200 (`data/vfs/`), and
+  `tools/vfs-cvt.py` to write one for any size; `docs/octane-ip30.md` shows how to compile and select them in IRIX.
 - VPro direct DMA uploads of 16-bit packed textures such as `GL_RGB5_A1` / `GL_UNSIGNED_SHORT_5_5_5_1` now land
   with the right packing instead of being dropped, fixing black walls and corrupted textures in `ioquake3` with
   pre-baked lightmaps. Octane, Fuel, Tezro and the other VPro machines.
