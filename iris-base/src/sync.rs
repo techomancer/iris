@@ -108,6 +108,12 @@ mod loom_shim {
     }
 }
 
+/// Whether a thread that yields keeps its priority. On macOS and iOS a yield
+/// drops it to the lowest there is, for up to 10 ms, whenever any thread waits
+/// for a core (clanker/macos/a-yield-gives-the-priority-away.md): a thread the
+/// picture or a deadline waits for spins or sleeps there instead.
+pub const YIELD_KEEPS_PRIORITY: bool = !cfg!(target_vendor = "apple");
+
 /// One step of a thread's wait for its own worker threads, `spins` steps in:
 /// spin, then yield, then nap for 50 us so that on a host with few cores the
 /// waiter leaves them to the workers. The caller rechecks after every step.
@@ -116,7 +122,7 @@ mod loom_shim {
 #[inline]
 pub fn worker_wait_step(spins: u32) {
     const SPINS: u32 = 2000;
-    const YIELDS: u32 = 200;
+    const YIELDS: u32 = if YIELD_KEEPS_PRIORITY { 200 } else { 0 };
     if spins < SPINS {
         std::hint::spin_loop();
     } else if cfg!(windows) || spins < SPINS + YIELDS {
