@@ -23,6 +23,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - O2: copying pictures between a window and a program (`glReadPixels`, `glDrawPixels`, X pixmaps) keeps the graphics engine busy for a small part of the time it did.
 - O2: SGI's RAD digital audio card (`rad`) in the PCI slot; IRIX's sound on its AES output is heard on the host.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
+- With `idle-pause`, a one-processor machine no longer crawls for a minute or more at "The system is coming up" or while shutting down.
 - macOS: virtual cameras that give only BGRA pictures work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
 - macOS: every machine's display refreshes at its own rate again; a 60 Hz one ran at about 52 Hz, and double-buffered programs with it.
 - O2: video captured straight into OpenGL buffers (Digital Media pbuffers) is no longer black.
