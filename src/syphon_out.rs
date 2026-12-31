@@ -111,6 +111,36 @@ fn cut(w: &Window, pixels: &[u32], stride: usize, width: usize, height: usize, o
     }
 }
 
+/// A Syphon server for pictures that come from no screen, such as a video
+/// board's output.
+pub struct Picture {
+    #[cfg(all(feature = "syphon", target_os = "macos"))]
+    server: iris_syphon::Server,
+}
+
+impl Picture {
+    /// Whether this build and host have Syphon.
+    pub const POSSIBLE: bool = cfg!(all(feature = "syphon", target_os = "macos"));
+
+    pub fn new(name: &str) -> Option<Self> {
+        #[cfg(all(feature = "syphon", target_os = "macos"))]
+        return Some(Self { server: iris_syphon::Server::new(name)? });
+        #[cfg(not(all(feature = "syphon", target_os = "macos")))]
+        {
+            let _ = name;
+            None
+        }
+    }
+
+    /// 0xAABBGGRR pixels, the top row first.
+    pub fn publish(&self, pixels: &[u32], width: usize, height: usize) {
+        #[cfg(all(feature = "syphon", target_os = "macos"))]
+        self.server.publish(pixels, width, width, height);
+        #[cfg(not(all(feature = "syphon", target_os = "macos")))]
+        let _ = (pixels, width, height);
+    }
+}
+
 /// The tap for a head whose picture and `windows` are published. None, with
 /// a word on why, where there is no Syphon.
 pub fn tap(windows: Arc<Windows>) -> Option<Box<dyn crate::display::FrameTap>> {

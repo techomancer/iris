@@ -60,12 +60,16 @@
 //! their scalers to memory. A thread paces that, opens the source when a
 //! channel is set up and closes it some seconds after the last is done.
 //!
+//! The other way, a memory-to-video channel's fields make the picture at the
+//! board's output, which is a Syphon server of its own ([`OUTPUT`]).
+//!
 //! # Not modelled
 //!
 //! The crosspoint muxes, so every capture channel sees the one source,
 //! whichever node IRIX has on it: the screen source gives the camera too.
-//! Video out. The decoder's picture controls (brightness, hue and so on) and
-//! `freeze`. The VGI1 chip ID is a placeholder, which the driver only prints.
+//! Likewise every output channel is the one output. The decoder's picture
+//! controls (brightness, hue and so on) and `freeze`. The VGI1 chip ID is a
+//! placeholder, which the driver only prints.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -85,6 +89,7 @@ use crate::devlog::LogModule;
 use crate::dlog;
 use crate::pci::{PciDma, PciHost};
 use crate::snapshot::{field, field_bytes, field_u64_vec, field_u8, StateTable};
+use crate::syphon_out::Picture;
 use crate::traits::{BusDevice, BusRead16, BusRead32, BusRead64, BusRead8, Device, Resettable, Saveable, BUS_OK};
 use crate::video_source::{Field, VideoSource, VideoStandard};
 use crate::xtalk::Upstream;
@@ -92,6 +97,8 @@ use crate::xtalk::Upstream;
 /// The device type's name in a config.
 pub const NAME: &str = "personal_video";
 pub const LABEL: &str = "OCTANE Personal Video";
+/// The Syphon server for the board's video output.
+const OUTPUT: &str = "Personal Video";
 
 /// The board's Bridge revision: unknown, Bridge D as a placeholder.
 const BRIDGE_REVISION: u32 = 4;
@@ -131,7 +138,7 @@ const BITSTREAMS: [u32; 9] = [0x1ed1, 0x1400, 0x399f, 0x1400, 0x399f, 0x1400, 0x
 
 #[path = "evo_vgi1.rs"]
 mod vgi1;
-use vgi1::{Scale, Vgi1};
+use vgi1::{Frame, Scale, Vgi1};
 
 /// Bridge interrupt pins of the VGI1s.
 const VGI1_PINS: [u8; 2] = [4, 5];
@@ -189,6 +196,41 @@ impl State {
 
     fn done(&self) -> u32 {
         self.loaded.iter().zip(BITSTREAMS).enumerate().fold(0, |m, (i, (&n, len))| m | u32::from(n >= len) << i)
+    }
+}
+
+/// What the board's thread keeps from field to field.
+#[derive(Default)]
+struct Work {
+    scratch: vgi1::Scratch,
+    /// The output's picture, from its first field on, and where it goes.
+    out: Option<(VideoStandard, Frame)>,
+    server: Option<Picture>,
+    /// The frame's first field is in, and not published yet.
+    half: bool,
+}
+
+impl Work {
+    /// A field from memory to the output. The picture goes out once a frame,
+    /// when its second field is in: after the first it is a comb of two
+    /// frames. A channel that sends first fields alone is shown them each.
+    fn show(&mut self, t: &vgi1::Transfer, standard: VideoStandard, scale: &Scale, dma: &dyn PciDma) -> Result<(), String> {
+        if self.out.as_ref().is_none_or(|(s, _)| *s != standard) {
+            self.out = Some((standard, Frame::new(standard)));
+        }
+        let (_, frame) = self.out.as_mut().expect("just made");
+        t.show(scale, standard, dma, &mut self.scratch, frame)?;
+        if !t.second() && !std::mem::replace(&mut self.half, true) {
+            return Ok(());
+        }
+        self.half = !t.second();
+        if self.server.is_none() {
+            self.server = Picture::new(OUTPUT);
+        }
+        if let Some(s) = &self.server {
+            s.publish(&frame.pixels, frame.width as usize, frame.height as usize);
+        }
+        Ok(())
     }
 }
 
@@ -341,7 +383,7 @@ impl EvoCard {
     /// The worker: fields from the source while a channel wants them.
     fn capture(&self) {
         let mut source: Option<Box<dyn VideoSource>> = None;
-        let mut scratch = vgi1::Scratch::default();
+        let mut work = Work::default();
         let mut last_used = Instant::now();
         let mut opened = Instant::now();
         while self.running.load(Ordering::Acquire) {
@@ -357,6 +399,7 @@ impl EvoCard {
                 if source.is_some() && last_used.elapsed() > SOURCE_LINGER {
                     dlog!(LogModule::Evo, "evo: video source closed");
                     source = None;
+                    work = Work::default();
                 }
                 continue;
             }
@@ -370,13 +413,13 @@ impl EvoCard {
                 continue;
             }
             let field = source.next_field();
-            self.field(source.standard(), &field, &mut scratch);
+            self.field(source.standard(), &field, &mut work);
             last_used = Instant::now();
         }
     }
 
     /// One field from its beginning to the end of its transfers.
-    fn field(&self, standard: VideoStandard, field: &Field, scratch: &mut vgi1::Scratch) {
+    fn field(&self, standard: VideoStandard, field: &Field, work: &mut Work) {
         let began = Instant::now();
         let period = standard.field_period();
         let line = period * 2 / match standard { VideoStandard::Ntsc => 525, VideoStandard::Pal => 625 };
@@ -392,7 +435,8 @@ impl EvoCard {
         if let Some(host) = self.host.get() {
             for (chip, scale) in transfers.iter().zip(&scales) {
                 for t in chip.iter().flatten() {
-                    if let Err(e) = t.run(field, scale, &*host.dma, scratch) {
+                    let moved = if t.to_video() { work.show(t, standard, scale, &*host.dma) } else { t.run(field, scale, &*host.dma, &mut work.scratch) };
+                    if let Err(e) = moved {
                         dlog!(LogModule::Evo, "evo: field not moved: {e}");
                     }
                 }

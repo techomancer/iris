@@ -240,6 +240,31 @@ fn each_packing_has_the_bytes_the_guide_gives() {
     }
 }
 
+/// What was captured, sent out again, is the picture that came in.
+#[test]
+fn a_field_sent_to_the_output_is_the_one_captured() {
+    const RED: u32 = 0xff00_00fe;
+    let near = |a: u32, b: u32| a.to_le_bytes().iter().zip(b.to_le_bytes()).all(|(a, b)| a.abs_diff(b) <= 2);
+    for (setup, bytes) in [(0x9fff_0040_1080u64, 2u64), (0x9fff_0040_1081, 4), (0x9fff_0040_10a4, 4), (0x9fff_0040_10ac, 4), (0xbfff_0040_10a4, 3), (0x9fff_0040_1084, 4), (0x9fff_0040_108c, 4)] {
+        let line = 720 * bytes;
+        let ram = captured(setup, line, false, None, 0x5a0_0110, 243);
+        let mut chip = Vgi1::new();
+        for (off, v) in [(0x1000, setup | 0x40), (0x1040, line), (0x1010, 0x2f1b), (0x1020, 0x5a0_0110), (0x1030, 243 << 16 | 0x11), (0x1210, 0x20), (0x1220, 0x100), (0x1200, 1)] {
+            chip.write(off, v, u64::MAX);
+        }
+        chip.begin(false, Duration::from_micros(64));
+        let t = chip.transfers()[0].expect("taken");
+        assert!(t.to_video());
+        let mut frame = Frame::new(VideoStandard::Ntsc);
+        t.show(&Scaler::default().scale((720, 243)), VideoStandard::Ntsc, &ram, &mut vgi1::Scratch::default(), &mut frame).unwrap();
+        // The first field of 525-line video has the lower line of each pair.
+        let at = |x: usize, y: usize| frame.pixels[y * 720 + x];
+        assert!(near(at(0, 1), RED) && near(at(1, 1), RED), "{setup:#x}: {:#x}", at(0, 1));
+        assert!(near(at(2, 1), 0xffff_ffff) && near(at(719, 485), 0xffff_ffff), "{setup:#x}");
+        assert_eq!((at(0, 0), at(0, 2)), (0xff00_0000, 0xff00_0000), "the other field's lines are left alone");
+    }
+}
+
 /// The list's second page is not the one after its first.
 #[test]
 fn a_transfer_follows_the_page_list_and_stops_at_its_end() {

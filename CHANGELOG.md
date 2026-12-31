@@ -70,6 +70,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS: a camera that delivers BT.709, as HD ones do, has the right colours in the guest.
 - Octane: the Personal Video board (`type = "personal_video"`). IRIX's `vidtomem` and `videoin` capture a host
   camera or test pattern through it; video out is not there yet.
+- macOS, Octane: what IRIX sends to the Personal Video board's output reaches other applications through Syphon, in whole pictures.
 - O2: the Analog A/V board (`type = "av1"`, `at = "av"`), with the same capture in IRIX and the same limits.
 - `camera` devices take `fit = "letterbox"` to keep a 16:9 camera's shape.
 - On the Indy, camera detection follows the digital input connection. IRIX capture clients can share one IndyCam field and record at multiple frame sizes.

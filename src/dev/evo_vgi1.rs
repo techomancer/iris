@@ -1,6 +1,5 @@
-//! The Personal Video board's VGI1 chips: two video DMA channels each, here
-//! as far as capture goes. Memory-to-video channels take interrupts for their
-//! fields and move nothing.
+//! The Personal Video board's VGI1 chips: two video DMA channels each, from
+//! video to memory or from memory to video.
 //!
 //! As with the rest of the board, this is what IRIX's driver relies on.
 //!
@@ -78,6 +77,7 @@ pub mod status {
     pub const IN_USE: u64 = FIELD | PAGES_TAKEN | DONE;
 }
 
+const SETUP_RGB: u64 = 1 << 5;
 const SETUP_TO_VIDEO: u64 = 1 << 6;
 const TRIGGER_ON: u64 = 1;
 const TRIGGER_ABORT: u64 = 2;
@@ -89,7 +89,7 @@ const PAGES_ADDRESS: u64 = (1 << 40) - 1;
 const MAX_PAGES: usize = 256;
 const FIELD_COUNT: u32 = 0x7fff;
 
-/// A field on its way to memory.
+/// A field on its way to memory, or from it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transfer {
     setup: u64,
@@ -281,7 +281,7 @@ pub fn is_second(standard: VideoStandard, parity: FieldParity) -> bool {
     }
 }
 
-/// The size the board's scaler makes of a field on its way to a VGI1.
+/// The size the board's scaler makes of a field on its way to a VGI1, or from it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scale {
     /// Pixels in and out.
@@ -352,6 +352,54 @@ impl Layout {
     }
 }
 
+impl Layout {
+    /// Bytes to a pixel.
+    fn size(self) -> usize {
+        match self {
+            Layout::Yvyu422 => 2,
+            Layout::Forward3 => 3,
+            Layout::Yvyu422In16 | Layout::Forward | Layout::Reverse => 4,
+        }
+    }
+
+    /// The reverse of [`Self::pack`]: a line of memory as 0xAABBGGRR pixels.
+    fn unpack(self, bytes: &[u8], rgb: bool, out: &mut Vec<u32>) {
+        let shown = |[r, g, b]: [u8; 3]| u32::from_le_bytes([r, g, b, 0xff]);
+        // V or R first, as `pack` has them.
+        let samples = |[a, b, c]: [u8; 3]| shown(if rgb { [a, b, c] } else { to_rgb(b, c, a) });
+        let pair = |[u, y0, v, y1]: [u8; 4]| [shown(to_rgb(y0, u, v)), shown(to_rgb(y1, u, v))];
+        out.clear();
+        match self {
+            Layout::Yvyu422 => out.extend(bytes.chunks_exact(4).flat_map(|p| pair([p[0], p[1], p[2], p[3]]))),
+            Layout::Yvyu422In16 => out.extend(bytes.chunks_exact(8).flat_map(|p| pair([p[0], p[2], p[4], p[6]]))),
+            Layout::Forward => out.extend(bytes.chunks_exact(4).map(|p| samples([p[0], p[1], p[2]]))),
+            Layout::Forward3 => out.extend(bytes.chunks_exact(3).map(|p| samples([p[0], p[1], p[2]]))),
+            Layout::Reverse => out.extend(bytes.chunks_exact(4).map(|p| samples([p[3], p[2], p[1]]))),
+        }
+    }
+}
+
+/// The picture at the board's output, two fields woven, as 0xAABBGGRR pixels.
+pub struct Frame {
+    pub pixels: Vec<u32>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Frame {
+    pub fn new(standard: VideoStandard) -> Self {
+        let (width, height) = (720, standard.field_size().1 * 2);
+        Self { pixels: vec![0xff00_0000; (width * height) as usize], width, height }
+    }
+
+    /// The frame's row for line `y` of a field ([`is_second`]).
+    fn row(&mut self, y: u32, second: bool, standard: VideoStandard) -> Option<&mut [u32]> {
+        let lower = second == (standard == VideoStandard::Pal);
+        let row = (2 * y + lower as u32) as usize;
+        self.pixels.chunks_exact_mut(self.width as usize).nth(row)
+    }
+}
+
 /// BT.601 video levels to full-range RGB.
 fn to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
     let (y, u, v) = (298 * (y as i32 - 16) + 128, u as i32 - 128, v as i32 - 128);
@@ -392,27 +440,20 @@ pub struct Scratch {
     line: Vec<Pixel>,
     bytes: Vec<u8>,
     pages: Vec<u64>,
+    shown: Vec<u32>,
 }
 
 impl Transfer {
-    /// Move `field`, as `scale` has it, to memory.
+    /// Move `field`, as `scale` has it, to memory. For [`Self::to_video`] there is [`Self::show`].
     pub fn run(&self, field: &Field, scale: &Scale, dma: &dyn PciDma, scratch: &mut Scratch) -> Result<(), String> {
-        const SETUP_RGB: u64 = 1 << 5;
-        if self.setup & SETUP_TO_VIDEO != 0 {
-            return Ok(());
-        }
-        let layout = Layout::of(self.setup).ok_or_else(|| format!("pixel format {:#x} is not known", self.setup & 0x1f))?;
-        let part = |r: u64, at: u32, bits: u32| (r >> at) as u32 & ((1 << bits) - 1);
-        let (first_clock, first_line) = scale.origin();
-        let (left, count) = (part(self.horizontal, 0, 11).saturating_sub(first_clock) / 2, part(self.horizontal, 16, 11) / 2);
-        let vertical = self.vertical >> if self.second { 32 } else { 0 };
-        let (top, lines) = (part(vertical, 0, 9).saturating_sub(first_line[self.second as usize]), part(vertical, 16, 9));
+        let layout = self.layout()?;
+        let (left, count, top, lines) = self.window(scale.origin());
         // The signal's active part fills what the scaler takes in, whatever
         // the pixels' shape. Lines are only in the ratio: for 243 the driver
         // counts 244 in and out.
         let width = scale.width.1;
         let height = (field.height * scale.lines.1).div_ceil(scale.lines.0.max(1));
-        let Scratch { line, bytes, pages } = scratch;
+        let Scratch { line, bytes, pages, .. } = scratch;
         let mut out = Pages::new(dma, self.pages & PAGES_ADDRESS, pages);
         let mut at = self.data;
         for y in 0..lines {
@@ -423,6 +464,63 @@ impl Transfer {
             }
             out.write(at, bytes)?;
             at += bytes.len() as u64 + self.stride;
+        }
+        Ok(())
+    }
+}
+
+impl Transfer {
+    pub fn to_video(&self) -> bool {
+        self.setup & SETUP_TO_VIDEO != 0
+    }
+
+    /// Whether this is a frame's second field.
+    pub fn second(&self) -> bool {
+        self.second
+    }
+
+    fn layout(&self) -> Result<Layout, String> {
+        Layout::of(self.setup).ok_or_else(|| format!("pixel format {:#x} is not known", self.setup & 0x1f))
+    }
+
+    /// Where in the signal the pixels are: the first and how many, then the lines.
+    fn window(&self, (first_clock, first_line): (u32, [u32; 2])) -> (u32, u32, u32, u32) {
+        let part = |r: u64, at: u32, bits: u32| (r >> at) as u32 & ((1 << bits) - 1);
+        let vertical = self.vertical >> if self.second { 32 } else { 0 };
+        (
+            part(self.horizontal, 0, 11).saturating_sub(first_clock) / 2,
+            part(self.horizontal, 16, 11) / 2,
+            part(vertical, 0, 9).saturating_sub(first_line[self.second as usize]),
+            part(vertical, 16, 9),
+        )
+    }
+
+    /// Bring a field from memory to its lines of `frame`, as `scale` has it.
+    pub fn show(&self, scale: &Scale, standard: VideoStandard, dma: &dyn PciDma, scratch: &mut Scratch, frame: &mut Frame) -> Result<(), String> {
+        let layout = self.layout()?;
+        let (left, count, top, lines) = self.window(scale.origin());
+        // What the scaler takes in is the size in memory, and what it gives
+        // the signal's.
+        let grown = |n: u32, (from, to): (u32, u32)| (n as u64 * to as u64).div_ceil(from.max(1) as u64) as u32;
+        let (width, height) = (grown(count, scale.width), grown(lines, scale.lines));
+        let Scratch { bytes, pages, shown, .. } = scratch;
+        let mut from = Pages::new(dma, self.pages & PAGES_ADDRESS, pages);
+        bytes.resize(count as usize * layout.size(), 0);
+        let step = bytes.len() as u64 + self.stride;
+        let start = self.data + if self.pages & PAGES_LINE_DOWN != 0 { bytes.len() as u64 } else { 0 };
+        let mut held = None;
+        for y in 0..height {
+            let line = (y as u64 * lines as u64 / height as u64) as u32;
+            let Some(row) = frame.row(top + y, self.second, standard) else { break };
+            if held.replace(line) != Some(line) {
+                from.read(start + line as u64 * step, bytes)?;
+                layout.unpack(bytes, self.setup & SETUP_RGB != 0, shown);
+            }
+            for (x, p) in row.iter_mut().skip(left as usize).take(width as usize).enumerate() {
+                if let Some(&v) = shown.get(x * count as usize / width as usize) {
+                    *p = v;
+                }
+            }
         }
         Ok(())
     }
@@ -459,6 +557,20 @@ impl<'a> Pages<'a> {
             self.complete = d >> 32 & 0xf == 0xf;
         }
         Ok(self.pages[n])
+    }
+
+    fn read(&mut self, mut at: u64, mut data: &mut [u8]) -> Result<(), String> {
+        while !data.is_empty() {
+            let n = data.len().min((PAGE - at % PAGE) as usize);
+            let from = self.page((at / PAGE) as usize)? + at % PAGE;
+            let (now, rest) = data.split_at_mut(n);
+            if !self.dma.dma_read(from, now).is_ok() {
+                return Err(format!("nothing at {from:#x}"));
+            }
+            at += n as u64;
+            data = rest;
+        }
+        Ok(())
     }
 
     fn write(&mut self, mut at: u64, mut data: &[u8]) -> Result<(), String> {
