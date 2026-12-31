@@ -1029,6 +1029,11 @@ impl MachineProfile {
         }
     }
 
+    /// The processor counts a node board takes: those `accepts_cpus` allows.
+    pub fn cpu_counts(self) -> Vec<u8> {
+        (1..=self.max_cpus()).filter(|n| self.accepts_cpus(*n).is_ok()).collect()
+    }
+
     /// Whether the machine can have more than one node board, so that
     /// `[machine] cpus` counts the processors of each.
     pub fn node_boards_vary(self) -> bool {
@@ -3043,6 +3048,18 @@ impl MachineConfig {
             MachineProfile::Origin3200Ip35 | MachineProfile::Onyx3000Ip35 => self.c_bricks(),
             MachineProfile::Origin2000Ip27 | MachineProfile::Onyx2Ip27 => self.ip27_section().map_or(1, |s| usize::from(s.nodes)),
             _ => 1,
+        }
+    }
+
+    /// Fit `n` node boards, on a machine whose number of them can be chosen
+    /// ([`MachineProfile::node_boards_vary`]); nothing elsewhere.
+    pub fn set_node_boards(&mut self, n: u8) {
+        match self.machine.profile {
+            MachineProfile::Origin3200Ip35 => self.origin3200.c_bricks = Some(n),
+            MachineProfile::Onyx3000Ip35 => self.onyx3000.c_bricks = Some(n),
+            MachineProfile::Origin2000Ip27 => self.origin2000.nodes = n,
+            MachineProfile::Onyx2Ip27 => self.onyx2.nodes = n,
+            _ => {}
         }
     }
 

@@ -29,11 +29,55 @@ pub fn is_blank_disk(key: u8, d: &ScsiDeviceConfig) -> bool {
     d.kind() == ScsiKind::Disk && !d.scratch && d.path == crate::model::settings::GuiSettings::default_disk_path(key)
 }
 
+/// The most node boards a machine takes.
+pub(super) const MAX_NODES: u8 = 2;
+
+/// The processor count and, where it can be chosen, the node board count:
+/// the same two choices here and in the new-machine form, under `ids`.
+pub(super) fn processor_fields(p: MachineProfile, cpus: u8, nodes: u8, ids: (&'static str, &'static str), enabled: Enabled) -> Vec<Field> {
+    let counts = p.cpu_counts();
+    let mut f = Vec::new();
+    if counts.len() > 1 {
+        let boards = p.node_boards_vary();
+        f.push(Field {
+            id: ids.0,
+            label: if boards { t!("settings-cpus-per-board") } else { t!("settings-cpu-count") },
+            help: Some(t!("settings-cpu-count-help")),
+            kind: FieldKind::Choice {
+                options: counts.iter().map(u8::to_string).collect(),
+                selected: counts.iter().position(|n| *n == cpus).unwrap_or(0),
+            },
+            enabled: enabled.clone(),
+        });
+    }
+    if p.node_boards_vary() {
+        f.push(Field {
+            id: ids.1,
+            label: if p.is_ip35_bricks() { t!("settings-c-bricks") } else { t!("settings-node-boards") },
+            help: Some(t!("settings-node-boards-help", total = u32::from(cpus) * u32::from(nodes))),
+            kind: FieldKind::Choice {
+                options: (1..=MAX_NODES).map(|n| n.to_string()).collect(),
+                selected: usize::from(nodes.clamp(1, MAX_NODES) - 1),
+            },
+            enabled,
+        });
+    }
+    f
+}
+
+/// `compile = "sync"` needs a machine of one processor.
+fn async_compile(cfg: &mut MachineConfig) {
+    if cfg.total_cpus() > 1 {
+        cfg.jitv2.compile = iris::config::JitCompile::Async;
+    }
+}
+
 /// Field ids (stable; also accessibility identifiers).
 pub mod field {
     pub const PROFILE: &str = "settings.machine.profile";
     pub const CPU: &str = "settings.machine.cpu";
     pub const CPUS: &str = "settings.machine.cpus";
+    pub const NODES: &str = "settings.machine.nodes";
     pub const PROM: &str = "settings.machine.prom";
     pub const BUILTIN_PROM: &str = "settings.machine.builtin-prom";
     pub const NVRAM: &str = "settings.machine.nvram";
@@ -405,7 +449,7 @@ pub fn action_for(id: &str, value: Value, disk_keys: &[u8], forwards: &[ForwardR
     let row: Option<usize> = it.next().and_then(|r| r.parse().ok());
     let p = it.next();
     let field = [
-        field::PROFILE, field::CPU, field::CPUS, field::PROM, field::BUILTIN_PROM, field::NVRAM, field::NVEEPROM,
+        field::PROFILE, field::CPU, field::CPUS, field::NODES, field::PROM, field::BUILTIN_PROM, field::NVRAM, field::NVEEPROM,
         field::BANKS, field::MEMORY, field::BOARD, field::HEADS, field::RESOLUTION, field::GPU_RASTER, field::DISKS, field::NET_MODE, field::NAT_SUBNET,
         field::PCAP_INTERFACE, field::FORWARDS, field::TOML, field::VINO_SOURCE, field::VINO_STANDARD,
         field::VINO_CAMERA, field::VINO_SYPHON, field::AFFINITY, field::CPU_CORE, field::REX3_CORE, field::REFRESH_CORE,
@@ -534,21 +578,7 @@ impl SettingsController {
             },
             enabled: if cpus.len() < 2 { Enabled::No(t!("settings-one-cpu")) } else { at_power_on() },
         });
-        if p.max_cpus() > 1 {
-            f.push(Field {
-                id: field::CPUS,
-                label: t!("settings-cpu-count"),
-                help: None,
-                kind: FieldKind::Number {
-                    value: cfg.machine.cpus() as f64,
-                    min: 1.0,
-                    max: p.max_cpus() as f64,
-                    step: 1.0,
-                    unit: String::new(),
-                },
-                enabled: at_power_on(),
-            });
-        }
+        f.extend(processor_fields(p, cfg.machine.cpus(), cfg.node_boards() as u8, (field::CPUS, field::NODES), at_power_on()));
         let builtin = hardware::builtin_prom(cfg) && !self.prom_custom;
         f.push(Field {
             id: field::BUILTIN_PROM,
@@ -589,7 +619,7 @@ impl SettingsController {
         // are under Advanced.
         let totals: Vec<u32> = crate::model::ram::layouts(cfg).into_iter().map(|(t, _)| t).collect();
         if !totals.is_empty() {
-            let at = f.iter().rposition(|x| x.id == field::CPUS || x.id == field::CPU).map_or(f.len(), |i| i + 1);
+            let at = f.iter().rposition(|x| [field::NODES, field::CPUS, field::CPU].contains(&x.id)).map_or(f.len(), |i| i + 1);
             f.insert(at, Field {
                 id: field::MEMORY,
                 label: t!("settings-memory"),
@@ -1474,12 +1504,21 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
             cfg.banks_set = true;
             true
         }
-        (field::CPUS, Value::Number(n)) => {
-            let n = (n.round() as u8).clamp(1, p.max_cpus());
-            if p.accepts_cpus(n).is_err() || cfg.machine.cpus() == n {
+        (field::CPUS, Value::Index(i)) => match p.cpu_counts().get(i) {
+            Some(&n) if n != cfg.machine.cpus() => {
+                cfg.machine.cpus = Some(n);
+                async_compile(cfg);
+                true
+            }
+            _ => false,
+        },
+        (field::NODES, Value::Index(i)) => {
+            let n = i as u8 + 1;
+            if !p.node_boards_vary() || n > MAX_NODES || usize::from(n) == cfg.node_boards() {
                 return false;
             }
-            cfg.machine.cpus = Some(n);
+            cfg.set_node_boards(n);
+            async_compile(cfg);
             true
         }
         (field::BUILTIN_PROM, Value::Bool(on)) => {

@@ -131,6 +131,11 @@ pub fn profile_choice(p: MachineProfile) -> super::settings::FieldKind {
     }
 }
 
+/// The machine's processors: "2 x MIPS R12000 (300 MHz)", no count for one.
+pub fn cpus_label(cpu: &'static iris::cpu::parts::Part, n: usize) -> String {
+    if n > 1 { format!("{n} x {}", cpu_label(cpu)) } else { cpu_label(cpu) }
+}
+
 /// A processor as the GUI shows it: "MIPS R10000 (195 MHz)".
 pub fn cpu_label(part: &iris::cpu::parts::Part) -> String {
     format!("MIPS R{} ({} MHz)", part.family as u32, part.mhz)
