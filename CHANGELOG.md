@@ -31,6 +31,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS: the O2, Octane and Onyx2 record sound from the host: choose any input device in the Mac app's toolbar, with the monitor's `audio-source`, or as `input` of the `audio` entry. Off by default.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
 - NAT: a guest with its own subnet still reaches the gateway, and the services on it, after a snapshot is loaded.
+- macOS: `[graphics] syphon = true` works on every machine with a graphics board, the Indigo2, Fuel, Tezro, Onyx2 and Onyx 3000 too, and IMPACT and VPro may keep drawing on the GPU.
 - Indigo2: IRIX 4.0.5 no longer stands still for seconds at a time, once a minute, after a snapshot is loaded.
 - After a snapshot is loaded, the JIT no longer spends time on code requests left over from before it.
 - Indy and Indigo2: stopping the machine and starting it at once no longer loses about half of the guest's packets now and then.

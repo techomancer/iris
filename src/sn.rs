@@ -939,7 +939,13 @@ impl<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + N
             fault.set_machine_sender(fatal_tx.clone());
         }
         let mut nat = None;
-        let net = GatewayConfig::from_network(&cfg.network());
+        let mut net = GatewayConfig::from_network(&cfg.network());
+        if let Some(head) = io.displays.first().filter(|_| cfg.graphics.syphon) {
+            // The first pipe's screen, and the windows the guest names.
+            let windows = crate::syphon_out::Windows::new();
+            net.windows = Some(windows.clone());
+            crate::syphon_out::publish(&**head, windows);
+        }
         if let Some(link) = Link::with_gateway(net.clone())? {
             nat = Some(Nat { control: link.nat(), expected: (net.client_ip, net.gateway_ip, net.netmask), frames: link.frames() });
             (io.attach_net)(link);

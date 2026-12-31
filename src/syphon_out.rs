@@ -84,6 +84,11 @@ impl Windows {
     }
 
     #[cfg_attr(not(all(feature = "syphon", target_os = "macos")), allow(dead_code))]
+    fn any(&self) -> bool {
+        self.0.lock().values().any(|(_, at)| at.elapsed() < SILENCE)
+    }
+
+    #[cfg_attr(not(all(feature = "syphon", target_os = "macos")), allow(dead_code))]
     fn now(&self, out: &mut Vec<(u32, Window)>) {
         let mut all = self.0.lock();
         all.retain(|_, (_, at)| at.elapsed() < SILENCE);
@@ -130,6 +135,15 @@ pub fn tap(windows: Arc<Windows>) -> Option<Box<dyn crate::display::FrameTap>> {
     }
 }
 
+/// Publish what `head` shows, and `windows` of it.
+pub fn publish(head: &dyn crate::gfx_display::GfxDisplay, windows: Arc<Windows>) {
+    if let Some(tap) = tap(windows) {
+        if !head.set_tap(Some(tap)) {
+            eprintln!("iris: [graphics] syphon: this board's screen cannot be published");
+        }
+    }
+}
+
 #[cfg(all(feature = "syphon", target_os = "macos"))]
 use mac::*;
 
@@ -169,6 +183,10 @@ mod mac {
     }
 
     impl crate::display::FrameTap for Tap {
+        fn wanted(&mut self) -> bool {
+            self.screen.as_ref().is_some_and(|s| s.server.has_clients()) || !self.open.is_empty() || self.windows.any()
+        }
+
         fn frame(&mut self, pixels: &[u32], stride: usize, width: usize, height: usize, new: bool) {
             if let Some(s) = &mut self.screen {
                 if s.wants(new) {

@@ -624,6 +624,16 @@ fn a_tap_gets_new_frames_and_the_heartbeat() {
     handle.damage();
     rig.run(20_000_000);
     assert!(taps.lock().contains(&"tap 4x2 ff000001 true".to_string()));
+    // One with no use for them leaves them on the GPU (Want::gpu).
+    struct Idle;
+    impl FrameTap for Idle {
+        fn frame(&mut self, _: &[u32], _: usize, _: usize, _: usize, _: bool) {}
+        fn wanted(&mut self) -> bool { false }
+    }
+    assert!(handle.tapped.load(Ordering::Acquire));
+    handle.set_tap(Some(Box::new(Idle)));
+    rig.run(20_000_000);
+    assert!(!handle.tapped.load(Ordering::Acquire));
     handle.set_tap(None);
     taps.lock().clear();
     rig.run(300_000_000);

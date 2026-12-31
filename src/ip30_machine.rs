@@ -756,7 +756,7 @@ impl OctaneMachine {
             let windows = crate::syphon_out::Windows::new();
             net.windows = Some(windows.clone());
             if let Some(head) = gfx.iter().map(|(_, g)| g.display()).chain(vpro.iter().map(|(_, v)| v.display())).next() {
-                head.set_tap(crate::syphon_out::tap(windows));
+                crate::syphon_out::publish(&*head, windows);
             }
         }
         if let Some(link) = crate::net::Link::with_gateway(net.clone())? {

@@ -310,6 +310,11 @@ pub trait FrameTap: Send {
     /// Called on the refresh thread for every new frame and, while nothing
     /// changes, every [`HEARTBEAT_NS`] or so: keep it short.
     fn frame(&mut self, pixels: &[u32], stride: usize, width: usize, height: usize, new: bool);
+
+    /// Whether it has a use for the frames now. While it has none, a board
+    /// may leave them on the host's GPU, and they do not come here. Asked
+    /// at every refresh.
+    fn wanted(&mut self) -> bool { true }
 }
 
 /// What the rest of the emulator holds of a head: the screen, the renderer
@@ -321,6 +326,8 @@ pub struct HeadHandle {
     screen: Mutex<Screen>,
     renderer: Mutex<Option<Box<dyn Renderer>>>,
     tap: Mutex<Option<Box<dyn FrameTap>>>,
+    /// The tap wants frames (`FrameTap::wanted`, as last asked).
+    tapped: AtomicBool,
     stop: DisplayStop,
     status: Mutex<Arc<MachineStatus>>,
     /// The status bar under this head's picture, drawn here for every
@@ -398,9 +405,10 @@ impl HeadHandle {
 
     pub fn display_stop(&self) -> &DisplayStop { &self.stop }
 
-    /// Give every frame to `tap` too. With one, no frame is asked for on the
-    /// window's GPU; one a board draws there all the same does not come to it.
+    /// Give every frame to `tap` too. While it wants them no frame is asked
+    /// for on the window's GPU: a board that draws there reads them back.
     pub fn set_tap(&self, tap: Option<Box<dyn FrameTap>>) {
+        self.tapped.store(tap.is_some(), Ordering::Release);
         *self.tap.lock() = tap;
     }
 
@@ -424,7 +432,7 @@ impl HeadHandle {
         Want {
             readback,
             #[cfg(feature = "wgpu")]
-            gpu: if readback || self.tap.lock().is_some() { None } else { self.renderer.lock().as_ref().and_then(|r| r.gpu()) },
+            gpu: if readback || self.tapped.load(Ordering::Acquire) { None } else { self.renderer.lock().as_ref().and_then(|r| r.gpu()) },
         }
     }
 
@@ -682,6 +690,7 @@ impl Refresh {
             screen: Mutex::new(Screen::new()),
             renderer: Mutex::new(None),
             tap: Mutex::new(None),
+            tapped: AtomicBool::new(false),
             stop: DisplayStop::default(),
             status: Mutex::new(status),
             bar: Mutex::new(StatusBar::new()),
@@ -1017,13 +1026,15 @@ impl Slot {
         // The requests this frame serves: those made before it began.
         let (shot, frame_ticket) = (h.screenshot.taken(), h.frame_request.taken());
         let readback = Self::readback_wanted(h);
+        let tapped = h.tap.lock().as_mut().is_some_and(|t| t.wanted());
+        h.tapped.store(tapped, Ordering::Release);
         let said = h.damage.swap(false, Ordering::AcqRel) | head.changed();
         // Checking the verdicts: compose a frame the board would leave.
         let verify = verify::on() && !said && self.shown && self.cpu_frame;
         let changed = said || verify;
         // A new frame is due when the picture changed, or a reader needs
         // one the screen does not hold.
-        let due = changed || !self.shown || (readback && !self.rgba_current && !self.cpu_frame);
+        let due = changed || !self.shown || ((readback && !self.rgba_current || tapped) && !self.cpu_frame);
         let stale = readback && !self.rgba_current;
         let heartbeat = now.saturating_sub(self.last_present_ns) >= HEARTBEAT_NS;
         if !(due || stale || heartbeat) {
