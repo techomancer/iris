@@ -6,7 +6,7 @@ use crate::field::{Codec, Field};
 use crate::view::{Rows, View, MAX_DIM};
 use crate::vram::Surface;
 use crate::board::Board;
-use crate::consts::{ctx, dma, host, reg, ODSY_USER_CMD_FIFO};
+use crate::consts::{self, ctx, dma, host, image, reg, ODSY_USER_CMD_FIFO};
 use crate::tests::{
     board_with_ram, cmd, cmd64, pixel, pixel_write, reg_write, route_to_heart, select, DMA_VECTOR,
     FLAG_VECTOR, Ram, SOFTSYNC_VECTOR,
@@ -201,6 +201,41 @@ fn a_transfer_that_disagrees_with_its_header_lands_nothing_but_still_completes()
     put_table(&ram, TABLE, object_header(1, true), &[pte(PAGE_A, 0xffff)]);
     descriptor(&mut s, TABLE);
     assert!(rec.silent(), "no destination is programmed");
+}
+
+/// A texture or a zoomed image under a glPixelTransfer scale and bias, as
+/// traced: block 0x203b, then the upload, large by DMA with word 7's
+/// transform bit and small by burst. A transfer without the bit is stored as
+/// it comes.
+#[test]
+fn an_upload_takes_the_pixel_transfer_scale_and_bias() {
+    let (mut s, _, ram) = board_with_ram();
+    let one = consts::tex::SCALE_BIAS_ONE;
+    object_destination(&mut s);
+    // Red halved, green a quarter up.
+    for w in [select(reg::TEX_SCALE_BIAS), one / 2, 0, one, one / 4, one, 0, one, 0] {
+        cmd(&mut s, w);
+    }
+    let (pixel, changed) = ([200, 80, 40, 255], 100 << 24 | 144 << 16 | 40 << 8 | 255);
+    ram.put(PAGE_A, &pixel.repeat(16));
+    for (bit, want) in [(0, u32::from_be_bytes(pixel)), (dma::DRAW_TRANSFORM, changed)] {
+        let mut header = object_header(1, false);
+        header[dma::HDR_CONTROL] |= bit;
+        put_table(&ram, TABLE, header, &[pte(PAGE_A, 64)]);
+        descriptor(&mut s, TABLE);
+        assert_eq!(object_word(&mut s, 0), want, "bit {bit:#x}");
+    }
+
+    cmd(&mut s, select(reg::GL_BEGIN));
+    cmd(&mut s, consts::gl_cmd::PRIMITIVE_IMAGE);
+    cmd(&mut s, consts::cmd::IMAGE_BOX);
+    for v in [1.0f32, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 2.0, 0.0] {
+        cmd(&mut s, v.to_bits());
+    }
+    for w in [consts::cmd::IMAGE_HEADER, 0x0010_104b, select(image::BURST_BASE | 1 << consts::cmd::ARITY_SHIFT | image::FMT_RGB), u32::from_be_bytes(pixel), select(reg::GL_END)] {
+        cmd(&mut s, w);
+    }
+    assert_eq!(object_word(&mut s, 16), changed, "a burst");
 }
 
 /// The library uploads a texture, or the scratch image a zoomed

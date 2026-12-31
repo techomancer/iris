@@ -812,6 +812,10 @@ impl Board {
             return;
         }
         let word = if is_index || preserve_alpha { rgba } else { (rgba & !0xffu32) | 0xff };
+        // A texture's filter is in the same block (0x203b), and never at the same
+        // time: the library writes the one before a burst and the other before it
+        // draws (traced).
+        let word = self.image_transfer(word, is_index);
         if self.dest_views().scratch {
             // A texture or scratch image: memory no drawing touches. On the
             // GPU unit it goes into the mirror untracked and up as a
@@ -827,7 +831,6 @@ impl Board {
                 rows.store_word(x, y, word);
             }
         } else if let Some(f) = self.image.fragment.as_deref().filter(|_| !is_index) {
-            let word = self.image_transfer(word, is_index);
             let (x, y) = (self.image.cur_x as i64 + self.win.origin[0] as i64, self.image.cur_y as i64 + self.win.origin[1] as i64);
             if self.pixel_allowed(x, y) {
                 let src = [word >> 24, word >> 16, word >> 8, word].map(|c| widen8(c & 0xff));
@@ -843,7 +846,6 @@ impl Board {
                 }
             }
         } else {
-            let word = self.image_transfer(word, is_index);
             self.paint_pixel(
                 self.image.cur_x as i64 + self.win.origin[0] as i64,
                 self.image.cur_y as i64 + self.win.origin[1] as i64,
