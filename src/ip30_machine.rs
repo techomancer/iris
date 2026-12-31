@@ -488,6 +488,23 @@ impl OctaneMachine {
         heart.on_soft_reset(Box::new(move || {
             let _ = event_tx.try_send(MachineEvent::HardReset);
         }));
+        // A warm reset goes from HEART through the Crossbow to every board, so
+        // a restart finds no card still at work for the system before it.
+        let (switch, clock) = (Arc::downgrade(&xbow), timer_manager.clock().clone());
+        heart.on_warm_reset(Box::new(move || {
+            if let Some(x) = switch.upgrade() {
+                x.warm_reset(WIDGET_HEART, clock.now());
+            }
+        }));
+        let (cards_at, chip) = (evo_boards.iter().map(|b| (b.widget(), Arc::downgrade(b.card()))).collect::<Vec<_>>(), Arc::downgrade(&ioc3));
+        xbow.on_warm_reset(Box::new(move |widget| {
+            for card in cards_at.iter().filter(|(w, _)| *w == widget).filter_map(|(_, c)| c.upgrade()) {
+                card.power_on();
+            }
+            if let Some(c) = chip.upgrade().filter(|_| widget == WIDGET_BRIDGE) {
+                c.power_on(); // its Ethernet too, which a PCI reset leaves alone
+            }
+        }));
         let rad = Arc::new(Rad1::new(&timer_manager));
         if !cfg.no_audio {
             rad.enable_output(cfg.audio());
@@ -1696,6 +1713,42 @@ mod snapshot_tests {
                 assert_eq!(word(crate::dev::bridge::reg::STATUS.into()) & 0x20, 0, "a GIO Bridge");
                 assert_eq!([0x20_0000, 0x60_0000, 0x70_0000, 0x80_0000].map(|slot| word(slot) & 0x7f), [0x11, 0x11, 0x42, 0]);
             }
+        }).unwrap().join().unwrap();
+    }
+
+    /// The pulse the PROM sends out of HEART first thing on every start
+    /// restarts every board: the onboard Bridge and an option board's, and
+    /// the cards on both. A card left running by the last system writes into
+    /// memory the PROM is loading.
+    #[test]
+    fn a_warm_reset_from_heart_restarts_every_board() {
+        use crate::dev::bridge::reg;
+        use crate::dev::xio_pci::Kind;
+        use crate::pci::testing::TestCard;
+        use crate::pci::{Bar, PCI_INTA};
+        std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+            let dir = scratch("warm-reset");
+            let prom = empty_prom(&dir);
+            let m = machine_with(&prom, &dir, |cfg| cfg.devices.push(xio_board(Kind::Shoehorn, None)));
+            let board = &m.xio_boards[0];
+            let log = Arc::default();
+            for (name, bridge, device) in [("onboard", &m.bridge, 5), ("option", board.bridge(), board.kind().slots()[0])] {
+                bridge.bus().attach(DevFn { device, function: 0 }, TestCard::logged(name, [Bar::Unused; 6], PCI_INTA, &log));
+            }
+            let enable = |w: u8| widget_small_base(w) + u64::from(reg::INT_ENABLE + 4);
+            let ports = [WIDGET_BRIDGE, board.widget()];
+            for w in ports {
+                assert_eq!(m.phys.phys.write32(enable(w), 0x44), crate::traits::BUS_OK);
+            }
+            for mode in [0xc000_0000_0603_fdff, 0xc000_0000_0203_fdff] {
+                assert_eq!(m.phys.phys.write64(PIU_BASE, mode), crate::traits::BUS_OK);
+            }
+            for w in ports {
+                assert_eq!(m.phys.phys.read32(enable(w)).data, 0, "port {w}: its Bridge started over");
+            }
+            let mut log = log.lock().unwrap();
+            log.sort();
+            assert_eq!(*log, ["onboard cmd=0x0", "option cmd=0x0"], "and each card once");
         }).unwrap().join().unwrap();
     }
 

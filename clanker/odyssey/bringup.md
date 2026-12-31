@@ -47,9 +47,10 @@ Code 5 has registers the earlier parts lack: a reset fence for the core and
 one per link at 0x78 to 0xb8 (reset 0xff, bits 7:0 kept), a resource lock at
 0xc0 that takes a value only while free, and its clear at 0xc8. The
 Octane2's PROM programs the fences; answering them with an access error, as
-code 4 does, leaves it off its path. The fences gate nothing in the model,
-because no warm reset travels through the modelled switch. Revision code 4
-and earlier keep the range reserved.
+code 4 does, leaves it off its path. They decide which ports' warm resets the
+switch and each link take; HEART (port 8) sends one on every start
+(`clanker/devices/a-restart-needs-the-warm-reset.md`). Revision code 4 and
+earlier keep the range reserved.
 
 iris warns at start-up when the PROM image's banner is older than the board
 needs. `IP30prom.bin` (from IRIX 6.5.30) holds two PROMs: Rev 4.9 is the

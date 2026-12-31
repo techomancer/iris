@@ -16,8 +16,8 @@
 //! callbacks (link change, link reset) go out after that lock is dropped.
 //!
 //! Revision code 5 (the Octane2's part) adds the reset fences and the
-//! resource lock; the fences are kept but gate nothing, since no warm reset
-//! travels through the modelled switch.
+//! resource lock. The fences decide which ports' warm resets the switch and
+//! each of its links take.
 //!
 //! Two approximations: a link reset on an attached link brings the link back
 //! alive as it was before the reset (link training is not modelled, and the
@@ -46,8 +46,8 @@
 //!
 //! A link reset completes inside the write that asks for it: no guest can look
 //! in the two core cycles (20 ns) the link is down. [`Xbow::warm_reset`]
-//! takes a warm reset from a link through the revision-5 fences. No board in
-//! this tree sends one yet.
+//! takes a warm reset from a link through the revision-5 fences and passes it
+//! to every board: the Octane's HEART sends one.
 //!
 //! Ported from hw/misc/sgi-xbow.c in jamesbraid/qemu-sgi-origami.
 
@@ -252,6 +252,8 @@ struct Out {
     packets: Vec<(u64, u8, bool)>,
     /// Link resets' far-end widgets.
     link_resets: Vec<u8>,
+    /// They are a warm reset's, which reaches the whole board there.
+    warm: bool,
 }
 
 pub struct Xbow {
@@ -285,6 +287,7 @@ pub struct Xbow {
     /// Told of a link reset, with the widget, once the switch's own state
     /// has settled: the widget at the far end resets too.
     on_link_reset: Mutex<Vec<Arc<dyn Fn(u8) + Send + Sync>>>,
+    on_warm_reset: Mutex<Vec<Arc<dyn Fn(u8) + Send + Sync>>>,
     /// The Bridges behind ports ([`Self::serve_bridge`]), reset with their
     /// port's link.
     served: Mutex<Vec<(u8, Weak<Bridge>)>>,
@@ -326,6 +329,7 @@ impl Xbow {
             host: OnceLock::new(),
             on_link_change: OnceLock::new(),
             on_link_reset: Mutex::new(Vec::new()),
+            on_warm_reset: Mutex::new(Vec::new()),
             served: Mutex::new(Vec::new()),
             unsupported: Mutex::new(Vec::new()),
             unsupported_full: AtomicBool::new(false),
@@ -387,6 +391,13 @@ impl Xbow {
         self.on_link_reset.lock().push(f.into());
     }
 
+    /// Also call `f(widget)`, after [`Self::on_link_reset`]'s callbacks, when
+    /// the reset is a warm one: for what a board has outside its Bridge's PCI
+    /// bus, which the switch resets by itself.
+    pub fn on_warm_reset(&self, f: Box<dyn Fn(u8) + Send + Sync>) {
+        self.on_warm_reset.lock().push(f.into());
+    }
+
     /// Serve the Bridge behind port `widget`: it sends only to widgets with a
     /// live link, and a reset of that link resets it. Every machine that puts
     /// a Bridge behind a Crossbow calls this once for each Bridge.
@@ -427,9 +438,12 @@ impl Xbow {
         for w in out.link_resets {
             let served: Vec<_> = self.served.lock().iter().filter(|(p, _)| *p == w).filter_map(|(_, b)| b.upgrade()).collect();
             for b in served {
-                b.link_reset();
+                if out.warm { b.warm_reset() } else { b.link_reset() }
             }
-            let callbacks = self.on_link_reset.lock().clone();
+            let mut callbacks = self.on_link_reset.lock().clone();
+            if out.warm {
+                callbacks.extend(self.on_warm_reset.lock().iter().cloned());
+            }
             for cb in callbacks {
                 cb(w);
             }
@@ -792,6 +806,7 @@ impl Xbow {
                 self.update_interrupt(r, out);
             }
             r.warm_quiet_until = now + WARM_RESET_QUIET_CYCLES * CORE_CYCLE_NS;
+            out.warm = true;
             for (link, &fence) in fences[1..].iter().enumerate() {
                 if admits(fence) {
                     out.link_resets.push(FIRST_WIDGET + link as u8);
@@ -1422,6 +1437,33 @@ mod tests {
         assert_eq!(bridge.register(reg::INT_ENABLE), 0x44, "port 14 is not the Bridge's");
         assert!(x.write(LINK_BASE + LINK_STRIDE * 7 + LINK_RESET + 4, 4, 0));
         assert_eq!(bridge.register(reg::INT_ENABLE), 0, "port 15 is");
+    }
+
+    /// A warm reset puts the whole board behind a link back to power-on, its
+    /// PCI cards with it; a link reset stops at the Bridge, whose cards IRIX
+    /// expects to find as they were.
+    #[test]
+    fn a_warm_reset_reaches_the_cards_and_a_link_reset_only_the_bridge() {
+        use crate::dev::bridge::{reg, PIN_WIRING};
+        use crate::pci::testing::TestCard;
+        use crate::pci::{Bar, DevFn, PCI_INTA};
+        let x = Arc::new(octane());
+        let bridge = Bridge::new(Upstream::new(), &PIN_WIRING);
+        x.serve_bridge(15, &bridge);
+        let log = Arc::default();
+        bridge.bus().attach(DevFn { device: 0, function: 0 }, TestCard::logged("card", [Bar::Unused; 6], PCI_INTA, &log));
+        let warm = Arc::new(Mutex::new(Vec::new()));
+        let w = warm.clone();
+        x.on_warm_reset(Box::new(move |widget| w.lock().push(widget)));
+        let enable = || assert_eq!(BusDevice::write32(&*bridge, u64::from(reg::INT_ENABLE + 4), 0x44), BUS_OK);
+        let resets = || log.lock().unwrap().len();
+        enable();
+        assert!(x.write(LINK_BASE + LINK_STRIDE * 7 + LINK_RESET + 4, 4, 0));
+        assert_eq!((bridge.register(reg::INT_ENABLE), resets(), warm.lock().len()), (0, 0, 0));
+        enable();
+        x.warm_reset(8, 0);
+        assert_eq!((bridge.register(reg::INT_ENABLE), resets()), (0, 1));
+        assert_eq!(*warm.lock(), (8..16).collect::<Vec<u8>>());
     }
 
     #[test]

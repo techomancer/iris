@@ -1,6 +1,6 @@
 # IRIX calibrates its microsecond delay loop cold, so JIT runs make every delay short
 
-Status: open for every other delay; the RAD alert itself is avoided in `src/dev/rad1.rs` (`ust_check`, 2026-12-30) (measured 2026-10-28 on IP30, IRIX 6.5.22; no fix chosen; host clock note 2026-11-22).
+Status: open for every other delay; the RAD alert itself is avoided in `src/dev/rad1.rs` (`ust_check`, 2026-12-29; it covers the first check after a reset, so restarts raised it until the warm reset reached the card, 2026-12-31: 3 of 3 before, 0 of 8 after) (measured 2026-10-28 on IP30, IRIX 6.5.22; no fix chosen; host clock note 2026-11-22).
 
 **Symptom.** Some Octane boots print
 `ALERT: /hw/node/xtalk/15/pci/3: RAD UST not incrementing` before
