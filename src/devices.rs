@@ -139,7 +139,7 @@ pub struct DeviceTypeSpec {
     pub name: &'static str,
     pub family: DeviceFamily,
     /// The option keys the type takes besides `type`, `name` and `at`.
-    keys: &'static [&'static str],
+    pub keys: &'static [&'static str],
     parse: fn(&DeviceTypeSpec, toml::Table) -> Result<DeviceModel, String>,
     /// The slots a device of the type brings once placed, such as the bus a
     /// bridge puts behind it. Placement adds them before it places the devices that go there.

@@ -413,7 +413,9 @@ window, saved states, the serial console, Check Networking, the benchmark,
 the camera test and Preferences, with SF Symbols and the system's light and
 dark appearance. The machine settings include Video In (the Indy's camera),
 Cards (the option cards a machine has a slot for, such as the O2's Analog A/V,
-Octane Personal Video, DIVO and RAD, with a source for each video input)
+Octane Personal Video, DIVO and RAD, with a source for each video input),
+Machine details, Devices, and Logs and testing (between them every other setting
+of the configuration file, and any device it can have, with its options)
 and Performance (thread pinning, the JIT, the VNC server), and the rows the
 Linux app's section lists: blank disk images, scratch volumes, the write
 cache, CD changers, DaynaPort addresses, the guest clock, TFTP and

@@ -207,6 +207,7 @@ hashes are given where a change is easiest to understand by reading the commit.
   port forwards, VNC, graphics, jitv2, debug and each machine's own keys. Long forms scroll. All machines.
 - New Machine makes the blank 4 GB disk its Disks step names (`disks/scsi1.raw` by default), and its summary says
   so. All machines, in the Mac, iPad, Linux and Windows apps.
+- All apps: every setting of the configuration file has a control in the machine settings, under Machine details, Devices, and Logs and testing; any device can be added there.
 - The library's warning dot updates as soon as a machine's disks change, and also marks a missing Fibre Channel
   or NVMe image. All machines.
 - All apps: a new Octane comes with a DIVO, and a Cards page in the machine settings adds and removes option cards (Analog A/V, Personal Video, DIVO, RAD, ICE1724, Ultra64), with a video source for each video board.

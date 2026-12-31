@@ -3,9 +3,9 @@
 //! implements each field kind once and a new machine needs no shell code.
 //!
 //! The schema covers the settings people change most (machine, memory,
-//! display, disks, network). Every other key is reachable through the
-//! complete-config editor (the Advanced section), which takes the whole TOML,
-//! validates it and replaces the config.
+//! display, disks, network), and `every` adds a field for each of the other
+//! keys. The Advanced section also has the whole file as TOML, to edit at once:
+//! it is validated and replaces the config.
 
 use std::path::PathBuf;
 
@@ -520,7 +520,8 @@ pub fn action_for(id: &str, value: Value, disk_keys: &[u8], forwards: &[ForwardR
     ]
     .into_iter()
     .chain(CARDS.iter().flat_map(|c| [Some(c.field), c.video.map(|v| v.source), c.video.map(|v| v.standard), c.video.map(|v| v.camera), c.video.map(|v| v.syphon)]).flatten())
-    .find(|x| *x == f)?;
+    .find(|x| *x == f)
+    .or_else(|| super::every::field_id(f))?;
     Some(match (field, row, p, value) {
         (field::BANKS, Some(i), None, Value::Number(mb)) => SettingsAction::Bank { index: i, size: mb as u32 },
         (field::DISKS, None, Some(part::ADD_DISK), _) => SettingsAction::Disk(DiskEdit::Add(ScsiKind::Disk)),
@@ -583,6 +584,8 @@ pub struct SettingsController {
     /// A target asked for a blank image; the app opens the form.
     new_disk_for: Option<u8>,
     toml_error: Option<String>,
+    /// What was wrong with the last value of one of `every`'s fields.
+    key_error: Option<(&'static str, String)>,
     /// "Use built-in PROM" was switched off: show the PROM image field even
     /// while the config still resolves to the built-in PROM (no file chosen
     /// yet), so the checkbox does not snap back on.
@@ -1132,6 +1135,7 @@ impl SettingsController {
             .chain(self.toml_error.clone().map(|e| note(Severity::Error, e)))
             .collect(),
         });
+        super::every::add_to(&mut out, cfg, &at_power_on, self.key_error.as_ref());
         out
     }
 
@@ -1145,6 +1149,7 @@ impl SettingsController {
                 set(cfg, field::BUILTIN_PROM, Value::Bool(on));
                 true
             }
+            SettingsAction::Set { field, value } if super::every::field_id(field).is_some() => self.set_key(cfg, field, value),
             SettingsAction::Set { field, value } => set(cfg, field, value),
             SettingsAction::Pick(field) => {
                 let title = t!("common-browse");
@@ -1152,6 +1157,8 @@ impl SettingsController {
                 let effect = match field {
                     field::PROM | field::NVRAM | field::NVEEPROM | field::VNC_PASSWORD => Effect::PickFile(spec),
                     field::NFS_DIR => Effect::PickFolder(spec),
+                    f if super::every::picks_folder(cfg, f) => Effect::PickFolder(spec),
+                    f if super::every::field_id(f).is_some() => Effect::PickFile(spec),
                     _ => return (false, fx),
                 };
                 self.picking = Some((field, None));
@@ -1382,6 +1389,7 @@ impl SettingsController {
                     (field::DISKS, Some(key)) => {
                         return self.apply(SettingsAction::Disk(DiskEdit::SetPath { key, path }), cfg, None)
                     }
+                    (f, _) if super::every::field_id(f).is_some() => self.set_key(cfg, f, Value::Text(path)),
                     (f, _) => set(cfg, f, Value::Text(path)),
                 }
             }
@@ -1395,6 +1403,15 @@ impl SettingsController {
             SettingsAction::Answer(_) => false,
         };
         (changed, fx)
+    }
+
+    fn set_key(&mut self, cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
+        let (changed, error) = match super::every::set(cfg, field, value) {
+            Ok(changed) => (changed, None),
+            Err(e) => (false, Some((field, e))),
+        };
+        self.key_error = error;
+        changed
     }
 
     /// The target that asked for a blank image, taken once.
@@ -1781,6 +1798,10 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
                 // The standalone emulator's window must be the wgpu one to
                 // show such a board, and the config is checked as it would be.
                 cfg.renderer = iris::config::UiRenderer::Wgpu;
+                // Syphon takes a Newport's screen from the CPU: the config is refused with both.
+                if cfg.gpu_raster_boards().contains(&GraphicsBoard::Newport) {
+                    cfg.graphics.syphon = false;
+                }
             } else {
                 // How the GPU raster's frames are shown means nothing
                 // without it, and the config is refused with it left set.

@@ -3,7 +3,7 @@
 //! is refitted when the profile changes. No UI.
 
 use iris::config::*;
-use iris::devices::{BoardConfig, DeviceModel};
+use iris::devices::{BoardConfig, ConfiguredDevice, DeviceModel};
 use iris::topology::{scsi_target, scsi_target_slot, DeviceFamily, DevicePlacement, MachineSlotKind};
 
 /// The Indy and Indigo2 family: the machines built around the MC memory
@@ -148,6 +148,11 @@ pub fn switch_profile(cfg: &mut MachineConfig, from: MachineProfile) {
     if !matches!(p, MachineProfile::FuelIp34 | MachineProfile::TezroIp53) {
         cfg.machine.emu_id = 0;
     }
+    (cfg.machine.prid, cfg.machine.fpu_prid, cfg.machine.clock_multiplier) = (None, None, None);
+    if !mc_machine(p) {
+        cfg.machine.gio_timeout_aborts = None;
+        cfg.cheritest_dump_hook = false;
+    }
     if mc_machine(p) && ethernet(cfg).mode == NetMode::Off {
         cfg.set_net(NetMode::Nat, None);
     }
@@ -175,8 +180,10 @@ pub fn takes_card(p: MachineProfile, ty: &str) -> bool {
 }
 
 /// `cfg` with a `ty` card in the first slot that takes it, on a PCI module or
-/// shoehorn when the card needs one; none when there is no free slot.
+/// shoehorn when the card needs one; none when there is no free slot, or when
+/// the type has an option it cannot be without.
 pub fn with_card(cfg: &MachineConfig, ty: &str) -> Option<MachineConfig> {
+    ConfiguredDevice::from_table(toml::Table::from_iter([("type".into(), ty.into())])).ok()?;
     let fit = |carrier: Option<&str>| {
         let mut c = cfg.clone();
         for ty in carrier.into_iter().chain([ty]) {
@@ -309,7 +316,6 @@ pub fn parse_complete(text: &str) -> Result<MachineConfig, String> {
 mod tests {
     use super::*;
     use iris::dev::xio_pci::Kind;
-    use iris::devices::ConfiguredDevice;
     use iris::topology::scsi_buses;
 
     /// Choosing Stream writes an entry with no peer yet; the mode must read back as Stream so the peer can be typed.
@@ -345,6 +351,27 @@ mod tests {
             cfg.validate()
                 .unwrap_or_else(|e| panic!("switch to {p:?}: {e}"));
         }
+    }
+
+    /// The Indy's memory controller is the Indigo2's too, and no other machine's.
+    #[test]
+    fn a_memory_controller_option_goes_along_to_an_indigo2_alone() {
+        let mut cfg = MachineConfig::default();
+        cfg.machine.gio_timeout_aborts = Some(false);
+        switch(&mut cfg, MachineProfile::Indigo2Ip22);
+        assert_eq!(cfg.machine.gio_timeout_aborts, Some(false));
+        cfg.validate().unwrap();
+        switch(&mut cfg, MachineProfile::O2Ip32);
+        assert_eq!(cfg.machine.gio_timeout_aborts, None);
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn a_card_that_cannot_be_without_an_option_is_no_card_to_add() {
+        let mut cfg = MachineConfig::default();
+        switch(&mut cfg, MachineProfile::OctaneIp30);
+        assert!(with_card(&cfg, "ice1724").is_some());
+        assert!(with_card(&cfg, "nvme").is_none(), "it needs a path");
     }
 
     #[test]

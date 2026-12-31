@@ -3296,7 +3296,7 @@ impl MachineConfig {
 
     /// The configured boards whose raster can run on the GPU (Newport,
     /// IMPACT, VPro): the machine's board and every other board entry.
-    fn gpu_raster_boards(&self) -> Vec<GraphicsBoard> {
+    pub fn gpu_raster_boards(&self) -> Vec<GraphicsBoard> {
         let mut boards: Vec<GraphicsBoard> = Vec::new();
         let configured = self.graphics_board().into_iter().chain(self.devices.iter().filter_map(|d| match &d.device {
             DeviceModel::Board(b) => Some(b.model),

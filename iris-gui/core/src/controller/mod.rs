@@ -27,6 +27,7 @@ pub mod convert;
 pub mod create_disk;
 pub mod debug;
 pub mod disk_browser;
+pub mod every;
 pub mod display;
 pub mod icons;
 pub mod ids;
