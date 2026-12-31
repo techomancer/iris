@@ -19,6 +19,7 @@ pub mod clock;
 pub mod locks;
 pub mod host_simd;
 pub mod sync;
+pub mod worker_sleep;
 pub mod irq;
 pub mod gfifo;
 pub mod trace_sink;

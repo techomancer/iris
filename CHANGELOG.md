@@ -45,6 +45,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - Indy and Indigo2: sound still works after a snapshot is loaded. Snapshots saved before this load as they did, without it.
 - On an Octane with a VPro, the PROM's menu comes back on the screen after a failed start ("Unable to boot; press any
   key to continue"): it had moved to the serial console, and the screen looked frozen.
+- VPro: with more than two drawing threads (`[graphics] threads`), pictures of many small points, lines or triangles are drawn several times faster on the CPU, and others up to a third faster.
 - Onyx2: the X server no longer loses drawing commands while an OpenGL program runs, which could end the desktop session.
 - Onyx2: long triangle strips are drawn whole when back faces are culled; every other triangle was missing.
 - Onyx2: while an OpenGL program runs, a covered window's frame is no longer drawn now and then as black lines over the

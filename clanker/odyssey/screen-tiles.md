@@ -1,6 +1,6 @@
 # The VPro fragment pipeline runs on screen tiles, one owner each
 
-Status: 2026-11-04, current (`pipe/ring.rs`).
+Status: 2026-12-31, current (`pipe/ring.rs`).
 
 ## Design
 
@@ -24,6 +24,10 @@ machines); the replay takes `IRIS_VPRO_REPLAY_POOL=<threads>,<tile>`.
 - One owner per tile is the only ordering. Every command must go to every
   tile it can touch (`commit` takes its bounding box); a box too small lets
   a pixel be written out of order.
+- A tile made ready wakes a worker only when the ones awake fall behind
+  (`../perf/wake-a-worker-only-when-those-awake-fall-behind.md`). Waking one
+  for every tile made six workers four times slower than two on small
+  primitives; the table below is from before that.
 - The walk is clipped to the tile but keeps the window's 2x2 quad grid, so
   quads and their level of detail are the same as an unclipped walk: output
   is bit-exact with the inline pipeline.
