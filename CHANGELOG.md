@@ -56,6 +56,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 - On hosts with more cores than the jitv2 compile pool's cap, the pool now runs at the cap even for a
   one-CPU guest, instead of leaving the spare cores idle through the compile-bound boot; on Linux the guest's
   RAM is mapped on huge pages where the kernel allows it.
+- Disk and CD-ROM transfers from CHD images, and gathers on the O2 and Octane SCSI controllers, skip a copy
+  and a zero-fill per transfer on the host side.
 - Onyx2: windows on the 30-bit TrueColor visual, such as NEdit's, are no longer black.
 - Onyx2: large letters are drawn in TrueColor windows, such as OpenOffice's; they were blank.
 
