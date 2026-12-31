@@ -601,9 +601,19 @@ impl IdleParkState {
     /// Whether the ring's kernel samples keep returning to one set of
     /// callee-saved registers ([`REPEAT_MIN_SAMPLES`]).
     fn state_repeats(&self) -> bool {
-        (0..self.pc_len).filter(|&i| !self.user[i]).any(|i| {
-            (0..self.pc_len).filter(|&j| !self.user[j] && self.saved[j] == self.saved[i]).count() >= REPEAT_MIN_SAMPLES
-        })
+        // Sorted, equal states are neighbours: one pass instead of a pair
+        // per sample, on every batch a scan is turned away.
+        let mut kernel = [0u64; PC_RING];
+        let mut n = 0;
+        for i in 0..self.pc_len {
+            if !self.user[i] {
+                kernel[n] = self.saved[i];
+                n += 1;
+            }
+        }
+        let kernel = &mut kernel[..n];
+        kernel.sort_unstable();
+        kernel.chunk_by(|a, b| a == b).any(|run| run.len() >= REPEAT_MIN_SAMPLES)
     }
 
     /// Publish this CPU's idle-looking cluster (or none) for the others.
