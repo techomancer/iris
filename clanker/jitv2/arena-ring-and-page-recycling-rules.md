@@ -54,6 +54,15 @@ Status: **rule**, written 2026-11-24 with the code
    page pointer passed to codegen is for the seal queue's diagnostics). If
    that changes, a recycled slot's old code would touch the new tenant.
 
+## How many slots
+
+16384 since 2026-12-31, 4096 before. Octane (two R12000, IRIX 6.5.30), an
+OpenGL video program running, 62 s of starting and ending `jot`, `apanel`, `gmemusage`, `xcalc` and a
+`cc -O2`, both sizes side by side on one host: 4096 slots were full before the
+test and 4234 were recycled during it; 16384 used 4339, then 6304, and recycled
+none. The process was 72 MB larger. `odyssey/ioquake3-profile-2026-12-26.md`
+has a frame rate: 16.6 to 18.4 fps.
+
 ## Testing
 
 - `IRIS_JIT_ARENA_FLUSH_MB=8` gives a rotation every few seconds of boot.
