@@ -318,6 +318,17 @@ impl AddrSpace {
             got as usize, want as usize,
             "ppmem: MAP_FIXED landed at {got:p}, wanted {want:p}"
         );
+        // Guest RAM is touched on nearly every guest load and store, through
+        // mappings that repeat one bank at many addresses. On Linux these
+        // are shm mappings, which get huge pages only when asked
+        // (`shmem_enabled=advise` is the common distro setting): ask, so
+        // the host TLB covers the banks with 2 MiB entries instead of
+        // 4 KiB ones. Best effort — a kernel without THP, or a range it
+        // cannot align, simply faults in small pages as before.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        unsafe {
+            libc::madvise(want as *mut libc::c_void, len, libc::MADV_HUGEPAGE);
+        }
         Ok(())
     }
 
