@@ -505,6 +505,20 @@ impl Aic7880 {
         b
     }
 
+    /// [`dma_read_bytes`](Self::dma_read_bytes) appended to `out`: the
+    /// gather loops read segment by segment, and a scratch allocation, a
+    /// zero-fill and a copy per segment bought nothing over extending the
+    /// output (already reserved for the whole transfer) and reading into
+    /// the extension. A failed read leaves the same bytes as before: the
+    /// zeros (and any prefix the bridge filled) stay.
+    fn dma_read_append(&self, addr: u32, out: &mut Vec<u8>, n: usize) {
+        let start = out.len();
+        out.resize(start + n, 0);
+        if !self.pci.dma().is_some_and(|d| d.dma_read(addr as u64, &mut out[start..start + n]).is_ok()) {
+            self.dma_miss(addr, false);
+        }
+    }
+
     fn dma_read8(&self, addr: u32) -> u8 {
         self.dma_read_bytes(addr, 1)[0]
     }
@@ -872,7 +886,7 @@ impl Aic7880 {
                 break;
             }
             let n = (*l as usize).min(want - out.len());
-            out.extend(self.dma_read_bytes(*a, n));
+            self.dma_read_append(*a, &mut out, n);
         }
         out
     }
@@ -906,7 +920,7 @@ impl Aic7880 {
             }
             entries.push((a, l));
             let n = (l as usize).min(want - out.len());
-            out.extend(self.dma_read_bytes(a, n));
+            self.dma_read_append(a, &mut out, n);
             // Whatever follows the last entry is not part of the list.
             if raw & SG_LAST != 0 {
                 break;
