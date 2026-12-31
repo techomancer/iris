@@ -43,11 +43,11 @@
 //!
 //! ## Dispatch
 //!
-//! `MemoryController::dma_dispatch` picks one of four bodies from the latched
+//! `MemoryController::dma_dispatch` picks one of five bodies from the latched
 //! [`VdmaJob`]. The generic byte engine is the reference implementation and
-//! handles every case; the three specialised paths are byte-identical
+//! handles every case; the specialised paths are byte-identical
 //! shortcuts for the shapes that dominate real workloads, and are gated by
-//! `VdmaJob::flat_run` — a pure *shape* test — so that anything unusual falls
+//! pure *shape* tests on the job, so that anything unusual falls
 //! through to the generic engine rather than growing a corner case here.
 //!
 //! | path | shape |
@@ -55,20 +55,21 @@
 //! | `dma_fill_phys` | untranslated word fill — the PROM clearing memory |
 //! | `dma_mem_to_gio_64` | 64-bit memory → GIO/REX3 image upload, translated or not |
 //! | `dma_gio_to_mem_64` | 64-bit GIO/REX3 → memory image readback, translated or not |
-//! | `dma_generic_bytes` | everything else: unaligned, descending, zoom/stride blocks |
+//! | `dma_lines_bulk` | ascending lines with gaps, zoom repeats or ragged ends, either direction |
+//! | `dma_generic_bytes` | everything else: descending blocks, translated fills |
 //!
-//! The 64-bit paths translate once per qword; the generic engine still
-//! translates once per *byte* (a µTLB walk, a state-lock acquisition and a PTE
-//! bus read for each of the 8 bytes in a qword), which is how this worked
-//! before the split. Hoisting translation to once per page is the obvious next
-//! step and is deliberately not done here.
+//! The specialised paths translate once per page (`dma_page_runs`) and copy
+//! memory a run at a time; the generic engine translates once per *byte* (a
+//! µTLB walk, a state-lock acquisition and a PTE bus read for each), which
+//! keeps it simple enough to be the reference.
 
+use std::ops::Range;
 use std::sync::atomic::Ordering;
 use parking_lot::{Mutex, Condvar};
 use std::io::Write as IoWrite;
 
 use crate::devlog::{devlog_is_active, LogModule};
-use crate::traits::BUS_BUSY;
+use crate::traits::{BUS_BUSY, BUS_OK};
 use crate::dev::mc::MemoryController;
 
 // ── DMA register offsets (MC base 0x1FA00000) ───────────────────────────────
@@ -265,6 +266,18 @@ impl VdmaJob {
     #[inline(always)]
     fn gio_shift(&self, k: u32, size: u32) -> u32 {
         8 * if self.little { k } else { size - 1 - k }
+    }
+
+    /// The qword on the GIO bus that carries these bytes of memory, in address order.
+    #[inline(always)]
+    fn qword_of(&self, bytes: [u8; 8]) -> u64 {
+        if self.little { u64::from_le_bytes(bytes) } else { u64::from_be_bytes(bytes) }
+    }
+
+    /// The bytes of memory, in address order, that a qword on the GIO bus carries.
+    #[inline(always)]
+    fn bytes_of(&self, qword: u64) -> [u8; 8] {
+        if self.little { qword.to_le_bytes() } else { qword.to_be_bytes() }
     }
 
     /// True when the block degenerates to one ascending, contiguous run of
@@ -609,22 +622,66 @@ impl MemoryController {
         }
     }
 
-    /// Resolve one qword's memory address for the flat 64-bit paths.
-    ///
-    /// Returns the physical address, or `None` on a translation fault (the
-    /// caller aborts with `exc`). When translation is off this is the identity.
-    ///
-    /// Translation is per-qword rather than per-byte, which is safe because
-    /// `qword_flat()` guarantees an 8-byte-aligned vaddr and pages are 4K/16K,
-    /// so a qword can never straddle a page boundary. The generic engine still
-    /// translates per byte; hoisting this to once per page is a later step.
+    /// Resolve one memory address: the physical address, or `None` on a
+    /// translation fault (the caller aborts with `exc`). When translation is
+    /// off this is the identity.
     #[inline]
-    fn dma_xlate_qword(&self, job: &VdmaJob, vaddr: u32, writing: bool) -> Option<u32> {
+    fn dma_xlate(&self, job: &VdmaJob, vaddr: u32, writing: bool) -> Option<u32> {
         if job.xlate {
             self.translate_addr(vaddr, writing)
         } else {
             Some(vaddr)
         }
+    }
+
+    /// Walk `len` ascending bytes of memory from `vaddr` and hand each piece
+    /// to `f`, as its physical address and its place in the run. A piece never
+    /// crosses a 4 KB boundary, so it lies in one page, 4K or 16K, and one
+    /// translation covers it.
+    ///
+    /// `Err` holds the address that faulted, which is the first byte of its
+    /// piece: the byte the generic engine faults on. The pieces before it have
+    /// been handed over, as that engine would have moved them.
+    fn dma_page_runs(&self, job: &VdmaJob, vaddr: u32, len: usize, writing: bool,
+                     mut f: impl FnMut(u32, Range<usize>)) -> Result<(), u32> {
+        const PIECE: u32 = 4096;
+        let mut done = 0;
+        while done < len {
+            let va = vaddr.wrapping_add(done as u32);
+            let n = (len - done).min((PIECE - va % PIECE) as usize);
+            let pa = self.dma_xlate(job, va, writing).ok_or(va)?;
+            f(pa, done..done + n);
+            done += n;
+        }
+        Ok(())
+    }
+
+    /// Read a line from memory. A byte the bus refuses reads as 0.
+    fn gather_line(&self, phys: &dyn crate::traits::BusDevice, job: &VdmaJob, vaddr: u32,
+                   line: &mut [u8]) -> Result<(), u32> {
+        self.dma_page_runs(job, vaddr, line.len(), false, |pa, at| {
+            let piece = &mut line[at];
+            // `read_bytes` knows only big-endian memory, and stops at a refusal.
+            if job.little || crate::physical::read_bytes(phys, pa as u64, piece) != BUS_OK {
+                for (k, byte) in piece.iter_mut().enumerate() {
+                    let r = phys.read8(job.byte_lane(pa + k as u32));
+                    *byte = if r.is_ok() { r.data } else { 0 };
+                }
+            }
+        })
+    }
+
+    /// Write a line to memory: the twin of [`gather_line`](Self::gather_line).
+    fn store_line(&self, phys: &dyn crate::traits::BusDevice, job: &VdmaJob, vaddr: u32,
+                  line: &[u8]) -> Result<(), u32> {
+        self.dma_page_runs(job, vaddr, line.len(), true, |pa, at| {
+            let piece = &line[at];
+            if job.little || crate::physical::write_bytes(phys, pa as u64, piece) != BUS_OK {
+                for (k, &byte) in piece.iter().enumerate() {
+                    phys.write8(job.byte_lane(pa + k as u32), byte);
+                }
+            }
+        })
     }
 
     /// Untranslated word fill — the PROM clearing physical memory.
@@ -674,8 +731,8 @@ impl MemoryController {
     /// 64-bit memory → GIO: the image upload to REX3's HOSTRW port.
     ///
     /// Only reached for a qword-aligned flat run, so this is a straight
-    /// read64/dma_write64 loop with none of the byte packing the generic path
-    /// needs. Byte order matches the generic engine: a `read64` delivers the
+    /// copy of qwords with none of the byte packing the generic path
+    /// needs. Byte order matches the generic engine: a qword read delivers the
     /// same qword the byte loop would assemble, in either byte order of the MC
     /// (proven by the tests below).
     ///
@@ -702,13 +759,19 @@ impl MemoryController {
 
             // Gather: translate + read into the staging buffer. A fault here
             // aborts before anything is handed to the device.
-            for slot in stage[..chunk].iter_mut() {
-                let Some(phys_addr) = self.dma_xlate_qword(job, mem_vaddr, false) else {
-                    return VdmaResult { mem_vaddr, exc: true };
-                };
-                *slot = { let r = phys.read64(phys_addr as u64); if r.is_ok() { r.data } else { 0 } };
-                mem_vaddr = mem_vaddr.wrapping_add(8);
+            let gathered = self.dma_page_runs(job, mem_vaddr, chunk * 8, false, |pa, at| {
+                let piece = &mut stage[at.start / 8..at.end / 8];
+                if phys.read_block(pa as u64, piece) != BUS_OK {
+                    for (k, slot) in piece.iter_mut().enumerate() {
+                        let r = phys.read64(pa as u64 + 8 * k as u64);
+                        *slot = if r.is_ok() { r.data } else { 0 };
+                    }
+                }
+            });
+            if let Err(bad) = gathered {
+                return VdmaResult { mem_vaddr: bad, exc: true };
             }
+            mem_vaddr = mem_vaddr.wrapping_add(chunk as u32 * 8);
 
             dlog!(LogModule::Mc,
                 "  write chunk: {} qwords first={:016x} last={:016x}",
@@ -752,7 +815,7 @@ impl MemoryController {
     /// engine has the opposite order and can drop one on a mid-qword fault.
     /// Staged like [`dma_mem_to_gio_64`](Self::dma_mem_to_gio_64), in the other
     /// order: fill the staging buffer from the device in one bulk read, then
-    /// drain it to guest memory, translating per qword.
+    /// drain it to guest memory, translating per page.
     ///
     /// The bulk read is where the real win is on this side. The scalar path
     /// pays a `wait_idle()` — a full REX3 pipeline drain — for every 8 bytes;
@@ -794,13 +857,18 @@ impl MemoryController {
                 chunk, st, stage[0], stage[chunk - 1]);
 
             // Drain: translate + write out.
-            for &data in stage[..chunk].iter() {
-                let Some(phys_addr) = self.dma_xlate_qword(job, mem_vaddr, true) else {
-                    return VdmaResult { mem_vaddr, exc: true };
-                };
-                phys.write64(phys_addr as u64, data);
-                mem_vaddr = mem_vaddr.wrapping_add(8);
+            let drained = self.dma_page_runs(job, mem_vaddr, chunk * 8, true, |pa, at| {
+                let piece = &stage[at.start / 8..at.end / 8];
+                if phys.write_block(pa as u64, piece) != BUS_OK {
+                    for (k, &data) in piece.iter().enumerate() {
+                        phys.write64(pa as u64 + 8 * k as u64, data);
+                    }
+                }
+            });
+            if let Err(bad) = drained {
+                return VdmaResult { mem_vaddr: bad, exc: true };
             }
+            mem_vaddr = mem_vaddr.wrapping_add(chunk as u32 * 8);
 
             remaining -= (chunk as u64) * 8;
         }
@@ -843,6 +911,9 @@ impl MemoryController {
 
         let mut stage = self.vdma_stage().lock();
         let mut mem_vaddr = job.mem_vaddr;
+        // One line as bytes, up to a whole qword: past `line_width` it stays 0,
+        // the zero-filled tail of a ragged final qword.
+        let mut line = vec![0u8; qpl * 8];
 
         // The generic engine's nest, flattened: the first source line repeats
         // `zoom_count` times and every later one `line_zoom` times, because
@@ -869,23 +940,12 @@ impl MemoryController {
                 for slot in stage[base..base + qpl].iter_mut() { *slot = 0; }
             } else {
                 // Memory -> GIO: pack this line's bytes exactly as the
-                // generic engine does, including the zero-filled tail of a
-                // ragged final qword.
-                let mut remaining = job.line_width;
-                let mut addr = mem_vaddr;
-                for slot in stage[base..base + qpl].iter_mut() {
-                    let length = remaining.min(8);
-                    let mut data = 0u64;
-                    for k in 0..length {
-                        let Some(pa) = self.dma_xlate_qword(job, addr, false) else {
-                            return VdmaResult { mem_vaddr: addr, exc: true };
-                        };
-                        let byte = { let r = phys.read8(job.byte_lane(pa)); if r.is_ok() { r.data as u64 } else { 0 } };
-                        data |= byte << job.gio_shift(k, 8);
-                        addr = addr.wrapping_add(1);
-                    }
-                    *slot = data;
-                    remaining -= length;
+                // generic engine does.
+                if let Err(bad) = self.gather_line(phys, job, mem_vaddr, &mut line[..job.line_width as usize]) {
+                    return VdmaResult { mem_vaddr: bad, exc: true };
+                }
+                for (slot, bytes) in stage[base..base + qpl].iter_mut().zip(line.chunks_exact(8)) {
+                    *slot = job.qword_of(bytes.try_into().unwrap());
                 }
             }
             pending += 1;
@@ -996,21 +1056,14 @@ impl MemoryController {
     ) -> Option<u32> {
         let mut mem_vaddr = start_mem;
         let mut reps = start_reps;
+        let mut line = vec![0u8; qpl * 8];
         for li in 0..lines {
             let base = li * qpl;
-            let mut remaining = job.line_width;
-            let mut addr = mem_vaddr;
-            for &data in &buf[base..base + qpl] {
-                let length = remaining.min(8);
-                for k in 0..length {
-                    let byte = (data >> job.gio_shift(k, 8)) as u8;
-                    let Some(pa) = self.dma_xlate_qword(job, addr, true) else {
-                        return Some(addr);
-                    };
-                    phys.write8(job.byte_lane(pa), byte);
-                    addr = addr.wrapping_add(1);
-                }
-                remaining -= length;
+            for (bytes, &data) in line.chunks_exact_mut(8).zip(&buf[base..base + qpl]) {
+                bytes.copy_from_slice(&job.bytes_of(data));
+            }
+            if let Err(bad) = self.store_line(phys, job, mem_vaddr, &line[..job.line_width as usize]) {
+                return Some(bad);
             }
             // Same nest as the gather: a zoom repeat rewrites the same
             // destination line, only the final repeat advances.
@@ -1474,7 +1527,7 @@ mod tests {
         // on the physical page, reading back the seeded pattern.
         for q in 0..8u32 {
             let va = VBASE + q * 8;
-            let pa = mc.dma_xlate_qword(&j, va, false)
+            let pa = mc.dma_xlate(&j, va, false)
                 .unwrap_or_else(|| panic!("translation failed for {va:#x}"));
             assert_eq!(pa, PBASE + q * 8, "vaddr {va:#x} must map into the physical page");
             assert_eq!(mem.read64(pa as u64).data, mem.read64((PBASE + q * 8) as u64).data);
@@ -1482,7 +1535,7 @@ mod tests {
 
         // And the untranslated identity still holds when xlate is off.
         let j_off = job(|j| j.mem_vaddr = VBASE);
-        assert_eq!(mc.dma_xlate_qword(&j_off, VBASE, false), Some(VBASE));
+        assert_eq!(mc.dma_xlate(&j_off, VBASE, false), Some(VBASE));
     }
 
     /// A little-endian CPU's page table word sits at its address xor 4, so page 0's
@@ -2116,6 +2169,109 @@ mod line_bulk_tests_support {
         assert_eq!(rb.mem_vaddr, ra.mem_vaddr, "{name}: final mem_vaddr differs");
         let touched = (0..span).any(|i| a.mem.read8(0x2000u32.wrapping_add(i) as u64).data != 0);
         assert!(touched, "{name}: reference wrote nothing — test is vacuous");
+    }
+
+    /// IRIX's case: translation on, a buffer whose pages are scattered in memory. Each shape
+    /// goes through `dma_dispatch` and through the reference engine, both ways, with every page
+    /// mapped and then with one of them missing or read-only.
+    #[test]
+    fn translated_transfers_match_generic_over_scattered_pages() {
+        const PT: u32 = 0x1000;
+        const V: u32 = 0x0040_0000;
+        const PAGES: u32 = 24;
+        let shape = |lines, width, stride, start: u32| VdmaJob {
+            line_count: lines, line_width: width, byte_count: width, stride, mem_vaddr: V + start,
+            xlate: true, ..base_job() };
+        let shapes = || -> Vec<(&str, VdmaJob)> { vec![
+            ("whole rows", shape(24, 2560, 0, 0)),
+            ("whole rows from the middle of a page", shape(20, 2560, 0, 0x7f8)),
+            ("half of each row", shape(24, 1280, 1280, 0)),
+            ("part of each row", shape(24, 1408, 1152, 0)),
+            ("part from an odd pixel", shape(24, 1404, 1156, 4)),
+            ("part from an odd byte, ragged", shape(24, 1003, 1557, 3)),
+            ("one pixel wide", shape(24, 4, 2556, 2556)),
+            ("a row longer than a page", shape(4, 9000, 1240, 0x123)),
+            ("rows sent three times", VdmaJob { line_zoom: 3, zoom_count: 3, ..shape(8, 1284, 1276, 12) }),
+            ("rows going backwards", shape(8, 256, -2816, 0x5000)),
+        ] };
+        // The pages by size; `bad` is the 4 KB of the buffer that must fault, and its PTE bits.
+        let run = |job: &VdmaJob, generic: bool, big_pages: bool, bad: Option<(u32, u32)>| {
+            let s = Arc::new(GioSink::new(true));
+            let (size, count) = if big_pages { (0x4000, PAGES / 4) } else { (0x1000, PAGES) };
+            let bad_page = bad.map(|(at, bits)| (at * 0x1000 / size, bits));
+            for p in 0..count {
+                // Backwards, and with a page between neighbours.
+                let pa = 0x10_0000 + (count - 1 - p) * 2 * size;
+                let bits = match bad_page { Some((b, bits)) if b == p => bits, _ => 6 };
+                s.mem.write32((PT + p * 4) as u64, (pa >> 6) | bits);
+                if !job.to_host {
+                    for i in 0..size { s.mem.write8((pa + i) as u64, pattern(p * size + i)); }
+                }
+            }
+            if job.to_host {
+                let need = (job.qwords_per_line() as u64 * job.total_zoomed_lines()) as usize;
+                *s.feed.lock().unwrap() = (1..=need as u64).map(|k| k.wrapping_mul(0x9E37_79B9_7F4A_7C15)).collect();
+            }
+            let mc = mc_with(s.clone());
+            {
+                let mut st = mc.giodma().state.lock();
+                st.ctl = job.ctl;
+                st.tlb_hi[0] = V;
+                st.tlb_lo[0] = (PT >> 6) | 2;
+            }
+            let r = if generic { mc.dma_generic_bytes(s.as_ref(), job) } else { mc.dma_dispatch(job) };
+            let cause = mc.giodma().state.lock().cause;
+            let mem: Vec<u64> = (0..PAGES as u64 * 2 * 0x200).map(|i| s.mem.read64(0x10_0000 + i * 8).data).collect();
+            let wire = s.seen.lock().unwrap().clone();
+            (r.exc, r.mem_vaddr, cause, mem, wire)
+        };
+        let (mut faults, mut moved) = (0, 0);
+        for (to_host, little, big_pages) in
+            [(false, false, false), (true, false, false), (false, false, true), (true, false, true),
+             (false, true, false), (true, true, false)]
+        {
+            let ctl = DMA_CTL_XLATE | if big_pages { 2 } else { 0 };
+            for (name, shape) in shapes() {
+                let job = VdmaJob { to_host, little, ctl, ..shape };
+                // mc is big-endian here, so only the lanes of the data differ, not the PTEs'.
+                for bad in [None, Some((0, 0)), Some((3, 0)), Some((6, 2))] {
+                    let what = format!("{name}, to_host {to_host}, little {little}, 16K {big_pages}, bad {bad:?}");
+                    let (got, want) = (run(&job, false, big_pages, bad), run(&job, true, big_pages, bad));
+                    assert_eq!((got.0, got.1, got.2), (want.0, want.1, want.2), "{what}: fault, address, cause");
+                    assert!(got.3 == want.3, "{what}: memory differs");
+                    // A faulting upload sends nothing of the chunk it was gathering; the
+                    // reference sends what came before the fault.
+                    if !want.0 { assert!(got.4 == want.4, "{what}: wire differs"); }
+                    assert!(bad.is_some() || !want.0, "{what}: must not fault");
+                    faults += want.0 as u32;
+                    moved += (!want.0) as u32;
+                }
+            }
+        }
+        assert!(faults > 60 && moved > 60, "vacuous: {faults} faulted, {moved} ran");
+    }
+
+    /// A whole 640x480 picture is more than one staging buffer.
+    #[test]
+    fn a_picture_of_several_chunks_matches_generic() {
+        for to_host in [false, true] {
+            let job = VdmaJob { line_count: 480, line_width: 2560, byte_count: 2560, to_host, ..base_job() };
+            assert!(job.qword_flat() && job.flat_len() as usize / 8 > 4 * VDMA_CHUNK_QWORDS);
+            let run = |generic: bool| {
+                let s = Arc::new(GioSink::new(true));
+                if to_host {
+                    *s.feed.lock().unwrap() = (1..=job.flat_len() / 8).map(|k| k.wrapping_mul(0x9E37_79B9_7F4A_7C15)).collect();
+                } else {
+                    for i in 0..job.flat_len() as u32 { s.mem.write8(0x2000 + i as u64, pattern(i)); }
+                }
+                let mc = mc_with(s.clone());
+                let r = if generic { mc.dma_generic_bytes(s.as_ref(), &job) } else { mc.dma_dispatch(&job) };
+                let mem: Vec<u64> = (0..job.flat_len() / 8 + 64).map(|i| s.mem.read64(0x2000 + i * 8).data).collect();
+                let wire = s.seen.lock().unwrap().clone();
+                (r.exc, r.mem_vaddr, mem, wire)
+            };
+            assert!(run(false) == run(true), "to_host {to_host}");
+        }
     }
 
     /// Little-endian: byte `k` of a line is byte `k` from the bottom of its doubleword, in

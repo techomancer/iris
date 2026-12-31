@@ -209,11 +209,15 @@ forces the interpreter when `host_len > 1`. A correctness guard, not a design
 choice, and it caps the win: the batched path is the slower engine until
 `emit_store_hostrw` and the shader-entry load learn to walk the array.
 
+### Done since
+
+- **Per-page TLB translation** (2026-12-31): the staging loops translate once per
+  page and copy each piece in one go; only the generic byte engine still
+  translates per *byte*. See
+  `clanker/devices/vdma-transfers-are-always-translated.md`.
+
 ### Still not done
 
-- **Per-page TLB translation.** The staging loops translate once per qword; the
-  generic byte engine still does it once per *byte*. See
-  `clanker/devices/vdma-transfers-are-always-translated.md`.
 - **Measurement.** No before/after numbers taken. The table at the top is the
   pre-batching baseline and one of its terms (`wait_idle`) was never measured.
 
