@@ -234,6 +234,10 @@ All twelve profiles share the configuration editor:
 An O2's memory is DIMM-pair kits (32, 64, 128 or 256 MB, filled from pair
 A) rather than free-form banks, and the pickers only offer those sizes.
 
+New Machine and the machine settings also choose how many processors a machine
+has and, on the Origin 2000, Onyx2, Origin 3200 and Onyx 3000, how many node
+boards or C-bricks. Only counts the machine takes are offered.
+
 Switching profiles selects the new machine's default processor, graphics and
 RAM preset. Review attached disks and expansion boards before starting; a board
 that does not fit the new machine is reported by configuration validation.

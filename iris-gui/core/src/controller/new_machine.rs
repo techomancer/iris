@@ -20,6 +20,9 @@ pub struct NewMachineSpec {
     pub profile: MachineProfile,
     pub cpu: &'static Part,
     /// The board; none for no board.
+    /// Processors on each node board, and the node boards.
+    pub cpus: u8,
+    pub nodes: u8,
     pub graphics: Option<BoardConfig>,
     pub resolution: NewportResolution,
     pub use_embedded_prom: bool,
@@ -43,6 +46,8 @@ impl Default for NewMachineSpec {
             name: String::new(),
             profile,
             cpu: profile.cpus()[0],
+            cpus: 1,
+            nodes: 1,
             graphics: Some(BoardConfig::default()),
             resolution: NewportResolution::default(),
             use_embedded_prom: true,
@@ -74,6 +79,9 @@ impl NewMachineSpec {
         }
         self.profile = p;
         self.cpu = p.cpus()[0];
+        let mut cfg = MachineConfig::default();
+        cfg.machine.profile = p;
+        (self.cpus, self.nodes) = (cfg.machine.cpus(), cfg.node_boards() as u8);
         self.graphics = if p.ip28() { Some(GraphicsBoard::SolidImpact) } else { p.default_board() }.map(BoardConfig::new);
         self.use_embedded_prom = true;
         self.ram_total_mb = ram::default_total(p);
@@ -110,7 +118,17 @@ impl NewMachineSpec {
         cfg.machine.profile = self.profile;
         crate::model::hardware::switch_profile(&mut cfg, from);
         cfg.set_cpu(self.cpu);
+        self.fit_processors(&mut cfg);
         cfg
+    }
+
+    fn fit_processors(&self, cfg: &mut MachineConfig) {
+        if self.cpus != cfg.machine.cpus() {
+            cfg.machine.cpus = Some(self.cpus);
+        }
+        if usize::from(self.nodes) != cfg.node_boards() {
+            cfg.set_node_boards(self.nodes);
+        }
     }
 
     /// Every RAM total this machine and processor can hold.
@@ -124,6 +142,7 @@ impl NewMachineSpec {
         let mut cfg = MachineConfig::default();
         cfg.machine.profile = p;
         cfg.set_cpu(self.cpu);
+        self.fit_processors(&mut cfg);
         cfg.banks_set = true;
         // Only what the user asked for: no default targets. First, since the
         // board below is one of the devices.
@@ -181,6 +200,8 @@ pub mod field {
     pub const NAME: &str = "new-machine.name";
     pub const MODEL: &str = "new-machine.model";
     pub const CPU: &str = "new-machine.cpu";
+    pub const CPUS: &str = "new-machine.cpus";
+    pub const NODES: &str = "new-machine.nodes";
     pub const GRAPHICS: &str = "new-machine.graphics";
     pub const RAM: &str = "new-machine.ram";
     pub const DISK: &str = "new-machine.disk";
@@ -240,6 +261,7 @@ impl NewMachineSpec {
                 enabled: one(cpus.len(), t!("settings-one-cpu")),
             },
         ];
+        f.extend(super::settings::processor_fields(p, self.cpus, self.nodes, (field::CPUS, field::NODES), Enabled::Yes));
         // The O2's display is built in: no board to choose.
         if p != MachineProfile::O2Ip32 {
             f.push(Field {
@@ -322,6 +344,12 @@ impl NewMachineSpec {
                     }
                 }
             }
+            (field::CPUS, Value::Index(i)) => {
+                if let Some(n) = self.profile.cpu_counts().get(i) {
+                    self.cpus = *n;
+                }
+            }
+            (field::NODES, Value::Index(i)) if self.profile.node_boards_vary() && i < usize::from(super::settings::MAX_NODES) => self.nodes = i as u8 + 1,
             (field::GRAPHICS, Value::Index(i)) => {
                 if let Some(b) = crate::model::hardware::board_choices(self.profile).into_iter().nth(i) {
                     self.graphics = b;
@@ -405,7 +433,7 @@ impl NewMachineSpec {
             .collect();
         vec![
             (t!("wizard-step-type"), take(&[field::MODEL])),
-            (t!("wizard-step-hardware"), take(&[field::NAME, field::CPU, field::GRAPHICS, field::RAM])),
+            (t!("wizard-step-hardware"), take(&[field::NAME, field::CPU, field::CPUS, field::NODES, field::GRAPHICS, field::RAM])),
             (t!("wizard-step-disks"), take(&[field::DISK, field::ATTACH_CDROM, field::CDROM])),
             (t!("wizard-step-summary"), summary),
         ]
@@ -437,7 +465,7 @@ impl NewMachineSpec {
         let mut v = vec![
             (t!("dialog-new-machine-name"), self.effective_name().to_string()),
             (t!("dialog-new-machine-model"), self.profile.label().to_string()),
-            (t!("dialog-new-machine-cpu"), super::profile::cpu_label(self.cpu)),
+            (t!("dialog-new-machine-cpu"), super::profile::cpus_label(self.cpu, usize::from(self.cpus) * usize::from(self.nodes))),
             (t!("settings-memory"), t!("dialog-new-machine-mb", size = self.ram_total_mb)),
             (t!("dialog-new-machine-hdd"), self.disk_summary()),
         ];
@@ -534,6 +562,27 @@ mod tests {
             s.set_profile(p);
             assert_eq!(s.effective_name(), default_name(p));
             s.build().validate().unwrap_or_else(|e| panic!("{p:?}: {e}"));
+        }
+    }
+
+    /// Every count the form offers makes a machine that validates and has them.
+    #[test]
+    fn every_processor_and_board_count_builds() {
+        for p in MachineProfile::ALL {
+            let mut s = NewMachineSpec::default();
+            s.set_profile(p);
+            let shown = |s: &NewMachineSpec, id: &str| s.fields().iter().any(|f| f.id == id);
+            assert_eq!(shown(&s, field::CPUS), p.max_cpus() > 1, "{p:?}");
+            assert_eq!(shown(&s, field::NODES), p.node_boards_vary(), "{p:?}");
+            for (i, cpus) in p.cpu_counts().into_iter().enumerate() {
+                for nodes in 1..=if p.node_boards_vary() { 2u8 } else { 1 } {
+                    s.apply(field::CPUS, Value::Index(i));
+                    s.apply(field::NODES, Value::Index(usize::from(nodes) - 1));
+                    let cfg = s.build();
+                    assert_eq!((cfg.machine.cpus(), cfg.node_boards()), (cpus, usize::from(nodes)), "{p:?}");
+                    cfg.validate().unwrap_or_else(|e| panic!("{p:?} {cpus} x {nodes}: {e}"));
+                }
+            }
         }
     }
 

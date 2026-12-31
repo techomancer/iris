@@ -69,10 +69,7 @@ impl AppController {
             HardwareRow {
                 icon: Icon::MachineSettings,
                 label: t!("ov-processor"),
-                value: {
-                    let n = cfg.machine.cpus();
-                    if n > 1 { format!("{n} x {}", super::profile::cpu_label(cfg.cpu())) } else { super::profile::cpu_label(cfg.cpu()) }
-                },
+                value: super::profile::cpus_label(cfg.cpu(), cfg.total_cpus()),
                 note: String::new(),
                 target: None,
                 browsable: false,

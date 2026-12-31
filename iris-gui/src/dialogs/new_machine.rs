@@ -319,6 +319,12 @@ impl NewMachineDialog {
                             disk_path: self.scsi1_path.clone(),
                             cdrom_path: self.cdrom4_path.clone(),
                             attach_cdrom: self.attach_cdrom,
+                            // The model's own processor and board counts.
+                            ..{
+                                let mut usual = iris_gui_core::controller::new_machine::NewMachineSpec::default();
+                                usual.set_profile(self.profile);
+                                usual
+                            }
                         };
                         let cfg = spec.build();
                         let name = if self.name.trim().is_empty() { default_name(self.profile) } else { self.name.trim() }.to_string();

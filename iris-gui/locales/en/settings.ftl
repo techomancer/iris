@@ -7,6 +7,12 @@ settings-section-network = Network
 settings-section-advanced = Advanced
 settings-machine-type = Machine
 settings-cpu-count = Processors
+settings-cpu-count-help = Each one runs on its own core of this computer. Programs that use only one don't get faster.
+settings-cpus-per-board = Processors per board
+settings-node-boards = Node boards
+settings-c-bricks = C-bricks
+# $total is the processors in the whole machine.
+settings-node-boards-help = Processors in all: { $total }
 settings-one-cpu = This machine takes one kind of processor.
 settings-one-board = This machine takes one graphics board.
 settings-next-power-on = Takes effect at the next power on.
