@@ -83,6 +83,17 @@ const ALL_IDLE_SLICE_NS: u64 = 10_000_000;
 /// short thread, high enough that the polls of woken CPUs never wake each
 /// other in turn.
 const KICK_AFTER_BATCHES: u32 = 4;
+/// Rounds of ten steps in a batch of the run loop, and in each of the first
+/// [`SHORT_BATCHES`] after a park. A CPU mostly wakes for very little: to
+/// take the clock's interrupt, or to look at its run queue and find nothing.
+/// It parks again at the end of a batch, and a full one lasts a quarter of a
+/// millisecond or more, so with IRIX's sound timer at 1 kHz two idle CPUs
+/// were awake 40% of the time. A short batch still passes the idle loop
+/// several times, and takes the [`RECENT_SAMPLES`] that say where the CPU
+/// is; ten of them fill the ring, as one full batch does.
+pub const BATCH_ROUNDS: u32 = 1000;
+const SHORT_BATCH_ROUNDS: u32 = 100;
+const SHORT_BATCHES: u32 = 10;
 /// Region-exit signatures (PC, return address) a CPU remembers as its idle
 /// loop seen through compiled code (see [`IdleParkState::known_cluster`]).
 const KNOWN_PAIRS: usize = 32;
@@ -265,6 +276,8 @@ pub struct IdleParkState {
     irqs_at_park: u64,
     /// Batches since this CPU last parked (see [`KICK_AFTER_BATCHES`]).
     batches_since_park: u32,
+    /// Short batches still to run since then ([`SHORT_BATCHES`]).
+    short_batches: u32,
     /// Region-exit signatures learned as this CPU's idle loop: the
     /// (PC, return address) pairs of a stationary compiled ring that a probe
     /// run then found idle at once.
@@ -335,6 +348,7 @@ impl IdleParkState {
             saved: [0; PC_RING],
             irqs_at_park: 0,
             batches_since_park: 0,
+            short_batches: 0,
             known: [(0, 0); KNOWN_PAIRS],
             known_len: 0,
             known_next: 0,
@@ -363,6 +377,16 @@ impl IdleParkState {
         self.pc_pos = 0;
         self.sample_countdown = SAMPLE_EVERY;
         self.streak = 0;
+    }
+
+    /// How many rounds of ten steps the run loop's next batch has: few right
+    /// after a park ([`SHORT_BATCH_ROUNDS`]).
+    pub fn next_batch(&mut self) -> u32 {
+        if self.short_batches == 0 {
+            return BATCH_ROUNDS;
+        }
+        self.short_batches -= 1;
+        SHORT_BATCH_ROUNDS
     }
 
     /// Sample the PC every [`SAMPLE_EVERY`] calls. The batch run loop calls
@@ -865,6 +889,7 @@ impl IdleParkState {
         }
         self.irqs_at_park = core.irqs_taken;
         self.batches_since_park = 0;
+        self.short_batches = SHORT_BATCHES;
         let bit = Parking::bit(core.cpu_id);
         let start = Instant::now();
         loop {
@@ -1133,6 +1158,23 @@ mod tests {
             }
         }
         assert!(matches!(st.update(&core), IdleDecision::Park), "one idle batch must park again");
+    }
+
+    /// The batches after a park are short: enough samples to say where the
+    /// CPU is, and together the ring, so a CPU that found work is seen to be
+    /// busy after as many steps as ever. Then they are full ones again.
+    #[test]
+    fn the_batches_after_a_park_are_short() {
+        let mut core = kernel_idle();
+        core.hot.interrupts.store(1 << STATUS_IM_SHIFT, Ordering::SeqCst); // the park ends at once
+        let mut st = IdleParkState::ready();
+        assert_eq!(st.next_batch(), BATCH_ROUNDS);
+        st.park(&mut core, &AtomicBool::new(true));
+        let short: Vec<u32> = (0..SHORT_BATCHES).map(|_| st.next_batch()).collect();
+        assert!(short.iter().all(|&r| r / SAMPLE_EVERY >= RECENT_SAMPLES as u32 && r < BATCH_ROUNDS), "{short:?}");
+        let samples = short.iter().sum::<u32>() / SAMPLE_EVERY;
+        assert!(samples as usize + 1 >= PC_RING, "{samples} samples do not displace the ring");
+        assert_eq!(st.next_batch(), BATCH_ROUNDS);
     }
 
     /// On a uniprocessor a kernel scan that covers as many PCs as the idle loop

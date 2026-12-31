@@ -495,7 +495,9 @@ parks after such an interrupt or a few batches of work.
 Compiled code keeps a loop's back edges inside its region, so under jitv2 a
 stationary compiled loop starts a probe: the next batches run interpreted so
 the detector sees the loop's own PCs, and a loop found idle is remembered by
-its exit signature and parks without a probe next time.
+its exit signature and parks without a probe next time. The first ten batches
+after a park are a tenth as long as the others, so a poll that finds nothing is
+over soon.
 `clanker/perf/idle-park-smp-run-queue-polling.md` has the details.
 
 ## 5. Locks
