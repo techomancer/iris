@@ -1090,10 +1090,9 @@ pub(super) mod image {
     /// piglit's texture-packed-formats), and leaves the code as it is.
     pub const HEADER_SWAP: u32 = 1 << 10;
 
-    // The transfer header's first-burst count, bits 23:20, 15 standing for 16.
+    // The transfer header's first-burst count, bits 23:20, 0 for a full burst of 16.
     pub const HEADER_GROUP_SHIFT: u32 = 20;
     pub const HEADER_GROUP_MASK: u32 = 0xf;
-    pub const HEADER_GROUP_FULL: u32 = 16;
 }
 
 pub(super) const ODSY_ID_COMPARE_ENABLE: u32 = 1 << 16;
