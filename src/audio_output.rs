@@ -60,14 +60,22 @@ pub fn choices(port: &str) -> Vec<(String, Vec<usize>)> {
     groups(channels(port), &device, first, iris_audio::output_devices_wide())
 }
 
+/// The port, device and first channel `audio-output`'s arguments name.
+fn parse(args: &[&str]) -> Result<Option<(&'static str, String, usize)>, String> {
+    if args.is_empty() {
+        return Ok(None);
+    }
+    let (port, args) = match PORTS.iter().find(|p| **p == args[0]) {
+        Some(p) => (*p, &args[1..]),
+        None => ("aes", args),
+    };
+    let (device, first) = device_and_first(args)?;
+    Ok(Some((port, device, first)))
+}
+
 /// The monitor's `audio-output`: an output's name first, or `aes` is meant.
 pub fn command(args: &[&str], w: &mut dyn std::io::Write) -> Result<(), String> {
-    if !args.is_empty() {
-        let (port, args) = match PORTS.iter().find(|p| **p == args[0]) {
-            Some(p) => (*p, &args[1..]),
-            None => ("aes", args),
-        };
-        let (device, first) = device_and_first(args)?;
+    if let Some((port, device, first)) = parse(args)? {
         set(port, &device, first)?;
     }
     let on: Vec<_> = PORTS.iter().filter_map(|p| Some((*p, place(p)?))).collect();
@@ -98,12 +106,11 @@ mod tests {
 
     #[test]
     fn the_monitor_names_the_output() {
-        let adat = Arc::new(Fake(Mutex::new((OFF.into(), 0))));
-        register("adat", adat.clone());
-        let mut w = Vec::new();
-        command(&["adat", "BlackHole", "16ch", "@9"], &mut w).unwrap();
-        assert_eq!(*adat.0.lock(), ("BlackHole 16ch".into(), 8));
-        assert!(String::from_utf8(w).unwrap().contains("adat: BlackHole 16ch, channels 9 to 16"));
+        // Parsed, not run: machine tests in this binary register real
+        // `adat` outputs, and `command` moves the newest one.
+        assert_eq!(parse(&["adat", "BlackHole", "16ch", "@9"]), Ok(Some(("adat", "BlackHole 16ch".into(), 8))));
+        assert_eq!(parse(&["Desk"]).map(|p| p.map(|(port, ..)| port)), Ok(Some("aes")));
+        assert_eq!(parse(&[]), Ok(None));
     }
 
     #[test]
