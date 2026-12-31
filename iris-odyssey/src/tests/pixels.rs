@@ -493,7 +493,7 @@ fn a_depth_or_stencil_image_by_dma_writes_its_own_plane() {
     assert_eq!(s.depth_load(30, 40), 0x0012_3456, "bits 31:24 are not depth");
     assert_eq!(s.depth_load(31, 40), 0x00ab_cdef);
 
-    dma_write(&mut s, &ram, (30, 40, 2), 0x1000, 0x080, &[0, 0, 0, 0x11, 0, 0, 0, 0xc7]);
+    dma_write(&mut s, &ram, (30, 40, 2), 0x1000, 0x080, &[0, 0x11, 0, 0, 0, 0xc7, 0, 0]);
     assert_eq!(stencil_at(&s, 30, 40), 0x11);
     assert_eq!(stencil_at(&s, 31, 40), 0xc7);
     assert_eq!(s.depth_load(30, 40), 0x0012_3456, "a stencil write leaves depth");
