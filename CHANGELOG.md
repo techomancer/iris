@@ -30,6 +30,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS, O2, Octane and Indy: live video to and from other applications through Syphon: `backend = "syphon:App/Server"` for a `camera`, `[graphics] syphon = true` for the screen and single windows.
 - macOS: the O2, Octane and Onyx2 record sound from the host: choose any input device in the Mac app's toolbar, with the monitor's `audio-source`, or as `input` of the `audio` entry. Off by default.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
+- macOS: `midi_raw` on a serial port connects the guest to CoreMIDI, as ports named IRIS or to a MIDI device or bus.
 - NAT: a guest with its own subnet still reaches the gateway, and the services on it, after a snapshot is loaded.
 - Indigo2: IRIX 4.0.5 no longer stands still for seconds at a time, once a minute, after a snapshot is loaded.
 - After a snapshot is loaded, the JIT no longer spends time on code requests left over from before it.

@@ -9,6 +9,8 @@
 //! host 6DOF device ([`magellan`], [`hid6dof`]). A tablet made from host input
 //! events comes later; see `clanker/plans/serial-peripherals.md`.
 
+#[cfg(target_os = "macos")]
+pub mod core_midi;
 pub mod hid6dof;
 pub mod host_tty;
 pub mod magellan;
@@ -147,13 +149,16 @@ impl SerialDeviceConfig {
             SerialKind::Spaceball => return self.spaceball_mapping().map(drop),
             SerialKind::HostSerial => "needs a path: a host serial port such as /dev/ttyUSB0",
             SerialKind::MidiSynth => "needs a path: a General MIDI SoundFont (.sf2)",
-            SerialKind::MidiRaw => "needs a path: a host MIDI port such as /dev/snd/midiC1D0, or a serial port",
+            SerialKind::MidiRaw => "needs a path: a host MIDI port such as /dev/snd/midiC1D0, a serial port, or on macOS \"coremidi\" or \"coremidi:DEVICE\"",
         };
         if self.path.is_empty() {
             return Err(needs.into());
         }
         if self.kind == SerialKind::MidiSynth {
             self.synth_output()?;
+        }
+        if self.kind == SerialKind::MidiRaw && self.path.starts_with("coremidi") && !cfg!(target_os = "macos") {
+            return Err(format!("{}: CoreMIDI is on macOS only; name a raw MIDI port such as /dev/snd/midiC1D0", self.path));
         }
         Ok(())
     }
@@ -271,6 +276,15 @@ pub fn connect_l1_board(cfg: &MachineConfig, tag: &str, chip: [&str; 2], l1: (Op
 /// The device `d` on serial port `n`. An error means its host end could not be opened.
 fn open(n: u8, d: &SerialDeviceConfig, cfg: &MachineConfig) -> Result<Arc<dyn SerialBackend>, String> {
     let (name, path) = (d.kind.name(), d.path.as_str());
+    #[cfg(target_os = "macos")]
+    if let (SerialKind::MidiRaw, Some(device)) = (d.kind, core_midi::wanted(path)) {
+        return core_midi::CoreMidi::open(device)
+            .map(|m| {
+                log::info!("serial{n}: midi_raw, {}", m.describe());
+                Arc::new(m) as Arc<dyn SerialBackend>
+            })
+            .map_err(|e| format!("midi_raw at serial{n}: {e}"));
+    }
     match d.kind {
         SerialKind::Line => unreachable!("a line is opened by connect"),
         SerialKind::HostSerial | SerialKind::MidiRaw => {
@@ -389,6 +403,8 @@ mod tests {
         assert!(cfg(indy, &synth.replace("2.0", "20.0")).unwrap_err().contains("gain"));
         let raw_gain = "[[devices]]\ntype = \"midi_raw\"\nat = \"serial2\"\npath = \"/dev/midi3\"\ngain = 2.0\n";
         assert!(cfg(indy, raw_gain).unwrap_err().contains("no key gain"));
+        let core = cfg(indy, "[[devices]]\ntype = \"midi_raw\"\nat = \"serial2\"\npath = \"coremidi:IAC Driver Bus 1\"\n");
+        assert_eq!(core.is_ok(), cfg!(target_os = "macos"), "CoreMIDI is macOS's");
         let out = |b: &str| cfg(indy, &format!("{synth}backend = {b}\n")).map(|c| placed(&c)[0].1.synth_output());
         assert_eq!(out("\"null\"").unwrap().unwrap().host, crate::config::AudioHost::Null);
         assert_eq!(out("\"file:m.wav\"").unwrap().unwrap().file.as_deref(), Some(std::path::Path::new("m.wav")));
