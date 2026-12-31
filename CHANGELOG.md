@@ -26,6 +26,8 @@ hashes are given where a change is easiest to understand by reading the commit.
 - With `jitv2`, IRIX switching between programs no longer keeps a host core busy recompiling the same code; seen on the O2.
 - VPro: Motif slider handles and other small pictures with rows of 15, 31 or 47 pixels are no longer drawn slanted.
 - O2: copying pictures between a window and a program (`glReadPixels`, `glDrawPixels`, X pixmaps) keeps the graphics engine busy for a small part of the time it did.
+- VPro: large `glDrawPixels` pictures are no longer upside down when drawn top down, such as the live video in `videoin`,
+  or in a window with depth and stencil planes.
 - O2: SGI's RAD digital audio card (`rad`) in the PCI slot; IRIX's sound on its AES output is heard on the host.
 - ARM hosts: on machines with several processors, programs that share memory between them no longer misread or lose something now and then.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.

@@ -9,7 +9,7 @@ use super::bits::{be32, be64};
 use crate::devlog::LogModule;
 use super::board::{Board, ODSY_CMD_OPERANDS_MAX};
 use super::consts::{
-    clip, cmd_arity, dma, gl_cmd, image, intr, mode, query, route, tex, write,
+    cmd_arity, dma, gl_cmd, image, intr, mode, query, route, tex, write,
     ODSY_DEPTH24_MAX, ODSY_DRAW_WORD_STATE, ODSY_F32_ONE, ODSY_F32_SCALE_16, ODSY_F32_SCALE_32,
     ODSY_F32_SCALE_8, ODSY_GAMMA_GROUP,
 };
@@ -537,14 +537,11 @@ impl Board {
 // writes differs in bits 29:25, which are ignored; every other bit must
 // match, so an unseen form stays reported.
 //
-// Movie frames: the same A, B, G, R bytes under source format code 0x4c,
-// with word 4 0x82233000. OBSERVED on the model: each 320x240 frame arrives
-// as nine tiles covering it exactly, rows of 4 * width bytes with the rest
-// of each source row skipped, first tile sent holding the first source rows.
-// INFERRED from the picture: the byte order, that the source's first row is
-// the top of the picture, and that the header's y counts up from the bottom
-// of the window. What tells the board the rows run top down, and the window
-// height its bottom-up y needs, remain unknown.
+// To a window with depth and stencil planes the library sends the same bytes
+// under code 0x4c, with word 4 0x82233000: dmplay's frames and any other
+// image. OBSERVED: an image arrives as tiles covering it exactly, rows of
+// 4 * width bytes with the rest of each source row skipped, the first tile
+// holding the first source rows.
 
 /// What a depth or stencil image write names (see dma_depth_stencil_write()).
 #[derive(Clone, Copy, PartialEq)]
@@ -584,22 +581,11 @@ pub(super) fn dma_depth_stencil_write(hdr: &[u32]) -> Option<DepthStencil> {
 /// The draw-sentinel upload's pixel form: word 7's format and type through
 /// the write table (pixel_write.rs), at the bytes a pixel its bpp field
 /// names. None for a form the table does not take. Word 4's low byte is zero
-/// in every write the library builds. The movie write (dmplay's frames:
-/// code 0x4c under its own word 4) also sets *top_down.
-///
-/// The movie's picture is OBSERVED on the model: each 320x240 frame arrives
-/// as nine tiles covering it exactly, rows of 4 * width bytes with the rest
-/// of each source row skipped, first tile sent holding the first source
-/// rows. INFERRED from the picture: the byte order, that the source's first
-/// row is the top of the picture, and that the header's y counts up from
-/// the bottom of the window. What tells the board the rows run top down,
-/// and the window height its bottom-up y needs, remain unknown.
-pub(super) fn dma_draw_sentinel_form(hdr: &[u32], top_down: &mut bool) -> Option<WriteForm> {
+/// in every write the library builds.
+pub(super) fn dma_draw_sentinel_form(hdr: &[u32]) -> Option<WriteForm> {
     let control = hdr[dma::HDR_CONTROL];
     let bpp = DMA_BPP[((control >> dma::BPP_SHIFT) & dma::BPP_MASK) as usize] as u32;
 
-    *top_down = hdr[dma::HDR_FORMAT] == dma::MOVIE_FORMAT
-        && (control & !dma::ABGR_CONTROL_IGNORED) == dma::MOVIE_CONTROL;
     if hdr[dma::HDR_FORMAT] & 0xff != 0 {
         return None;
     }
@@ -646,15 +632,18 @@ impl Board {
         let mut payload_len: u64 = 0;
         let mut pos: u64 = 0;
         let mut out: u64 = 0;
-        let mut top_down = false;
         let depth_stencil = dma_depth_stencil_write(hdr);
-        let form = dma_draw_sentinel_form(hdr, &mut top_down);
+        let form = dma_draw_sentinel_form(hdr);
         let psize = if depth_stencil.is_some() { 4 } else { form.as_ref().map_or(0, |f| f.bytes) };
-        // APPROXIMATION: the window's height, for a top-down write's bottom-up y,
-        // taken from the clip box's last row; the header carries no height. A
-        // capture with a scissor box smaller than the window would tell this
-        // rule from the board's own.
-        let rows: i64 = (self.gl_clip_box[1] & clip::BOX_FIELD_MASK) as i64 + 1;
+        // The transform path draws into the image's box, the first row at Y1
+        // and the last at Y2 (INFERRED from images traced both ways). The
+        // strips are placed as a bottom-up image's either way, so one that
+        // runs down the window is mirrored within the box.
+        // The box comes before the GL_BEGIN that opens the image, which
+        // clears the corners but not the words.
+        let at = |i: u32| f32::from_bits(self.image.box_words[i as usize]) as i64;
+        let (y1, y2) = (at(image::BOX_Y1_INDEX), at(image::BOX_Y2_INDEX));
+        let runs_down = hdr[dma::HDR_CONTROL] & dma::DRAW_TRANSFORM != 0 && y1 < y2;
 
         if psize == 0 {
             if self.dma_report(dma::REPORT_UPLOAD_SENTINEL) {
@@ -717,11 +706,8 @@ impl Board {
                 let off = ((r as u64) * (rowbytes as u64) + (c as u64) * (psize as u64)) as usize;
                 let src = &payload[off..];
                 let px = (x as i64) + (c as i64) + self.win.origin[0] as i64;
-                let py = (if top_down {
-                    rows - (y as i64) - (h as i64) + (r as i64)
-                } else {
-                    (y as i64) + (h as i64) - 1 - (r as i64)
-                }) + self.win.origin[1] as i64;
+                let up = (y as i64) + (h as i64) - 1 - (r as i64);
+                let py = (if runs_down { y1 + y2 - 1 - up } else { up }) + self.win.origin[1] as i64;
                 if let Some(plane) = depth_stencil {
                     let value = be32(&src[..4]);
 
