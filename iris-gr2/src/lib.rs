@@ -1130,6 +1130,10 @@ impl crate::gfx_display::GfxDisplay for Gr2 {
     fn request_frame(&self) { self.head.request_frame(); }
     fn frame_pending(&self) -> bool { self.head.frame_pending() }
     fn set_capture(&self, on: bool) { self.head.set_capture(on); }
+    fn set_tap(&self, tap: Option<Box<dyn crate::display::FrameTap>>) -> bool {
+        self.head.set_tap(tap);
+        true
+    }
     fn cycles(&self) -> CyclesPtr { self.status.cycles() }
     fn hw_cursor(&self) -> Option<crate::gfx_display::HwCursor> {
         // A racy read of the registers, as the display thread's compose does.

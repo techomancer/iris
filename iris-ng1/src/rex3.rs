@@ -5717,6 +5717,15 @@ impl crate::gfx_display::GfxDisplay for Rex3 {
     fn set_capture(&self, on: bool) {
         self.head.set_capture(on);
     }
+    /// Drawn on the GPU, it presents from a thread of its own.
+    fn set_tap(&self, tap: Option<Box<dyn iris_display::display::FrameTap>>) -> bool {
+        #[cfg(feature = "wgpu")]
+        if self.resident_frame.is_active() {
+            return false;
+        }
+        self.head.set_tap(tap);
+        true
+    }
     #[cfg(feature = "wgpu")]
     fn gpu(&self) -> Option<std::sync::Arc<iris_display::wgpu::Gpu>> {
         if let RasterMode::Resident(raster) = &*self.raster.lock() {

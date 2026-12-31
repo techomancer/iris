@@ -845,8 +845,12 @@ impl Machine {
         monitor.register_device(Arc::new(mc.clone()));
         monitor.register_device(Arc::new(hpc3.clone()));
         monitor.register_device(phys.clone());
-        if let (Some(windows), Some(rex3)) = (windows, &board.rex3) {
-            rex3.head.set_tap(crate::syphon_out::tap(windows));
+        if let Some(windows) = windows {
+            let first: [Option<&dyn crate::gfx_display::GfxDisplay>; 3] =
+                [board.rex3.as_deref().map(|b| b as _), board.gr2.as_deref().map(|b| b as _), board.mgras.as_deref().map(|b| b as _)];
+            if let Some(head) = first.into_iter().flatten().next() {
+                crate::syphon_out::publish(head, windows);
+            }
         }
         // With two Newport heads each answers `rex SLOT ...`; a bare `rex` is the first.
         let heads = [(&board.rex3, "gfx"), (&board.rex3_head1, "gio0")]

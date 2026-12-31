@@ -1170,8 +1170,8 @@ pub struct GraphicsSection {
     #[serde(default = "default_gpu_backend")]
     pub gpu_backend: String,
     /// Give the screen, and the windows the guest's `syphonwin` names, to
-    /// other macOS applications through Syphon (the `syphon` feature; the O2
-    /// and Newport drawn on the CPU).
+    /// other macOS applications through Syphon (the `syphon` feature; a
+    /// Newport drawn on the CPU).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub syphon: bool,
 }
@@ -3211,10 +3211,10 @@ impl MachineConfig {
     /// Whether `raster = "auto"` means the GPU for this machine, where the
     /// front end can show a GPU raster's frames: every board in it that has
     /// a GPU raster is an IMPACT or a VPro. Newport stays on the CPU, which
-    /// is as fast for its 2D work, and so does a screen that Syphon takes.
+    /// is as fast for its 2D work.
     pub fn auto_raster_prefers_gpu(&self) -> bool {
         let boards = self.gpu_raster_boards();
-        self.graphics.raster == RasterUnit::Auto && !self.graphics.syphon && !boards.is_empty() && boards.iter().all(|b| b.is_impact() || b.is_vpro())
+        self.graphics.raster == RasterUnit::Auto && !boards.is_empty() && boards.iter().all(|b| b.is_impact() || b.is_vpro())
     }
 
     /// The configured boards whose raster can run on the GPU (Newport,
@@ -3707,12 +3707,11 @@ impl MachineConfig {
             if !crate::dev::camera::SYPHON {
                 return Err("graphics.syphon needs macOS and a build with the syphon feature".into());
             }
-            let newport = self.gpu_raster_boards().contains(&GraphicsBoard::Newport);
-            if !matches!(self.machine.profile, MachineProfile::O2Ip32 | MachineProfile::OctaneIp30) && !newport {
-                return Err("graphics.syphon: only the O2's, the Octane's and Newport's screens can be published".into());
+            if self.graphics_board().is_none() && self.machine.profile != MachineProfile::O2Ip32 {
+                return Err("graphics.syphon: this machine has no graphics board, so no screen to publish".into());
             }
-            if self.graphics.raster == RasterUnit::Wgpu {
-                return Err("graphics.syphon needs the screen drawn on the CPU: graphics.raster = \"cpu\" or \"auto\"".into());
+            if self.graphics.raster == RasterUnit::Wgpu && self.gpu_raster_boards().contains(&GraphicsBoard::Newport) {
+                return Err("graphics.syphon needs a Newport board drawn on the CPU: graphics.raster = \"cpu\" or \"auto\"".into());
             }
         }
         if !["auto", "vulkan", "metal", "dx12", "gl"].contains(&self.graphics.gpu_backend.as_str()) {
@@ -4580,7 +4579,9 @@ mod export_tests {
     fn syphon_is_a_camera_and_an_output() {
         let toml = |s: &str| MachineConfig::from_toml_str(s).map_err(|e| e.to_string());
         let camera = |b: &str| toml(&format!("[machine]\nprofile = \"indy_ip24\"\n[[devices]]\ntype = \"camera\"\nat = \"video\"\nbackend = \"{b}\"\n"));
-        let out = |profile: &str, more: &str| toml(&format!("[machine]\nprofile = \"{profile}\"\n[graphics]\nsyphon = true\n{more}")).and_then(|c| c.validate().map_err(|e| e.to_string()));
+        // The Fuel takes one size of memory.
+        let banks = |profile: &str| if profile == "fuel_ip34" { "banks = [256, 256]\n" } else { "" };
+        let out = |profile: &str, more: &str| toml(&format!("{}[machine]\nprofile = \"{profile}\"\n[graphics]\nsyphon = true\n{more}", banks(profile))).and_then(|c| c.validate().map_err(|e| e.to_string()));
         if !crate::dev::camera::SYPHON {
             assert!(camera("syphon:VDMX/Main").unwrap_err().contains("needs macOS"));
             assert!(out("o2_ip32", "").unwrap_err().contains("needs macOS"));
@@ -4596,12 +4597,21 @@ mod export_tests {
         assert_eq!(out("indy_ip24", ""), Ok(()));
         assert_eq!(out("o2_ip32", ""), Ok(()));
         assert_eq!(out("octane_ip30", ""), Ok(()));
-        assert!(out("tezro_ip53", "").unwrap_err().contains("only the O2's"));
-        // An Octane's `auto` is the GPU otherwise.
+        let v12 = "[[devices]]\ntype = \"vpro\"\nmodel = \"v12\"\n";
+        let ir2 = "[[devices]]\ntype = \"kona\"\nmodel = \"ir2\"\n";
+        for (profile, board) in [("indigo2_ip22", ""), ("indigo2_ip28", ""), ("fuel_ip34", v12), ("tezro_ip53", v12), ("onyx2_ip27", ir2), ("onyx3000_ip35", "")] {
+            assert_eq!(out(profile, board), Ok(()), "{profile}");
+        }
+        assert!(out("origin200_ip29", "").unwrap_err().contains("no graphics board"));
+        // A VPro may draw on the GPU all the same; Newport may not.
         let mut octane = toml("[machine]\nprofile = \"octane_ip30\"\n[graphics]\nraster = \"auto\"\n").unwrap();
         assert!(octane.auto_raster_prefers_gpu());
         octane.graphics.syphon = true;
-        assert!(!octane.auto_raster_prefers_gpu());
+        assert!(octane.auto_raster_prefers_gpu());
+        if cfg!(feature = "wgpu") {
+            assert_eq!(out("octane_ip30", "raster = \"wgpu\"\ngpu_present = \"readback\"\n"), Ok(()));
+            assert!(out("indy_ip24", "raster = \"wgpu\"\ngpu_present = \"readback\"\n").unwrap_err().contains("Newport"));
+        }
     }
 
     #[test]
