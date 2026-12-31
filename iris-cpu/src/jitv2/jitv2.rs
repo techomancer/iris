@@ -71,6 +71,12 @@ pub struct CompileRequest {
 
 unsafe impl Send for CompileRequest {}
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// How many pools this thread has made.
+    pub static POOLS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Most CPUs one pool serves: a page keeps an address per CPU.
 pub const POOL_CPUS: usize = crate::smp::MAX_CPUS;
 
@@ -118,6 +124,12 @@ impl CodeBuses {
         if g[0].is_none() {
             g[0] = Some(CpuBuses { space: 0, cached: bus.clone(), uncached: bus });
         }
+    }
+
+    /// The bus CPU `cpu` fetches uncached code through.
+    #[cfg(test)]
+    pub fn uncached(&self, cpu: usize) -> Option<Arc<dyn BusDevice>> {
+        self.0.read()[cpu].as_ref().map(|b| b.uncached.clone())
     }
 
     /// Let go of every bus (the machine is going away).
@@ -3310,6 +3322,8 @@ impl Jitv2 {
     }
 
     fn with_frames(capacity: usize, frames: usize, split: bool) -> Self {
+        #[cfg(any(test, feature = "test-support"))]
+        POOLS_MADE.with(|n| n.set(n.get() + 1));
         let mut pages: Box<[PhysicalCodePage]> = (0..capacity).map(|_| PhysicalCodePage::new(UNCLAIMED_PFN, std::ptr::null())).collect();
         // Thread every slot onto the free list up front, index order —
         // `page_for`'s claim path only ever pops from the head, so initial
@@ -4257,6 +4271,11 @@ impl CompileQueue {
     /// for a not-yet-started queue.
     pub fn set_cpu(&self, cpu: Weak<dyn Device>) {
         *self.cpu.lock() = Some(cpu);
+    }
+
+    #[cfg(test)]
+    pub fn world(&self) -> Option<Arc<crate::smp::World>> {
+        self.world.lock().clone()
     }
 
     /// How a flush parks the CPUs on this pool: see the `world` field.

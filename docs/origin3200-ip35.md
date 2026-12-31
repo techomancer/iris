@@ -99,8 +99,8 @@ A machine with one or two C-bricks saves and restores snapshots (monitor
   presents the PROM's uncached fetches at the PROM's own address
   (`uncached_fetch_alias`); the split between the two is inferred, not
   established (`src/ip35.rs`, `RESET_WINDOW_FETCH`).
-- Under `jitv2` each processor keeps a page pool of its own, and the two-node
-  machine hands the compiler the banks' own page counters, not the chip's
+- Under `jitv2` the processors share one page pool, and the two-node machine
+  hands the compiler the banks' own page counters, not the chip's
   logical ones. The PROM's uncached-fetch copy sits at the top of the second
   node's address range (`RESET_WINDOW_FETCH`), clear of any RAM. Both C-bricks
   boot IRIX to a login this way. A bank configuration change after a page was
