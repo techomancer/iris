@@ -28,11 +28,14 @@
 //!   so the output reaches the host steadily. The timers are the machine's
 //!   `hptimer`, armed by `Device::start` and removed by `Device::stop`. The analog
 //!   input records what the `audio` entry's `input` names, else silence
-//!   (`audio_input`). A digital input records silence, counts at 48 kHz
-//!   and its status slot says no signal.
-//! * The digital outputs take their rings at the rate of the generator they
-//!   name; the digital card's AES3 one plays on the host, the others are not
-//!   heard. Their subcode is empty.
+//!   (`audio_input`).
+//! * The digital inputs record what their ports name, always at 48 kHz: the
+//!   host's sound is brought to that rate. With no source the status slot
+//!   says no signal, and the ring still fills, with silence. The digital
+//!   outputs take their rings at their generators' rates. The digital card's
+//!   AES3 one plays on the host as the others' analog one does; the others
+//!   play where their ports say, all eight ADAT channels and 24 bits of a
+//!   sample. Their subcode is empty.
 //! * Output plays as the model's mixer does: each ring frame is two
 //!   little-endian words, left then right, each a 24-bit signed sample in
 //!   bits \[23:0\]; the host sample is bits \[23:8\]. The channel order and the
@@ -392,11 +395,11 @@ struct State {
     ust_count: u32,
     ust_phase: i64,
     ust_enabled: bool,
+    ust_armed: bool,
+    ust_last_ns: i64,
     /// The first reading since the reset, then that the second was taken.
     ust_first_read: Option<u32>,
     ust_checked: bool,
-    ust_armed: bool,
-    ust_last_ns: i64,
     /// Bumped whenever the status schedule is replaced, so a stale timer
     /// callback notices and ends.
     status_gen: u64,
@@ -430,10 +433,10 @@ impl State {
             ust_count: 0,
             ust_phase: 0,
             ust_enabled: ust_free_running,
-            ust_first_read: None,
-            ust_checked: false,
             ust_armed: false,
             ust_last_ns: now,
+            ust_first_read: None,
+            ust_checked: false,
             status_gen: 0,
             status_interval: 0,
             status_start_ns: 0,
@@ -663,6 +666,120 @@ pub struct Rad1 {
     inner: Arc<Inner>,
 }
 
+impl Rad1 {
+    /// The output the host plays, to be moved between its devices.
+    pub fn speaker(&self) -> Arc<dyn crate::audio_output::Speaker> {
+        self.inner.clone()
+    }
+}
+
+/// A digital output beside the one the card plays anyway: it is heard where
+/// its port's `audio` entry says, and nowhere without one.
+struct DigitalOut {
+    port: &'static str,
+    idx: usize,
+    /// Channels, a ring word each.
+    channels: usize,
+    /// Where it plays, once host output is enabled.
+    cfg: Mutex<Option<AudioConfig>>,
+    host: Mutex<Option<Output>>,
+    /// The host stream was full, so each run of dropped output is logged once.
+    full: AtomicBool,
+    #[cfg(test)]
+    tap: Mutex<Option<Vec<i32>>>,
+    card: Weak<Inner>,
+}
+
+impl DigitalOut {
+    fn new(card: &Weak<Inner>, port: &'static str, idx: usize) -> Arc<Self> {
+        let channels = (CHAN_INFO[idx].frame_bytes / 4) as usize;
+        Arc::new(Self {
+            port,
+            idx,
+            channels,
+            cfg: Mutex::new(None),
+            host: Mutex::new(None),
+            full: AtomicBool::new(false),
+            #[cfg(test)]
+            tap: Mutex::new(None),
+            card: card.clone(),
+        })
+    }
+
+    /// Whether anything takes its frames.
+    fn heard(&self) -> bool {
+        #[cfg(test)]
+        if self.tap.lock().is_some() {
+            return true;
+        }
+        self.host.lock().is_some()
+    }
+
+    /// Open its stream, if it plays anywhere and has none.
+    fn open(&self) {
+        let Some(cfg) = self.cfg.lock().clone() else { return };
+        let mut host = self.host.lock();
+        if host.is_none() {
+            *host = self.stream(&cfg);
+        }
+    }
+
+    fn stream(&self, cfg: &AudioConfig) -> Option<Output> {
+        let who = if self.idx == CH_ADAT_OUT { "ADAT output" } else { "AES output" };
+        crate::host_audio::open_output(cfg, who, self.channels, FREQ_DIGITAL_IN as u32, None)
+    }
+
+    /// Play a ring's little-endian words, whole frames of 24-bit samples.
+    fn play(&self, ring: &[u8], rate: u32) {
+        let mut pcm = [0i32; CHUNK_BYTES as usize / 4];
+        let pcm = &mut pcm[..ring.len() / 4];
+        for (v, w) in pcm.iter_mut().zip(ring.as_chunks::<4>().0) {
+            *v = (u32::from_le_bytes(*w) << SAMPLE_SHIFT) as i32;
+        }
+        #[cfg(test)]
+        if let Some(tap) = self.tap.lock().as_mut() {
+            tap.extend_from_slice(pcm);
+        }
+        let mut host = self.host.lock();
+        let Some(out) = host.as_mut() else { return };
+        if out.rate() != rate {
+            let _ = out.set_rate(rate);
+        }
+        let full = out.write(pcm) != pcm.len() / self.channels;
+        if full != self.full.swap(full, Ordering::Relaxed) {
+            crate::dlog!(LogModule::Rad1, "rad1: {} stream {}", self.port, if full { "full: output is being dropped" } else { "taking samples again" });
+        }
+    }
+}
+
+impl crate::audio_output::Speaker for DigitalOut {
+    fn place(&self) -> (String, usize) {
+        place_of(self.cfg.lock().as_ref())
+    }
+
+    fn move_to(&self, device: &str, first: usize) {
+        let cfg = {
+            let mut cfg = self.cfg.lock();
+            let Some(cfg) = cfg.as_mut() else { return };
+            cfg.output = Some(device.into());
+            cfg.output_first = Some(first + 1);
+            cfg.clone()
+        };
+        // Opened and closed with the stream free: the card's clock goes on.
+        let new = self.stream(&cfg);
+        let old = std::mem::replace(&mut *self.host.lock(), new);
+        drop(old);
+        if let Some(card) = self.card.upgrade() {
+            card.arm_audio(&mut card.state.lock());
+        }
+    }
+}
+
+/// The device and the first channel, from 0, that `cfg` plays to.
+fn place_of(cfg: Option<&AudioConfig>) -> (String, usize) {
+    (cfg.and_then(|c| c.output.clone()).unwrap_or_else(|| audio_input::DEFAULT.into()), cfg.and_then(|c| c.output_first).unwrap_or(1).saturating_sub(1))
+}
+
 impl Deref for Rad1 {
     type Target = Inner;
     fn deref(&self) -> &Inner {
@@ -719,9 +836,15 @@ pub struct Inner {
     audio_cfg: Mutex<Option<AudioConfig>>,
     /// The host's sound for the analog input; none until `enable_output`.
     mic: Mutex<Option<Microphone>>,
+    /// The digital inputs'; none on a card whose are not offered.
+    aes: Mutex<Option<Microphone>>,
+    adat: Mutex<Option<Microphone>>,
+    /// The digital outputs, AES3 and ADAT. The digital card's AES3 one is
+    /// its `heard` output, and its place here stays empty.
+    outs: [Arc<DigitalOut>; 2],
     /// Whether words are moved in the CPU's byte order; see [`Rad1::digital`].
     cpu_words: bool,
-    /// The output channel the host plays: the analog one, or the digital card's AES3 one.
+    /// The output channel the host plays.
     heard: usize,
     sink: Mutex<Option<Sink>>,
     /// What the analog channels moved and skipped (`audio status`).
@@ -740,13 +863,13 @@ pub struct Inner {
     me: Weak<Inner>,
 }
 
-/// The digital card's channels in `audio status`, in the order of [`CHAN_INFO`].
-const DIGITAL_METERS: [&str; 7] = ["analog in", "analog out", "AES subcode", "AES in", "AES out", "ADAT in", "ADAT out"];
+/// The channels in `audio status`, in the order of [`CHAN_INFO`].
+const METERS: [&str; 7] = ["analog in", "analog out", "AES subcode", "AES in", "AES out", "ADAT in", "ADAT out"];
 
 /// The host stream, at the analog output's power-on rate until the guest
 /// sets another.
 fn open_host_output(_card: &Inner, cfg: &AudioConfig) -> Option<Output> {
-    crate::host_audio::open_output(cfg, "Octane audio", PCM_CHANNELS, FREQ_ANALOG as u32, &iris_env::AUDIO_CAPTURE_RAD1)
+    crate::host_audio::open_output(cfg, "Octane audio", PCM_CHANNELS, FREQ_ANALOG as u32, Some(&iris_env::AUDIO_CAPTURE_RAD1))
 }
 
 impl Deref for Inner {
@@ -775,12 +898,15 @@ impl Inner {
             audio_cfg: Mutex::new(None),
             sink: Mutex::new(None),
             mic: Mutex::new(None),
+            aes: Mutex::new(None),
+            adat: Mutex::new(None),
+            outs: [DigitalOut::new(&me, "aes", CH_AES_OUT), DigitalOut::new(&me, "adat", CH_ADAT_OUT)],
             cpu_words: false,
             heard: if revision == RAD1_REVISION_DIGITAL { CH_AES_OUT } else { CH_OUT },
             meter: match revision {
-                RAD1_REVISION_DIGITAL => Meter::new("RAD digital", &DIGITAL_METERS),
-                RAD1_REVISION_MEDIAIO => Meter::new("RAD1 (MediaIO)", &["analog in", "analog out"]),
-                _ => Meter::new("RAD1", &["analog in", "analog out"]),
+                RAD1_REVISION_DIGITAL => Meter::new("RAD digital", &METERS),
+                RAD1_REVISION_MEDIAIO => Meter::new("RAD1 (MediaIO)", &METERS),
+                _ => Meter::new("RAD1", &METERS),
             },
             open_host: open_host_output,
             host_full: AtomicBool::new(false),
@@ -812,6 +938,39 @@ impl Inner {
         self.arm_audio(&mut s);
     }
 
+    /// Give the digital inputs their sources, each a source and the first
+    /// channel, from 0, of the device it names.
+    pub fn connect_digital(&self, adat: (String, usize), aes: (String, usize)) {
+        *self.adat.lock() = Some(Microphone::port("adat", 8, &adat.0, adat.1, self.heard != CH_OUT));
+        *self.aes.lock() = Some(Microphone::port("aes", 2, &aes.0, aes.1, self.heard != CH_OUT));
+    }
+
+    /// Say where the digital outputs play, and let them be moved while the
+    /// machine runs. Before the machine starts.
+    pub fn connect_digital_outputs(&self, adat: AudioConfig, aes: AudioConfig) {
+        for (out, cfg) in self.outs.iter().zip([aes, adat]) {
+            if out.idx != self.heard {
+                *out.cfg.lock() = Some(cfg);
+                crate::audio_output::register(out.port, out.clone());
+            }
+        }
+    }
+
+    /// Whether an output the host plays runs.
+    fn playing(&self, s: &State) -> bool {
+        s.chan[self.heard].running && self.audio_cfg.lock().is_some() || self.outs.iter().any(|o| s.chan[o.idx].running && o.heard())
+    }
+
+    /// Where an input channel's sound comes from.
+    fn source(&self, idx: usize) -> Option<&Mutex<Option<Microphone>>> {
+        match idx {
+            CH_IN => Some(&self.mic),
+            CH_AES_IN => Some(&self.aes),
+            CH_ADAT_IN => Some(&self.adat),
+            _ => None,
+        }
+    }
+
     /// Ring and slot words as the bus is to carry them, from little-endian
     /// or back.
     fn order(&self, words: &mut [u8]) {
@@ -820,11 +979,11 @@ impl Inner {
         }
     }
 
-    /// Run the output pump exactly while the analog output channel runs with
+    /// Run the output pump exactly while an output the host plays runs with
     /// host audio enabled. Called with the state lock held after anything
     /// that can start or stop the channel.
     fn arm_audio(&self, s: &mut State) {
-        let want = s.chan[self.heard].running && self.audio_cfg.lock().is_some() && self.armed.load(Ordering::SeqCst);
+        let want = self.playing(s) && self.armed.load(Ordering::SeqCst);
         match (want, s.pumping) {
             (true, false) => {
                 s.pumping = true;
@@ -851,8 +1010,11 @@ impl Inner {
         let mut s = self.state.lock();
         if let Some(now) = now {
             self.sync_chan(&mut s, self.heard, now);
+            for out in &self.outs {
+                self.sync_chan(&mut s, out.idx, now);
+            }
         }
-        if s.chan[self.heard].running {
+        if self.playing(&s) {
             // From the deadline, so the cadence keeps its grid; never into the past.
             self.pump.set_due(Some((due + PUMP_NS).max(self.pump.now())));
         } else {
@@ -900,6 +1062,7 @@ impl Inner {
     /// host stream (see [`Inner::enable_output`]).
     fn resume(&self) {
         self.open_sink();
+        self.outs.iter().for_each(|o| o.open());
         self.armed.store(true, Ordering::SeqCst);
         let mut s = self.state.lock();
         self.arm_audio(&mut s);
@@ -926,7 +1089,7 @@ impl Inner {
         self.status.set_due(None);
         *s = State::new(now, self.ust_free_running);
         s.status_gen = gen;
-        self.close_mic();
+        self.close_sources();
     }
 
     fn startup_index(off: u32) -> Option<usize> {
@@ -1403,7 +1566,7 @@ impl Inner {
         self.order(&mut w);
         // As this card writes it: what else lies in the memory of a ring that
         // was never cleared says nothing.
-        u32::from_le_bytes(w) == SLOT_DONE_WORD
+        u32::from_le_bytes(w) & !(SLOT_NO_AES | SLOT_AES_48K) == 0x8000_0000
     }
 
     /// Fill one status slot, as a completion. Every word is written
@@ -1447,12 +1610,13 @@ impl Inner {
             // The slot carries the pointer's low 32 bits.
             *p = (info.slot_ptr, if c.len != 0 { c.base.wrapping_add(c.offset) as u32 } else { 0 });
         }
-        // Nothing is plugged in; the analog cards' slots do not say so of ADAT.
-        let flags = if self.heard == CH_AES_OUT { SLOT_NO_ADAT } else { 0 };
+        // A card whose digital inputs are not offered says what it always did.
+        let flags = if self.adat.lock().as_ref().is_some_and(|m| !m.connected()) { SLOT_NO_ADAT } else { 0 };
+        let done = if self.aes.lock().as_ref().is_some_and(Microphone::connected) { SLOT_DONE_WORD & !SLOT_NO_AES | SLOT_AES_48K } else { SLOT_DONE_WORD };
         let ok = ok
             && ptrs.iter().all(|&(o, v)| put(o, &mut v.to_le_bytes()))
             && put(SLOT_FLAGS_OFFSET, &mut flags.to_le_bytes())
-            && put(SLOT_DONE_OFFSET, &mut SLOT_DONE_WORD.to_le_bytes());
+            && put(SLOT_DONE_OFFSET, &mut done.to_le_bytes());
         if !ok {
             crate::dlog!(LogModule::Rad1, "rad1: status DMA at {slot:#x} failed");
         }
@@ -1490,18 +1654,20 @@ impl Inner {
             // Stop where the sample clock has got to.
             self.sync_chan(s, idx, now);
             s.chan[idx].running = false;
-            if idx == CH_IN {
-                self.close_mic();
-            }
+            self.close_source(idx);
         }
     }
 
-    /// The analog input stopped: the host's microphone is let go. Taken with
-    /// the state lock held, before the microphone's.
-    fn close_mic(&self) {
-        if let Some(mic) = self.mic.lock().as_mut() {
+    /// An input stopped: the host's device is let go. Taken with the state
+    /// lock held, before the microphone's.
+    fn close_source(&self, idx: usize) {
+        if let Some(mic) = self.source(idx).map(|m| m.lock()).as_mut().and_then(|m| m.as_mut()) {
             mic.close();
         }
+    }
+
+    fn close_sources(&self) {
+        (0..NUM_CH).for_each(|idx| self.close_source(idx));
     }
 
     /// Move frames between the ring and the host, wrapping at the ring's end.
@@ -1528,6 +1694,7 @@ impl Inner {
         }
         let mut ring = [0u8; CHUNK_BYTES as usize];
         let mut pcm = [0i16; CHUNK_BYTES as usize / 4];
+        let mut wide = [0i32; CHUNK_BYTES as usize / 4];
         while frames != 0 {
             let c = s.chan[idx];
             if !c.running || c.stalled {
@@ -1552,6 +1719,17 @@ impl Inner {
                     pcm_to_frames(&pcm[..n as usize * PCM_CHANNELS], buf, ANALOG_WORDS);
                     self.order(buf);
                     dma.dma_write(a, buf).is_ok()
+                } else if let Some(port) = self.source(idx) {
+                    let sound = &mut wide[..buf.len() / 4];
+                    match port.lock().as_mut() {
+                        Some(mic) => mic.read_wide(s.rate(idx).rounded_hz(), sound),
+                        None => sound.fill(0),
+                    }
+                    for (word, v) in buf.as_chunks_mut::<4>().0.iter_mut().zip(sound) {
+                        *word = (*v >> SAMPLE_SHIFT).to_le_bytes();
+                    }
+                    self.order(buf);
+                    dma.dma_write(a, buf).is_ok()
                 } else {
                     buf.fill(0);
                     dma.dma_write(a, buf).is_ok()
@@ -1573,6 +1751,12 @@ impl Inner {
                             crate::dlog!(LogModule::Rad1, "rad1: host audio stream {}", if full { "full: the host is not taking samples, output is being dropped" } else { "taking samples again" });
                         }
                     }
+                }
+            }
+            if idx != self.heard {
+                if let Some(out) = self.outs.iter().find(|o| o.idx == idx && o.heard()) {
+                    self.order(buf);
+                    out.play(buf, s.rate(idx).rounded_hz());
                 }
             }
             let c = &mut s.chan[idx];
@@ -1600,9 +1784,7 @@ impl Inner {
         let due = s.rate(idx).frames_in(now - c.start_ns);
         if due > c.frames && !self.chan_move(s, idx, due - c.frames) {
             s.chan[idx].running = false;
-            if idx == CH_IN {
-                self.close_mic();
-            }
+            self.close_source(idx);
         }
     }
 
@@ -1613,12 +1795,35 @@ impl Inner {
     }
 }
 
+impl crate::audio_output::Speaker for Inner {
+    fn place(&self) -> (String, usize) {
+        place_of(self.audio_cfg.lock().as_ref())
+    }
+
+    fn move_to(&self, device: &str, first: usize) {
+        let cfg = {
+            let mut cfg = self.audio_cfg.lock();
+            let Some(cfg) = cfg.as_mut() else { return };
+            cfg.output = Some(device.into());
+            cfg.output_first = Some(first + 1);
+            cfg.clone()
+        };
+        if self.sink.lock().is_none() {
+            return;
+        }
+        // Opened and closed with the sink free: the card's clock goes on.
+        let host = (self.open_host)(self, &cfg);
+        let old = self.sink.lock().as_mut().and_then(|sink| std::mem::replace(&mut sink.host, host));
+        drop(old);
+    }
+}
+
 impl Device for Rad1 {
     fn step(&self, _cycles: u64) {}
     fn start(&self) { self.inner.resume() }
     fn stop(&self) {
         self.inner.pause();
-        self.inner.close_mic();
+        self.inner.close_sources();
     }
     fn is_running(&self) -> bool { self.inner.armed.load(Ordering::SeqCst) }
 
@@ -1634,7 +1839,14 @@ impl Device for Rad1 {
         };
         let sink = i.sink.lock();
         let outs: Vec<&Output> = sink.iter().filter_map(|sk| sk.host.as_ref()).collect();
-        Some(i.meter.report(&rates, &outs))
+        let mut report = i.meter.report(&rates, &outs);
+        for out in &i.outs {
+            if let Some(st) = out.host.lock().as_ref().map(|h| (h.device().unwrap_or_default(), h.stats())) {
+                let (device, first) = (st.0, place_of(out.cfg.lock().as_ref()).1);
+                report += &format!("  {} output: {device} from channel {}, {} underruns, {} dropped\n", out.port, first + 1, st.1.underruns, st.1.dropped);
+            }
+        }
+        Some(report)
     }
 }
 

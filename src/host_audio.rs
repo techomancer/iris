@@ -35,14 +35,18 @@ const MAX_LATENCY: Duration = Duration::from_millis(100);
 ///
 /// The variable `capture`, if set to a file, also records what the
 /// host is given, as a WAV at the host device's rate.
-pub fn open_output(audio: &AudioConfig, who: &str, channels: usize, rate: u32, capture: &'static iris_env::Text) -> Option<Output> {
+pub fn open_output(audio: &AudioConfig, who: &str, channels: usize, rate: u32, capture: Option<&'static iris_env::Text>) -> Option<Output> {
     Some(open_outputs(audio, who, channels, &[rate], capture)?.remove(0))
 }
 
 /// [`open_output`] for a device with several DACs: an output for each of
 /// `rates`, in that order, each with a rate of its own to change, all
 /// playing mixed into one host stream.
-pub fn open_outputs(audio: &AudioConfig, who: &str, channels: usize, rates: &[u32], capture: &'static iris_env::Text) -> Option<Vec<Output>> {
+pub fn open_outputs(audio: &AudioConfig, who: &str, channels: usize, rates: &[u32], capture: Option<&'static iris_env::Text>) -> Option<Vec<Output>> {
+    let named = audio.output.as_deref().filter(|o| *o != crate::audio_input::DEFAULT);
+    if named == Some(crate::audio_input::OFF) {
+        return None;
+    }
     let choice = match (&audio.file, audio.host) {
         (Some(path), _) => BackendChoice::File(path.clone()),
         (None, AudioHost::Default) => BackendChoice::Default,
@@ -63,7 +67,9 @@ pub fn open_outputs(audio: &AudioConfig, who: &str, channels: usize, rates: &[u3
         null_fallback: true,
         // A file has no clock of its own to follow.
         max_adjust: if audio.file.is_some() { 0.0 } else { OutputConfig::default().max_adjust },
-        tee: capture.get().map(Into::into),
+        tee: capture.and_then(|c| c.get()).map(Into::into),
+        device: named.map(Into::into),
+        first: audio.output_first.unwrap_or(1).saturating_sub(1),
         ..Default::default()
     }).collect();
     let opened = Audio::named(choice, "IRIS").and_then(|a| Ok((a.backend(), a.open_outputs(&configs)?)));
@@ -586,7 +592,7 @@ mod tests {
     use std::time::Instant;
 
     fn open(cfg: &AudioConfig, channels: usize) -> Option<Output> {
-        open_output(cfg, "test", channels, FILE_RATE, &iris_env::TEST_CAPTURE)
+        open_output(cfg, "test", channels, FILE_RATE, Some(&iris_env::TEST_CAPTURE))
     }
 
     /// One layout for every card: each output's counts, then the stream's.
@@ -742,7 +748,7 @@ mod tests {
         };
         let rate = 44100;
         let (mut out, mut host) = match &ear {
-            Some(ear) => (open_output(&ear.cfg, "test", 2, rate, &iris_env::TEST_CAPTURE).expect("the output opens"), None),
+            Some(ear) => (open_output(&ear.cfg, "test", 2, rate, Some(&iris_env::TEST_CAPTURE)).expect("the output opens"), None),
             None => {
                 let (out, host) = detached(rate, 2);
                 (out, Some(host))

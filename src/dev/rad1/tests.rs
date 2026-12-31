@@ -1735,12 +1735,13 @@ fn start_digital(r: &Rad1, ring: &RingRegs, base: u32, ctrl: u32, (reg, word): (
     wr(r, reg, word);
 }
 
-fn digital_card(cpu_words: bool) -> (Rad1, Arc<Ram>) {
+fn digital_card(cpu_words: bool, adat: &str, aes: &str) -> (Rad1, Arc<Ram>) {
     let r = Rad1::digital(&stepped(), cpu_words);
     r.state().config().write(4, BAR as u32);
     r.state().config().write(1, PCI_COMMAND_MEMORY_ON);
     let ram = Arc::new(Ram(Mutex::new(vec![0xaa; 0x40_0000])));
     r.state().connect_dma(ram.clone());
+    r.connect_digital((adat.into(), 8), (aes.into(), 0));
     (r, ram)
 }
 
@@ -1757,7 +1758,7 @@ const ADAT_CTRL: u32 = 0xffff_c020;
 #[test]
 fn the_digital_card_names_itself_and_reports_in_the_buses_word_order() {
     for cpu in [false, true] {
-        let (r, ram) = digital_card(cpu);
+        let (r, ram) = digital_card(cpu, "off", "off");
         assert_eq!(r.state().config().read(2) & 0xff, 0xd0);
         at(&r, 960 * 100);
         assert_eq!(rd(&r, 0x30), 100, "the counter runs with no control word");
@@ -1771,12 +1772,54 @@ fn the_digital_card_names_itself_and_reports_in_the_buses_word_order() {
     }
 }
 
+#[test]
+fn a_chosen_source_is_a_signal_at_48_khz() {
+    let (r, ram) = digital_card(true, "Some device", "Some device");
+    wr(&r, 0x500, 0x30_0000);
+    wr(&r, 0x504, 0xffff_fffc);
+    wr(&r, 0x5c, 0x40001);
+    assert_eq!(cpu_word(&ram, 0x30_0078) & 0x40, 0);
+    assert_eq!(cpu_word(&ram, 0x30_007c), 0x8100_0000);
+}
+
+/// Eight channels in eight words, each in its place, at 48 kHz; the position
+/// the driver's start waits on moves within a frame.
+#[test]
+fn adat_input_fills_its_ring_with_eight_channels() {
+    for cpu in [false, true] {
+        let (r, ram) = digital_card(cpu, "off", "off");
+        r.adat.lock().as_mut().unwrap().tone = Some((0x1000, -0x2000));
+        start_digital(&r, &RING_ADAT_IN, ADAT_RING, ADAT_CTRL, (0x44, 0xa000_0009));
+        assert_eq!(rd(&r, 0x44), 0xa000_0009, "taken");
+        at(&r, 21_000);
+        assert_eq!(rd(&r, 0x08) >> 18, 1, "one frame after 21 us");
+        at(&r, 1_000_000);
+        assert_eq!(rd(&r, 0x04) >> 18, 48);
+        assert_eq!(rd(&r, 0x08) >> 18, 48);
+        for frame in [0u64, 47] {
+            for c in 0..8u64 {
+                let v = (if c % 2 == 0 { 0x1000 } else { -0x2000 } + 16 * (c as i32 / 2)) << 8;
+                let a = u64::from(ADAT_RING) + 32 * frame + 4 * c;
+                assert_eq!(if cpu { cpu_word(&ram, a) } else { word(&ram, a) }, v as u32, "frame {frame} channel {c}");
+            }
+        }
+        assert_eq!(word(&ram, u64::from(ADAT_RING) + 32 * 48), 0xaaaa_aaaa, "no further");
+        // Round the ring: 512 frames are 10.67 ms.
+        at(&r, 12_000_000);
+        assert_eq!(rd(&r, 0x04) >> 18, 576);
+        assert_eq!(r.state.lock().chan[CH_ADAT_IN].offset, 32 * 64);
+        wr(&r, 0x44, 0xa000_0008);
+        at(&r, 20_000_000);
+        assert_eq!(rd(&r, 0x04) >> 18, 576, "stopped");
+    }
+}
+
 /// The rest of what the driver starts on the card: AES3 in, both outputs at
 /// their generators' rates and both subcode channels, each with its pointer
 /// in the status slot.
 #[test]
 fn every_digital_channel_runs_and_reports_its_pointer() {
-    let (r, ram) = digital_card(true);
+    let (r, ram) = digital_card(true, "off", "off");
     for (cg, rem) in [(2, 0xffff), (3, 0xffff)] {
         // 192 kHz over 4.
         set_clock(&r, cg, 1, rem, 3);
@@ -1828,7 +1871,7 @@ fn a_save_with_the_first_three_channels_still_loads() {
 #[test]
 fn aes_output_reaches_the_host() {
     for cpu in [false, true] {
-        let (r, ram) = digital_card(cpu);
+        let (r, ram) = digital_card(cpu, "off", "off");
         let tap: Arc<parking_lot::Mutex<Vec<i16>>> = Default::default();
         *r.sink.lock() = Some(Sink { host: None, dump: None, tap: Some(tap.clone()) });
         set_clock(&r, 2, 1, 0xffff, 3);
@@ -1853,7 +1896,7 @@ fn aes_output_reaches_the_host() {
 /// other machines' have 128. Refused, it left IRIX without the positions.
 #[test]
 fn a_status_ring_of_the_o2s_page_runs() {
-    let (r, ram) = digital_card(true);
+    let (r, ram) = digital_card(true, "off", "off");
     let base = 0x10_0000usize;
     for (reg, v) in [(0x504, 0xffff_fffc), (0x500, base as u32), (0x528, 0), (0x5c, 0x40001)] {
         wr(&r, reg, v);
@@ -1889,11 +1932,26 @@ fn only_whole_status_rings_are_taken() {
     }
 }
 
+/// Moving the output swaps the host's stream and leaves the card running.
+#[test]
+fn the_output_moves_to_another_device() {
+    use crate::audio_output::Speaker;
+    fn none(_: &Inner, _: &AudioConfig) -> Option<Output> { None }
+    let r = Rad1 { inner: Arc::new_cyclic(|me| Inner { open_host: none, ..Inner::new(me.clone(), &stepped(), RAD1_REVISION_DIGITAL) }) };
+    r.enable_output(AudioConfig { output: Some("Desk".into()), output_first: Some(3), ..Default::default() });
+    let s = r.speaker();
+    assert_eq!(s.place(), ("Desk".into(), 2));
+    r.open_sink();
+    s.move_to("default", 0);
+    assert_eq!(s.place(), ("default".into(), 0));
+    assert!(r.sink.lock().is_some());
+}
+
 /// IRIX gives the AES3 output whichever generator is free and names it in the
 /// enable register; at another's rate sound passed on from an input crackled.
 #[test]
 fn a_digital_output_runs_from_the_generator_its_register_names() {
-    let (r, _ram) = digital_card(true);
+    let (r, _ram) = digital_card(true, "off", "off");
     let tap: Arc<parking_lot::Mutex<Vec<i16>>> = Default::default();
     *r.sink.lock() = Some(Sink { host: None, dump: None, tap: Some(tap.clone()) });
     // Generator 0 at 48 kHz, the others as they come.
@@ -1970,4 +2028,48 @@ fn a_late_driver_never_finds_the_status_ring_full() {
         assert!(ust >= last_ust, "in order");
         last_ust = ust;
     }
+}
+
+/// The onboard card's ADAT output plays all eight channels, with every bit
+/// of a sample, once its port plays somewhere.
+#[test]
+fn adat_output_plays_eight_channels() {
+    for cpu in [false, true] {
+        let (r, ram) = digital_card(cpu, "off", "off");
+        let out = &r.outs[1];
+        {
+            let mut m = ram.0.lock().unwrap();
+            for n in 0..2048usize {
+                let v = 0x0010_0001u32 * (n % 8) as u32 + if n % 8 == 7 { 0x0080_0000 } else { 0 };
+                m[0x15_0000 + 4 * n..][..4].copy_from_slice(&if cpu { v.to_be_bytes() } else { v.to_le_bytes() });
+            }
+        }
+        start_digital(&r, &RING_ADAT_OUT, 0x15_0000, 0xffff_c028, (0x50, 0xa000_0001));
+        assert!(!r.playing(&r.state.lock()), "heard nowhere yet");
+        at(&r, 500_000);
+        rd(&r, 0x24);
+        *out.tap.lock() = Some(Vec::new());
+        assert!(r.playing(&r.state.lock()));
+        at(&r, 1_500_000);
+        rd(&r, 0x24);
+        let heard = out.tap.lock().take().unwrap();
+        assert_eq!(heard.len(), 48 * 8);
+        let want: Vec<i32> = (0..8u32).map(|c| ((0x0010_0001 * c + if c == 7 { 0x0080_0000 } else { 0 }) << 8) as i32).collect();
+        assert!(heard.chunks(8).all(|f| f == want), "{:x?}", &heard[..8]);
+    }
+}
+
+/// The digital card plays its AES3 output as before, and has one place for it.
+#[test]
+fn digital_outputs_play_where_their_ports_say() {
+    use crate::audio_output::Speaker;
+    let off = || crate::config::digital_output(None);
+    let r = card();
+    r.connect_digital_outputs(AudioConfig { output: Some("Desk".into()), output_first: Some(9), ..Default::default() }, off());
+    assert_eq!(r.outs.each_ref().map(|o| o.place()), [("off".into(), 0), ("Desk".into(), 8)]);
+    r.outs[0].move_to("off", 0);
+    assert!(r.outs.iter().all(|o| !o.heard()));
+    let r = Rad1::digital(&stepped(), true);
+    r.connect_digital_outputs(off(), off());
+    assert!(r.outs[0].cfg.lock().is_none() && r.outs[1].cfg.lock().is_some());
 }

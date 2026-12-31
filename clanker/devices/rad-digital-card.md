@@ -23,8 +23,8 @@ and IP30 builds) and used on an O2 with it. Code: `Rad1::digital` in
   CPU's order: `Rad1::digital(.., cpu_words)`.
 - The ADAT subcode record is taken as 256 bytes, like the AES one: the ring is
   the same size, the record is inferred.
-- The host plays one output of a card (`Inner::heard`): the digital card's AES
-  one, the analog one of the others.
+- The output of a card the host plays unasked (`Inner::heard`) is the digital
+  card's AES one, the analog one of the others.
 - `AttachedCards` keeps the card in a list of its own: a new card kind has to
   join `is_empty`, `power_on`, `manifest`, `save_state` and `load_state` too.
 - The driver's status ring is one kernel page: 128 slots (limit 0xffffc078) with
@@ -34,4 +34,10 @@ and IP30 builds) and used on an O2 with it. Code: `Rad1::digital` in
   0 to 3, 4 and 5 the receivers'. The driver takes whichever generator is free,
   so it is not always 2 and 3. Fixed there, the output ran at 44.1 kHz with IRIX
   at 48, and crackled.
+- **Outputs on the host.** `Rad1::outs` holds the AES3 and ADAT outputs, each a
+  stream of its own (`DigitalOut`); the card's `heard` output (analog on board,
+  AES3 on the digital card) keeps its old path. A new output only reaches the
+  host through `connect_digital_outputs`, and is off unless its port names one.
+- Do not read guest RAM with `mem` in a loop while sound plays: each one stops the
+  CPU (`pause`). `phys mem`, a word at a time, and `audio status` do not.
 - "RAD UST not incrementing" at boot is harmless (`irix/delay-loop-calibrated-cold.md`).

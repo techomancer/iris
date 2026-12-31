@@ -39,6 +39,8 @@ pub struct InputConfig {
     pub device: Option<String>,
     /// Samples per guest frame.
     pub channels: usize,
+    /// The device's channel the first of them is, from 0.
+    pub first: usize,
     /// The rate the guest's ADC runs at now.
     pub rate: u32,
     /// The highest rate the guest will ever set.
@@ -57,6 +59,7 @@ impl Default for InputConfig {
             name: "iris-audio".into(),
             device: None,
             channels: 2,
+            first: 0,
             rate: 48000,
             max_rate: 96000,
             buffer: Duration::from_millis(20),
@@ -179,7 +182,7 @@ impl Capture for Recorder {
                 for (c, to) in frame[..channels].iter_mut().enumerate() {
                     // One microphone is heard on both sides; a card's further
                     // inputs are not.
-                    *to = if wide == 1 { from[0] } else { from.get(c).copied().unwrap_or(0.0) };
+                    *to = if wide == 1 && channels <= 2 { from[0] } else { from.get(c).copied().unwrap_or(0.0) };
                 }
                 true
             },
@@ -223,6 +226,7 @@ pub(crate) fn open(backend: &dyn Backend, config: InputConfig) -> Result<Input, 
         name: config.name,
         device: config.device,
         channels: config.channels,
+        first: config.first,
         rate: config.rate,
         latency: config.device_latency,
     };

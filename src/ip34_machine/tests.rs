@@ -159,6 +159,19 @@ fn the_fuel_takes_the_audio_card_in_a_slot() {
     assert!(id.is_none_or(|id| id == u32::MAX) && !report, "empty without the key");
 }
 
+/// The RAD digital card in the same slot, with its audio report.
+#[test]
+fn the_fuel_takes_the_rad_card_in_a_slot() {
+    let dir = TempPath::dir("fuel-rad");
+    let mut cfg = fuel_config(&dir);
+    cfg.devices.push(crate::devices::ConfiguredDevice::new("xio15/pci0/2", crate::devices::DeviceModel::RadCard));
+    let (id, report) = with_machine(cfg, |m| {
+        let read = m.nodes[0].chip.pio().read32(pio_widget(15, 0x2_0000 + (2 << 12)));
+        (read.data, m.io.monitor.iter().filter_map(|d| d.audio_report()).any(|r| r.contains("RAD digital")))
+    });
+    assert_eq!((id, report), (0x0005_10a9, true));
+}
+
 /// The check agrees with the constructor: an NVMe card is refused before the machine is built.
 #[test]
 fn an_nvme_card_is_refused_by_the_check() {

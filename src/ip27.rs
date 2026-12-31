@@ -406,6 +406,9 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>, profile: MachineP
     // The Onyx2's MediaIO RAD1.
     if profile == MachineProfile::Onyx2Ip27 {
         crate::topology::open_slot(s, &format!("xio{widget}/pci0/7/audio"), &[DeviceFamily::Audio], &["audio"]);
+        for port in ["aes", "adat"] {
+            crate::topology::open_slot(s, &format!("xio{widget}/pci0/7/{port}"), &[DeviceFamily::Audio], &[port]);
+        }
     }
 }
 

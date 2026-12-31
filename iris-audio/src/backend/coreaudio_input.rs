@@ -2,8 +2,8 @@
 //!
 //! The unit calls [`on_input`] on the device's real-time thread when the
 //! device has a buffer; that fetches it with `AudioUnitRender` and hands it
-//! to the [`Capture`]. The device's further channels past the library's
-//! eight are left out.
+//! to the [`Capture`]. It takes up to eight channels, from the one the
+//! request names.
 //!
 //! One thread per stream owns the unit. It looks twice a second whether the
 //! stream is still on the right device in the format it was opened with, and
@@ -25,12 +25,15 @@ const LOOK: Duration = Duration::from_millis(500);
 /// The largest buffer taken at a time. A device's own is at most 4096 frames.
 const MOST: usize = 8192;
 
-/// The devices that record, by name.
-pub fn devices() -> Vec<String> {
-    unsafe { all().into_iter().filter(|&d| records(d)).filter_map(|d| device_name(d)).collect() }
+/// The devices that record, by name, and how many channels each has.
+pub fn devices() -> Vec<(String, usize)> {
+    unsafe {
+        let wide = |d| device_format(d, sys::kAudioObjectPropertyScopeInput).map_or(0, |f| f.1);
+        all().into_iter().filter(|&d| records(d)).filter_map(|d| Some((device_name(d)?, wide(d)))).collect()
+    }
 }
 
-unsafe fn all() -> Vec<AudioObjectID> {
+pub(super) unsafe fn all() -> Vec<AudioObjectID> {
     unsafe {
         let address = address(sys::kAudioHardwarePropertyDevices, sys::kAudioObjectPropertyScopeGlobal);
         let mut size = 0u32;
@@ -119,12 +122,15 @@ impl Drop for Unit {
     }
 }
 
-unsafe fn start(device: AudioObjectID, latency: Option<Duration>, taker: *mut Taker) -> Result<Unit, Failure> {
+unsafe fn start(device: AudioObjectID, first: usize, latency: Option<Duration>, taker: *mut Taker) -> Result<Unit, Failure> {
     unsafe {
         let native = device_format(device, sys::kAudioObjectPropertyScopeInput)?;
         let (rate, there) = native;
         if !(rate >= 1.0 && rate <= f64::from(u32::MAX)) || there == 0 {
             return Err(Failure { what: "reading the device's format", status: sys::code(b"!fmt") as OSStatus });
+        }
+        if first >= there {
+            return Err(Failure { what: "finding the channel to begin at: the device has fewer", status: sys::code(b"!chn") as OSStatus });
         }
         // The buffer size is the process's: one an output on the same device
         // has set is left alone unless a size is asked for.
@@ -152,7 +158,7 @@ unsafe fn start(device: AudioObjectID, latency: Option<Duration>, taker: *mut Ta
         put(unit, "turning input on", sys::kAudioOutputUnitProperty_EnableIO, sys::kAudioUnitScope_Input, INPUT, &1u32)?;
         put(unit, "turning output off", sys::kAudioOutputUnitProperty_EnableIO, sys::kAudioUnitScope_Output, 0, &0u32)?;
         put(unit, "giving the audio unit its device", sys::kAudioOutputUnitProperty_CurrentDevice, sys::kAudioUnitScope_Global, 0, &device)?;
-        let channels = there.min(MAX_CHANNELS);
+        let channels = (there - first).min(MAX_CHANNELS);
         let given = sys::AudioStreamBasicDescription {
             mSampleRate: rate,
             mFormatID: sys::kAudioFormatLinearPCM,
@@ -168,6 +174,15 @@ unsafe fn start(device: AudioObjectID, latency: Option<Duration>, taker: *mut Ta
         };
         // What it hands over: the output side of its input element.
         put(unit, "setting the stream's format", sys::kAudioUnitProperty_StreamFormat, sys::kAudioUnitScope_Output, INPUT, &given)?;
+        if first > 0 {
+            let mut map = [0i32; MAX_CHANNELS];
+            for (n, from) in map.iter_mut().enumerate() {
+                *from = (first + n) as i32;
+            }
+            let size = (channels * size_of::<i32>()) as u32;
+            let status = sys::AudioUnitSetProperty(unit, CHANNEL_MAP, sys::kAudioUnitScope_Output, INPUT, map.as_ptr().cast(), size);
+            check("choosing the device's channels", status)?;
+        }
         let callback = sys::AURenderCallbackStruct { inputProc: on_input, inputProcRefCon: taker.cast() };
         put(unit, "setting the input callback", sys::kAudioOutputUnitProperty_SetInputCallback, sys::kAudioUnitScope_Global, 0, &callback)?;
         {
@@ -197,7 +212,7 @@ fn run(request: &InputRequest, capture: Box<dyn Capture>, name: &Mutex<String>, 
             });
             if !right {
                 drop(unit.take());
-                let opened = device.map(|d| start(d, request.latency, taker));
+                let opened = device.map(|d| start(d, request.first, request.latency, taker));
                 let (now, problem) = match opened {
                     Some(Ok(u)) => {
                         let now = device_name(u.device).unwrap_or_default();

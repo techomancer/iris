@@ -189,6 +189,7 @@ pub mod machine;
 pub mod workstation;
 pub mod video_switch;
 pub mod audio_input;
+pub mod audio_output;
 /// The SGI O2 (IP32): its bus and devices -- see `docs/o2-ip32.md` (and, for how it was built, `clanker/devices/ip32-o2-bringup-log.md`).
 /// Not yet wired into `Physical`; `ip32_machine` drives the CPU against it.
 pub mod ip32;

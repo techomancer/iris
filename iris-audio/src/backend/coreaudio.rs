@@ -408,6 +408,30 @@ unsafe fn default_output() -> Result<AudioObjectID, Failure> {
     }
 }
 
+/// `kAudioOutputUnitProperty_ChannelMap`: which channel goes where. An
+/// input's names the device's for each handed over, an output's the one
+/// given (or -1) for each of the device's.
+const CHANNEL_MAP: u32 = 2002;
+
+/// The devices that play, by name, and how many channels each has.
+pub fn output_devices() -> Vec<(String, usize)> {
+    unsafe { input::all().into_iter().filter_map(|d| Some((device_name(d)?, plays(d)?))).collect() }
+}
+
+/// How many channels a device plays; none if it does not.
+unsafe fn plays(device: AudioObjectID) -> Option<usize> {
+    unsafe { device_format(device, sys::kAudioObjectPropertyScopeOutput).ok().map(|f| f.1).filter(|&n| n > 0) }
+}
+
+/// The device a request names, now.
+unsafe fn find_output(name: Option<&str>) -> Result<AudioObjectID, Failure> {
+    unsafe {
+        let Some(name) = name else { return default_output() };
+        let there = input::all().into_iter().find(|&d| device_name(d).as_deref() == Some(name) && plays(d).is_some());
+        there.ok_or(Failure { what: "finding the output device by its name", status: sys::code(b"!dev") as OSStatus })
+    }
+}
+
 /// The rate the device runs at and how many channels it plays, or records
 /// with the input scope.
 unsafe fn device_format(device: AudioObjectID, scope: u32) -> Result<(f64, usize), Failure> {
@@ -669,17 +693,19 @@ struct Session {
     after: Duration,
     nominal: Duration,
     name: String,
+    /// The device asked for, if not the default.
+    asked: Option<String>,
     /// Dropped, and so taken back, before the unit is closed.
     listeners: Vec<Listener>,
 }
 
 impl Session {
-    /// Whether the stream is still where it should be: on the default
-    /// device, and that device as it was when the stream was opened.
+    /// Whether the stream is still where it should be: on the device asked
+    /// for, and that device as it was when the stream was opened.
     unsafe fn current(&self) -> bool {
         unsafe {
             let alive = || get::<u32>(self.device, sys::kAudioDevicePropertyDeviceIsAlive, sys::kAudioObjectPropertyScopeGlobal, "");
-            default_output().is_ok_and(|device| device == self.device)
+            find_output(self.asked.as_deref()).is_ok_and(|device| device == self.device)
                 && alive().is_ok_and(|alive| alive != 0)
                 && device_format(self.device, sys::kAudioObjectPropertyScopeOutput).is_ok_and(|native| native == self.native)
         }
@@ -699,16 +725,22 @@ impl Drop for Session {
     }
 }
 
-/// Open a unit on the default output device, set up but not started.
+/// Open a unit on the output device asked for, set up but not started.
 unsafe fn open(request: &OutputRequest, feed: *mut Feed, token: &Token) -> Result<Session, Failure> {
     unsafe {
-        let device = default_output()?;
+        let device = find_output(request.device.as_deref())?;
         let native = device_format(device, sys::kAudioObjectPropertyScopeOutput)?;
         let (rate, device_channels) = native;
         if !(rate >= 1.0 && rate <= f64::from(u32::MAX)) || device_channels == 0 {
             return Err(Failure { what: "reading the device's format", status: sys::code(b"!fmt") as OSStatus });
         }
-        let format = DeviceFormat { rate: rate.round() as u32, channels: device_channels.min(MAX_CHANNELS) };
+        // A place in a chosen device takes no more channels than the guest has.
+        let placed = request.device.is_some() || request.first > 0;
+        if request.first >= device_channels {
+            return Err(Failure { what: "finding the channel to begin at: the device has fewer", status: sys::code(b"!chn") as OSStatus });
+        }
+        let channels = if placed { (device_channels - request.first).min(request.channels) } else { device_channels };
+        let format = DeviceFormat { rate: rate.round() as u32, channels: channels.clamp(1, MAX_CHANNELS) };
 
         // The buffer the device asks for at a time is the latency on the
         // device's side. A device that refuses the size keeps its own.
@@ -748,6 +780,7 @@ unsafe fn open(request: &OutputRequest, feed: *mut Feed, token: &Token) -> Resul
             after: time(after),
             nominal: time(period + safety + after),
             name: device_name(device).unwrap_or_else(|| format!("device {device}")),
+            asked: request.device.clone(),
             listeners: Vec::new(),
         };
 
@@ -787,6 +820,14 @@ unsafe fn open(request: &OutputRequest, feed: *mut Feed, token: &Token) -> Resul
                 size_of::<sys::AudioStreamBasicDescription>(),
             ),
         )?;
+        if placed {
+            let mut map = vec![-1i32; device_channels];
+            for (n, to) in map[request.first..].iter_mut().take(format.channels).enumerate() {
+                *to = n as i32;
+            }
+            let size = map.len() * size_of::<i32>();
+            check("choosing the device's channels", property(CHANNEL_MAP, sys::kAudioUnitScope_Output, map.as_ptr().cast(), size))?;
+        }
         let callback = sys::AURenderCallbackStruct { inputProc: on_render, inputProcRefCon: feed.cast() };
         check(
             "setting the render callback",
