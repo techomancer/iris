@@ -646,7 +646,8 @@ the packets sent.
 
 ### MIDI
 
-Two device types give the guest a MIDI interface on a serial port.
+Two device types give the guest a MIDI interface on a serial port;
+[MIDI in IRIX](docs/midi.md) sets one up step by step.
 `midi_synth` plays what the guest sends on the host's audio through a
 General MIDI SoundFont (`.sf2`, such as GeneralUser GS), with no MIDI
 hardware at all:

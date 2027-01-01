@@ -9,9 +9,10 @@ the meaning of the bytes) is the serial port's and IRIX's business.
 This page is the reference for adding MIDI to IRIS. It covers the MIDI 1.0 byte
 stream as an emulator meets it, how each SGI serial chip is programmed for the
 MIDI rate, and what the host end has to do to play the stream on a real MIDI
-port or through a built-in software synthesizer. IRIS does not implement any of
-this yet. Statements marked **(unverified)** are inferences that nobody has
-checked against real hardware or a running guest.
+port or through a built-in software synthesizer. IRIS does this with its
+`midi_raw` and `midi_synth` devices; [MIDI in IRIX](../midi.md) is how to use
+them. Statements marked **(unverified)** are inferences that nobody has checked
+against real hardware or a running guest.
 
 ## 1. The MIDI 1.0 byte stream
 
@@ -416,8 +417,6 @@ for the implementation.
   Indigo2 connectors? This decides whether any CTS behaviour needs modelling.
 - **Which prescaler and divisor does IRIX choose on the O2** for 31 250, and does
   the O2 use programmed I/O or MACE's serial ring DMA for MIDI?
-- **Was serial MIDI supported on the IOC3 machines** (Octane, Origin, Onyx2,
-  Fuel, Tezro), or only present in the driver?
 - **Running status from the guest:** does IRIX's MIDI output use it? The parser
   must handle it regardless; knowing helps testing.
 - **How does IRIX react to a byte arriving faster than 31 250 bit/s** if the
