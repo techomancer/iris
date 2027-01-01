@@ -1,8 +1,7 @@
 # Never remove an IRIX MIDI interface that a program listens to
 
 Measured on 2026-12-31 with IRIX 6.5.30 on an emulated Octane (one R12000) and
-small libmd programs; the kernel driver is `nsmidi`. Nothing here is the
-emulator's doing.
+small libmd programs. Nothing here is the emulator's doing.
 
 ## What happens
 
@@ -15,9 +14,8 @@ again, of the same name or another that takes its slot.
   listener it then counts none: messages are kept instead of delivered, and the
   listener hears nothing. It is enough to remove and make it again once more,
   with no old listener left.
-- **The kernel may panic.** A timer wakes readers every millisecond
-  (`midi_timercallback`, `midi_read_ready_urbs`) and can come upon the
-  interface while `midi_register` is still filling it in:
+- **The kernel may panic.** The driver's millisecond timer, which wakes
+  readers, can come upon the new interface while it is still being set up:
   `PANIC: KERNEL FAULT`, `Bad addr: 0x48`. One panic in about 1,275 times, and
   one in a batch of other experiments. 1,000 times with no listener, and 1,000
   times with a program that only sends, were fine.
