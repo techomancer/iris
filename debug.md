@@ -578,7 +578,7 @@ devices are [listed below](#sgi-o2-ip32).
 | `rtc save [file]` | Save the RTC NVRAM |
 | `rtc r <offset>` / `rtc w <offset> <val>` | Read / write NVRAM bytes |
 | `pit status` | 8254 timer state |
-| `audio status` | Every sound card's frames moved and skipped (stale, dry, ring full) and its host stream, or `No audio device.` |
+| `audio status` | Every sound card's frames moved and skipped (stale, dry, ring full) and its host streams, the digital outputs' too: what each lost, how much sound it holds back (`queued`) and how far behind that the host's device plays (`delay`). Or `No audio device.` |
 | `ice1724 [status]` | The ICE1724 audio card (an `ice1724` device; Tezro, Fuel, Origin 3200, Onyx 3000): the interrupt line (high or low, for how long, rises), the interrupt status and mask registers, the engine start, pause and FIFO-error bits, the pending timer, per engine whether it runs, its buffer address, size, position, interrupt interval, frames moved, times its interrupt fired and latched, and when the guest last read its position; frame and converter counts, PCI command and status |
 | `ice1724 regs` | Hex dump of the controller (CCS, BAR0) and multi-channel (MT, BAR1) registers |
 | `ice1724 log [n]` | The guest's last 64 (or n) register accesses, oldest first, with their age on the card clock; a run of the same access with the same value is one line with a count |

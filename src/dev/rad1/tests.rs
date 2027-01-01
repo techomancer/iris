@@ -2059,6 +2059,17 @@ fn adat_output_plays_eight_channels() {
     }
 }
 
+/// `audio status` tells of a digital output too what it lost and holds back.
+#[test]
+fn a_digital_output_reports_what_it_holds_back() {
+    let r = card();
+    let null = AudioConfig { host: crate::config::AudioHost::Null, ..Default::default() };
+    *r.outs[0].host.lock() = crate::host_audio::open_output(&null, "AES output", 2, 48_000, None);
+    let report = crate::traits::Device::audio_report(&r).unwrap();
+    let line = report.lines().find(|l| l.contains("aes output")).expect("its own line");
+    assert_eq!(line, "  aes output: null from channel 1: 0 underruns, 0 frames skipped, 0 dropped, queued 0.0 ms, delay ?, adjust +0.000%");
+}
+
 /// The digital card plays its AES3 output as before, and has one place for it.
 #[test]
 fn digital_outputs_play_where_their_ports_say() {
