@@ -12,6 +12,7 @@ use super::labels::Tip;
 use super::serial::SerialAction;
 use super::session::SessionAction;
 use super::{Controller, Effect, Enabled};
+use iris::dev::serial_dev::MidiPlug;
 
 /// Menu item ids (the toolbar's are in `ids::toolbar`).
 pub mod menu {
@@ -104,6 +105,7 @@ pub fn tip(id: &str, keys: &KeyMap) -> Option<Tip> {
         tb::DISC => (Icon::InsertDisc, t!("tb-disc"), None),
         tb::VIDEO_SOURCE => (Icon::Camera, t!("tb-video-source"), None),
         tb::AUDIO_SOURCE => (Icon::Microphone, t!("tb-audio-source"), None),
+        tb::MIDI => (Icon::Midi, t!("tb-midi"), None),
         tb::CAPTURE => (Icon::InputCapture, t!("tb-capture"), Some(Command::CaptureInput)),
         _ => return None,
     };
@@ -210,6 +212,32 @@ pub fn digital_audio_menus() -> Vec<(String, Vec<AudioLine>)> {
         parts.push((if port.name == "aes" { t!("tb-audio-aes") } else { t!("tb-audio-adat") }, lines));
     }
     parts
+}
+
+/// What is on a MIDI In or MIDI Out, in words.
+pub fn midi_label(plug: &MidiPlug) -> String {
+    match plug {
+        MidiPlug::Off => t!("tb-midi-off"),
+        MidiPlug::Own => t!("tb-midi-own"),
+        MidiPlug::Device(name) => name.clone(),
+    }
+}
+
+/// The MIDI button's menu, as [`digital_audio_menus`]: the machine's serial
+/// port for MIDI.
+#[cfg(target_os = "macos")]
+pub fn midi_menu() -> Vec<(String, Vec<AudioLine>)> {
+    use iris::dev::serial_dev::{midi_port, MidiSide};
+    let Some((port, [input, output])) = midi_port::port() else { return Vec::new() };
+    let rows = |side, way: &str, on: &MidiPlug| midi_port::choices(side, on).into_iter().map(|c| {
+        let id = format!("{}{way}:{c}", super::ids::item::MIDI_PORT);
+        SourceRow::One(MenuEntry { id, label: midi_label(&c), tooltip: None, enabled: Enabled::Yes }, c == *on)
+    }).collect();
+    let lines = vec![
+        AudioLine { label: t!("tb-audio-line-in", place = midi_label(&input)), rows: rows(MidiSide::In, "in", &input) },
+        AudioLine { label: t!("tb-audio-line-out", place = midi_label(&output)), rows: rows(MidiSide::Out, "out", &output) },
+    ];
+    vec![(t!("tb-midi-port", port = port), lines)]
 }
 
 /// What a line `channels` wide is on, in words, and its rows. `id` begins
@@ -508,7 +536,8 @@ impl AppController {
         if id == tb::DISC {
             return self.command_enabled(tb::INSERT_DISC);
         }
-        if [tb::VIDEO_SOURCE, tb::AUDIO_SOURCE].contains(&id) || id.starts_with(item::VIDEO_SOURCE) || id.starts_with(item::AUDIO_SOURCE) || id.starts_with(item::AUDIO_PORT) || id.starts_with(item::AUDIO_OUT) {
+        let sources = [item::VIDEO_SOURCE, item::AUDIO_SOURCE, item::AUDIO_PORT, item::AUDIO_OUT, item::MIDI_PORT];
+        if [tb::VIDEO_SOURCE, tb::AUDIO_SOURCE, tb::MIDI].contains(&id) || sources.iter().any(|s| id.starts_with(s)) {
             return self.command_enabled(tb::SERIAL_CONSOLE);
         }
         if let Some(name) = id.strip_prefix(item::START_MACHINE) {
@@ -683,6 +712,23 @@ impl AppController {
             }
             return r;
         }
+        #[cfg(target_os = "macos")]
+        if let Some(rest) = id.strip_prefix(item::MIDI_PORT) {
+            use iris::dev::serial_dev::{midi_port, MidiSide};
+            if let Some((way, Some(plug))) = rest.split_once(':').map(|(way, c)| (way, MidiPlug::parse(c))) {
+                match midi_port::set(if way == "in" { MidiSide::In } else { MidiSide::Out }, plug) {
+                    // The next start has it too.
+                    Ok(()) => {
+                        if let Some((port, plugs)) = midi_port::port() {
+                            self.config_mut().set_midi(port, plugs);
+                            r.effects.extend(self.mark_dirty());
+                        }
+                    }
+                    Err(e) => r.effects.push(Effect::Toast(e)),
+                }
+            }
+            return r;
+        }
         if let Some(source) = id.strip_prefix(item::AUDIO_SOURCE) {
             if let Err(e) = iris::audio_input::set(source) {
                 r.effects.push(Effect::Toast(e));
@@ -789,7 +835,7 @@ mod tests {
         for id in [
             tb::SHOW_LIBRARY, tb::POWER_ON, tb::SHUT_DOWN_GUEST, tb::POWER_OFF, tb::RESTART, tb::SAVE_STATE,
             tb::SAVED_STATES, tb::SCREENSHOT, tb::INSERT_DISC, tb::BROWSE_FILES, tb::DETACH_DISPLAY,
-            tb::FULL_SCREEN, tb::SERIAL_CONSOLE, tb::MACHINE_SETTINGS, tb::VIDEO_SOURCE, tb::AUDIO_SOURCE,
+            tb::FULL_SCREEN, tb::SERIAL_CONSOLE, tb::MACHINE_SETTINGS, tb::VIDEO_SOURCE, tb::AUDIO_SOURCE, tb::MIDI,
         ] {
             let t = tip(id, &keys).unwrap_or_else(|| panic!("{id}"));
             assert!(!t.tooltip.is_empty());

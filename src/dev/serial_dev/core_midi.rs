@@ -1,8 +1,9 @@
 //! `midi_raw` on a Mac: a guest serial port as a CoreMIDI device.
 //!
-//! `path = "coremidi"` makes virtual ports named IRIS, which other programs
-//! send to and receive from. `"coremidi:NAME"` connects to a MIDI device or
-//! bus that is there, both ways, and again when it comes back.
+//! `"coremidi"` makes virtual ports named IRIS, which other programs send to
+//! and receive from. `"coremidi:NAME"` connects to a MIDI device or bus that is
+//! there, and again when it comes back. MIDI In and MIDI Out are each put on
+//! one or the other, or on nothing, and changed while the guest runs.
 
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_void, CStr};
@@ -12,11 +13,12 @@ use std::sync::{mpsc, Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use block2::RcBlock;
-use objc2::rc::Retained;
+use objc2::rc::{autoreleasepool, Retained};
 use objc2_foundation::NSString;
 use parking_lot::Mutex;
 
 use super::midi::{MidiMessage, MidiParser};
+use super::{MidiPlug, MidiSide};
 use crate::dev::serial_host::SerialBackend;
 use crate::hptimer::{Timer, TimerManager};
 use crate::net::wake::host_io;
@@ -44,6 +46,7 @@ mod sys {
         pub fn MIDIOutputPortCreate(client: Ref, name: *const c_void, port: *mut Ref) -> i32;
         pub fn MIDIDestinationCreate(client: Ref, name: *const c_void, read: ReadProc, context: *mut c_void, endpoint: *mut Ref) -> i32;
         pub fn MIDISourceCreate(client: Ref, name: *const c_void, endpoint: *mut Ref) -> i32;
+        pub fn MIDIEndpointDispose(endpoint: Ref) -> i32;
         pub fn MIDIPortConnectSource(port: Ref, source: Ref, context: *mut c_void) -> i32;
         pub fn MIDIPortDisconnectSource(port: Ref, source: Ref) -> i32;
         pub fn MIDIGetNumberOfSources() -> usize;
@@ -64,17 +67,6 @@ mod sys {
     unsafe extern "C" {
         pub fn mach_absolute_time() -> u64;
         pub fn mach_timebase_info(ratio: *mut [u32; 2]) -> i32;
-    }
-}
-
-/// The name after `coremidi:`, or none for the virtual ports; `None` if
-/// `path` is not CoreMIDI's.
-pub fn wanted(path: &str) -> Option<Option<&str>> {
-    let rest = path.strip_prefix("coremidi")?;
-    match rest.strip_prefix(':') {
-        Some(name) if !name.trim().is_empty() => Some(Some(name.trim())),
-        None if !rest.is_empty() => None,
-        _ => Some(None),
     }
 }
 
@@ -104,23 +96,48 @@ fn display_name(object: sys::Ref) -> String {
     if unsafe { sys::MIDIObjectGetStringProperty(object, sys::kMIDIPropertyDisplayName, &mut s) } != 0 || s.is_null() {
         return String::new();
     }
-    // The property is a copy, which is ours to release.
-    unsafe { Retained::from_raw(s.cast_mut().cast::<NSString>()) }.map_or_else(String::new, |s| {
-        let utf8: *const c_char = s.UTF8String();
-        if utf8.is_null() { String::new() } else { unsafe { CStr::from_ptr(utf8) }.to_string_lossy().into_owned() }
+    // The property is a copy, which is ours to release, and its text goes with
+    // the pool: the threads here have none.
+    autoreleasepool(|_| {
+        unsafe { Retained::from_raw(s.cast_mut().cast::<NSString>()) }.map_or_else(String::new, |s| {
+            let utf8: *const c_char = s.UTF8String();
+            if utf8.is_null() { String::new() } else { unsafe { CStr::from_ptr(utf8) }.to_string_lossy().into_owned() }
+        })
     })
 }
 
-fn sources() -> Vec<(sys::Ref, String)> {
-    (0..unsafe { sys::MIDIGetNumberOfSources() }).map(|i| unsafe { sys::MIDIGetSource(i) }).map(|r| (r, display_name(r))).collect()
+type Endpoints = Vec<(sys::Ref, String)>;
+
+/// What a MIDI In can hear and what a MIDI Out can play to, until the watch
+/// hears of a change: each name is a question to the MIDI server.
+static THERE: Mutex<Option<Arc<[Endpoints; 2]>>> = Mutex::new(None);
+
+fn there() -> Arc<[Endpoints; 2]> {
+    let named = |r| (r, display_name(r));
+    THERE.lock().get_or_insert_with(|| {
+        let sources = (0..unsafe { sys::MIDIGetNumberOfSources() }).map(|i| named(unsafe { sys::MIDIGetSource(i) })).collect();
+        let destinations = (0..unsafe { sys::MIDIGetNumberOfDestinations() }).map(|i| named(unsafe { sys::MIDIGetDestination(i) })).collect();
+        Arc::new([sources, destinations])
+    }).clone()
 }
 
-fn destinations() -> Vec<(sys::Ref, String)> {
-    (0..unsafe { sys::MIDIGetNumberOfDestinations() }).map(|i| unsafe { sys::MIDIGetDestination(i) }).map(|r| (r, display_name(r))).collect()
-}
-
-fn find(list: &[(sys::Ref, String)], name: &str) -> sys::Ref {
+fn find(list: &Endpoints, name: &str) -> sys::Ref {
     list.iter().find(|e| e.1.eq_ignore_ascii_case(name)).map_or(0, |e| e.0)
+}
+
+/// The devices, buses and other programs' ports there are for `side`, by name.
+pub fn devices(side: MidiSide) -> Vec<String> {
+    if start() != 0 {
+        return Vec::new();
+    }
+    let mut names: Vec<String> = Vec::new();
+    for (_, name) in &there()[side as usize] {
+        // Of two with one name the first is the one connected.
+        if name != NAME && !name.is_empty() && !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
 }
 
 /// Who is told that a device came or went.
@@ -136,6 +153,7 @@ fn start() -> i32 {
         let run = move || {
             let title = NSString::from_str("IRIS watch");
             let changed = RcBlock::new(|_message: *const c_void| {
+                *THERE.lock() = None;
                 let all: Vec<_> = WATCHERS.lock().iter().filter_map(Weak::upgrade).collect();
                 all.iter().for_each(|s| s.connect());
             });
@@ -192,20 +210,26 @@ fn packet_list(bytes: &[u8]) -> Vec<u32> {
     out.chunks_exact(4).map(|c| u32::from_ne_bytes(c.try_into().unwrap())).collect()
 }
 
+/// What a side is connected to now: a port of IRIS's own, another's, or (0)
+/// nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Jack {
+    own: bool,
+    at: sys::Ref,
+}
+
 struct Shared {
-    /// The device wanted, or none for the virtual ports.
-    name: Option<String>,
+    /// What is wanted on MIDI In and MIDI Out. Held while the jacks follow:
+    /// the watch and who changes it both see to that.
+    plugs: Mutex<[MidiPlug; 2]>,
+    jacks: Mutex<[Jack; 2]>,
     /// Bytes for the guest, each with the host time it is for, in the order
     /// of those: a sequencer can send its clock ahead.
     rx: Mutex<VecDeque<(u64, u8)>>,
     /// Has the UART look again when the first byte's time comes.
     timer: OnceLock<Timer>,
-    /// Held while it looks for the device: the watch and the opener both do.
-    connecting: Mutex<()>,
     in_port: AtomicU32,
     out_port: AtomicU32,
-    source: AtomicU32,
-    destination: AtomicU32,
     received: AtomicU64,
     clocks: AtomicU64,
     sent: AtomicU64,
@@ -233,36 +257,56 @@ impl Shared {
         self.received.fetch_add(bytes.len() as u64 - clocks, Ordering::Relaxed);
     }
 
-    /// Find the wanted device again: it may have come, gone or changed.
+    /// Find the wanted devices again: one may have come, gone or changed.
     fn connect(&self) {
-        let Some(name) = self.name.as_deref() else { return };
-        let _one = self.connecting.lock();
-        let (source, destination) = (find(&sources(), name), find(&destinations(), name));
-        let was = self.source.swap(source, Ordering::SeqCst);
-        if was != source {
-            let port = self.in_port.load(Ordering::SeqCst);
-            if was != 0 {
-                unsafe { sys::MIDIPortDisconnectSource(port, was) };
+        self.connect_to(&self.plugs.lock());
+    }
+
+    fn connect_to(&self, plugs: &[MidiPlug; 2]) {
+        let there = there();
+        for side in [MidiSide::In, MidiSide::Out] {
+            let MidiPlug::Device(name) = &plugs[side as usize] else { continue };
+            let was = self.jacks.lock()[side as usize].at;
+            let mut at = find(&there[side as usize], name);
+            if at == was {
+                continue;
             }
-            if source != 0 && unsafe { sys::MIDIPortConnectSource(port, source, std::ptr::null_mut()) } != 0 {
-                self.source.store(0, Ordering::SeqCst);
+            if side == MidiSide::In {
+                let port = self.in_port.load(Ordering::SeqCst);
+                if was != 0 {
+                    unsafe { sys::MIDIPortDisconnectSource(port, was) };
+                }
+                if at != 0 && unsafe { sys::MIDIPortConnectSource(port, at, std::ptr::null_mut()) } != 0 {
+                    at = 0;
+                }
             }
+            self.jacks.lock()[side as usize].at = at;
+            log::info!("midi_raw: {name}: {}", if at == 0 { "gone; waiting for it" } else { "connected" });
         }
-        let had = self.destination.swap(destination, Ordering::SeqCst);
-        if (was, had) != (source, destination) {
-            log::info!("midi_raw: {name}: {}", if source | destination == 0 { "gone; waiting for it" } else { "connected" });
+    }
+
+    /// Take what is on `side` off.
+    fn unplug(&self, side: MidiSide) {
+        let was = std::mem::take(&mut self.jacks.lock()[side as usize]);
+        if was.own {
+            unsafe { sys::MIDIEndpointDispose(was.at) };
+        } else if side == MidiSide::In && was.at != 0 {
+            unsafe { sys::MIDIPortDisconnectSource(self.in_port.load(Ordering::SeqCst), was.at) };
         }
     }
 
     fn send(&self, bytes: &[u8]) {
+        let to = self.jacks.lock()[MidiSide::Out as usize];
+        if to.at == 0 {
+            return;
+        }
         let list = packet_list(bytes);
         let list = list.as_ptr().cast();
-        let to = self.destination.load(Ordering::SeqCst);
-        match self.name {
-            None => unsafe { sys::MIDIReceived(self.source.load(Ordering::SeqCst), list) },
-            Some(_) if to == 0 => return,
-            Some(_) => unsafe { sys::MIDISend(self.out_port.load(Ordering::SeqCst), to, list) },
-        };
+        if to.own {
+            unsafe { sys::MIDIReceived(to.at, list) };
+        } else {
+            unsafe { sys::MIDISend(self.out_port.load(Ordering::SeqCst), to.at, list) };
+        }
         self.sent.fetch_add(bytes.len() as u64, Ordering::Relaxed);
     }
 }
@@ -275,9 +319,11 @@ unsafe extern "C" fn read(list: *const c_void, client: *mut c_void, _source: *mu
     host_io().wake.notify();
 }
 
-/// A CoreMIDI device as what is on a serial port.
+/// CoreMIDI as what is on a serial port.
 pub struct CoreMidi {
     client: sys::Ref,
+    /// The virtual ports' name.
+    own: String,
     shared: Arc<Shared>,
     tx: Mutex<MidiParser>,
 }
@@ -287,22 +333,30 @@ fn check(what: &str, status: i32) -> io::Result<()> {
 }
 
 impl CoreMidi {
-    /// The virtual ports, or with a `name` the device that has it, now or
-    /// when it comes.
-    pub fn open(name: Option<&str>) -> io::Result<Self> {
-        Self::open_as(NAME, name)
+    /// A port with `plugs` on its MIDI In and its MIDI Out.
+    pub fn open(plugs: &[MidiPlug; 2]) -> io::Result<Self> {
+        Self::open_as(NAME, plugs)
     }
 
-    fn open_as(own: &str, name: Option<&str>) -> io::Result<Self> {
+    pub(super) fn open_as(own: &str, plugs: &[MidiPlug; 2]) -> io::Result<Self> {
+        let this = Self::named(own)?;
+        this.plug(plugs)?;
+        Ok(this)
+    }
+
+    /// A port with nothing plugged in.
+    pub(super) fn new() -> io::Result<Self> {
+        Self::named(NAME)
+    }
+
+    fn named(own: &str) -> io::Result<Self> {
         let shared = Arc::new(Shared {
-            name: name.map(str::to_string),
+            plugs: Mutex::new([MidiPlug::Off, MidiPlug::Off]),
+            jacks: Mutex::default(),
             rx: Mutex::new(VecDeque::new()),
             timer: OnceLock::new(),
-            connecting: Mutex::new(()),
             in_port: AtomicU32::new(0),
             out_port: AtomicU32::new(0),
-            source: AtomicU32::new(0),
-            destination: AtomicU32::new(0),
             received: AtomicU64::new(0),
             clocks: AtomicU64::new(0),
             sent: AtomicU64::new(0),
@@ -312,39 +366,77 @@ impl CoreMidi {
         check("start", start())?;
         let mut client = 0;
         check("client", unsafe { sys::MIDIClientCreateWithBlock(cf(&title), &mut client, std::ptr::null()) })?;
-        let this = Self { client, shared, tx: Mutex::new(MidiParser::new()) };
-        let s = &this.shared;
         // Kept for good: nothing says a read callback under way has ended
         // when the client is disposed of.
-        let context = Arc::into_raw(s.clone()).cast_mut().cast::<c_void>();
+        std::mem::forget(shared.clone());
+        let this = Self { client, own: own.into(), shared, tx: Mutex::new(MidiParser::new()) };
+        let s = &this.shared;
         let mut made = 0;
-        if name.is_some() {
-            check("input port", unsafe { sys::MIDIInputPortCreate(client, cf(&title), read, context, &mut made) })?;
-            s.in_port.store(made, Ordering::SeqCst);
-            check("output port", unsafe { sys::MIDIOutputPortCreate(client, cf(&title), &mut made) })?;
-            s.out_port.store(made, Ordering::SeqCst);
-            let mut watchers = WATCHERS.lock();
-            watchers.retain(|w| w.strong_count() > 0);
-            watchers.push(Arc::downgrade(s));
-            drop(watchers);
-            s.connect();
-            if s.source.load(Ordering::SeqCst) | s.destination.load(Ordering::SeqCst) == 0 {
-                let mut have: Vec<String> = sources().into_iter().chain(destinations()).map(|e| e.1).collect();
-                have.sort();
-                have.dedup();
-                log::warn!("midi_raw: no MIDI device named \"{}\" yet; there are: {}", name.unwrap_or_default(), have.join(", "));
-            }
-        } else {
-            // The same ids every time, so that programs find the ports again.
-            let id = own.bytes().fold(0x4952_4953i32, |h, b| h.wrapping_mul(31).wrapping_add(b as i32)) & 0x7fff_fffe;
-            check("virtual input", unsafe { sys::MIDIDestinationCreate(client, cf(&title), read, context, &mut made) })?;
-            unsafe { sys::MIDIObjectSetIntegerProperty(made, sys::kMIDIPropertyUniqueID, id) };
-            s.destination.store(made, Ordering::SeqCst);
-            check("virtual output", unsafe { sys::MIDISourceCreate(client, cf(&title), &mut made) })?;
-            unsafe { sys::MIDIObjectSetIntegerProperty(made, sys::kMIDIPropertyUniqueID, id + 1) };
-            s.source.store(made, Ordering::SeqCst);
-        }
+        check("input port", unsafe { sys::MIDIInputPortCreate(client, cf(&title), read, this.context(), &mut made) })?;
+        s.in_port.store(made, Ordering::SeqCst);
+        check("output port", unsafe { sys::MIDIOutputPortCreate(client, cf(&title), &mut made) })?;
+        s.out_port.store(made, Ordering::SeqCst);
+        let mut watchers = WATCHERS.lock();
+        watchers.retain(|w| w.strong_count() > 0);
+        watchers.push(Arc::downgrade(s));
+        drop(watchers);
         Ok(this)
+    }
+
+    /// Forget what was on its way when the last device went: the guest's line has been used for something else since.
+    pub(super) fn clear(&self) {
+        *self.tx.lock() = MidiParser::new();
+        self.shared.rx.lock().clear();
+    }
+
+    /// What a read callback gets.
+    fn context(&self) -> *mut c_void {
+        Arc::as_ptr(&self.shared).cast_mut().cast()
+    }
+
+    /// What is wanted on MIDI In and MIDI Out.
+    pub fn plugs(&self) -> [MidiPlug; 2] {
+        self.shared.plugs.lock().clone()
+    }
+
+    /// Put `plugs` on MIDI In and MIDI Out. A side that has its own already is
+    /// left alone: a program that uses the virtual ports does not lose them.
+    pub fn plug(&self, plugs: &[MidiPlug; 2]) -> io::Result<()> {
+        let s = &self.shared;
+        let mut on = s.plugs.lock();
+        for side in [MidiSide::In, MidiSide::Out] {
+            let (i, new) = (side as usize, &plugs[side as usize]);
+            if on[i] == *new {
+                continue;
+            }
+            s.unplug(side);
+            on[i] = MidiPlug::Off;
+            if *new == MidiPlug::Own {
+                s.jacks.lock()[i] = Jack { own: true, at: self.virtual_port(side)? };
+            }
+            on[i] = new.clone();
+        }
+        // CoreMIDI lists a new port at once, and the watch hears of it a quarter of a second later.
+        *THERE.lock() = None;
+        s.connect_to(&on);
+        for side in [MidiSide::In, MidiSide::Out] {
+            if let (MidiPlug::Device(name), 0) = (&on[side as usize], s.jacks.lock()[side as usize].at) {
+                log::warn!("midi_raw: no MIDI device named \"{name}\" yet; there are: {}", devices(side).join(", "));
+            }
+        }
+        Ok(())
+    }
+
+    fn virtual_port(&self, side: MidiSide) -> io::Result<sys::Ref> {
+        let (title, mut made) = (NSString::from_str(&self.own), 0);
+        // The same ids every time, so that programs find the ports again.
+        let id = self.own.bytes().fold(0x4952_4953i32, |h, b| h.wrapping_mul(31).wrapping_add(b as i32)) & 0x7fff_fffe;
+        match side {
+            MidiSide::In => check("virtual input", unsafe { sys::MIDIDestinationCreate(self.client, cf(&title), read, self.context(), &mut made) })?,
+            MidiSide::Out => check("virtual output", unsafe { sys::MIDISourceCreate(self.client, cf(&title), &mut made) })?,
+        }
+        unsafe { sys::MIDIObjectSetIntegerProperty(made, sys::kMIDIPropertyUniqueID, id + side as i32) };
+        Ok(made)
     }
 }
 
@@ -392,11 +484,14 @@ impl SerialBackend for CoreMidi {
     fn describe(&self) -> String {
         let s = &self.shared;
         let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
-        let what = match &s.name {
-            None => format!("CoreMIDI ports \"{NAME}\""),
-            Some(d) if s.source.load(Ordering::Relaxed) | s.destination.load(Ordering::Relaxed) == 0 => format!("CoreMIDI \"{d}\", not there"),
-            Some(d) => format!("CoreMIDI \"{d}\""),
+        let (plugs, jacks) = (s.plugs.lock().clone(), *s.jacks.lock());
+        let end = |side: MidiSide| match &plugs[side as usize] {
+            MidiPlug::Off => "nothing".to_string(),
+            MidiPlug::Own => format!("its port \"{}\"", self.own),
+            MidiPlug::Device(d) => format!("\"{d}\"{}", if jacks[side as usize].at == 0 { ", not there" } else { "" }),
         };
+        let (from, to) = (end(MidiSide::In), end(MidiSide::Out));
+        let what = if from == to { format!("CoreMIDI {from}") } else { format!("CoreMIDI from {from}, to {to}") };
         let dropped = if n(&s.dropped) == 0 { String::new() } else { format!(", {} dropped", n(&s.dropped)) };
         format!("{what}; in {} clocks and {} other bytes{dropped}, out {} bytes", n(&s.clocks), n(&s.received), n(&s.sent))
     }
@@ -414,14 +509,11 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
-    #[test]
-    fn a_path_names_the_ports() {
-        assert_eq!(wanted("coremidi"), Some(None));
-        assert_eq!(wanted("coremidi:"), Some(None));
-        assert_eq!(wanted("coremidi:IAC Driver Bus 1"), Some(Some("IAC Driver Bus 1")));
-        assert_eq!(wanted("/dev/snd/midiC1D0"), None);
-        assert_eq!(wanted("coremidix"), None);
+    fn both(name: &str) -> [MidiPlug; 2] {
+        [(); 2].map(|_| MidiPlug::Device(name.into()))
     }
+
+    const OWN: [MidiPlug; 2] = [MidiPlug::Own, MidiPlug::Own];
 
     #[test]
     fn a_packet_list_reads_back() {
@@ -451,10 +543,10 @@ mod tests {
     #[test]
     fn bytes_pass_both_ways_and_a_late_device_is_found() {
         let own = format!("IRIS test {}", std::process::id());
-        let Ok(late) = CoreMidi::open_as("IRIS test peer", Some(&own)) else { return };     // no MIDI server
+        let Ok(late) = CoreMidi::open_as("IRIS test peer", &both(&own)) else { return };     // no MIDI server
         assert!(late.describe().contains("not there"), "{}", late.describe());
         late.send_byte(0xf8);
-        let ports = CoreMidi::open_as(&own, None).unwrap();
+        let ports = CoreMidi::open_as(&own, &OWN).unwrap();
         let end = Instant::now() + Duration::from_secs(5);
         while late.describe().contains("not there") && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
@@ -477,9 +569,37 @@ mod tests {
         assert!(late.describe().contains("not there"), "{}", late.describe());
     }
 
+    /// One side changes and the other goes on: its virtual port stays the one that programs have open.
+    #[test]
+    fn a_side_changes_while_the_other_goes_on() {
+        let own = format!("IRIS side {}", std::process::id());
+        let Ok(ports) = CoreMidi::open_as(&own, &OWN) else { return };
+        let peer = CoreMidi::open_as("IRIS side peer", &both(&own)).unwrap();
+        assert!(!peer.describe().contains("not there"), "{}", peer.describe());
+        let jacks = || *ports.shared.jacks.lock();
+        let before = jacks();
+        ports.plug(&[MidiPlug::Own, MidiPlug::Off]).unwrap();
+        assert_eq!(jacks(), [before[0], Jack::default()]);
+        ports.send_byte(0xfa);
+        peer.send_byte(0xf8);
+        assert_eq!(read_n(&ports, 1), [0xf8], "MIDI In goes on");
+        ports.plug(&OWN).unwrap();
+        let (end, hears) = (Instant::now() + Duration::from_secs(5), || peer.shared.jacks.lock()[MidiSide::In as usize].at);
+        while hears() != jacks()[MidiSide::Out as usize].at && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        ports.send_byte(0xfc);
+        assert_eq!(read_n(&peer, 1), [0xfc], "and nothing was sent while MIDI Out was off");
+        peer.plug(&[MidiPlug::Off, MidiPlug::Off]).unwrap();
+        ports.send_byte(0xfa);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(peer.recv_byte().is_err(), "a device taken off is not heard");
+    }
+
     #[test]
     fn a_byte_waits_for_its_time() {
-        let Ok(m) = CoreMidi::open_as("IRIS test clock", Some("no such device")) else { return };
+        let Ok(m) = CoreMidi::open_as("IRIS test clock", &both("no such device")) else { return };
         let later = now() + (1 << 40);
         m.shared.take(later, &[0xf8]);
         m.shared.take(0, &[0x90, 60, 100]);
@@ -495,11 +615,11 @@ mod tests {
     #[test]
     fn a_message_wakes_the_uart_and_an_early_one_does_at_its_time() {
         let own = format!("IRIS wake {}", std::process::id());
-        let Ok(m) = CoreMidi::open_as(&own, None) else { return };
+        let Ok(m) = CoreMidi::open_as(&own, &OWN) else { return };
         let timers = Arc::new(TimerManager::new());
         m.bind_timers(&timers);
         let m = Arc::new(m);
-        let peer = CoreMidi::open_as("IRIS wake peer", Some(&own)).unwrap();
+        let peer = CoreMidi::open_as("IRIS wake peer", &both(&own)).unwrap();
         let (tx, rx) = mpsc::channel();
         let line = m.clone();
         let _pump = host_io().add(move || line.recv_byte().is_ok_and(|b| tx.send((b, now())).is_ok()));

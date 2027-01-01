@@ -517,6 +517,7 @@ Mac App Store and sandbox constraints.
 | [drive-the-appkit-shell-with-the-screen-locked.md](macos/drive-the-appkit-shell-with-the-screen-locked.md) | howto | Script steps, scripted prompt answers and window captures for the AppKit shell; what stalls a script |
 | [winit-030-window-handle-main-thread-only.md](macos/winit-030-window-handle-main-thread-only.md) | rule | winit 0.30 macOS: window_handle() only works on the main thread |
 | [uikit-refuses-to-present-on-a-moving-sheet.md](macos/uikit-refuses-to-present-on-a-moving-sheet.md) | rule | iPad: UIKit drops a sheet presented on one still sliding in or out, and the shell then thought it open; `ui::present` waits, `ui::dismiss` withdraws a waiting one |
+| [one-serial-port-is-for-midi.md](macos/one-serial-port-is-for-midi.md) | design | One serial port is for MIDI, the others stay with the network; In and Out are chosen apart, because few Mac MIDI names are both and a bus echoes |
 | [coremidi-needs-a-run-loop-thread.md](macos/coremidi-needs-a-run-loop-thread.md) | rule | CoreMIDI finds devices that come later only if the process's first client was made on a thread with a run loop |
 | [frame-length-waits-end-late.md](macos/frame-length-waits-end-late.md) | rule | On macOS a timed park of a frame ends about 3.6 ms late, so the refresh ran at 52 Hz; beside busy programs the timer thread came up to 10 ms late, and the sound broke up. A thread that keeps a schedule calls `thread_affinity::keep_time` (time-constraint policy; a QoS class does not help) |
 | [a-yield-gives-the-priority-away.md](macos/a-yield-gives-the-priority-away.md) | rule | macOS's `sched_yield` drops a thread to priority 0 for up to 10 ms, in every contended lock too; what the picture or a deadline waits for parks, naps or spins instead |
@@ -625,6 +626,7 @@ Test harnesses: cpu-tests and bench, JIT equivalence tests, CI flakiness, disk h
 | [sgi-volume-directory-layout-verified-on-real-media.md](testing/sgi-volume-directory-layout-verified-on-real-media.md) | rule | SGI volume directory: layout verified against real media |
 | [silent-app-quit-debug.md](testing/silent-app-quit-debug.md) | howto | Silent IRIX app quit — debug capture checklist |
 | [one-syphon-name-per-test-machine.md](testing/one-syphon-name-per-test-machine.md) | rule | Two machines of one build publish the same Syphon name: a frame counter watches the wrong one. A hard link per machine gives each its own |
+| [one-test-program-at-a-time-has-port-8880.md](testing/one-test-program-at-a-time-has-port-8880.md) | rule | iris's and iris-gui-core's test programs both take 127.0.0.1:8880: build both at once, run one after the other |
 
 ## irix/
 

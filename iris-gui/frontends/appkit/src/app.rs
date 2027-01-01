@@ -221,7 +221,8 @@ fn start(mtm: MainThreadMarker) {
     // "type:TEXT" fills the browser's editor (\n for a newline), "at:X,Y[,B]"
     // puts the pointer on a guest pixel in Follow mode,
     // "split:W" moves the sidebar's divider to W points,
-    // "dump:devices" prints the Devices menu, "dump:display" the display's
+    // "dump:devices" prints the Devices menu, "dump:menu:ID" the menu of the
+    // toolbar button ID as a click would fill it, "dump:display" the display's
     // heads and where each is drawn, "dump:controls" every visible window's
     // controls by id with their values, "dump:browser" the browser's
     // folder, "drop:PATH" drops a host file on it. IRIS_APPKIT_ANSWERS (see
@@ -329,6 +330,8 @@ pub fn script_step() {
         with(|s| eprintln!("{}", s.win.display.describe()));
     } else if step == "dump:controls" {
         crate::ui::dump_controls(mtm());
+    } else if let Some(id) = step.strip_prefix("dump:menu:") {
+        with(|s| s.win.dump_toolbar_menu(id));
     } else if step == "dump:devices" {
         crate::menu::dump_devices(mtm());
     } else if let Some(w) = step.strip_prefix("split:").and_then(|w| w.parse::<f64>().ok()) {

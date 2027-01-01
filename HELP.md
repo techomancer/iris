@@ -677,8 +677,16 @@ MIDI bytes as they are, so a USB MIDI cable or a USB keyboard becomes the
 guest's MIDI in and out. A host serial port with a MIDI interface on it
 (`/dev/ttyUSB0`) works too, set up as `hostserial` does.
 
-On macOS `path` names a CoreMIDI device or bus, as Audio MIDI Setup and music
-programs show it, or `coremidi` alone for ports of the machine's own:
+On macOS one serial port is for MIDI, and the others keep their network
+connections: the port with the `midi_raw` entry, else the machine's last one
+with no entry (`serial2` on most machines). The app's MIDI button puts a
+device on it while the machine runs, one for what the guest hears (Input) and
+one for what it plays (Output), and keeps the choice; with both not connected
+the port takes network connections too. For a machine that is off, the MIDI
+page of its settings has the same two. The monitor's `midi-port` does it until
+the machine stops. In the file, `path` names a CoreMIDI device or bus, as
+Audio MIDI Setup and music programs show it, or `coremidi` alone (IRIS Virtual
+Port in the app) for ports of the machine's own:
 
 ```toml
 [[devices]]
@@ -686,12 +694,15 @@ type = "midi_raw"
 at = "serial2"                          # IRIX's /dev/ttyd2 on most machines
 path = "coremidi"                       # ports named IRIS, in every program's MIDI list
 # path = "coremidi:IAC Driver Bus 1"    # or a device or bus that is there
+# output = "coremidi:My Synth"          # MIDI Out goes here instead, or "off"
 ```
 
 With `coremidi`, choose IRIS as a MIDI output in the Mac program to play into
 the guest, and as an input to hear from it. Clock, notes, controllers and
 SysEx pass both ways. A named device may be switched on or plugged in after
-the machine starts, and is found again when it comes back.
+the machine starts, and is found again when it comes back. A bus gives back
+what is played into it, so put only one of the two sides on it, or a program
+that passes MIDI through makes a loop.
 
 In the guest, start MIDI on the port as on the real machine, from the
 System Manager's serial device panel or with `startmidi`; a plain RS-232

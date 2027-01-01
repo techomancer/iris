@@ -1071,6 +1071,8 @@ impl Device for SystemController {
             ("machine-status".to_string(), "machine-status [json] — Guest state (idle/starting/running/halted) and monitor readiness".to_string()),
             ("audio-output".to_string(),  "audio-output [aes | adat] [off | default | DEVICE [@N]] — List where the digital sound outputs play, or move one there while the guest runs; @N is the device's first channel".to_string()),
             ("audio-source".to_string(),  "audio-source [next | N | off | default | DEVICE] — List what the sound input can record, or turn it to one while the guest runs".to_string()),
+            #[cfg(target_os = "macos")]
+            ("midi-port".to_string(),     "midi-port [in | out] [off | N | DEVICE] — List what is on the MIDI In and MIDI Out of the serial port for MIDI, or put a device on one while the guest runs".to_string()),
             ("reset".to_string(),         "Reset all hardware to power-on state".to_string()),
             ("save".to_string(),          "save <name> — Save snapshot to saves/<name>/".to_string()),
             ("load".to_string(),          "load <name> — Load snapshot from saves/<name>/".to_string()),
@@ -1084,6 +1086,8 @@ impl Device for SystemController {
         match cmd {
             "audio-output" => crate::audio_output::command(args, &mut *writer),
             "audio-source" => crate::audio_input::command(args, &mut *writer),
+            #[cfg(target_os = "macos")]
+            "midi-port" => crate::dev::serial_dev::midi_port::command(args, &mut *writer),
             "machine-stop" => {
                 let ack = self.with_machine(|m| Ok(m.stop_guest()))?;
                 let _ = writeln!(writer, "machine-stop: {}", ack.text());

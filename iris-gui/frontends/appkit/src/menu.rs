@@ -396,21 +396,24 @@ pub fn dump_devices(mtm: MainThreadMarker) {
     if let Some(groups) = crate::app::disk_menu() {
         fill_devices(mtm, &menu, &groups);
     }
-    fn walk(menu: &NSMenu, depth: usize) {
-        for it in menu.itemArray().iter() {
-            if it.isSeparatorItem() {
-                eprintln!("{}---", "  ".repeat(depth));
-                continue;
-            }
-            let id = it.identifier().map(|i| i.to_string()).unwrap_or_default();
-            let on = id.is_empty() || crate::app::enabled(&id);
-            eprintln!("{}{} [{}]{}", "  ".repeat(depth), it.title(), id, if on { "" } else { " (disabled)" });
-            if let Some(sub) = it.submenu() {
-                walk(&sub, depth + 1);
-            }
+    dump(&menu, 0);
+}
+
+/// Print `menu`'s items and its submenus', `*` at a checked one.
+pub fn dump(menu: &NSMenu, depth: usize) {
+    for it in menu.itemArray().iter() {
+        if it.isSeparatorItem() {
+            eprintln!("{}---", "  ".repeat(depth));
+            continue;
+        }
+        let id = it.identifier().map(|i| i.to_string()).unwrap_or_default();
+        let on = id.is_empty() || crate::app::enabled(&id);
+        let mark = if it.state() == objc2_app_kit::NSControlStateValueOff { "" } else { "* " };
+        eprintln!("{}{mark}{} [{}]{}", "  ".repeat(depth), it.title(), id, if on { "" } else { " (disabled)" });
+        if let Some(sub) = it.submenu() {
+            dump(&sub, depth + 1);
         }
     }
-    walk(&menu, 0);
 }
 
 /// The toolbar's Discs menu: each CD-ROM's entries (insert, change, eject,

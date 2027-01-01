@@ -10,7 +10,9 @@ can drive it and see it without the screen unlocked.
   (`i:N`, `b:0/1`, `t:TEXT`, `n:NUM`, as the control would report),
   `open:N`/`pick:N,M` (browser rows), `drop:PATH`, `type:TEXT` (the browser's
   editor, `\n` for a newline), `at:X,Y[,BUTTONS]` (Follow mode's pointer on a
-  guest pixel), `dump:browser`, `dump:devices`, `hover:library|panel-out|status|status-out`
+  guest pixel), `dump:browser`, `dump:devices`,
+  `dump:menu:ID` (a toolbar button's menu, filled as a click would, `*` at
+  what is checked; for the pop-ups a script cannot open), `hover:library|panel-out|status|status-out`
   (the pointer over a hover zone: the hidden library's edge, leaving its
   floating panel, full screen's bottom edge, leaving its status bar),
   `split:W` (the sidebar's divider to W points; prints the width it settles at),

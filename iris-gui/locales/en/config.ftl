@@ -350,6 +350,13 @@ config-vino-test = Test camera…
 config-vino-test-subtitle =
 config-vino-permission-subtitle =
 
+## MIDI (macOS)
+
+config-midi-in = MIDI In
+config-midi-out = MIDI Out
+# $port is the serial port's number on the machine's case.
+config-midi-help = On serial port { $port }, where IRIX's startmidi makes a MIDI interface of it. The other serial ports keep their network connections.
+
 ## Build features
 
 config-build = Build features
