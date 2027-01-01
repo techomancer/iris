@@ -106,6 +106,7 @@ pub mod field {
     pub const CPU_CORE: &str = "settings.performance.cpu-core";
     pub const REX3_CORE: &str = "settings.performance.rex3-core";
     pub const REFRESH_CORE: &str = "settings.performance.refresh-core";
+    pub const FULL_SPEED_HIDDEN: &str = "settings.performance.full-speed-hidden";
     pub const JIT_THREADS_AUTO: &str = "settings.performance.jit-threads-auto";
     pub const JIT_THREADS: &str = "settings.performance.jit-threads";
     pub const JIT_INTRUN: &str = "settings.performance.jit-intrun";
@@ -452,7 +453,7 @@ pub fn action_for(id: &str, value: Value, disk_keys: &[u8], forwards: &[ForwardR
         field::PROFILE, field::CPU, field::CPUS, field::NODES, field::PROM, field::BUILTIN_PROM, field::NVRAM, field::NVEEPROM,
         field::BANKS, field::MEMORY, field::BOARD, field::HEADS, field::RESOLUTION, field::GPU_RASTER, field::DISKS, field::NET_MODE, field::NAT_SUBNET,
         field::PCAP_INTERFACE, field::FORWARDS, field::TOML, field::VINO_SOURCE, field::VINO_STANDARD,
-        field::VINO_CAMERA, field::VINO_SYPHON, field::AFFINITY, field::CPU_CORE, field::REX3_CORE, field::REFRESH_CORE,
+        field::VINO_CAMERA, field::VINO_SYPHON, field::AFFINITY, field::CPU_CORE, field::REX3_CORE, field::REFRESH_CORE, field::FULL_SPEED_HIDDEN,
         field::JIT_THREADS_AUTO, field::JIT_THREADS, field::JIT_INTRUN, field::JIT_CACHE, field::JIT_CACHE_DIR, field::VNC_LISTEN,
         field::VNC_FPS, field::VNC_PASSWORD, field::NFS_ENABLE, field::NFS_DIR, field::NFS_VERSION, field::NFS_PCAP_IP,
         field::RTC_AT, field::RTC_RESET, field::TFTP_DIR, field::RSH_DIR,
@@ -992,6 +993,15 @@ impl SettingsController {
             core(field::REX3_CORE, t!("config-perf-rex3-core"), cfg.perf.rex3_core, 1),
             core(field::REFRESH_CORE, t!("config-perf-refresh-core"), cfg.perf.refresh_core, 2),
         ];
+        if cfg!(target_os = "macos") {
+            f.push(Field {
+                id: field::FULL_SPEED_HIDDEN,
+                label: t!("config-perf-full-speed-hidden"),
+                help: Some(t!("config-perf-full-speed-hidden-tip")),
+                kind: FieldKind::Toggle(cfg.perf.full_speed_hidden),
+                enabled: at_power_on(),
+            });
+        }
         if iris::build_features::JITV2 {
             let auto = !cfg.jitv2_threads_set;
             f.push(Field {
@@ -1581,6 +1591,7 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
         (field::CPU_CORE, Value::Number(n)) => set_num(&mut cfg.perf.cpu_core, Some(n.round().clamp(0.0, host_cores() as f64 - 1.0) as u32)),
         (field::REX3_CORE, Value::Number(n)) => set_num(&mut cfg.perf.rex3_core, Some(n.round().clamp(0.0, host_cores() as f64 - 1.0) as u32)),
         (field::REFRESH_CORE, Value::Number(n)) => set_num(&mut cfg.perf.refresh_core, Some(n.round().clamp(0.0, host_cores() as f64 - 1.0) as u32)),
+        (field::FULL_SPEED_HIDDEN, Value::Bool(b)) => set_num(&mut cfg.perf.full_speed_hidden, b),
         (field::JIT_THREADS_AUTO, Value::Bool(auto)) => {
             if cfg.jitv2_threads_set == !auto {
                 return false;
@@ -1871,6 +1882,10 @@ mod tests {
         assert!(set(&mut c, &mut cfg, field::AFFINITY, Value::Bool(true)));
         assert!(set(&mut c, &mut cfg, field::REX3_CORE, Value::Number(3.0)));
         assert_eq!(cfg.perf.rex3_core, Some(3));
+        assert!(!cfg.perf.full_speed_hidden, "off by default");
+        assert!(set(&mut c, &mut cfg, field::FULL_SPEED_HIDDEN, Value::Bool(true)));
+        assert!(cfg.perf.full_speed_hidden);
+        assert_eq!(c.sections(&cfg, false).iter().flat_map(|s| &s.fields).any(|f| f.id == field::FULL_SPEED_HIDDEN), cfg!(target_os = "macos"));
         assert!(set(&mut c, &mut cfg, field::VNC_LISTEN, Value::Text(" 5901 ".into())));
         assert_eq!(cfg.vnc.listen.as_deref(), Some("5901"));
         assert!(!set(&mut c, &mut cfg, field::VNC_LISTEN, Value::Text("5901".into())), "no change");

@@ -289,6 +289,7 @@ bind       = "localhost"
 #cpu_core        = 2
 #rex3_core       = 3
 #refresh_core    = 4
+#full_speed_hidden = true   # macOS: keep full speed while the window is covered (uses more power)
 
 # jitv2 (--features jitv2): compile-pool threads (same as --jitv2-threads;
 # unset, one per guest CPU, at most 4),

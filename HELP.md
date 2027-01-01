@@ -1135,6 +1135,7 @@ thread_affinity = false     # pin threads to cores
 # cpu_core = 2
 # rex3_core = 3
 # refresh_core = 4
+# full_speed_hidden = true  # macOS: no App Nap while the window is covered; warmer, more battery
 
 [jitv2]
 # threads = 1               # compile-pool threads, --features jitv2 (unset: 4 on a host with more than 5 CPUs, else one per guest CPU, capped by the host)

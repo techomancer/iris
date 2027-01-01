@@ -58,6 +58,7 @@ fn main() {
     // `std::env::set_var` cannot change a run halfway.
     cfg.debug.apply_env();
     cfg.jitv2.apply_env();
+    cfg.perf.apply();
     iris_env::init();
 
     // Before the machine exists, so what it logs while it is built is seen.

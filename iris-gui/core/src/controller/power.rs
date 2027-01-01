@@ -481,6 +481,7 @@ impl AppController {
             fx.push(Effect::Toast(e));
         }
         cfg.jitv2.apply_env();
+        cfg.perf.apply();
         // An automatic `[jitv2] threads` follows the CPU count chosen since.
         cfg.settle_jitv2_threads();
         // Seed the Indy/Indigo2 battery files and give the NVRAM (and the
