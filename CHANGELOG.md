@@ -89,7 +89,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - O2: the Analog A/V board (`type = "av1"`, `at = "av"`), with the same capture in IRIX and the same limits.
 - `camera` devices take `fit = "letterbox"` to keep a 16:9 camera's shape.
 - O2, Octane and Indy: the video input's source can be changed while the machine runs, from the Mac app's toolbar or the monitor (`video-source`).
-- Programs written for IRIS can take the video input's picture in whole frames of up to 2048x2048 (host call 3001), beyond what the video boards give, and publish their own through Syphon.
+- Programs written for IRIS can take the video input's picture in whole frames of up to 2048x2048 (host call 3001), beyond what the video boards give, and publish their own through Syphon (macOS).
 - On the Indy, camera detection follows the digital input connection. IRIX capture clients can share one IndyCam field and record at multiple frame sizes.
 - Octane: SGI's DIVO board (`type = "divo"`), digital video in and out. IRIX's own `divo_vidtomem` and `divo_memtovid` work with it; `tools/irix/divo/setup.sh` prepares IRIX.
 

@@ -6,7 +6,9 @@
 //!
 //! The source is the machine's first `camera` entry. The first [`GRAB`] opens
 //! it, and it closes when none has come for a while, as a board's does with its
-//! capture. The board may use the same source meanwhile. One open camera gives
+//! capture. The board may use the same source meanwhile on macOS; Linux and
+//! Windows usually refuse a second open of a camera the board already has, and
+//! then grabs fail with EIO until the board lets it go. One open camera gives
 //! every size that is asked for. Its mode goes by the size, so a larger one
 //! opens it again, but not before it has run for two seconds.
 //!
@@ -15,7 +17,7 @@
 //! | [`VERSION`] | | 2 |
 //! | [`GRAB`] | width, height | the newest frame's number: the same again if there is no newer, 0 before the first |
 //! | [`ROWS`] | the frame's number, first row, rows, address | the rows copied: R, G, B, A bytes, the top row first |
-//! | [`PUT`] | width, height, first row, rows, address | the rows taken into the next picture out: R, G, B, A bytes, the bottom row first, as OpenGL reads them |
+//! | [`PUT`] | width, height, first row, rows, address | the rows taken into the next picture out: R, G, B, A bytes, the bottom row first, as OpenGL reads them; ENODEV without Syphon |
 //! | [`SHOW`] | width, height, address and length of a name | 0: that picture is published as the Syphon server of that name. With width 0 the server goes, or every one if there is no name; ENODEV without Syphon |
 //!
 //! The picture out needs no window on the guest's screen, so nothing covers
@@ -284,7 +286,6 @@ impl HostVideo {
         let g = self.grabs.last_mut().expect("just put there");
         let mut slot = self.slots.source.lock();
         let Some(o) = slot.as_mut() else { return Ok(g.number) };
-        o.asked = now;
         let had = (g.number != 0).then_some(g.from);
         let fresh = |n: u64| had != Some((self.opened, n));
         let black = |g: &mut Grabbed| {
@@ -314,6 +315,9 @@ impl HostVideo {
             Source::Black => fresh(0).then(|| black(g)),
             Source::Failed => return Err(EIO),
         };
+        // Only a source that works is kept open by asking: one that failed
+        // closes after `IDLE`, and the next grab tries again.
+        o.asked = now;
         if let Some(n) = new {
             // A program keeps it in a signed int; 0 means none.
             self.given = self.given % 0x7fff_ffff + 1;
@@ -382,6 +386,10 @@ impl HostVideo {
     }
 
     fn put(&mut self, mem: &mut dyn GuestMemory, args: &[u64; 8]) -> Reply {
+        // Without Syphon no picture goes out, so the rows are not read.
+        if !Picture::POSSIBLE && !cfg!(test) {
+            return Reply::Err(ENODEV);
+        }
         let (w, h, first, rows, addr) = (args[1], args[2], args[3], args[4], args[5]);
         if !size_ok(w, h) || first >= h || rows > h - first {
             return Reply::Err(EINVAL);
