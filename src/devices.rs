@@ -205,7 +205,7 @@ pub const DEVICE_TYPES: &[DeviceTypeSpec] = &[
     DeviceTypeSpec { name: "serial", family: DeviceFamily::Serial, keys: &["backend"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "hostserial", family: DeviceFamily::Serial, keys: &["path"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "midi_synth", family: DeviceFamily::Serial, keys: &["path", "gain", "backend"], parse: serial_device, slots: None },
-    DeviceTypeSpec { name: "midi_raw", family: DeviceFamily::Serial, keys: &["path"], parse: serial_device, slots: None },
+    DeviceTypeSpec { name: "midi_raw", family: DeviceFamily::Serial, keys: &["path", "output"], parse: serial_device, slots: None },
     DeviceTypeSpec { name: "spaceball", family: DeviceFamily::Serial, keys: &["path", "gain", "axes", "buttons"], parse: serial_device, slots: None },
 ];
 

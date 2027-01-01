@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 
 use crate::cpu::parts::{self, Part};
+use crate::dev::serial_dev::{MidiPlug, SerialDeviceConfig};
 use crate::devices::{BoardConfig, ConfiguredDevice, DeviceModel};
 use crate::topology::{scsi_target, DevicePlacement};
 
@@ -3977,6 +3978,25 @@ impl MachineConfig {
             (entry.input, entry.input_first) = (Some(source.into()), first);
         }
         self.set_port_device(&at, Some(DeviceModel::Audio(entry)));
+    }
+
+    /// The machine's one serial port for MIDI, and what is on its MIDI In and MIDI Out: the port with a CoreMIDI
+    /// `midi_raw`, else the last one that is neither the console nor has an entry. The others keep their listeners.
+    pub fn midi_port(&self) -> Option<(u8, [MidiPlug; 2])> {
+        let (p, console) = (DevicePlacement::lenient(self, &self.devices), crate::dev::serial_dev::console(self).ok().flatten());
+        let ports = crate::dev::serial_dev::ports(self.machine.profile).iter().map(|s| s.0).filter(|n| Some(*n) != console);
+        let entry = |n: u8| p.port(&format!("serial{n}")).filter(|(_, d)| !d.default).map(|(_, d)| &d.device);
+        let midi = ports.clone().find_map(|n| match entry(n)? {
+            DeviceModel::Serial(d) => Some((n, d.midi_plugs()?)),
+            _ => None,
+        });
+        midi.or_else(|| ports.filter(|n| entry(*n).is_none()).last().map(|n| (n, [MidiPlug::Off, MidiPlug::Off])))
+    }
+
+    /// Put `plugs` on serial port `n`'s MIDI In and MIDI Out. With both off the port is what it is with no entry.
+    pub fn set_midi(&mut self, n: u8, plugs: [MidiPlug; 2]) {
+        let device = (plugs != [MidiPlug::Off, MidiPlug::Off]).then(|| DeviceModel::Serial(SerialDeviceConfig::midi_raw(plugs)));
+        self.set_port_device(&format!("serial{n}"), device);
     }
 
     /// [`Self::audio_output`], the default where there is no sound port.

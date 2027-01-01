@@ -15,6 +15,8 @@ pub mod hid6dof;
 pub mod host_tty;
 pub mod magellan;
 pub mod midi;
+#[cfg(target_os = "macos")]
+pub mod midi_port;
 pub mod spnav;
 
 use std::sync::Arc;
@@ -65,6 +67,49 @@ impl SerialKind {
     }
 }
 
+/// A MIDI port's two sockets, as the guest sees them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MidiSide {
+    In,
+    Out,
+}
+
+/// What a `midi_raw` has on its MIDI In or its MIDI Out through CoreMIDI, as its `path` and `output` say it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MidiPlug {
+    /// `off`
+    Off,
+    /// `coremidi`: a port of IRIS's own, which other programs play to or hear.
+    Own,
+    /// `coremidi:NAME`: the device, bus or other program's port of that name, now or when it comes.
+    Device(String),
+}
+
+impl MidiPlug {
+    /// None for a path that is not CoreMIDI's.
+    pub fn parse(text: &str) -> Option<MidiPlug> {
+        if text == "off" {
+            return Some(MidiPlug::Off);
+        }
+        let rest = text.strip_prefix("coremidi")?;
+        match rest.strip_prefix(':').map(str::trim) {
+            Some("") => Some(MidiPlug::Own),
+            Some(name) => Some(MidiPlug::Device(name.into())),
+            None => rest.is_empty().then_some(MidiPlug::Own),
+        }
+    }
+}
+
+impl std::fmt::Display for MidiPlug {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MidiPlug::Off => f.write_str("off"),
+            MidiPlug::Own => f.write_str("coremidi"),
+            MidiPlug::Device(name) => write!(f, "coremidi:{name}"),
+        }
+    }
+}
+
 /// A serial device's options. `path` is the host end: the serial port for
 /// `hostserial`, the SoundFont for `midi_synth`, the MIDI port for `midi_raw`,
 /// and for `spaceball` the host 6DOF device (empty for the first one found,
@@ -76,6 +121,9 @@ pub struct SerialDeviceConfig {
     pub kind: SerialKind,
     #[serde(default)]
     pub path: String,
+    /// `midi_raw` on macOS: where MIDI Out goes, if not to `path` as well: as `path`, or `off`. `path` can be `off` too then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
     /// `serial`: the host ends, one string or a list: `tcp:PORT`, `unix:PATH` or `log:PATH`. None leaves the port unplugged.
     /// `midi_synth`: the host audio it plays to, as an `audio` entry's `backend`; none is the host's default.
     #[serde(default, deserialize_with = "crate::backend::list", skip_serializing_if = "Vec::is_empty")]
@@ -126,6 +174,19 @@ impl SerialDeviceConfig {
         }
     }
 
+    /// What a `midi_raw` has on its MIDI In and its MIDI Out through CoreMIDI; none for another device or a raw port.
+    pub fn midi_plugs(&self) -> Option<[MidiPlug; 2]> {
+        let input = MidiPlug::parse(&self.path).filter(|_| self.kind == SerialKind::MidiRaw)?;
+        let output = self.output.as_deref().map_or(Some(input.clone()), MidiPlug::parse)?;
+        Some([input, output])
+    }
+
+    /// The `midi_raw` entry for `plugs`.
+    pub fn midi_raw([input, output]: [MidiPlug; 2]) -> Self {
+        let out = (output != input).then(|| output.to_string());
+        Self { kind: SerialKind::MidiRaw, path: input.to_string(), output: out, ..Default::default() }
+    }
+
     /// How a `spaceball` makes the host device into the Spaceball.
     pub fn spaceball_mapping(&self) -> Result<magellan::Mapping, String> {
         let mut m = match &self.axes {
@@ -157,10 +218,12 @@ impl SerialDeviceConfig {
         if self.kind == SerialKind::MidiSynth {
             self.synth_output()?;
         }
-        if self.kind == SerialKind::MidiRaw && self.path.starts_with("coremidi") && !cfg!(target_os = "macos") {
-            return Err(format!("{}: CoreMIDI is on macOS only; name a raw MIDI port such as /dev/snd/midiC1D0", self.path));
+        match self.midi_plugs() {
+            Some([MidiPlug::Off, MidiPlug::Off]) => Err("has neither a MIDI In nor a MIDI Out".into()),
+            Some(_) if !cfg!(target_os = "macos") => Err(format!("{}: CoreMIDI is on macOS only; name a raw MIDI port such as /dev/snd/midiC1D0", self.path)),
+            None if self.output.is_some() => Err("output is for CoreMIDI: \"coremidi\", \"coremidi:DEVICE\" or \"off\", and so is path then".into()),
+            _ => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -226,6 +289,10 @@ pub fn console_port(cfg: &MachineConfig) -> Option<u16> {
 /// the default listener. The console also takes `ci`, `log` (`serial_log`, opened here if the caller has none) and `keys`.
 pub fn connect(cfg: &MachineConfig, tag: &str, board: &str, n: u8, ci: Option<&Arc<CiSerialBackend>>, log: Option<&Arc<SerialLog>>, keys: Option<&Arc<ConsoleKeys>>) -> Result<Arc<dyn SerialBackend>, String> {
     let label = format!("{tag} serial{n}");
+    #[cfg(target_os = "macos")]
+    if let Some((_, plugs)) = cfg.midi_port().filter(|p| p.0 == n) {
+        return Ok(crate::dev::serial_map::mapped(board, Some(n), false, cfg, midi_port::MidiPort::open(cfg, &label, n, plugs)?));
+    }
     let console = (console(cfg)? == Some(n)).then(|| Console { ci: ci.filter(|_| cfg.ci), log: log.cloned().or_else(|| open_log(cfg, &label)) });
     let is_console = console.is_some();
     let backend = match placed(cfg).into_iter().find(|p| p.0 == n) {
@@ -277,8 +344,8 @@ pub fn connect_l1_board(cfg: &MachineConfig, tag: &str, chip: [&str; 2], l1: (Op
 fn open(n: u8, d: &SerialDeviceConfig, cfg: &MachineConfig) -> Result<Arc<dyn SerialBackend>, String> {
     let (name, path) = (d.kind.name(), d.path.as_str());
     #[cfg(target_os = "macos")]
-    if let (SerialKind::MidiRaw, Some(device)) = (d.kind, core_midi::wanted(path)) {
-        return core_midi::CoreMidi::open(device)
+    if let Some(plugs) = d.midi_plugs() {
+        return core_midi::CoreMidi::open(&plugs)
             .map(|m| {
                 log::info!("serial{n}: midi_raw, {}", m.describe());
                 Arc::new(m) as Arc<dyn SerialBackend>
@@ -405,11 +472,53 @@ mod tests {
         assert!(cfg(indy, raw_gain).unwrap_err().contains("no key gain"));
         let core = cfg(indy, "[[devices]]\ntype = \"midi_raw\"\nat = \"serial2\"\npath = \"coremidi:IAC Driver Bus 1\"\n");
         assert_eq!(core.is_ok(), cfg!(target_os = "macos"), "CoreMIDI is macOS's");
+        let raw = |ends: &str| cfg(indy, &format!("[[devices]]\ntype = \"midi_raw\"\nat = \"serial2\"\n{ends}\n"));
+        assert!(raw("path = \"off\"").unwrap_err().contains("neither"));
+        assert!(raw("path = \"/dev/midi3\"\noutput = \"off\"").unwrap_err().contains("CoreMIDI"));
+        assert_eq!(raw("path = \"off\"\noutput = \"coremidi:Keys\"").is_ok(), cfg!(target_os = "macos"));
         let out = |b: &str| cfg(indy, &format!("{synth}backend = {b}\n")).map(|c| placed(&c)[0].1.synth_output());
         assert_eq!(out("\"null\"").unwrap().unwrap().host, crate::config::AudioHost::Null);
         assert_eq!(out("\"file:m.wav\"").unwrap().unwrap().file.as_deref(), Some(std::path::Path::new("m.wav")));
         assert!(out("\"tape\"").unwrap_err().contains("backend"));
         assert!(out("[\"null\", \"default\"]").unwrap_err().contains("one backend"));
+    }
+
+    #[test]
+    fn a_path_names_what_is_on_a_side() {
+        let device = |n: &str| Some(MidiPlug::Device(n.into()));
+        for (text, plug) in [
+            ("off", Some(MidiPlug::Off)), ("coremidi", Some(MidiPlug::Own)), ("coremidi:", Some(MidiPlug::Own)),
+            ("coremidi:IAC Driver Bus 1", device("IAC Driver Bus 1")), ("/dev/snd/midiC1D0", None), ("coremidix", None),
+        ] {
+            assert_eq!(MidiPlug::parse(text), plug, "{text}");
+        }
+        assert_eq!(MidiPlug::parse(&device("A: B").unwrap().to_string()), device("A: B"));
+    }
+
+    /// Each side is written and read back, and with neither the port has no entry. The console and a port with another
+    /// device are left alone, and the ports before the last to the network.
+    #[test]
+    fn midi_goes_on_a_free_port_and_comes_off() {
+        let mut c = MachineConfig::default();
+        c.machine.profile = MachineProfile::OctaneIp30;
+        let (off, keys, disks) = ([MidiPlug::Off, MidiPlug::Off], MidiPlug::Device("Keys".into()), c.devices.len());
+        assert_eq!(c.midi_port(), Some((2, off.clone())));
+        for plugs in [[keys.clone(), MidiPlug::Off], [MidiPlug::Off, MidiPlug::Own], [keys.clone(), keys.clone()], [MidiPlug::Own, keys]] {
+            c.set_midi(2, plugs.clone());
+            assert_eq!(c.midi_port(), Some((2, plugs)));
+            assert_eq!(c.devices.len(), disks + 1);
+        }
+        c.set_midi(2, off.clone());
+        assert_eq!(c.devices.len(), disks);
+        c.devices.push(crate::devices::ConfiguredDevice::from_arg("serial@serial2,backend=tcp:0").unwrap());
+        assert_eq!(c.midi_port(), None);
+        c.machine.console = Some("serial2".into());
+        assert_eq!(c.midi_port(), Some((1, off.clone())));
+        let mut onyx2 = MachineConfig::default();
+        onyx2.machine.profile = MachineProfile::Onyx2Ip27;
+        assert_eq!(onyx2.midi_port(), Some((4, off)));
+        onyx2.set_midi(2, [MidiPlug::Own, MidiPlug::Own]);
+        assert_eq!(onyx2.midi_port().unwrap().0, 2, "where the file has it");
     }
 
     /// `spaceball` needs no path (the first host 6DOF device), and checks its axes and buttons.

@@ -333,6 +333,11 @@ section 1:
   written out in full, because host APIs do not accept running status.
 - Discard stray data bytes and the undefined `F4`, `F5`, `F9`, `FD`.
 
+IRIX's own MIDI library does not use running status. On an Octane with IRIX
+6.5.30, every message had its status byte, whether sent alone, several in one
+call or ahead of time. A program that writes to the serial port itself may still
+use it.
+
 Long SysEx needs a size limit, so that a guest that never sends `F7` cannot
 grow the buffer without bound. Some host APIs also limit the size of a single
 SysEx send; splitting is the backend's job, if it needs doing.
@@ -417,8 +422,6 @@ for the implementation.
   Indigo2 connectors? This decides whether any CTS behaviour needs modelling.
 - **Which prescaler and divisor does IRIX choose on the O2** for 31 250, and does
   the O2 use programmed I/O or MACE's serial ring DMA for MIDI?
-- **Running status from the guest:** does IRIX's MIDI output use it? The parser
-  must handle it regardless; knowing helps testing.
 - **How does IRIX react to a byte arriving faster than 31 250 bit/s** if the
   host side ever outruns the pacing? Overrun errors would show which buffer
   sizes are safe.

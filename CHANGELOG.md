@@ -53,6 +53,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS: a picture that another application takes from IRIS through Syphon is now rarely made of two.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
 - macOS: `midi_raw` on a serial port connects the guest to CoreMIDI, as ports named IRIS or to a MIDI device or bus.
+- macOS: the MIDI devices on a serial port can be changed while the machine runs, with the monitor's `midi-port`. A `midi_raw` entry's `output` sends MIDI Out to another device than MIDI In.
 - NAT: a guest with its own subnet still reaches the gateway, and the services on it, after a snapshot is loaded.
 - macOS: `[graphics] syphon = true` works on every machine with a graphics board, the Indigo2, Fuel, Tezro, Onyx2 and Onyx 3000 too, and IMPACT and VPro may keep drawing on the GPU.
 - Indigo2: IRIX 4.0.5 no longer stands still for seconds at a time, once a minute, after a snapshot is loaded.
