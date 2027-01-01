@@ -8862,6 +8862,8 @@ mod tests {
         take(&mut exec, CAUSE_IP7);
         assert_eq!(exec.core.irqs_taken, 0, "a timer tick alone is not counted");
         assert_eq!(exec.core.irq_lines_untold, 0, "nor are the other CPUs told of it");
+        // Only the idle parker tells the other CPUs anything.
+        let told = |lines: u32| if cfg!(feature = "idle-pause") { lines } else { 0 };
         // The next is too early for a clock's, unless the host stalls.
         for _ in 0..50 {
             if exec.core.irq_lines_untold == 0 {
@@ -8869,12 +8871,12 @@ mod tests {
             }
         }
         assert_eq!(exec.core.irqs_taken, 0);
-        assert_eq!(exec.core.irq_lines_untold, CAUSE_IP7, "they are when it is a fast timer's");
+        assert_eq!(exec.core.irq_lines_untold, told(CAUSE_IP7), "they are when it is a fast timer's");
         take(&mut exec, CAUSE_IP2);
         assert_eq!(exec.core.irqs_taken, 1);
         take(&mut exec, CAUSE_IP2 | CAUSE_IP7);
         assert_eq!(exec.core.irqs_taken, 2, "a device line with the tick is counted");
-        assert_eq!(exec.core.irq_lines_untold, CAUSE_IP2 | CAUSE_IP7);
+        assert_eq!(exec.core.irq_lines_untold, told(CAUSE_IP2 | CAUSE_IP7));
         // A machine with one CPU has nobody to tell.
         (exec.core.smp, exec.core.irq_lines_untold) = (false, 0);
         take(&mut exec, CAUSE_IP2);
