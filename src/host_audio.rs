@@ -155,16 +155,23 @@ impl Meter {
         }
         let all: Vec<_> = outs.iter().map(|o| o.stats()).collect();
         let Some(st) = all.first() else { return s + "  host output: none\n" };
-        let sum = |f: fn(&iris_audio::Stats) -> u64| all.iter().map(f).sum::<u64>();
-        let ms = |d: Duration| format!("{:.1} ms", d.as_secs_f64() * 1e3);
-        s += &format!(
-            "  host: {} underruns, {} frames skipped, {} dropped, queued {}, delay {}, adjust {:+.3}%\n",
-            sum(|s| s.underruns), sum(|s| s.overruns), sum(|s| s.dropped),
-            ms(all.iter().map(|s| s.queued).max().unwrap_or_default()), st.device_delay.map_or("?".to_string(), ms), st.adjust * 100.0,
-        );
+        s += &format!("  host: {}\n", stream_status(&all));
         let device = outs[0].device().filter(|d| !d.is_empty()).unwrap_or_else(|| "no device yet".into());
         s + &format!("  host output: {device}{}\n", st.device.map_or(String::new(), |d| format!(" at {} Hz, {} channels", d.rate, d.channels)))
     }
+}
+
+/// One host stream in words, with the outputs mixed into it: what it lost,
+/// how much it holds back, and how far behind it the device plays.
+pub fn stream_status(all: &[iris_audio::Stats]) -> String {
+    let sum = |f: fn(&iris_audio::Stats) -> u64| all.iter().map(f).sum::<u64>();
+    let ms = |d: Duration| format!("{:.1} ms", d.as_secs_f64() * 1e3);
+    let (delay, adjust) = all.first().map_or((None, 0.0), |s| (s.device_delay, s.adjust));
+    format!(
+        "{} underruns, {} frames skipped, {} dropped, queued {}, delay {}, adjust {:+.3}%",
+        sum(|s| s.underruns), sum(|s| s.overruns), sum(|s| s.dropped),
+        ms(all.iter().map(|s| s.queued).max().unwrap_or_default()), delay.map_or("?".to_string(), ms), adjust * 100.0,
+    )
 }
 
 /// Known signals and what a test can measure of a played one: the same for

@@ -61,6 +61,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - VPro: with more than two drawing threads (`[graphics] threads`), pictures of many small points, lines or triangles are drawn several times faster on the CPU, and others up to a third faster.
 - Onyx2: the X server no longer loses drawing commands while an OpenGL program runs, which could end the desktop session.
 - The RAD's digital sound, stereo AES3 and 8-channel ADAT, in and out: on the Octane and the Onyx2, and with a `rad` card on the O2, Fuel, Tezro and Origin 3000. On macOS each input and output takes any channels of any device of the host.
+- Monitor: `audio status` says for the RAD's digital outputs too how much sound they hold back and how far behind the host's device plays.
 - Mac app: the toolbar's Audio menu chooses the device and channels of each digital input and output, and keeps the choice.
 - Onyx2: long triangle strips are drawn whole when back faces are culled; every other triangle was missing.
 - Onyx2: while an OpenGL program runs, a covered window's frame is no longer drawn now and then as black lines over the

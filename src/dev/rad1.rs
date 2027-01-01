@@ -1843,7 +1843,7 @@ impl Device for Rad1 {
         for out in &i.outs {
             if let Some(st) = out.host.lock().as_ref().map(|h| (h.device().unwrap_or_default(), h.stats())) {
                 let (device, first) = (st.0, place_of(out.cfg.lock().as_ref()).1);
-                report += &format!("  {} output: {device} from channel {}, {} underruns, {} dropped\n", out.port, first + 1, st.1.underruns, st.1.dropped);
+                report += &format!("  {} output: {device} from channel {}: {}\n", out.port, first + 1, crate::host_audio::stream_status(&[st.1]));
             }
         }
         Some(report)
