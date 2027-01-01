@@ -27,6 +27,7 @@
 
 use super::*;
 use crossbeam_utils::CachePadded;
+use iris_base::worker_sleep::{WorkerSleep, MAX_WORKERS};
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release, SeqCst}};
 use std::thread::JoinHandle;
@@ -153,43 +154,6 @@ const MAX_RECS: usize = 513 * 513;
 /// The coverage ring: one entry per block of an antialiased line.
 const COV_RING: usize = 1 << 16;
 const MAX_COVS: usize = block::ACC_BLOCKS;
-/// How long an idle worker looks for a bin before it sleeps. Waking a
-/// sleeper costs the raster thread a system call; the guest draws a little
-/// and comes back, over and over, so a worker waits for it a while.
-const IDLE_SPIN: std::time::Duration = std::time::Duration::from_micros(100);
-
-/// The pool's sleep.
-#[derive(Default)]
-struct Waiter {
-    sleepers: AtomicU32,
-    m: std::sync::Mutex<()>,
-    cv: std::sync::Condvar,
-}
-
-impl Waiter {
-    /// Sleep unless `more` (read after the count is up) or exit.
-    fn sleep(&self, more: impl Fn() -> bool, exit: &AtomicBool) {
-        let g = self.m.lock().unwrap();
-        self.sleepers.fetch_add(1, SeqCst);
-        let g = if !more() && !exit.load(SeqCst) { self.cv.wait(g).unwrap() } else { g };
-        self.sleepers.fetch_sub(1, SeqCst);
-        drop(g);
-    }
-
-    /// Wake a sleeper, if any; the caller has just published work with
-    /// SeqCst.
-    fn wake(&self, all: bool) {
-        if self.sleepers.load(SeqCst) != 0 {
-            let _g = self.m.lock().unwrap();
-            if all {
-                self.cv.notify_all();
-            } else {
-                self.cv.notify_one();
-            }
-        }
-    }
-}
-
 pub(super) struct Pool {
     ring: Box<[UnsafeCell<Slot>]>,
     /// Each slot's bins still to run it.
@@ -211,9 +175,7 @@ pub(super) struct Pool {
     log2: u32,
     queue: u64,
     ready: crossbeam_queue::ArrayQueue<u32>,
-    waiter: Waiter,
-    /// Workers looking for a bin, not asleep.
-    spinning: AtomicU32,
+    sleep: WorkerSleep,
     exit: AtomicBool,
     threads: std::sync::Mutex<Vec<JoinHandle<()>>>,
     /// The worker count and bin size, for `re status`.
@@ -233,6 +195,7 @@ impl Pool {
     /// Start `workers` threads, each drawing through its own window from
     /// `ram`, on bins `bin` pixels square (a power of two, 32 to 128).
     pub(super) fn start(ram: &O2Memory, workers: usize, bin: u32) -> Arc<Pool> {
+        let workers = workers.min(MAX_WORKERS);
         let bin = bin.clamp(32, 128).next_power_of_two();
         let (grid_w, grid_h) = ((GRID_W / bin) as usize, (GRID_H / bin) as usize);
         let nbins = grid_w * grid_h;
@@ -253,8 +216,9 @@ impl Pool {
             log2: bin.trailing_zeros(),
             queue,
             ready: crossbeam_queue::ArrayQueue::new(nbins),
-            waiter: Waiter::default(),
-            spinning: AtomicU32::new(workers as u32),
+            // The raster thread runs the bins left once the interface buffer
+            // is empty (`CrimeRe::run`).
+            sleep: WorkerSleep::new(workers, true),
             exit: AtomicBool::new(false),
             threads: std::sync::Mutex::new(Vec::new()),
             workers,
@@ -263,7 +227,7 @@ impl Pool {
         let mut threads = p.threads.lock().unwrap();
         for i in 0..workers {
             let (c, mut mem) = (p.clone(), ram.window());
-            threads.push(std::thread::Builder::new().name(format!("CRIME-RE-{i}")).spawn(move || c.run_worker(&mut mem)).expect("CRIME-RE worker"));
+            threads.push(std::thread::Builder::new().name(format!("CRIME-RE-{i}")).spawn(move || c.run_worker(i, &mut mem)).expect("CRIME-RE worker"));
         }
         drop(threads);
         p
@@ -397,14 +361,18 @@ impl Pool {
         bin.head.store(head + 1, SeqCst);
         if !bin.scheduled.swap(true, SeqCst) {
             self.ready.push(t as u32).expect("a bin on the ready queue once");
-            // A sleeper only when the spinning workers cannot take it all.
-            // A worker going to sleep lowers `spinning` before it looks at
-            // the ready queue a last time, so one of the two sees the other.
-            std::sync::atomic::fence(SeqCst);
-            if self.ready.len() > self.spinning.load(SeqCst) as usize {
-                self.waiter.wake(false);
-            }
+            self.sleep.wake_another(|| self.waiting(bin));
+        } else if head & 3 == 3 && self.sleep.asleep() != 0 {
+            // A queue that grows, every fourth entry.
+            self.sleep.wake_another(|| self.waiting(bin));
         }
+    }
+
+    /// About how many entries wait for a thread: in each ready bin as many as
+    /// in `bin`. Few bins with long queues are as much work as many with
+    /// short ones.
+    fn waiting(&self, bin: &Bin) -> usize {
+        self.ready.len() * (bin.head.load(Relaxed) - bin.tail.load(Relaxed)) as usize
     }
 
     /// Retire the slots every bin has run, in order.
@@ -445,6 +413,7 @@ impl Pool {
     pub(super) fn help(&self, mem: &mut RamWindow) -> bool {
         match self.ready.pop() {
             Some(t) => {
+                self.sleep.wake_another(|| self.waiting(&self.bins[t as usize]));
                 self.run_bin(t, mem);
                 true
             }
@@ -481,7 +450,7 @@ impl Pool {
     pub(super) fn stop(&self, mem: &mut RamWindow) {
         self.drain(mem);
         self.exit.store(true, SeqCst);
-        self.waiter.wake(true);
+        self.sleep.wake_all();
         for t in self.threads.lock().unwrap().drain(..) {
             let _ = t.join();
         }
@@ -489,39 +458,33 @@ impl Pool {
 
     // The workers.
 
-    /// An idle worker looks at the ready queue less and less often (up to
-    /// about a microsecond apart, then yielding between looks): every look
-    /// pulls the queue's lines away from the raster thread, and three
-    /// workers looking without pause made the desktop replay three times
-    /// slower than two.
-    fn run_worker(&self, mem: &mut RamWindow) {
+    /// An idle worker looks at the ready queue less and less often, for some
+    /// microseconds, and then sleeps: every look pulls the queue's lines away
+    /// from the raster thread, and three workers looking without pause made
+    /// the desktop replay three times slower than two.
+    fn run_worker(&self, me: usize, mem: &mut RamWindow) {
+        /// Looks before it sleeps.
+        const LOOKS: u32 = 11;
         iris_base::thread_affinity::favour();
-        let mut idle_since = None;
         let backoff = crossbeam_utils::Backoff::new();
+        let mut looks = 0;
         loop {
             if self.help(mem) {
-                idle_since = None;
                 backoff.reset();
+                looks = 0;
                 continue;
             }
             if self.exit.load(SeqCst) {
                 return;
             }
-            if !backoff.is_completed() {
-                backoff.snooze();
+            if looks < LOOKS {
+                looks += 1;
+                iris_base::sync::snooze(&backoff);
                 continue;
             }
-            let since = *idle_since.get_or_insert_with(std::time::Instant::now);
-            if since.elapsed() < IDLE_SPIN {
-                backoff.snooze();
-                continue;
-            }
-            self.spinning.fetch_sub(1, SeqCst);
-            std::sync::atomic::fence(SeqCst);
-            self.waiter.sleep(|| !self.ready.is_empty(), &self.exit);
-            self.spinning.fetch_add(1, SeqCst);
-            idle_since = None;
+            self.sleep.sleep(me, || !self.ready.is_empty() || self.exit.load(SeqCst));
             backoff.reset();
+            looks = 0;
         }
     }
 

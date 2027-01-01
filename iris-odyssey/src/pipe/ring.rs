@@ -219,7 +219,7 @@ impl QuadRing {
             queue,
             ready: crossbeam_queue::ArrayQueue::new(ntiles),
             shader,
-            sleep: WorkerSleep::new(workers),
+            sleep: WorkerSleep::new(workers, false),
             exit: AtomicBool::new(false),
             held: Mutex::new(VecDeque::new()),
             held_clears: Mutex::new(VecDeque::new()),
