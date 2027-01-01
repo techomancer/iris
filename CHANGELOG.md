@@ -39,6 +39,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS: virtual cameras that give only BGRA pictures work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
 - macOS: a VPro machine keeps its frame rate better beside other busy programs.
 - macOS: every machine's display refreshes at its own rate again; a 60 Hz one ran at about 52 Hz, and double-buffered programs with it.
+- macOS: sound no longer drops out, or falls up to 90 ms behind, while other programs keep the Mac busy (measured on the Octane).
 - macOS: other busy programs slow the emulated machine down far less. With 8 busy threads beside it, an Octane sending live pictures went from 7 to 22 a second.
 - macOS: **Full speed while hidden** (`[perf] full_speed_hidden`) keeps a machine's speed and sound steady while its window is covered. Off by default, since it uses more power.
 - O2: video captured straight into OpenGL buffers (Digital Media pbuffers) is no longer black.

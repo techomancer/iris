@@ -463,7 +463,9 @@ that raises an interrupt, unparks the thread it is waiting on. See
 `clanker/perf/` for what went wrong each time a parking rule was missed.
 
 `hptimer` sleeps to 50 µs short of its next deadline and spins only the rest,
-so a 1 kHz tick costs a few percent of a core, not all of it.
+so a 1 kHz tick costs a few percent of a core, not all of it. On macOS it has the
+real-time policy (`iris_base::thread_affinity::keep_time`), since the sound cards'
+clocks run on it: its sleeps end on time there, and 20 µs are enough.
 
 On macOS a thread that yields may lose its priority for up to 10 ms
 (`iris_base::sync::YIELD_KEEPS_PRIORITY`), and a contended lock yields before it

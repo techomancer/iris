@@ -27,8 +27,11 @@ pub enum TimerReturn {
 /// A park overshoots by the kernel's timer slack plus scheduling latency, so
 /// the margin has to exceed that for the deadline to be met.
 const SPIN_MARGIN: Duration = Duration::from_micros(50);
-/// Waits at or under this are spun outright: a sleep would end after them.
-const SPIN_THRESHOLD: Duration = Duration::from_micros(80);
+/// The same where the host ends the worker's sleeps on time (`keep_time`).
+const SPIN_MARGIN_ON_TIME: Duration = Duration::from_micros(20);
+/// The period the worker names to `keep_time`. Sound cards wake it every
+/// quarter of a millisecond, and hardly work in most of these.
+const SCHEDULE_NS: u64 = 1_000_000;
 
 /// A Timer entry in the manager.
 struct TimerEntry {
@@ -129,12 +132,16 @@ impl TimerManager {
 
         let thread_handle = thread::Builder::new().name("hptimer".into()).spawn(move || {
             crate::thread_affinity::favour();
+            // A sound card's clock runs here: held up for longer than the host's
+            // stream holds, it is heard (clanker/macos/frame-length-waits-end-late.md).
+            let on_time = crate::thread_affinity::keep_time(SCHEDULE_NS);
+            let margin = if on_time { SPIN_MARGIN_ON_TIME } else { SPIN_MARGIN };
             let waiter = Waiter::new();
             {
                 let mut guard = thread_inner.lock();
                 guard.waker = Some(waiter.waker());
             }
-            timer_thread_loop(thread_inner, thread_added, &waiter);
+            timer_thread_loop(thread_inner, thread_added, &waiter, margin);
         }).expect("spawn hptimer thread");
 
         Self {
@@ -228,8 +235,9 @@ impl TimerManager {
 
     fn wake_up(&self) {
         self.new_timer_added.store(true, Ordering::Release);
-        let inner = self.inner.lock();
-        if let Some(w) = &inner.waker {
+        // Not under the lock, which the worker takes as soon as it wakes.
+        let waker = self.inner.lock().waker.clone();
+        if let Some(w) = waker {
             w.wake();
         }
     }
@@ -416,7 +424,9 @@ impl Drop for TimerInner {
 }
 
 /// The core loop tracking timeouts precisely.
-fn timer_thread_loop(inner: Arc<Mutex<TimerManagerInner>>, new_timer_added: Arc<AtomicBool>, waiter: &Waiter) {
+fn timer_thread_loop(inner: Arc<Mutex<TimerManagerInner>>, new_timer_added: Arc<AtomicBool>, waiter: &Waiter, margin: Duration) {
+    // Waits at or under this are spun outright: a sleep would end after them.
+    let spun = margin * 8 / 5;
     loop {
         let now = Instant::now();
         let mut next_wakeup = None;
@@ -544,7 +554,7 @@ fn timer_thread_loop(inner: Arc<Mutex<TimerManagerInner>>, new_timer_added: Arc<
                 // a grid (Windows, 0.5 ms) may shorten the sleep to the grid
                 // point before the deadline and leave the rest to the spin
                 // (`Waiter::plan`), or ask for a spin outright.
-                let request = if delay > SPIN_THRESHOLD { waiter.plan(delay - SPIN_MARGIN) } else { Duration::ZERO };
+                let request = if delay > spun { waiter.plan(delay - margin) } else { Duration::ZERO };
                 if !request.is_zero() {
                     waiter.wait(request);
                 } else {
@@ -982,5 +992,45 @@ mod timer_tests {
         });
         go.send(()).unwrap();
         ran.recv_timeout(Duration::from_secs(10)).expect("the last timer never ran");
+    }
+
+    /// A sound card's timer, four thousand deadlines a second, beside more busy threads than there are cores.
+    /// `cargo test --release -p iris-base --lib -- --ignored --nocapture a_short_timer`
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "keeps every core busy for three seconds"]
+    fn a_short_timer_comes_on_time_beside_busy_threads() {
+        const PERIOD: u64 = 250_000;
+        struct Card {
+            timer: Timer,
+            late: Mutex<Vec<u64>>,
+        }
+        let tm = Arc::new(TimerManager::new());
+        let card = Arc::new_cyclic(|me| Card {
+            timer: Timer::new(&tm, me, |c: &Card, due| {
+                let now = c.timer.now();
+                c.late.lock().push(now - due);
+                c.timer.set_due(Some((due + PERIOD).max(now)));
+            }),
+            late: Mutex::new(Vec::new()),
+        });
+        let over = Arc::new(AtomicBool::new(false));
+        let busy: Vec<_> = (0..thread::available_parallelism().unwrap().get() + 4)
+            .map(|_| {
+                let over = over.clone();
+                thread::spawn(move || while !over.load(Ordering::Relaxed) {})
+            })
+            .collect();
+        card.timer.set_due(Some(card.timer.now() + PERIOD));
+        card.timer.start();
+        thread::sleep(Duration::from_secs(3));
+        card.timer.stop();
+        over.store(true, Ordering::Relaxed);
+        busy.into_iter().for_each(|b| b.join().unwrap());
+        let mut late = std::mem::take(&mut *card.late.lock());
+        late.sort_unstable();
+        let at = |p: usize| late[(late.len() - 1) * p / 1000] as f64 / 1e6;
+        println!("{} deadlines: late by {:.3} ms (median), {:.3} (99 %), {:.3} (99.9 %), {:.3} (longest)", late.len(), at(500), at(990), at(999), at(1000));
+        assert!(at(1000) < 1.0, "held up as an ordinary thread is");
     }
 }
