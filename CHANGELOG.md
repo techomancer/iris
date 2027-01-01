@@ -65,6 +65,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - The RAD's digital sound, stereo AES3 and 8-channel ADAT, in and out: on the Octane and the Onyx2, and with a `rad` card on the O2, Fuel, Tezro and Origin 3000. On macOS each input and output takes any channels of any device of the host.
 - Monitor: `audio status` says for the RAD's digital outputs too how much sound they hold back and how far behind the host's device plays.
 - Mac app: the toolbar's Audio menu chooses the device and channels of each digital input and output, and keeps the choice.
+- Mac app: a MIDI button for the running machine, and a MIDI page in its settings, choose the MIDI devices on its serial port and keep the choice.
 - Onyx2: long triangle strips are drawn whole when back faces are culled; every other triangle was missing.
 - Onyx2: while an OpenGL program runs, a covered window's frame is no longer drawn now and then as black lines over the
   windows in front of it.

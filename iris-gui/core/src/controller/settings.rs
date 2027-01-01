@@ -14,6 +14,8 @@ use iris::config::{
     ForwardBind, ForwardProto, GraphicsBoard, MachineConfig, MachineProfile, NetMode, PortForwardConfig,
     ScsiDeviceConfig, VinoSource, VinoStandard, VALID_BANK_SIZES,
 };
+#[cfg(target_os = "macos")]
+use iris::dev::serial_dev::MidiPlug;
 use iris::devices::BoardConfig;
 pub use iris::config::ScsiKind;
 use iris::dev::ng1::vc2_timings::NewportResolution;
@@ -127,6 +129,9 @@ pub mod field {
     pub const TOML: &str = "settings.advanced.toml";
     pub const NOTE: &str = "settings.note";
 }
+
+/// The fields of the serial port for MIDI: its MIDI In and its MIDI Out.
+const MIDI: [&str; 2] = ["settings.midi.in", "settings.midi.out"];
 
 /// What a file field picks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -459,6 +464,7 @@ pub fn action_for(id: &str, value: Value, disk_keys: &[u8], forwards: &[ForwardR
         field::RTC_AT, field::RTC_RESET, field::TFTP_DIR, field::RSH_DIR,
     ]
     .into_iter()
+    .chain(MIDI)
     .find(|x| *x == f)?;
     Some(match (field, row, p, value) {
         (field::BANKS, Some(i), None, Value::Number(mb)) => SettingsAction::Bank { index: i, size: mb as u32 },
@@ -526,6 +532,35 @@ pub struct SettingsController {
     /// while the config still resolves to the built-in PROM (no file chosen
     /// yet), so the checkbox does not snap back on.
     prom_custom: bool,
+    #[cfg(target_os = "macos")]
+    midi: parking_lot::Mutex<MidiChoices>,
+}
+
+/// What the MIDI fields offer.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Default)]
+struct MidiChoices {
+    /// Whether the page was ever up. Only then is it worth starting CoreMIDI,
+    /// which lists the devices.
+    shown: bool,
+    /// For MIDI In and MIDI Out. What is here keeps its place until the page
+    /// comes up anew, so an index from an open popup means the same whatever
+    /// came or went meanwhile.
+    offered: [Vec<MidiPlug>; 2],
+}
+
+#[cfg(target_os = "macos")]
+impl MidiChoices {
+    fn add(&mut self, side: usize, now: Vec<MidiPlug>) {
+        let all = &mut self.offered[side];
+        for plug in now {
+            match all.iter_mut().find(|o| o.to_string().eq_ignore_ascii_case(&plug.to_string())) {
+                // As the config writes it, so that it is the one selected.
+                Some(o) => *o = plug,
+                None => all.push(plug),
+            }
+        }
+    }
 }
 
 fn disk_filters() -> Vec<(String, Vec<String>)> {
@@ -971,6 +1006,22 @@ impl SettingsController {
             });
         }
 
+        #[cfg(target_os = "macos")]
+        {
+            let fields = self.midi_fields(cfg, &at_power_on);
+            if !fields.is_empty() {
+                let mut on: Vec<_> = fields.iter().filter_map(|f| f.kind.choice_label()).filter(|l| *l != super::commands::midi_label(&MidiPlug::Off)).collect();
+                on.dedup();
+                out.push(Section {
+                    id: super::ids::settings::MIDI,
+                    title: t!("tb-midi"),
+                    summary: if on.is_empty() { super::commands::midi_label(&MidiPlug::Off) } else { on.join(", ") },
+                    icon: Icon::Midi,
+                    fields,
+                });
+            }
+        }
+
         // Performance: host threads, the JIT, the VNC server.
         let cores = host_cores() as f64;
         let pinned = Enabled::when(cfg.perf.thread_affinity, || t!("settings-pin-first"));
@@ -1104,6 +1155,47 @@ impl SettingsController {
         out
     }
 
+    /// Page `id` comes up: what it offers is looked up anew.
+    pub fn show_page(&self, id: &str) {
+        #[cfg(target_os = "macos")]
+        if id == super::ids::settings::MIDI {
+            *self.midi.lock() = MidiChoices { shown: true, ..Default::default() };
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = id;
+    }
+
+    /// A popup for the MIDI In and one for the MIDI Out of the serial port for MIDI.
+    #[cfg(target_os = "macos")]
+    fn midi_fields(&self, cfg: &MachineConfig, enabled: &dyn Fn() -> Enabled) -> Vec<Field> {
+        use iris::dev::serial_dev::{midi_port, MidiSide};
+        let Some((port, plugs)) = cfg.midi_port() else { return Vec::new() };
+        let mut midi = self.midi.lock();
+        [(MidiSide::In, t!("config-midi-in")), (MidiSide::Out, t!("config-midi-out"))].into_iter().map(|(side, label)| {
+            let (i, on) = (side as usize, &plugs[side as usize]);
+            let now = if midi.shown { midi_port::choices(side, on) } else { vec![MidiPlug::Off, MidiPlug::Own, on.clone()] };
+            midi.add(i, now);
+            let all = &midi.offered[i];
+            let kind = FieldKind::Choice {
+                options: all.iter().map(super::commands::midi_label).collect(),
+                selected: all.iter().position(|c| c == on).unwrap_or(0),
+            };
+            Field { id: MIDI[i], label, help: (i == 0).then(|| t!("config-midi-help", port = port)), kind, enabled: enabled() }
+        }).collect()
+    }
+
+    /// Put choice `i` of `field`'s on its side of the port; whether that changed it.
+    #[cfg(target_os = "macos")]
+    fn set_midi(&self, cfg: &mut MachineConfig, field: &str, i: usize) -> bool {
+        let (Some(side), Some((port, mut plugs))) = (MIDI.iter().position(|id| *id == field), cfg.midi_port()) else { return false };
+        let Some(plug) = self.midi.lock().offered[side].get(i).cloned() else { return false };
+        let changed = std::mem::replace(&mut plugs[side], plug.clone()) != plug;
+        if changed {
+            cfg.set_midi(port, plugs);
+        }
+        changed
+    }
+
     /// Apply `action` to `cfg`. Returns whether the config changed, and the
     /// effects to carry out.
     pub fn apply(&mut self, action: SettingsAction, cfg: &mut MachineConfig, dir: Option<PathBuf>) -> (bool, Vec<Effect>) {
@@ -1114,6 +1206,8 @@ impl SettingsController {
                 set(cfg, field::BUILTIN_PROM, Value::Bool(on));
                 true
             }
+            #[cfg(target_os = "macos")]
+            SettingsAction::Set { field, value: Value::Index(i) } if MIDI.contains(&field) => self.set_midi(cfg, field, i),
             SettingsAction::Set { field, value } => set(cfg, field, value),
             SettingsAction::Pick(field) => {
                 let title = t!("common-browse");
@@ -1837,6 +1931,53 @@ mod tests {
         c.apply(SettingsAction::Set { field: field::BUILTIN_PROM, value: Value::Bool(true) }, &mut cfg, None);
         assert_eq!(builtin(&fields(&c, &cfg)), Some(FieldKind::Toggle(true)));
         assert!(!fields(&c, &cfg).iter().any(|f| f.id == field::PROM));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn midi_is_chosen_for_each_side_of_its_serial_port() {
+        let mut c = SettingsController::default();
+        let mut cfg = MachineConfig::default();
+        cfg.machine.profile = MachineProfile::OctaneIp30;
+        let (input, output, disks) = (MIDI[0], MIDI[1], cfg.devices.len());
+        let set = |c: &mut SettingsController, cfg: &mut MachineConfig, field, i| {
+            c.sections(cfg, false);
+            assert!(matches!(action_for(field, Value::Index(i), &[], &[]), Some(SettingsAction::Set { .. })), "{field}");
+            c.apply(SettingsAction::Set { field, value: Value::Index(i) }, cfg, None).0
+        };
+        let options = |c: &SettingsController, cfg: &MachineConfig| match &section(&c.sections(cfg, false), "settings.midi").fields[0].kind {
+            FieldKind::Choice { options, .. } => options.len(),
+            k => panic!("{k:?}"),
+        };
+        assert_eq!((options(&c, &cfg), c.midi.lock().shown), (2, false), "no device is looked for before the page is up");
+        assert!(!set(&mut c, &mut cfg, input, 0), "nothing is on it");
+        assert!(set(&mut c, &mut cfg, input, 1));
+        assert_eq!(cfg.midi_port(), Some((2, [MidiPlug::Own, MidiPlug::Off])));
+        assert!(set(&mut c, &mut cfg, output, 1));
+        let s = c.sections(&cfg, false);
+        let midi = section(&s, "settings.midi");
+        assert_eq!((midi.fields.len(), midi.summary.as_str()), (2, t!("tb-midi-own").as_str()), "serial1 is the console");
+        assert!(set(&mut c, &mut cfg, input, 0) && set(&mut c, &mut cfg, output, 0));
+        assert_eq!(cfg.devices.len(), disks);
+        assert!(!set(&mut c, &mut cfg, input, 1000));
+
+        cfg.set_midi(2, [MidiPlug::Device("A".into()), MidiPlug::Off]);
+        assert_eq!(options(&c, &cfg), 3, "what the file names is there");
+        c.show_page(super::super::ids::settings::MIDI);
+        assert!(c.midi.lock().shown && c.midi.lock().offered.iter().all(Vec::is_empty), "and looked up anew with the page");
+    }
+
+    /// `sections` runs while a popup is open, and a device may have come or
+    /// gone by then.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_midi_choice_keeps_its_place() {
+        let device = |name: &str| MidiPlug::Device(name.into());
+        let mut m = MidiChoices::default();
+        m.add(0, vec![MidiPlug::Off, MidiPlug::Own, device("A"), device("B")]);
+        m.add(0, vec![MidiPlug::Off, MidiPlug::Own, device("New"), device("b")]);
+        assert_eq!(m.offered[0], [MidiPlug::Off, MidiPlug::Own, device("A"), device("b"), device("New")]);
+        assert!(m.offered[1].is_empty());
     }
 
     #[test]

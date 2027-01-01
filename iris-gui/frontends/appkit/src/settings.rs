@@ -315,6 +315,9 @@ impl SettingsWindow {
     /// Bring the window in line with the controller.
     pub fn refresh(&mut self, mtm: MainThreadMarker, app: &AppController) {
         let name = app.selected().map(str::to_string);
+        if self.last.as_ref().is_none_or(|l| l.1 != self.page || l.0 != name) {
+            app.show_settings_page(self.page);
+        }
         let sections = if name.is_some() { app.settings_sections() } else { Vec::new() };
         if !sections.iter().any(|s| s.id == self.page) {
             if let Some(s) = sections.first() {

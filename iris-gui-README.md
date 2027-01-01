@@ -408,13 +408,16 @@ preferences, so use one or the other at a time. The Mac app has the library, the
 page, the guest display (Metal), the machine settings, the new-machine
 window, saved states, the serial console, Check Networking, the benchmark,
 the camera test and Preferences, with SF Symbols and the system's light and
-dark appearance. The machine settings include Video In (the Indy's camera)
-and Performance (thread pinning, the JIT, the VNC server), and the rows the
-Linux app's section lists: blank disk images, scratch volumes, the write
-cache, CD changers, DaynaPort addresses, the guest clock, TFTP and
-rsh, and **Tools > Set MAC Address**. A dual-head Newport draws both heads
-side by side, head 0 taking the input, and the benchmark shows its figures
-rather than a text report.
+dark appearance. The machine settings include Video In (the Indy's camera),
+MIDI (what is on the serial port for MIDI, the one that is not left to the
+network) and Performance (thread pinning, the JIT, the VNC server), and the
+rows the Linux app's section lists: blank disk images, scratch volumes, the
+write cache, CD changers, DaynaPort addresses, the guest clock, TFTP and
+rsh, and **Tools > Set MAC Address**. While a machine runs, its toolbar has a
+menu each for the video source, the sound devices and the MIDI devices, if it
+has such inputs; what digital sound and MIDI are on is kept for the next
+start. A dual-head Newport draws both heads side by side, head 0 taking the
+input, and the benchmark shows its figures rather than a text report.
 
 The library is a sidebar, as in Finder, with its button next to the window
 buttons and **New Machine** at its foot. After it, the machine capsule shows

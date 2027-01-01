@@ -358,6 +358,11 @@ impl AppController {
         self.settings.sections_for(&self.cfg, self.session.is_running(), &readable, self.session.presents_directly())
     }
 
+    /// Settings page `id` comes up. A shell that shows one page at a time says so before it draws it.
+    pub fn show_settings_page(&self, id: &str) {
+        self.settings.show_page(id);
+    }
+
     /// Whether a disk image path (relative to the machine folder) was readable
     /// when last checked; never blocks (see `model::disk_probe`).
     pub(crate) fn disk_readable(&self, dir: Option<&std::path::Path>, path: &str) -> bool {

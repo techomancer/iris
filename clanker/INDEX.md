@@ -626,6 +626,7 @@ Test harnesses: cpu-tests and bench, JIT equivalence tests, CI flakiness, disk h
 | [sgi-volume-directory-layout-verified-on-real-media.md](testing/sgi-volume-directory-layout-verified-on-real-media.md) | rule | SGI volume directory: layout verified against real media |
 | [silent-app-quit-debug.md](testing/silent-app-quit-debug.md) | howto | Silent IRIX app quit — debug capture checklist |
 | [one-syphon-name-per-test-machine.md](testing/one-syphon-name-per-test-machine.md) | rule | Two machines of one build publish the same Syphon name: a frame counter watches the wrong one. A hard link per machine gives each its own |
+| [one-test-program-at-a-time-has-port-8880.md](testing/one-test-program-at-a-time-has-port-8880.md) | rule | iris's and iris-gui-core's test programs both take 127.0.0.1:8880: build both at once, run one after the other |
 
 ## irix/
 

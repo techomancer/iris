@@ -41,6 +41,7 @@ pub fn symbol_name(icon: Icon) -> &'static str {
         Icon::Network => "network",
         Icon::Audio => "speaker.wave.2",
         Icon::Microphone => "mic",
+        Icon::Midi => "pianokeys",
         Icon::Camera => "video",
         Icon::InputCapture => "keyboard",
         Icon::DisplayScale => "display",

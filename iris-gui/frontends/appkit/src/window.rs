@@ -609,6 +609,11 @@ impl MainWindow {
         self.sidebar_view.frame().size.width
     }
 
+    /// Print the menu of toolbar button `id` (for tests: a script cannot open it).
+    pub fn dump_toolbar_menu(&self, id: &str) {
+        toolbar::dump_menu(&self.toolbar, id);
+    }
+
     /// Resize the main window to `w` x `h` points, keeping its top-left
     /// corner (for tests: as a drag on an edge would).
     pub fn resize_for_test(&self, w: f64, h: f64) {
@@ -1071,6 +1076,9 @@ impl MainWindow {
             // Only for a machine with a video input.
             if app.config().any_camera().is_some() {
                 layout.insert(at, ids::toolbar::VIDEO_SOURCE);
+            }
+            if app.config().midi_port().is_some() {
+                layout.insert(at, ids::toolbar::MIDI);
             }
             if app.config().records_audio() {
                 layout.insert(at, ids::toolbar::AUDIO_SOURCE);

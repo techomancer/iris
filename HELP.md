@@ -679,12 +679,14 @@ guest's MIDI in and out. A host serial port with a MIDI interface on it
 
 On macOS one serial port is for MIDI, and the others keep their network
 connections: the port with the `midi_raw` entry, else the machine's last one
-with no entry (`serial2` on most machines). The monitor's `midi-port` puts a
-device on it while the machine runs, one for what the guest hears (`in`) and
-one for what it plays (`out`); with both off the port takes network
-connections too. In the file, `path` names a CoreMIDI device or bus, as Audio
-MIDI Setup and music programs show it, or `coremidi` alone for ports of the
-machine's own:
+with no entry (`serial2` on most machines). The app's MIDI button puts a
+device on it while the machine runs, one for what the guest hears (Input) and
+one for what it plays (Output), and keeps the choice; with both not connected
+the port takes network connections too. For a machine that is off, the MIDI
+page of its settings has the same two. The monitor's `midi-port` does it until
+the machine stops. In the file, `path` names a CoreMIDI device or bus, as
+Audio MIDI Setup and music programs show it, or `coremidi` alone (IRIS Virtual
+Port in the app) for ports of the machine's own:
 
 ```toml
 [[devices]]

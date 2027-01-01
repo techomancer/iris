@@ -30,6 +30,7 @@ const ITEMS: &[&str] = &[
     tb::CAPTURE,
     tb::VIDEO_SOURCE,
     tb::AUDIO_SOURCE,
+    tb::MIDI,
     tb::BROWSE_FILES,
     tb::DUPLICATE,
     tb::DELETE,
@@ -126,6 +127,20 @@ pub fn check(toolbar: &NSToolbar, on: &[&str], off: &[&str]) {
         if let Some(m) = item.downcast_ref::<objc2_app_kit::NSMenuToolbarItem>() {
             crate::menu::check_in(&m.menu(), on, off);
         }
+    }
+}
+
+/// For the script hook (`dump:menu:ID`): fill the menu of button `id` as a
+/// click on it does, and print it.
+pub fn dump_menu(toolbar: &NSToolbar, id: &str) {
+    for item in toolbar.items().iter().filter(|i| i.itemIdentifier().to_string() == id) {
+        let Some(m) = item.downcast_ref::<objc2_app_kit::NSMenuToolbarItem>() else { continue };
+        let menu = m.menu();
+        if let Some(d) = menu.delegate().filter(|d| d.respondsToSelector(sel!(menuNeedsUpdate:))) {
+            d.menuNeedsUpdate(&menu);
+        }
+        eprintln!("{}:", item.label());
+        crate::menu::dump(&menu, 1);
     }
 }
 
@@ -244,8 +259,8 @@ define_class!(
 );
 
 define_class!(
-    /// The video or audio source menu, filled as it opens: applications,
-    /// cameras and sound devices come and go.
+    /// The video, audio or MIDI menu, filled as it opens: applications,
+    /// cameras and devices come and go.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "IRISSourceDelegate"]
@@ -258,9 +273,13 @@ define_class!(
         #[unsafe(method(menuNeedsUpdate:))]
         fn needs_update(&self, menu: &NSMenu) {
             menu.removeAllItems();
-            let digital = if *self.ivars() == tb::AUDIO_SOURCE { commands::digital_audio_menus() } else { Vec::new() };
-            if !digital.is_empty() {
-                fill_digital(self.mtm(), menu, digital);
+            let parts = match *self.ivars() {
+                tb::AUDIO_SOURCE => commands::digital_audio_menus(),
+                tb::MIDI => commands::midi_menu(),
+                _ => Vec::new(),
+            };
+            if !parts.is_empty() || *self.ivars() == tb::MIDI {
+                fill_lines(self.mtm(), menu, parts);
                 return;
             }
             let (filled, tip) = if *self.ivars() == tb::AUDIO_SOURCE {
@@ -304,9 +323,9 @@ fn heading(mtm: MainThreadMarker, title: &str) -> Retained<NSMenuItem> {
     it
 }
 
-/// A sound card's connections, each under its own heading: a line for its
-/// input and its output, whose submenus have the devices.
-fn fill_digital(mtm: MainThreadMarker, menu: &NSMenu, parts: Vec<(String, Vec<commands::AudioLine>)>) {
+/// A sound card's or serial port's connections, each under its own heading: a
+/// line for its input and its output, whose submenus have the devices.
+fn fill_lines(mtm: MainThreadMarker, menu: &NSMenu, parts: Vec<(String, Vec<commands::AudioLine>)>) {
     use objc2_app_kit::{NSControlStateValueMixed, NSControlStateValueOn};
     let item = |e: &commands::MenuEntry, on: bool| {
         let it = crate::menu::command_item(mtm, &e.label, &e.id);
@@ -358,7 +377,7 @@ fn fill_digital(mtm: MainThreadMarker, menu: &NSMenu, parts: Vec<(String, Vec<co
 
 /// `key`, if its button is a source menu.
 fn source_key(key: &str) -> Option<&'static str> {
-    [tb::VIDEO_SOURCE, tb::AUDIO_SOURCE].into_iter().find(|k| *k == key)
+    [tb::VIDEO_SOURCE, tb::AUDIO_SOURCE, tb::MIDI].into_iter().find(|k| *k == key)
 }
 
 /// The delegate of a source menu, kept: a menu does not retain its own.

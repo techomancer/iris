@@ -35,6 +35,8 @@ pub mod toolbar {
     pub const VIDEO_SOURCE: &str = "toolbar.video-source";
     /// What the sound input records, likewise.
     pub const AUDIO_SOURCE: &str = "toolbar.audio-source";
+    /// What is on the MIDI port's MIDI In and MIDI Out, likewise.
+    pub const MIDI: &str = "toolbar.midi";
     /// Not an item: the flexible space between the left and right groups.
     pub const GAP: &str = "toolbar.gap";
     /// The selected machine's name and model, right of the library button
@@ -77,6 +79,7 @@ pub mod settings {
     pub const DISKS: &str = "settings.disks";
     pub const NETWORK: &str = "settings.network";
     pub const DISPLAY: &str = "settings.display";
+    pub const MIDI: &str = "settings.midi";
 }
 
 /// Per-item buttons on the summary page; the item follows the prefix.
@@ -95,6 +98,9 @@ pub mod item {
     pub const AUDIO_PORT: &str = "audio-port:";
     /// As [`AUDIO_PORT`], for where a digital output plays.
     pub const AUDIO_OUT: &str = "audio-out:";
+    /// Put a device on the MIDI port: `in` or `out`, a colon, and the device as
+    /// a `midi_raw` entry names it.
+    pub const MIDI_PORT: &str = "midi-port:";
     /// Followed by the CD-ROM's `[scsi.KEY]` key.
     pub const INSERT_DISC: &str = "disc.insert:";
     /// Followed by a machine's name: select it and power it on.

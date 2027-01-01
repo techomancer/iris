@@ -59,6 +59,12 @@ tb-audio-line-in = Input: { $place }
 tb-audio-line-out = Output: { $place }
 tb-audio-place = { $device }, { $from }–{ $to }
 tb-audio-channels = Channels { $from } to { $to }
+tb-midi = MIDI
+# The heading in the MIDI menu, with tb-audio-line-in and tb-audio-line-out
+# under it. { $port } is the number of the serial port that is for MIDI.
+tb-midi-port = Serial Port { $port }
+tb-midi-off = Not Connected
+tb-midi-own = IRIS Virtual Port
 tb-audio-reconnect-tip = Close the source that is on and open it again, if its sound has stopped.
 tb-capture = Capture Mouse and Keyboard
 tb-start-machine = Start { $name }
