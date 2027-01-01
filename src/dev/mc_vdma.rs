@@ -59,9 +59,11 @@
 //! | `dma_generic_bytes` | everything else: descending blocks, translated fills |
 //!
 //! The specialised paths translate once per page (`dma_page_runs`) and copy
-//! memory a run at a time; the generic engine translates once per *byte* (a
-//! µTLB walk, a state-lock acquisition and a PTE bus read for each), which
-//! keeps it simple enough to be the reference.
+//! memory a run at a time; the generic engine caches its translation per
+//! page for the transfer (the µTLB it consults is loaded for the transfer
+//! and does not change under it), which keeps it simple enough to be the
+//! reference without paying a µTLB walk, a state-lock acquisition and a
+//! PTE bus read per byte.
 
 use std::ops::Range;
 use std::sync::atomic::Ordering;
@@ -1094,6 +1096,30 @@ impl MemoryController {
         let mut mem_vaddr = job.mem_vaddr;
         let mut exc = false;
 
+        // A translated byte used to pay a µTLB walk, the state lock and a
+        // PTE bus read *per byte*. The µTLB the walk consults is loaded by
+        // `vdma_set_tlb` for the transfer and does not change under it
+        // (as in `dma_gio32`, which caches the same way), so cache the
+        // page translation for the transfer and re-walk only across a
+        // page boundary. A fault still faults on the first byte of its
+        // page, and a descending walk simply re-walks per page.
+        let page_mask: u32 = if job.ctl & 0x2 != 0 { 0x3fff } else { 0xfff };
+        let mut xlate_page: Option<(u32, u32)> = None;
+        let mut xlate = |vaddr: u32, writing: bool| -> Option<u32> {
+            if !job.xlate {
+                return Some(vaddr);
+            }
+            let vpage = vaddr & !page_mask;
+            if let Some((v, p)) = xlate_page {
+                if v == vpage {
+                    return Some(p | (vaddr & page_mask));
+                }
+            }
+            let pa = self.translate_addr(vaddr, writing)?;
+            xlate_page = Some((vpage, pa & !page_mask));
+            Some(pa)
+        };
+
         // GIO side uses 64-bit (qword) transactions; memory side uses bytes.
         // For fill+to_host the inner unit is 4 bytes (dword).
         'dma_loop: while line_count > 0 {
@@ -1104,12 +1130,10 @@ impl MemoryController {
                     if job.to_host {
                         if job.fill {
                             // Fill: write gio_addr as dword to memory, step 4
-                            let phys_addr = if job.xlate {
-                                match self.translate_addr(mem_vaddr, true) {
-                                    Some(a) => a,
-                                    None => { exc = true; break 'dma_loop; }
-                                }
-                            } else { mem_vaddr };
+                            let phys_addr = match xlate(mem_vaddr, true) {
+                                Some(a) => a,
+                                None => { exc = true; break 'dma_loop; }
+                            };
                             phys.write32(job.word_lane(phys_addr), job.gio_addr);
                             if job.dir_up { mem_vaddr = mem_vaddr.wrapping_add(4); }
                             else          { mem_vaddr = mem_vaddr.wrapping_sub(4); }
@@ -1127,12 +1151,10 @@ impl MemoryController {
                             };
                             for k in 0..length {
                                 let byte = (data >> job.gio_shift(k, 8)) as u8;
-                                let phys_addr = if job.xlate {
-                                    match self.translate_addr(mem_vaddr, true) {
-                                        Some(a) => a,
-                                        None => { exc = true; break 'dma_loop; }
-                                    }
-                                } else { mem_vaddr };
+                                let phys_addr = match xlate(mem_vaddr, true) {
+                                    Some(a) => a,
+                                    None => { exc = true; break 'dma_loop; }
+                                };
                                 phys.write8(job.byte_lane(phys_addr), byte);
                                 if job.dir_up { mem_vaddr = mem_vaddr.wrapping_add(1); }
                                 else          { mem_vaddr = mem_vaddr.wrapping_sub(1); }
@@ -1144,12 +1166,10 @@ impl MemoryController {
                         let length = byte_count.min(8);
                         let mut data = 0u64;
                         for k in 0..length {
-                            let phys_addr = if job.xlate {
-                                match self.translate_addr(mem_vaddr, false) {
-                                    Some(a) => a,
-                                    None => { exc = true; break 'dma_loop; }
-                                }
-                            } else { mem_vaddr };
+                            let phys_addr = match xlate(mem_vaddr, false) {
+                                Some(a) => a,
+                                None => { exc = true; break 'dma_loop; }
+                            };
                             let byte = { let r = phys.read8(job.byte_lane(phys_addr)); if r.is_ok() { r.data as u64 } else { 0 } };
                             data |= byte << job.gio_shift(k, 8);
                             if job.dir_up { mem_vaddr = mem_vaddr.wrapping_add(1); }
