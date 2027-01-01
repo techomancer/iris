@@ -3,8 +3,8 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSEvent, NSEventType, NSMenu, NSMenuDelegate, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem};
+use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventType, NSMenu, NSMenuDelegate, NSMenuItem, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem};
 use objc2_foundation::{NSArray, NSCopying, NSProcessInfo, NSString};
 use iris_gui_core::controller::commands;
 use iris_gui_core::controller::keys::KeyMap;
@@ -290,10 +290,24 @@ define_class!(
     }
 );
 
+/// A heading in a menu: the system's own kind on macOS 14 and later, a line
+/// that cannot be chosen on 11 to 13.
+fn heading(mtm: MainThreadMarker, title: &str) -> Retained<NSMenuItem> {
+    // SAFETY: a plain check that the class knows the selector.
+    let modern: bool = unsafe { msg_send![NSMenuItem::class(), respondsToSelector: sel!(sectionHeaderWithTitle:)] };
+    if modern {
+        return NSMenuItem::sectionHeaderWithTitle(&ns(title), mtm);
+    }
+    let it = NSMenuItem::new(mtm);
+    it.setTitle(&ns(title));
+    it.setEnabled(false);
+    it
+}
+
 /// A sound card's connections, each under its own heading: a line for its
 /// input and its output, whose submenus have the devices.
 fn fill_digital(mtm: MainThreadMarker, menu: &NSMenu, parts: Vec<(String, Vec<commands::AudioLine>)>) {
-    use objc2_app_kit::{NSControlStateValueMixed, NSControlStateValueOn, NSMenuItem};
+    use objc2_app_kit::{NSControlStateValueMixed, NSControlStateValueOn};
     let item = |e: &commands::MenuEntry, on: bool| {
         let it = crate::menu::command_item(mtm, &e.label, &e.id);
         if on {
@@ -311,7 +325,7 @@ fn fill_digital(mtm: MainThreadMarker, menu: &NSMenu, parts: Vec<(String, Vec<co
         if i > 0 {
             menu.addItem(&NSMenuItem::separatorItem(mtm));
         }
-        menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&ns(&title), mtm));
+        menu.addItem(&heading(mtm, &title));
         for line in lines {
             let choices = NSMenu::new(mtm);
             for row in line.rows {
@@ -333,6 +347,12 @@ fn fill_digital(mtm: MainThreadMarker, menu: &NSMenu, parts: Vec<(String, Vec<co
     }
     for it in menu.itemArray().iter() {
         it.setHidden(false);
+        // The button gives every line an action, and with one a heading
+        // could be chosen.
+        if !it.isEnabled() {
+            // SAFETY: no action is always allowed.
+            unsafe { it.setAction(None) };
+        }
     }
 }
 
