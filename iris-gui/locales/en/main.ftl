@@ -151,7 +151,7 @@ menu-help-title = IRIS, an emulator for SGI machines
 menu-help-version = Version { $version } ({ $commit })
 menu-help-diagnostics = Diagnostics
 menu-help-test-camera = Test camera…
-menu-help-test-camera-tip = Preview the host camera that IRIX sees as the IndyCam.
+menu-help-test-camera-tip = Preview the host camera that the emulated machine can use as its video input.
 menu-help-start-first-tip = Start a machine first.
 menu-help-serial-console = Serial console…
 # $port is a TCP port on 127.0.0.1.
@@ -330,10 +330,10 @@ help-info-title = Camera and networking
 help-how-to-use = How to use it
 help-privacy = Privacy
 help-camera-heading = 📷 Camera
-help-camera-body = IRIS emulates the IndyCam video input. When you choose a host camera as the video source, its live picture becomes the Indy's camera input.
+help-camera-body = IRIS emulates the video input of the Indy, the O2 and the Octane. When you choose a host camera as the video source, its live picture is what the machine's video input receives.
 help-camera-usage =
     • Help > Test camera shows a live preview while a machine is running.
-    • To use it in IRIX, set the video input source to Camera on the Video input tab, boot IRIX, and run an IndyCam program such as vino or cam.
+    • To use it in IRIX, set the video input source to Camera on the Video input tab, boot IRIX, and run a program that shows video, such as Media Recorder (or vino or cam on an Indy).
     • macOS, iOS and Android ask for camera permission the first time. Closing the preview releases the camera.
 help-camera-privacy = Camera frames only feed the emulated video input. IRIS never records, stores or sends them anywhere.
 help-network-heading = 🌐 Networking

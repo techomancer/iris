@@ -119,7 +119,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>NSHighResolutionCapable</key><true/>
     <key>LSMinimumSystemVersion</key><string>10.13</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
-    <key>NSCameraUsageDescription</key><string>Provides the IndyCam video input for SGI Indy emulation (VINO device).</string>
+    <key>NSCameraUsageDescription</key><string>The emulated SGI computer uses the camera as its video input.</string>
 </dict>
 </plist>
 EOF

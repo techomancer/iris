@@ -332,7 +332,7 @@ config-pcap-not-built = This build has no packet capture. Rebuild iris-gui with 
 
 ## Video in
 
-config-vino = Video in (IndyCam)
+config-vino = Video input
 config-vino-source = Source
 config-vino-source-camera = Camera
 config-vino-source-test = Test pattern
