@@ -42,14 +42,19 @@ it before assuming what the guest does.
 
 ## Cost note
 
-The generic byte engine calls `translate_addr()` **per byte** — a µTLB walk, a
-`giodma.state` lock acquisition and a PTE bus read for each of the 8 bytes in a
-qword. That is how it has always worked and it is correct, just wasteful.
-The other engines translate once per page: `dma_page_runs` hands out pieces that
-never cross a 4 KB boundary, and each is copied in one go (`read_bytes`,
+The generic byte engine used to call `translate_addr()` **per byte** — a µTLB
+walk, a `giodma.state` lock acquisition and a PTE bus read for each of the 8
+bytes in a qword. It now caches the translation per page for the transfer (the
+`dma_gio32` pattern: the µTLB is loaded for the transfer and does not change
+under it; a fault still faults on the first byte of its page). The other
+engines translate once per page: `dma_page_runs` hands out pieces that never
+cross a 4 KB boundary, and each is copied in one go (`read_bytes`,
 `read_block`). Per byte, a line engine cost 15 ns/byte, so a 632x480 part of a
 picture took 18 ms of DMA; per page it takes 0.8 ms (IRIX 6.5.22m, Indy, R4400,
-2026-12-31, `log mc on`).
+2026-12-31, `log mc on`). The generic engine measured the same shape in a
+unit harness (descending translated 256 KiB mem→gio, i3-4130): 7.69 ms before
+the cache, 1.23 ms after (29.3 → 4.7 ns/byte; the remainder is the per-byte
+bus transfers, which are the engine's definition).
 
 ## Test
 
