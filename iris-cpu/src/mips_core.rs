@@ -2334,7 +2334,8 @@ impl MipsCore {
         if lines != CAUSE_IP7 {
             self.irqs_taken = self.irqs_taken.wrapping_add(1);
         }
-        if !self.smp {
+        // Only the idle parker reads the rest; without it nothing is kept.
+        if !cfg!(feature = "idle-pause") || !self.smp {
             return;
         }
         if lines == CAUSE_IP7 {
