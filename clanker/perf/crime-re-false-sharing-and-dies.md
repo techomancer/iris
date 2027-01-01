@@ -1,6 +1,8 @@
 # The CRIME engine's register lock wants its own cache line, and its threads one CCX
 
-Status: 2026-12-05, current.
+Status: 2026-12-05, current; idle workers sleep sooner since 2026-12-31
+(`wake-a-worker-only-when-those-awake-fall-behind.md`), not measured again on
+the 2990WX.
 
 ## False sharing halved the desktop replay
 

@@ -114,6 +114,17 @@ mod loom_shim {
 /// picture or a deadline waits for spins or sleeps there instead.
 pub const YIELD_KEEPS_PRIORITY: bool = !cfg!(target_vendor = "apple");
 
+/// `Backoff::snooze` for such a thread: without its yields where one costs the
+/// priority. `Backoff::is_completed` never turns true there.
+#[inline]
+pub fn snooze(backoff: &crossbeam_utils::Backoff) {
+    if YIELD_KEEPS_PRIORITY {
+        backoff.snooze();
+    } else {
+        backoff.spin();
+    }
+}
+
 /// One step of a thread's wait for its own worker threads, `spins` steps in:
 /// spin, then yield, then nap for 50 us so that on a host with few cores the
 /// waiter leaves them to the workers. The caller rechecks after every step.

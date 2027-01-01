@@ -1,7 +1,8 @@
 //! How the workers of a drawing pool rest, and when one is woken.
 //!
-//! One producer puts pieces of work on a ready queue (the VPro's screen
-//! tiles), workers take them, and a worker that finds none sleeps. Waking one is a system call, and the woken
+//! The pools (the VPro's screen tiles, the O2's bins) are alike: one
+//! producer puts pieces of work on a ready queue, workers take them, and a
+//! worker that finds none sleeps. Waking one is a system call, and the woken
 //! thread is at work only microseconds later, longer than a small
 //! primitive's piece takes. A producer that wakes a worker for every piece
 //! spends its time on that, for workers that find the piece gone and sleep
@@ -25,13 +26,15 @@ use loom::{sync::atomic::{fence, AtomicU64, Ordering::{AcqRel, Acquire, Relaxed,
 #[cfg(not(loom))]
 use std::{sync::atomic::{fence, AtomicU64, Ordering::{AcqRel, Acquire, Relaxed, SeqCst}}, thread};
 
-/// Pieces ready for each worker awake before another is woken.
+/// Pieces ready for each thread awake before a worker is woken.
 const BACKLOG: usize = 4;
 
 /// The most workers a pool has: each is a bit of `WorkerSleep::asleep`.
 pub const MAX_WORKERS: usize = 64;
 
 pub struct WorkerSleep {
+    /// 1 when the producer runs pieces too, and so counts as one awake.
+    producer: u32,
     /// Bit i: worker i is asleep and not woken yet. Whoever wakes it takes the
     /// bit off, so nobody wakes it again before it runs.
     asleep: AtomicU64,
@@ -40,22 +43,28 @@ pub struct WorkerSleep {
 }
 
 impl WorkerSleep {
-    /// For a pool of `workers`, all awake.
-    pub fn new(workers: usize) -> Self {
+    /// For a pool of `workers`, all awake. With `producer_runs` the producer
+    /// runs what is on the queue itself whenever it has nothing to put there,
+    /// so a few pieces with every worker asleep wake nobody.
+    pub fn new(workers: usize, producer_runs: bool) -> Self {
         assert!(workers <= MAX_WORKERS, "{workers} workers in a pool");
-        Self { asleep: AtomicU64::new(0), threads: (0..workers).map(|_| OnceLock::new()).collect() }
+        Self {
+            producer: producer_runs as u32,
+            asleep: AtomicU64::new(0),
+            threads: (0..workers).map(|_| OnceLock::new()).collect(),
+        }
     }
 
     /// Wake a worker if all sleep or the ones awake fall behind: after a
-    /// piece was put on the queue, or taken from it. `ready` is how many it
-    /// holds.
+    /// piece was put on the queue, or taken from it. `ready` is how many
+    /// wait there.
     #[inline]
     pub fn wake_another(&self, ready: impl FnOnce() -> usize) {
         // Pairs with `sleep`'s: either this sees the worker counted asleep,
         // or the worker's last look sees the piece.
         fence(SeqCst);
         let asleep = self.asleep();
-        if asleep != 0 && ready() > (self.threads.len() - asleep) * BACKLOG {
+        if asleep != 0 && ready() > (self.threads.len() - asleep + self.producer as usize) * BACKLOG {
             self.wake(1);
         }
     }
@@ -123,7 +132,7 @@ mod tests {
 
     #[test]
     fn a_worker_is_woken_when_all_sleep_or_the_ones_awake_fall_behind() {
-        let s = Arc::new(WorkerSleep::new(3));
+        let s = Arc::new(WorkerSleep::new(3, false));
         let sleeper = |me| {
             let s = s.clone();
             std::thread::spawn(move || s.sleep(me, || false))
@@ -153,13 +162,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_producer_that_runs_pieces_itself_wakes_nobody_for_a_few() {
+        let s = Arc::new(WorkerSleep::new(1, true));
+        let t = {
+            let s = s.clone();
+            std::thread::spawn(move || s.sleep(0, || false))
+        };
+        until("the worker sleeps", || s.asleep() == 1);
+        s.wake_another(|| BACKLOG);
+        assert_eq!(s.asleep(), 1);
+        s.wake_another(|| BACKLOG + 1);
+        assert_eq!(s.asleep(), 0);
+        t.join().unwrap();
+    }
+
     /// The producer never runs a piece itself and pauses now and then, so
     /// that the workers fall asleep between its bursts.
     #[test]
     fn every_piece_runs_whatever_the_bursts() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
         const WORKERS: usize = 4;
-        let sleep = WorkerSleep::new(WORKERS);
+        let sleep = WorkerSleep::new(WORKERS, false);
         let (ready, ran, stop) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
         std::thread::scope(|scope| {
             for me in 0..WORKERS {
@@ -195,7 +219,7 @@ mod tests {
 
     #[test]
     fn a_worker_that_finds_work_after_all_does_not_sleep() {
-        let s = WorkerSleep::new(1);
+        let s = WorkerSleep::new(1, false);
         s.sleep(0, || true);
         assert_eq!(s.asleep(), 0);
     }
@@ -248,7 +272,7 @@ mod loom_tests {
         builder.preemption_bound = Some(preemptions);
         builder.check(move || {
             let p = Arc::new(Pool {
-                sleep: WorkerSleep::new(workers),
+                sleep: WorkerSleep::new(workers, false),
                 ready: AtomicUsize::new(0),
                 ran: AtomicUsize::new(0),
                 stop: AtomicBool::new(false),
