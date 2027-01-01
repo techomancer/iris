@@ -563,6 +563,7 @@ Omit `[nfs]` to disable the share; the default forward list is empty.
 | `perf.cpu_core` | `automatic when unset` | Host logical CPU index for the guest CPU thread. |
 | `perf.rex3_core` | `automatic when unset` | Host logical CPU index for Newport drawing. |
 | `perf.refresh_core` | `automatic when unset` | Host logical CPU index for display refresh. |
+| `perf.full_speed_hidden` | `false` | macOS: keep the machine at full speed while nothing of its window can be seen. Off, macOS slows it down after about half a minute (App Nap), which saves heat and battery but can break up its sound. Takes effect when the machine starts. |
 
 ### [clock]
 

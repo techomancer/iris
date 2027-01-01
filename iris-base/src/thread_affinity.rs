@@ -1,5 +1,6 @@
 //! Optional host thread affinity for emulator worker threads.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 /// Which host core each worker thread is pinned to: iris's `[perf]` section.
@@ -88,22 +89,36 @@ pub fn favour() {
 #[cfg(not(target_os = "macos"))]
 pub fn favour() {}
 
-/// Keeps the whole program out of macOS's App Nap while it lives: a guest
-/// processor's thread holds one. Half a minute after nothing of a program's
-/// window can be seen, App Nap lowers the priority of all its threads,
-/// favoured or not, and the guest's picture and sound break up. Only an
-/// activity that is latency-critical holds that off
+/// `[perf] full_speed_hidden`, as the machine started last has it.
+static FULL_SPEED_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// Whether machines started from now on keep their speed while nothing of
+/// their window can be seen (`Awake`). Off unless the config asks for it:
+/// App Nap is what keeps a machine nobody looks at from warming a laptop.
+pub fn set_full_speed_hidden(on: bool) {
+    FULL_SPEED_HIDDEN.store(on, Ordering::Relaxed);
+}
+
+/// Keeps the whole program out of macOS's App Nap while it lives: with
+/// `[perf] full_speed_hidden`, a guest processor's thread holds one. Half a
+/// minute after nothing of a program's window can be seen, App Nap lowers the
+/// priority of all its threads, favoured or not, and the guest's picture and
+/// sound break up. Only an activity that is latency-critical holds that off
 /// (clanker/macos/app-nap-throttles-background-work.md).
 #[cfg(target_os = "macos")]
 pub struct Awake(objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>);
 
 #[cfg(target_os = "macos")]
 impl Awake {
-    pub fn begin() -> Self {
+    /// None, and App Nap as macOS has it, unless the config asks for one.
+    pub fn begin() -> Option<Self> {
+        if !FULL_SPEED_HIDDEN.load(Ordering::Relaxed) {
+            return None;
+        }
         use objc2_foundation::{ns_string, NSActivityOptions as Options, NSProcessInfo};
         let options = Options::UserInitiatedAllowingIdleSystemSleep | Options::LatencyCritical;
         let begin = || NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, ns_string!("a machine is running"));
-        Self(objc2::rc::autoreleasepool(|_| begin()))
+        Some(Self(objc2::rc::autoreleasepool(|_| begin())))
     }
 }
 
@@ -120,8 +135,8 @@ pub struct Awake;
 
 #[cfg(not(target_os = "macos"))]
 impl Awake {
-    pub fn begin() -> Self {
-        Self
+    pub fn begin() -> Option<Self> {
+        None
     }
 }
 
@@ -175,4 +190,20 @@ pub fn status_line() -> String {
         "thread_affinity: on  cpu={:?} rex3={:?} refresh={:?}",
         perf.cpu_core, perf.rex3_core, perf.refresh_core
     )
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    /// App Nap is held off only while the config asks for it, and a machine
+    /// started after it was turned off again is let nap.
+    #[test]
+    fn app_nap_is_allowed_unless_asked_otherwise() {
+        assert!(Awake::begin().is_none(), "off by default");
+        set_full_speed_hidden(true);
+        assert!(Awake::begin().is_some());
+        set_full_speed_hidden(false);
+        assert!(Awake::begin().is_none());
+    }
 }

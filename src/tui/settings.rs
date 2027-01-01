@@ -95,6 +95,7 @@ pub const SETTINGS: &[Setting] = &[
     s("perf.cpu_core", "0", &[], "automatic"),
     s("perf.rex3_core", "0", &[], "automatic"),
     s("perf.refresh_core", "0", &[], "automatic"),
+    s("perf.full_speed_hidden", "true", B, "macOS"),
     s("scsi_deferred_int", "false", B, ""),
     s("debug.log", "\"heart\"", &[], "none"),
     s("debug.startup", "[\"help\"]", &[], "none: a list of monitor commands, [\"cmd\", ...]"),

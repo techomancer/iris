@@ -1896,6 +1896,18 @@ pub struct PerfConfig {
     pub rex3_core: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_core: Option<u32>,
+    /// macOS: keep full speed while the window is covered, at the cost of
+    /// heat and battery. Off lets App Nap slow the machine down.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_speed_hidden: bool,
+}
+
+impl PerfConfig {
+    /// Hand over what a machine's threads read as they start (the CLI and the
+    /// front ends call this before each start, so a change needs no new process).
+    pub fn apply(&self) {
+        crate::thread_affinity::set_full_speed_hidden(self.full_speed_hidden);
+    }
 }
 
 impl Default for PerfConfig {
@@ -1905,6 +1917,7 @@ impl Default for PerfConfig {
             cpu_core: None,
             rex3_core: None,
             refresh_core: None,
+            full_speed_hidden: false,
         }
     }
 }

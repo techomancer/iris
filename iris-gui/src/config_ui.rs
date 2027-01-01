@@ -1963,6 +1963,12 @@ fn show_performance(ui: &mut Ui, cfg: &mut MachineConfig) -> ConfigAction {
             cfg.perf.refresh_core = Some(refc as u32);
         }
         ui.end_row();
+        if cfg!(target_os = "macos") {
+            ui.label(t!("config-perf-full-speed-hidden"));
+            ui.checkbox(&mut cfg.perf.full_speed_hidden, "")
+                .tip(t!("config-perf-full-speed-hidden-tip"));
+            ui.end_row();
+        }
     });
     subtitle(ui, t!("config-perf-affinity-subtitle"));
 
