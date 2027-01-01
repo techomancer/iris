@@ -77,7 +77,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - Guest lock loops (`ll`/`sc` pairs, the kernel's idle compare-and-swap) run faster under jitv2 and in the
   interpreter: compiled fallbacks reload only the register they wrote, and a uniprocessor `sc` translates once
   instead of twice.
-- With `jitv2`, starting a machine with several processors takes about 20 MB less for each one after the first.
+- With `jitv2`, starting a machine with several processors no longer holds a page pool for each one while it starts.
 - On hosts with more cores than the jitv2 compile pool's cap, the pool now runs at the cap even for a
   one-CPU guest, instead of leaving the spare cores idle through the compile-bound boot; on Linux the guest's
   RAM is mapped on huge pages where the kernel allows it.
