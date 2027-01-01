@@ -304,3 +304,32 @@ fn the_flash_file_keeps_what_the_driver_writes() {
     assert_eq!((read(1, 0x4_0012), read(0, 0x4_0012), read(0, 0x7fe0)), (0x12, 0xff, b'L'));
     std::fs::remove_file(&path).unwrap();
 }
+
+/// A board the last system left running writes its time and its answers into
+/// memory that is the PROM's by the next start. The warm reset ends that, until
+/// a driver sets the board up again.
+#[test]
+fn a_warm_reset_ends_what_the_last_system_started() {
+    let mut d = Driver::new(0);
+    d.start();
+    let status = |d: &Driver| (0..6).map(|n| d.word(KERNEL + 4 * n)).collect::<Vec<_>>();
+    // What a command and a field each end with, over memory that is another's.
+    let at_work = |d: &Driver| {
+        (0..6).for_each(|n| d.set_word(KERNEL + 4 * n, 0xbeef));
+        (0..4).for_each(|n| d.set_word(RING + 128 * n + 0x7c, 0));
+        let mut st = d.pipe().st.lock();
+        d.pipe().command(&mut st, (cmd::ECHO as u64) << 58 | 1);
+        d.pipe().post_status(&st, 0);
+    };
+    at_work(&d);
+    assert_ne!(status(&d), [0xbeef; 6], "nothing has stopped it");
+    d.board.bridge().warm_reset();
+    at_work(&d);
+    assert_eq!(status(&d), [0xbeef; 6]);
+    assert_eq!(d.message(), None);
+    d.board.bridge().bus().config_write(DevFn { device: PIPE_SLOTS[0], function: 0 }, 4, 4, 0x7);
+    d.start();
+    d.command(cmd::ECHO, 2);
+    assert_ne!(status(&d), [0xbeef; 6]);
+    assert_eq!(d.message().unwrap()[1], 2);
+}
