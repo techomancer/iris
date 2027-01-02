@@ -400,9 +400,22 @@ fn a_placement_keeps_the_window_origin_and_the_clip_rectangle_apart() {
     r.x(&mut b, WINDOW_CLIP_SETUP, &[0xfff0, 0, 64, 64, 0xfff0, 0, 64, 64, 0, 0, 0]);
     let ds = b.contexts.select(Some(0)).gl.draw_state(Rect { x0: 0, y0: 0, x1: 1280, y1: 1024 });
     assert_eq!((ds.origin, ds.clip), ([-16, 0], Rect { x0: 0, y0: 0, x1: 48, y1: 64 }));
+    // The read-clip set-up that follows names the drawable reads come from: the window stays.
     r.x(&mut b, WINDOW_READ_CLIP_SET_UP, &[16, 10, 0]);
-    let ds = b.contexts.select(Some(0)).gl.draw_state(Rect { x0: 0, y0: 0, x1: 1280, y1: 1024 });
-    assert_eq!((ds.origin, ds.clip), ([16, 10], Rect { x0: 16, y0: 10, x1: 80, y1: 74 }), "the clip moves with the origin");
+    let gl = &mut b.contexts.select(Some(0)).gl;
+    assert_eq!(gl.read_origin, Some([16, 10]));
+    let ds = gl.draw_state(Rect { x0: 0, y0: 0, x1: 1280, y1: 1024 });
+    assert_eq!((ds.origin, ds.clip), ([-16, 0], Rect { x0: 0, y0: 0, x1: 48, y1: 64 }), "the window is where it was placed");
+    // Named at the window's own origin, it is the window; a new placement forgets it.
+    r.x(&mut b, WINDOW_READ_CLIP_SET_UP, &[0xfff0, 0, 0]);
+    assert_eq!(b.contexts.select(Some(0)).gl.read_origin, None);
+    r.x(&mut b, WINDOW_READ_CLIP_SET_UP, &[16, 10, 0]);
+    r.x(&mut b, DISPLAY_BANK_SET_UP, &[1, 0]);
+    let gl = &b.contexts.select(Some(0)).gl;
+    assert_eq!((gl.shown, gl.read_shown), (1, Some(0)), "the window's buffer and the read drawable's");
+    r.x(&mut b, WINDOW_CLIP_SETUP, &[100, 50, 200, 100, 100, 50, 200, 100, 0, 0, 0]);
+    let gl = &b.contexts.select(Some(0)).gl;
+    assert_eq!((gl.read_origin, gl.read_shown), (None, None));
 }
 
 /// An image whose rows follow the command as a data run draws once the
