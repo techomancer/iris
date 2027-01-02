@@ -52,6 +52,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS: the O2, Octane and Onyx2 record sound from the host: choose any input device in the Mac app's toolbar, with the monitor's `audio-source`, or as `input` of the `audio` entry. Off by default.
 - macOS: a picture that another application takes from IRIS through Syphon is now rarely made of two.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
+- O2: the video input's thread no longer wakes at every write IRIX makes to its registers while no program uses video.
 - macOS: `midi_raw` on a serial port connects the guest to CoreMIDI, as ports named IRIS or to a MIDI device or bus.
 - macOS: the MIDI devices on a serial port can be changed while the machine runs, with the monitor's `midi-port`. A `midi_raw` entry's `output` sends MIDI Out to another device than MIDI In.
 - NAT: a guest with its own subnet still reaches the gateway, and the services on it, after a snapshot is loaded.
