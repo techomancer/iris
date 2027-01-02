@@ -1,9 +1,9 @@
 #!/bin/sh
 # Build the GL tests on IRIX with MIPSpro cc (stock IRIX has no bash).
-# Usage: sh irix.sh [target...]   targets: gltest glprim pixtest blendtest glstate seltest xgetpix xresize xclick cicopy gepeek toktest dettex bdinfo rdist linetest fogtest pttest ximgtest quanttest lodtest xcover aatest readdraw (default: all)
+# Usage: sh irix.sh [target...]   targets: gltest glprim pixtest blendtest glstate seltest xgetpix xresize xclick cicopy gepeek toktest dettex bdinfo rdist linetest fogtest pttest ximgtest quanttest lodtest xcover aatest readdraw arrcopy vaprobe pbprobe pblist (default: all)
 
 targets="$*"
-[ -z "$targets" ] && targets="gltest glprim pixtest blendtest glstate seltest xgetpix xresize xclick cicopy gepeek toktest dettex bdinfo rdist linetest fogtest pttest ximgtest quanttest lodtest xcover aatest readdraw"
+[ -z "$targets" ] && targets="gltest glprim pixtest blendtest glstate seltest xgetpix xresize xclick cicopy gepeek toktest dettex bdinfo rdist linetest fogtest pttest ximgtest quanttest lodtest xcover aatest readdraw arrcopy vaprobe pbprobe pblist"
 
 status=0
 for t in $targets; do
@@ -32,6 +32,10 @@ for t in $targets; do
         xcover) src=xcover.c; libs="-lX11" ;;
         aatest) src=aatest.c; libs="-lX11 -lGL" ;;
         readdraw) src=readdraw.c; libs="-lX11 -lGL" ;;
+        arrcopy) src=arrcopy.c; libs="-lX11 -lGL" ;;
+        vaprobe) src=vaprobe.c; libs="-lX11 -lGL" ;;
+        pbprobe) src=pbprobe.c; libs="-lX11 -lGL" ;;
+        pblist) src=pblist.c; libs="-lX11 -lGL" ;;
         *) echo "unknown target $t"; exit 2 ;;
     esac
     echo "cc -o $t $src"

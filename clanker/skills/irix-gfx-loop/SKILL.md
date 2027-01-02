@@ -67,7 +67,12 @@ coverage a board gives antialiased lines, by slope and sub-pixel offset;
 `aasweep.sh`) and `xcover` (a grid of small windows over a GL window, for
 many-rectangle clipping; `cidtest.sh`), `readdraw` (reads and copies
 from another drawable through glXMakeCurrentReadSGI: a second window or
-a pbuffer, front and back, across swap phases). `imgsweep.sh` saves one GL readback per glprim case for
+a pbuffer, front and back, across swap phases). `arrcopy va|ct|sh` checks vertex arrays,
+copies from the frame buffer into a texture, and a texture shared by two
+contexts. `vaprobe` sends 48 combinations of vertex arrays, each after a
+marker colour, for a recording of the command stream. `pbprobe` draws in a
+pbuffer, copies it into a texture and shows that in a window through a
+second context; `pblist` tries a pbuffer of every config. `imgsweep.sh` saves one GL readback per glprim case for
 comparing two machines (`imgsweep-compare.sh`; the O2 against the real one:
 `clanker/testing/o2-image-sweep-against-the-real-o2.md`). `irix.sh`
 builds them with MIPSpro. A real IMPACT to compare with:
