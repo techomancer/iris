@@ -325,6 +325,44 @@ impl Exclusive<'_> {
         true
     }
 
+    /// Write `words` from word `at` of plane `plane` on: what `set` does for each in turn, a page at
+    /// a time. A word past the bank is not written, a run of zeros into a page that is not held
+    /// writes nothing, and the words of a page that would pass the ceiling are dropped.
+    pub fn set_run(&mut self, plane: u16, at: u32, words: &[u32]) {
+        // SAFETY: as for `clear`.
+        let st = unsafe { &mut *self.0.inner.get() };
+        let bank = self.0.bank_words();
+        if plane as usize >= PLANES || at as usize >= bank {
+            return;
+        }
+        if st.planes.len() <= plane as usize {
+            st.planes.resize_with(PLANES, Plane::default);
+        }
+        let words = &words[..words.len().min(bank - at as usize)];
+        let mut done = 0;
+        while done < words.len() {
+            let pos = at as usize + done;
+            let (pg, i) = (pos >> PAGE_SHIFT, pos & (PAGE_WORDS - 1));
+            let src = &words[done..][..(PAGE_WORDS - i).min(words.len() - done)];
+            done += src.len();
+            let pl = &mut st.planes[plane as usize];
+            if !pl.has(pg) {
+                if src.iter().all(|&v| v == 0) || st.resident >= self.0.cap_pages {
+                    continue;
+                }
+                if pl.pages.len() <= pg {
+                    pl.pages.resize_with(pg + 1, || None);
+                }
+                pl.pages[pg] = Some(new_page());
+                st.resident += 1;
+                st.peak = st.peak.max(st.resident);
+            }
+            if let Some(Some(p)) = pl.pages.get_mut(pg) {
+                p[i..i + src.len()].copy_from_slice(src);
+            }
+        }
+    }
+
     /// Take `pages` as plane `plane`, as a snapshot saved them. False, and nothing changed, for a plane the
     /// store has not, a table longer than a bank, or pages that would take the store past its ceiling.
     pub fn set_pages(&mut self, plane: u16, pages: Vec<Option<Box<Page>>>) -> bool {

@@ -644,6 +644,12 @@ impl TexContext {
     /// `offset` of its first word are skipped) into texture memory. False when the
     /// format or type is not decoded or the level's address lies outside the bank.
     pub fn load(&mut self, store: &mut Exclusive<'_>, a: &[u32], bytes: &[u8], dma: bool, counts: &mut TexCounts) -> bool {
+        self.load_as(store, a, bytes, dma, counts, true)
+    }
+
+    /// `load`, a row at a time where the image allows it (`rows`) or a texel at a time. The two leave
+    /// the same texels.
+    pub fn load_as(&mut self, store: &mut Exclusive<'_>, a: &[u32], bytes: &[u8], dma: bool, counts: &mut TexCounts, rows: bool) -> bool {
         let Some(h) = Header::parse(a) else { return false };
         let Some((p, stride, start)) = h.geometry(&self.unpack) else {
             counts.unsupported_load += 1;
@@ -699,6 +705,7 @@ impl TexContext {
         lv.raw = raw;
         lv.storage = h.storage;
         let mut words_before = 0u64;
+        let mut line: Vec<u32> = Vec::with_capacity(rw as usize);
         for row in 0..rh as u64 {
             // Where row `row` starts in the bytes: a DMA image is its rows, `w * p` bytes
             // each; an inline one is one byte stream (row mode 0) or rows that each start on
@@ -713,6 +720,19 @@ impl TexContext {
             } else {
                 (start % 4 + row * stride) as usize
             };
+            // A row of unsigned bytes, one to a component, that the image holds whole: its texels are
+            // built in one pass and stored as a run.
+            let to = lv.off + slice * pw * ph + (h.y0 + row as u32) * pw + h.x0;
+            if let Some(src) = bytes.get(at..at + (rw as u64 * p) as usize).filter(|_| rows && !raw && h.ty == pixel::TYPE_UNSIGNED_BYTE && p as u32 == h.components().unwrap_or(0)) {
+                line.clear();
+                match (h.format, h.storage) {
+                    (pixel::FORMAT_RGBA, 0x14 | 0x10 | 0x18) => line.extend(src.chunks_exact(4).map(|px| reduce(h.storage, u32::from_be_bytes([px[3], px[0], px[1], px[2]])))),
+                    (pixel::FORMAT_RGBA, _) => line.extend(src.chunks_exact(4).map(|px| u32::from_be_bytes([px[3], px[0], px[1], px[2]]))),
+                    _ => line.extend(src.chunks_exact(p as usize).map(|px| reduce(h.storage, texel(h.format, std::array::from_fn(|k| px.get(k).map_or(0, |&b| b as u32)))))),
+                }
+                store.set_run(lv.plane, to, &line);
+                continue;
+            }
             for col in 0..rw as u64 {
                 let from = at + (col * p) as usize;
                 let Some(px) = bytes.get(from..from + p as usize) else { continue };
@@ -1196,6 +1216,62 @@ mod tests {
         bad[13] = 9;
         assert!(!c.load(&mut store.ex(), &bad, &[0; 16], false, &mut n));
         assert_eq!(n.unsupported_load, 1);
+    }
+
+    /// A row of unsigned bytes is loaded as a run. Over random headers, unpack states and images, two
+    /// loads to the same address (the second an update or a replacement), it leaves the texels and the
+    /// answer of the load a texel at a time; images cut short, other types and raw reloads among them.
+    #[test]
+    fn a_load_by_rows_leaves_the_texels_of_a_load_by_texels() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            ((seed >> 20) as u32) % n.max(1)
+        };
+        let mut by_rows = 0;
+        for case in 0..800 {
+            let (sa, sb) = (TextureStore::default(), TextureStore::default());
+            let (mut ca, mut cb) = (TexContext::default(), TexContext::default());
+            let (mut na, mut nb) = (TexCounts::default(), TexCounts::default());
+            let (ew, eh) = (rnd(6), rnd(5));
+            let (pw, ph) = (1u32 << ew, 1u32 << eh);
+            for load in 0..2 {
+                let (x0, y0) = (rnd(pw), rnd(ph));
+                let (x1, y1) = (x0 + rnd(pw - x0), y0 + rnd(ph - y0));
+                let (w, h) = (x1 - x0 + 1 + rnd(3), y1 - y0 + 1 + rnd(2));
+                let format = rnd(9);
+                let ty = if rnd(8) == 0 { 3 } else { 1 };
+                let dma = rnd(2) == 0;
+                let mut a = header(w, h);
+                a[3] = format;
+                a[4] = ty;
+                a[5] = if dma { 0 } else { rnd(4) };
+                a[6] = dma as u32;
+                a[7] = (!dma && rnd(2) == 0) as u32;
+                a[9] = [0x30, 0x14, 0x10, 0x18, 0x28, 0x0d][rnd(6) as usize];
+                a[11] = x0;
+                a[12] = y0;
+                a[13] = x1;
+                a[14] = y1;
+                a[16] = ew | eh << 4;
+                let u = Unpack { row_length: if rnd(3) == 0 { w + rnd(3) } else { 0 }, skip_rows: rnd(2), skip_pixels: rnd(2), alignment: 1 << rnd(4), swap_bytes: rnd(2) == 0 };
+                (ca.unpack, cb.unpack) = (u, u);
+                let full = 64 + (w as usize + 4) * (h as usize + 2) * 8 + 64;
+                let len = if rnd(5) == 0 { rnd(full as u32) as usize } else { full };
+                let bytes: Vec<u8> = (0..len).map(|_| rnd(256) as u8).collect();
+                let ra = ca.load_as(&mut sa.ex(), &a, &bytes, dma, &mut na, true);
+                let rb = cb.load_as(&mut sb.ex(), &a, &bytes, dma, &mut nb, false);
+                assert_eq!(ra, rb, "case {case} load {load}: {a:x?}");
+                for i in 0..pw * ph {
+                    assert_eq!(word(&ca, &sa, 0, 0x1000, i), word(&cb, &sb, 0, 0x1000, i), "case {case} load {load} word {i}: {a:x?} {u:?} {len} bytes");
+                }
+                by_rows += (ra && ty == 1) as u32;
+            }
+            assert_eq!((na.loads, na.unsupported_load, na.full), (nb.loads, nb.unsupported_load, nb.full), "case {case}");
+        }
+        assert!(by_rows > 600, "{by_rows} loads of unsigned bytes");
     }
 
     /// A short bind and its record find the levels by (bank, address): the first level's bank

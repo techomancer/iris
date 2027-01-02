@@ -301,6 +301,8 @@ pub struct Counts {
     pub draws: u64,
     pub reads: u64,
     pub copies: u64,
+    /// Copies of the read buffer into a texture level.
+    pub texture_copies: u64,
     pub bitmaps: u64,
     pub accumulations: u64,
     pub fragments: u64,
@@ -334,8 +336,8 @@ pub struct Counts {
 impl Counts {
     pub fn render(&self) -> String {
         format!(
-            "{} draws ({} by DMA), {} reads, {} copies, {} bitmaps, {} accumulations; {} fragments; {} refused, {} with no valid raster position, {} reads by DMA, {} reads too big for the page with no buffer, {} queries answered by the model, {} transfers with post stages not applied, {} index images without a map, {} maps refused, {} unknown names, {} unsent tokens, {} list positions",
-            self.draws, self.dma_draws, self.reads, self.copies, self.bitmaps, self.accumulations, self.fragments, self.refused, self.invalid_position, self.read_by_dma, self.read_no_buffer, self.queries, self.post_stages_ignored, self.index_without_map, self.maps_refused, self.unknown_names, self.unsent, self.list_positions
+            "{} draws ({} by DMA), {} reads, {} copies, {} copies into textures, {} bitmaps, {} accumulations; {} fragments; {} refused, {} with no valid raster position, {} reads by DMA, {} reads too big for the page with no buffer, {} queries answered by the model, {} transfers with post stages not applied, {} index images without a map, {} maps refused, {} unknown names, {} unsent tokens, {} list positions",
+            self.draws, self.dma_draws, self.reads, self.copies, self.texture_copies, self.bitmaps, self.accumulations, self.fragments, self.refused, self.invalid_position, self.read_by_dma, self.read_no_buffer, self.queries, self.post_stages_ignored, self.index_without_map, self.maps_refused, self.unknown_names, self.unsent, self.list_positions
         )
     }
 }
@@ -829,29 +831,30 @@ pub fn pack(img: &Image, format: u32, ty: u32, low: u32, rec: &Record) -> Option
                 }
                 continue;
             }
-            // The components in the format's order.
-            let comps: Vec<f32> = match &img.plane {
+            // The components in the format's order, and how many there are.
+            let (comps, count): ([f32; 4], usize) = match &img.plane {
                 Plane::Colour(c) => {
                     let c = c[k];
                     match format {
-                        FORMAT_RED => vec![c[0]],
-                        FORMAT_GREEN => vec![c[1]],
-                        FORMAT_BLUE => vec![c[2]],
-                        FORMAT_ALPHA => vec![c[3]],
-                        FORMAT_RGB => vec![c[0], c[1], c[2]],
-                        FORMAT_RGBA => c.to_vec(),
-                        FORMAT_ABGR => vec![c[3], c[2], c[1], c[0]],
+                        FORMAT_RED => ([c[0], 0.0, 0.0, 0.0], 1),
+                        FORMAT_GREEN => ([c[1], 0.0, 0.0, 0.0], 1),
+                        FORMAT_BLUE => ([c[2], 0.0, 0.0, 0.0], 1),
+                        FORMAT_ALPHA => ([c[3], 0.0, 0.0, 0.0], 1),
+                        FORMAT_RGB => ([c[0], c[1], c[2], 0.0], 3),
+                        FORMAT_RGBA => (c, 4),
+                        FORMAT_ABGR => ([c[3], c[2], c[1], c[0]], 4),
                         // Luminance is the sum of red, green and blue (GL's rule).
-                        FORMAT_LUMINANCE => vec![(c[0] + c[1] + c[2]).clamp(0.0, 1.0)],
-                        _ => vec![(c[0] + c[1] + c[2]).clamp(0.0, 1.0), c[3]],
+                        FORMAT_LUMINANCE => ([(c[0] + c[1] + c[2]).clamp(0.0, 1.0), 0.0, 0.0, 0.0], 1),
+                        _ => ([(c[0] + c[1] + c[2]).clamp(0.0, 1.0), c[3], 0.0, 0.0], 2),
                     }
                 }
-                Plane::Depth(d) => vec![d[k]],
-                Plane::Index(v) | Plane::Stencil(v) => vec![v[k] as f32],
+                Plane::Depth(d) => ([d[k], 0.0, 0.0, 0.0], 1),
+                Plane::Index(v) | Plane::Stencil(v) => ([v[k] as f32, 0.0, 0.0, 0.0], 1),
             };
+            let comps = &comps[..count];
             if packed {
                 let g = |c: f32, bits: u32| ((c.clamp(0.0, 1.0) * ((1u32 << bits) - 1) as f32 + 0.5) as u32) & ((1 << bits) - 1);
-                let c = &comps;
+                let c = comps;
                 let a = c.get(3).copied().unwrap_or(1.0);
                 let w = match ty {
                     TYPE_3_3_2 => g(c[0], 3) << 5 | g(c[1], 3) << 2 | g(c[2], 2),
@@ -877,6 +880,43 @@ pub fn pack(img: &Image, format: u32, ty: u32, low: u32, rec: &Record) -> Option
                 };
                 put(&mut out, at + m * esize, esize, w);
             }
+        }
+    }
+    out.resize(out.len().div_ceil(4) * 4, 0);
+    Some(out)
+}
+
+/// The byte of each component of a colour word `0xAARRGGBB` in `format`'s order, and how many a
+/// pixel has, for the formats whose bytes are the word's own: what `pack` gives for the same pixel
+/// with the transfer stages at rest (a component `b / 255` goes back to `b`).
+fn word_bytes(format: u32, w: u32) -> Option<([u8; 4], usize)> {
+    let [a, r, g, b] = w.to_be_bytes();
+    Some(match format {
+        FORMAT_RGBA => ([r, g, b, a], 4),
+        FORMAT_ABGR => ([a, b, g, r], 4),
+        FORMAT_RGB => ([r, g, b, 0], 3),
+        FORMAT_RED => ([r, 0, 0, 0], 1),
+        FORMAT_GREEN => ([g, 0, 0, 0], 1),
+        FORMAT_BLUE => ([b, 0, 0, 0], 1),
+        FORMAT_ALPHA => ([a, 0, 0, 0], 1),
+        _ => return None,
+    })
+}
+
+/// `pack` for colour words as they sit in the plane, `w` to a row, when every component is a byte
+/// of the word: unsigned bytes in one of `word_bytes`' formats. The layout is `pack`'s.
+fn pack_words(words: &[u32], w: usize, h: usize, format: u32, low: u32, rec: &Record) -> Option<Vec<u8>> {
+    let len = packed_len(w, h, format, TYPE_UNSIGNED_BYTE, low, rec).filter(|&n| n <= MAX_PACK_BYTES)?;
+    let (_, p) = word_bytes(format, 0)?;
+    let (_, s) = row_bytes(w, format, TYPE_UNSIGNED_BYTE, rec)?;
+    let first = low as usize + rec.skip_rows as usize * s + rec.skip_pixels as usize * p;
+    let mut out = vec![0u8; len as usize];
+    for (j, row) in words.chunks_exact(w.max(1)).take(h).enumerate() {
+        let line = &mut out[first + j * s..][..w * p];
+        match format {
+            FORMAT_RGBA => line.chunks_exact_mut(4).zip(row).for_each(|(o, &v)| o.copy_from_slice(&v.rotate_left(8).to_be_bytes())),
+            FORMAT_ABGR => line.chunks_exact_mut(4).zip(row).for_each(|(o, &v)| o.copy_from_slice(&v.rotate_left(8).to_le_bytes())),
+            _ => line.chunks_exact_mut(p).zip(row).for_each(|(o, &v)| o.copy_from_slice(&word_bytes(format, v).map_or([0; 4], |b| b.0)[..p])),
         }
     }
     out.resize(out.len().div_ceil(4) * 4, 0);
@@ -918,6 +958,15 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// The plane index of pixel (`x`, `y`) of the drawable reads come from: the window's own
+    /// pixel, or, with a read drawable at `origin`, that one's, which only the screen bounds (its
+    /// size is not sent, and a pixel outside it is undefined to the client).
+    fn read_at(&self, origin: Option<[i32; 2]>, x: i64, y: i64) -> Option<usize> {
+        let Some(o) = origin else { return self.at(x, y) };
+        let (px, py) = (o[0] as i64 + x, o[1] as i64 + y);
+        (px >= 0 && py >= 0 && px < self.pitch as i64 && py < self.store.height() as i64).then(|| py as usize * self.pitch + px as usize)
+    }
+
     fn frag(&self, c: &mut Counts, x: i64, y: i64, colour: [f32; 4], z: u32) {
         if let Some(index) = self.at(x, y) {
             c.fragments += 1;
@@ -940,13 +989,19 @@ fn components8(w: u32) -> [f32; 4] {
 fn read_word(gl: &Gl, ds: &DrawState) -> Option<usize> {
     let l = gl.layout.as_ref()?;
     let mask = gl.pix.read.unwrap_or(if gl.double { 2 } else { 1 });
-    let shown = if gl.double { gl.shown as u32 } else { 0 };
+    let shown = if gl.double { gl.read_shown.unwrap_or(gl.shown) as u32 } else { 0 };
     let word = if mask & 1 != 0 { l.colour.start + shown } else { l.colour.start + 1 - shown };
     let _ = ds;
     (word < l.colour.end).then_some(word as usize)
 }
 
 impl Pixels {
+    /// Whether the transfer stages leave a colour as it is: suspended, or the scales one, the
+    /// biases zero and no colour map in force.
+    fn at_rest(&self) -> bool {
+        self.suspended || (self.scale == [1.0; 4] && self.bias == [0.0; 4] && !self.map_colour)
+    }
+
     /// The transfer stages for a colour.
     fn colour(&self, mut c: [f32; 4]) -> [f32; 4] {
         if self.suspended {
@@ -1057,7 +1112,7 @@ fn capture(gl: &Gl, canvas: &Canvas<'_>, x: i32, y: i32, w: usize, h: usize, kin
     let mut zs = Vec::new();
     for j in 0..h {
         for i in 0..w {
-            let at = canvas.at(x as i64 + i as i64, y as i64 + j as i64);
+            let at = canvas.read_at(gl.read_origin, x as i64 + i as i64, y as i64 + j as i64);
             // Each load below is of a pixel `at` found inside the clip rectangle, inside the screen.
             match kind {
                 COPY_COLOUR => col.push(match (at, &colour) {
@@ -1082,6 +1137,69 @@ fn capture(gl: &Gl, canvas: &Canvas<'_>, x: i32, y: i32, w: usize, h: usize, kin
         }
     }
     Some(Image { w, h, plane: match kind { COPY_COLOUR => Plane::Colour(col), COPY_DEPTH => Plane::Depth(zs), _ => Plane::Stencil(ints) } })
+}
+
+/// The colour words of a read's rectangle as they sit in the plane, row after row from the lowest:
+/// what `capture` takes for a colour read, before it makes components of them. A pixel that
+/// cannot be read (outside the clip rectangle, not the window's, or with no colour word) is zero.
+fn capture_words(gl: &Gl, canvas: &Canvas<'_>, x: i32, y: i32, w: usize, h: usize) -> Vec<u32> {
+    let ds = &canvas.ds;
+    let mut out = vec![0u32; w * h];
+    let Some(arr) = read_word(gl, ds).and_then(|word| canvas.store.array(word)) else { return out };
+    // The rectangle of the screen a pixel may be read in, and whether ownership is asked of it.
+    let (origin, x0, y0, x1, y1, owned) = match gl.read_origin {
+        Some(o) => (o, 0, 0, canvas.pitch as i64, canvas.store.height() as i64, false),
+        None => (ds.origin, ds.clip.x0 as i64, ds.clip.y0 as i64, ds.clip.x1 as i64, ds.clip.y1 as i64, ds.ownership.is_some()),
+    };
+    if w == 0 {
+        return out;
+    }
+    for (j, row) in out.chunks_exact_mut(w).enumerate() {
+        let py = origin[1] as i64 + y as i64 + j as i64;
+        if py < y0 || py >= y1 {
+            continue;
+        }
+        // The columns of the row inside the rectangle.
+        let left = origin[0] as i64 + x as i64;
+        let (i0, i1) = ((x0 - left).clamp(0, w as i64) as usize, (x1 - left).clamp(0, w as i64) as usize);
+        for (i, out) in row.iter_mut().enumerate().take(i1).skip(i0) {
+            let index = py as usize * canvas.pitch + (left + i as i64) as usize;
+            // SAFETY: the pixel is inside the clip rectangle or the screen, as `at` and `read_at` find it.
+            let readable = !owned || ds.ownership.as_ref().is_none_or(|o| o.owns(ownership_plane(canvas.did.as_ref().map_or(0, |d| unsafe { d.load(index) }))));
+            if readable {
+                // SAFETY: as above.
+                *out = unsafe { arr.load(index) };
+            }
+        }
+    }
+    out
+}
+
+/// The bytes of a colour read whose every component is a byte of the plane's word: unsigned bytes,
+/// a format of `word_bytes`, and transfer stages that change nothing. None when the read is not
+/// such a one, and `read_image` and `pack` build it a component at a time.
+fn read_bytes_direct(gl: &Gl, canvas: &Canvas<'_>, [x, y, w, h]: [u32; 4], format: u32, ty: u32, low: u32, rec: &Record) -> Option<Vec<u8>> {
+    if ty != TYPE_UNSIGNED_BYTE || word_bytes(format, 0).is_none() || !gl.pix.at_rest() {
+        return None;
+    }
+    let words = capture_words(gl, canvas, x as i32, y as i32, w as usize, h as usize);
+    pack_words(&words, w as usize, h as usize, format, low, rec)
+}
+
+/// The bytes of a read under a pack record: the direct way when the read allows it and `direct`
+/// asks for it, a component at a time otherwise. The two give the same bytes.
+fn read_bytes(gl: &Gl, c: &mut Counts, canvas: &Canvas<'_>, rect: [u32; 4], format: u32, ty: u32, low: u32, rec: &Record, direct: bool) -> Option<Vec<u8>> {
+    if direct {
+        if let Some(bytes) = read_bytes_direct(gl, canvas, rect, format, ty, low, rec) {
+            return Some(bytes);
+        }
+    }
+    let img = read_image(gl, c, canvas, rect, format)?;
+    let bytes = pack(&img, format, ty, low, rec);
+    if bytes.is_none() {
+        c.refused += 1;
+    }
+    bytes
 }
 
 /// The indices a colour-index window's colour words hold, back from the components `components8`
@@ -1130,6 +1248,20 @@ fn read_image(gl: &Gl, c: &mut Counts, canvas: &Canvas<'_>, [x, y, w, h]: [u32; 
     Some(img)
 }
 
+/// The rectangle of the read buffer as RGBA bytes, row after row from the lowest with no padding,
+/// after the transfer stages: what a copy into a texture level loads. None for a colour-index
+/// window, whose words are not colours (counted as refused).
+pub fn copy_texels(gl: &Gl, c: &mut Counts, env: &Env<'_>, rect: [u32; 4]) -> Option<Vec<u8>> {
+    c.texture_copies += 1;
+    if gl.ci.is_some() {
+        c.refused += 1;
+        return None;
+    }
+    let canvas = Canvas::new(env.store, env.ds);
+    let rec = Record { swap_bytes: false, lsb_first: false, row_length: 0, skip_rows: 0, skip_pixels: 0, alignment: 1, volume: [0; 4] };
+    read_bytes(gl, c, &canvas, rect, FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0, &rec, true)
+}
+
 /// A read that goes by DMA: the select-feed bracket the kernel opened holds its destination, so the
 /// bytes are packed in the layout the caller's buffer takes, the whole pack record applied, and
 /// delivered by the bracket's finish. The row stride, the row count and the bytes, or None for a
@@ -1148,14 +1280,16 @@ pub fn read_dma(gl: &Gl, c: &mut Counts, env: &Env<'_>, a: &[u32]) -> Option<(us
     };
     c.reads += 1;
     c.read_by_dma += 1;
+    read_dma_as(gl, c, env, [x, y, w, h], format, ty, true)
+}
+
+/// `read_dma`'s bytes, built the direct way where the read allows it (`direct`) or a component at
+/// a time.
+pub fn read_dma_as(gl: &Gl, c: &mut Counts, env: &Env<'_>, [x, y, w, h]: [u32; 4], format: u32, ty: u32, direct: bool) -> Option<(usize, u32, Vec<u8>)> {
     let canvas = Canvas::new(env.store, env.ds);
-    let img = read_image(gl, c, &canvas, [x, y, w, h], format)?;
-    let (_, stride) = row_bytes(img.w, format, ty, &gl.pix.pack)?;
-    let Some(bytes) = pack(&img, format, ty, 0, &gl.pix.pack) else {
-        c.refused += 1;
-        return None;
-    };
-    Some((stride, img.h as u32, bytes))
+    let (_, stride) = row_bytes(w as usize, format, ty, &gl.pix.pack)?;
+    let bytes = read_bytes(gl, c, &canvas, [x, y, w, h], format, ty, 0, &gl.pix.pack, direct)?;
+    Some((stride, h, bytes))
 }
 
 /// What a plane-touching token needs of the board around it.
@@ -1253,7 +1387,8 @@ pub fn plane_command(gl: &mut Gl, c: &mut Counts, env: &Env<'_>, selector: u32, 
             let (dx, dy) = (p.pos.x.floor() as i64, p.pos.y.floor() as i64);
             let (sx, sy) = (x as i32 as i64, y as i32 as i64);
             let (zw, zh) = ((w as f32 * p.zoom[0].abs()) as i64, (h as f32 * p.zoom[1].abs()) as i64);
-            let meets = sx < dx + zw && dx < sx + w as i64 && sy < dy + zh && dy < sy + h as i64;
+            // Another drawable's pixels are never the destination's.
+            let meets = gl.read_origin.is_none() && sx < dx + zw && dx < sx + w as i64 && sy < dy + zh && dy < sy + h as i64;
             let mut reply = vec![0u8; if selector == ASK_WHETHER_CONVOLUTION_COPY_OVERLAPS { 40 } else { 4 }];
             reply[..4].copy_from_slice(&(if meets { OVERLAP_BIT } else { 0 }).to_be_bytes());
             Out::Reply(reply)

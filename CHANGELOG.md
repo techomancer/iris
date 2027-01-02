@@ -33,6 +33,7 @@ hashes are given where a change is easiest to understand by reading the commit.
   or in a window with depth and stencil planes.
 - O2: SGI's RAD digital audio card (`rad`) in the PCI slot; IRIX's sound on its AES output is heard on the host.
 - VPro: textures and zoomed pictures take the scale and bias of `glPixelTransfer`.
+- Onyx2, Onyx 3000: on the InfiniteReality, `glCopyTexImage2D` and `glCopyTexSubImage2D` copy the window into a texture. They did nothing, and the words after them were taken for other commands.
 - ARM hosts: on machines with several processors, programs that share memory between them no longer misread or lose something now and then.
 - VPro: small zoomed `glDrawPixels` pictures in RGB or ABGR no longer show the picture drawn before them.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.
@@ -40,6 +41,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - With `idle-pause`, a one-processor machine no longer crawls for a minute or more at "The system is coming up" or while shutting down.
 - macOS: virtual cameras that give only BGRA pictures work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
 - macOS: a VPro machine keeps its frame rate better beside other busy programs.
+- Onyx2, Onyx 3000: on the InfiniteReality, a program that reads from another drawable than the one it draws into (`glXMakeCurrentReadSGI`) gets that drawable's pixels, and a window reads its own right buffer after an odd number of swaps.
 - macOS: beside other busy programs the O2's processor no longer stands still for milliseconds while it waits for the graphics engine.
 - macOS: every machine's display refreshes at its own rate again; a 60 Hz one ran at about 52 Hz, and double-buffered programs with it.
 - macOS: sound no longer drops out, or falls up to 90 ms behind, while other programs keep the Mac busy (measured on the Octane).
@@ -53,6 +55,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS: the O2, Octane and Onyx2 record sound from the host: choose any input device in the Mac app's toolbar, with the monitor's `audio-source`, or as `input` of the `audio` entry. Off by default.
 - macOS: a picture that another application takes from IRIS through Syphon is now rarely made of two.
 - O2: hosts on the network can reach a machine that has not contacted them first; it ignored ARP requests.
+- Onyx2, Onyx 3000: on the InfiniteReality, reading the window back (`glReadPixels`), loading a texture (`glTexImage2D`, `glTexSubImage2D`) and copying the window into one (`glCopyTexSubImage2D`) are several times faster for pictures of RGBA bytes. A program that does all three for each picture of 1024x576 went from 15 to 33 pictures a second on an Onyx2.
 - O2: the video input's thread no longer wakes at every write IRIX makes to its registers while no program uses video.
 - macOS: `midi_raw` on a serial port connects the guest to CoreMIDI, as ports named IRIS or to a MIDI device or bus.
 - macOS: the MIDI devices on a serial port can be changed while the machine runs, with the monitor's `midi-port`. A `midi_raw` entry's `output` sends MIDI Out to another device than MIDI In.

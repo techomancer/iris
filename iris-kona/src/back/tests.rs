@@ -400,9 +400,22 @@ fn a_placement_keeps_the_window_origin_and_the_clip_rectangle_apart() {
     r.x(&mut b, WINDOW_CLIP_SETUP, &[0xfff0, 0, 64, 64, 0xfff0, 0, 64, 64, 0, 0, 0]);
     let ds = b.contexts.select(Some(0)).gl.draw_state(Rect { x0: 0, y0: 0, x1: 1280, y1: 1024 });
     assert_eq!((ds.origin, ds.clip), ([-16, 0], Rect { x0: 0, y0: 0, x1: 48, y1: 64 }));
+    // The read-clip set-up that follows names the drawable reads come from: the window stays.
     r.x(&mut b, WINDOW_READ_CLIP_SET_UP, &[16, 10, 0]);
-    let ds = b.contexts.select(Some(0)).gl.draw_state(Rect { x0: 0, y0: 0, x1: 1280, y1: 1024 });
-    assert_eq!((ds.origin, ds.clip), ([16, 10], Rect { x0: 16, y0: 10, x1: 80, y1: 74 }), "the clip moves with the origin");
+    let gl = &mut b.contexts.select(Some(0)).gl;
+    assert_eq!(gl.read_origin, Some([16, 10]));
+    let ds = gl.draw_state(Rect { x0: 0, y0: 0, x1: 1280, y1: 1024 });
+    assert_eq!((ds.origin, ds.clip), ([-16, 0], Rect { x0: 0, y0: 0, x1: 48, y1: 64 }), "the window is where it was placed");
+    // Named at the window's own origin, it is the window; a new placement forgets it.
+    r.x(&mut b, WINDOW_READ_CLIP_SET_UP, &[0xfff0, 0, 0]);
+    assert_eq!(b.contexts.select(Some(0)).gl.read_origin, None);
+    r.x(&mut b, WINDOW_READ_CLIP_SET_UP, &[16, 10, 0]);
+    r.x(&mut b, DISPLAY_BANK_SET_UP, &[1, 0]);
+    let gl = &b.contexts.select(Some(0)).gl;
+    assert_eq!((gl.shown, gl.read_shown), (1, Some(0)), "the window's buffer and the read drawable's");
+    r.x(&mut b, WINDOW_CLIP_SETUP, &[100, 50, 200, 100, 100, 50, 200, 100, 0, 0, 0]);
+    let gl = &b.contexts.select(Some(0)).gl;
+    assert_eq!((gl.read_origin, gl.read_shown), (None, None));
 }
 
 /// An image whose rows follow the command as a data run draws once the
@@ -1290,6 +1303,71 @@ fn a_loaded_and_bound_texture_shows_on_a_triangle() {
     assert_eq!(at(&b, 10, 10), 0xffff_ffff);
     let text = run(&mut b, &["status"]).1;
     assert!(text.contains("1 level loads") && text.contains("2 binds (0 refused)"), "{text}");
+}
+
+/// A copy of the frame buffer into a texture level, with the seventeen words IRIX's library sends
+/// for glCopyTexSubImage2D: a 2 x 2 level loaded blue takes two columns of the window, one red
+/// and one green, and a quad drawn with it shows them; a copy into one texel leaves the others.
+#[test]
+fn a_copy_from_the_frame_buffer_fills_a_texture_level() {
+    use crate::defs::gl::TEXTURE_2D;
+    let mut b = gl_window();
+    let mut hdr = [0u32; 20];
+    hdr[..5].copy_from_slice(&[0x0de1, 2, 2, 5, 1]);
+    hdr[9] = 0x30;
+    hdr[13] = 1;
+    hdr[14] = 1;
+    hdr[16] = 0x11;
+    hdr[17] = 0x2200;
+    hdr[18] = 0x1000;
+    assert_eq!(command(&mut b, Grammar::Gl, DRAW_TEXELS_INTO_TEXTURE_MEMORY, &hdr), Reply::Data(4));
+    send(&mut b, Job::Data { grammar: Grammar::Gl, selector: DRAW_TEXELS_INTO_TEXTURE_MEMORY, args: &hdr, words: &[0x0000_ffff; 4] });
+    command(&mut b, Grammar::Gl, TEXTURE_LOAD_BY_IDENTIFIER, &[0]);
+    let mut rec = [0u32; 22];
+    rec[0] = 0x44;
+    rec[1] = 0x1010;
+    rec[6] = 0x1000;
+    rec[7] = 0xffff_ffff;
+    command(&mut b, Grammar::Gl, BIND_TEXTURE_CURRENT_FORM, &[0xffff_ffff, 2 << 12, 0, 0x0011, 1]);
+    command(&mut b, Grammar::Gl, BIND_2D_MIP_MAPPED_TEXTURE, &rec);
+    command(&mut b, Grammar::Gl, SET_TEXTURE_ENVIRONMENT_PARAMETER_FLOAT_FORM, &[0x2200, (0x1e01 as f32).to_bits(), 0, 0, 0]);
+    let quad = |b: &mut KonaBackend, x0: f32, x1: f32| {
+        command(b, Grammar::Gl, BEGIN_PRIMITIVE_INDEPENDENT_TRIANGLES, &[0]);
+        for (x, y, s, t) in [(x0, 0.0, 0.0, 0.0), (x1, 0.0, 1.0, 0.0), (x0, 64.0, 0.0, 1.0), (x1, 0.0, 1.0, 0.0), (x1, 64.0, 1.0, 1.0), (x0, 64.0, 0.0, 1.0)] {
+            command(b, Grammar::Gl, SET_CURRENT_TEXTURE_COORDINATE_2_COMPONENTS_SINGLE_FLOAT, &[(s as f32).to_bits(), (t as f32).to_bits()]);
+            command(b, Grammar::Gl, SUBMIT_VERTEX_3_COMPONENTS_SINGLE_FLOAT, &[ndc(x), ndc(y), 0.0f32.to_bits()]);
+        }
+        command(b, Grammar::Gl, END_OPEN_PRIMITIVE, &[0]);
+    };
+    // The window: red on the left of x = 32, green from there on.
+    let colour = |b: &mut KonaBackend, r: f32, g: f32| command(b, Grammar::Gl, SET_CURRENT_COLOUR_3_COMPONENTS_SINGLE_FLOAT, &[r.to_bits(), g.to_bits(), 0.0f32.to_bits()]);
+    colour(&mut b, 1.0, 0.0);
+    quad(&mut b, 0.0, 32.0);
+    colour(&mut b, 0.0, 1.0);
+    quad(&mut b, 32.0, 64.0);
+    let at = |b: &KonaBackend, x, y| b.store.read(x, y, 2);
+    // The rectangle at (31, 10), 2 x 2, into the whole level: the words after the fifth are the
+    // load header's 9 to 19.
+    let copy = |b: &mut KonaBackend, rect: [u32; 4], first: [u32; 2], last: [u32; 2]| {
+        let args = [rect[0], rect[1], rect[2], rect[3], 0, 0x30, 0, first[0], first[1], last[0], last[1], 0, 0x11, 0x2200, 0x1000, 0, 0x1800];
+        assert_eq!(command(b, Grammar::Gl, COPY_2D_TEXTURE_IMAGE_FROM_FRAME_BUFFER, &args), Reply::Done);
+    };
+    copy(&mut b, [31, 10, 2, 2], [0, 0], [1, 1]);
+    assert_eq!([at(&b, 31, 10), at(&b, 32, 10)], [0xffff_0000, 0xff00_ff00], "the copy waited for the quads");
+    command(&mut b, Grammar::Gl, ENABLE_CAPABILITY, &[TEXTURE_2D]);
+    quad(&mut b, 0.0, 64.0);
+    command(&mut b, Grammar::Kernel, WINDOW_SYSTEM_PIXEL_PATH_FINISH, &[0]);
+    assert_eq!([at(&b, 10, 10), at(&b, 50, 10), at(&b, 10, 50), at(&b, 50, 50)], [0xffff_0000, 0xff00_ff00, 0xffff_0000, 0xff00_ff00], "the level holds the two columns");
+    // One pixel of what is there now (green, at the right) into texel (0, 1): the rest stays.
+    copy(&mut b, [50, 10, 1, 1], [0, 1], [0, 1]);
+    quad(&mut b, 0.0, 64.0);
+    command(&mut b, Grammar::Kernel, WINDOW_SYSTEM_PIXEL_PATH_FINISH, &[0]);
+    assert_eq!([at(&b, 10, 10), at(&b, 50, 10), at(&b, 10, 50), at(&b, 50, 50)], [0xffff_0000, 0xff00_ff00, 0xff00_ff00, 0xff00_ff00], "only texel (0, 1) changed");
+    // Another kind than colour is not taken.
+    let depth = [50, 10, 1, 1, 0, 0x30, 0, 0, 0, 0, 0, 0, 0x11, 0x2200, 0x1000, 0, 0x1801];
+    command(&mut b, Grammar::Gl, COPY_2D_TEXTURE_IMAGE_FROM_FRAME_BUFFER, &depth);
+    let text = run(&mut b, &["gl"]).1;
+    assert!(text.contains("2 copies into textures"), "{text}");
 }
 
 /// A volume through the board: two 2 x 2 slices loaded one command each, bound by the short bind and the
@@ -2461,4 +2539,116 @@ fn the_sample_mask_and_alpha_to_mask_thin_the_coverage() {
     command(&mut b, Grammar::Gl, SET_MULTISAMPLE_PATTERN, &[0x1234]);
     assert_eq!(b.contexts.select(None).gl.error, 0x500);
     command(&mut b, Grammar::Gl, SET_MULTISAMPLE_PATTERN, &[0x80a3]);
+}
+
+/// A read of unsigned bytes whose components are the bytes of the plane's word is built a row at a
+/// time. Over random rectangles (partly outside the clip rectangle, over pixels that are not the
+/// window's), formats, pack records, read buffers and read drawables it gives the bytes of the
+/// read a component at a time; reads it does not take (other types, luminance, transfer stages
+/// that change the colour) among them.
+#[test]
+fn a_read_by_rows_gives_the_bytes_of_a_read_by_components() {
+    use crate::defs::pixel::*;
+    use crate::back::store::DID_PLANE;
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut rnd = move |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        ((seed >> 20) as u32) % n.max(1)
+    };
+    let mut b = KonaBackend::new(KonaConfig::default());
+    // A window of 96 by 64 at (40, 30), clipped to 80 by 50 from (44, 33), that owns the pixels painted 0xe.
+    command(&mut b, Grammar::Kernel, WINDOW_CLIP_SETUP, &[40, 30, 96, 64, 44, 33, 80, 50, 0, 0xe, 1]);
+    command(&mut b, Grammar::Gl, CONFIGURE_FRAME_BUFFER_LAYOUT, &[0, 8, 0, 1, 0, 0, 24, 0, 0, 0]);
+    let (host, mut core) = crate::tests::bare(&TestHost::new(), test_cfg());
+    let port = BackPort { core: &mut core, host: &host };
+    let ds = b.pixel_state(&port);
+    assert!(ds.ownership.is_some());
+    b.store.ensure(DID_PLANE);
+    for y in 0..130 {
+        for x in 0..170 {
+            assert!(b.store.write(x, y, 2, rnd(u32::MAX) | 1) && b.store.write(x, y, 3, rnd(u32::MAX) | 1));
+            assert!(b.store.write(x, y, DID_PLANE, [0xe << 2, 0xe << 2, 0x5 << 2, 0][rnd(4) as usize]));
+        }
+    }
+    let (mut lit, mut dark) = (0u32, 0u32);
+    for case in 0..1200 {
+        let gl = &mut b.contexts.select(port.context()).gl;
+        let format = [FORMAT_RGBA, FORMAT_RGBA, FORMAT_ABGR, FORMAT_RGB, FORMAT_RED, FORMAT_GREEN, FORMAT_BLUE, FORMAT_ALPHA, FORMAT_LUMINANCE][rnd(9) as usize];
+        let ty = if rnd(10) == 0 { TYPE_UNSIGNED_SHORT } else { TYPE_UNSIGNED_BYTE };
+        let (w, h) = (rnd(41), rnd(25));
+        gl.pix.pack = gl::pixels::Record { swap_bytes: rnd(2) == 0, lsb_first: false, row_length: if rnd(3) == 0 { w + rnd(5) } else { 0 }, skip_rows: rnd(3), skip_pixels: rnd(3), alignment: 1 << rnd(4), volume: [0; 4] };
+        gl.pix.read = [None, Some(1), Some(2)][rnd(3) as usize];
+        gl.read_origin = (rnd(4) == 0).then(|| [rnd(150) as i32 - 10, rnd(110) as i32 - 10]);
+        gl.read_shown = (rnd(3) == 0).then(|| rnd(2) as u8);
+        gl.pix.suspended = rnd(4) == 0;
+        gl.pix.scale = if rnd(6) == 0 { [0.5; 4] } else { [1.0; 4] };
+        let rect = [(rnd(120) as i32 - 12) as u32, (rnd(90) as i32 - 12) as u32, w, h];
+        let env = || gl::pixels::Env { store: &b.store, ds };
+        let (mut ca, mut cb) = (gl::pixels::Counts::default(), gl::pixels::Counts::default());
+        let rows = gl::pixels::read_dma_as(gl, &mut ca, &env(), rect, format, ty, true);
+        let comps = gl::pixels::read_dma_as(gl, &mut cb, &env(), rect, format, ty, false);
+        assert_eq!(rows, comps, "case {case}: {rect:?} format {format:#x} type {ty:#x} {:?} read {:?} from {:?}", gl.pix.pack, gl.pix.read, gl.read_origin);
+        assert_eq!(ca.refused, cb.refused, "case {case}");
+        if let Some((_, _, bytes)) = rows.filter(|_| format == FORMAT_RGBA && ty == TYPE_UNSIGNED_BYTE && w * h > 0) {
+            lit += bytes.iter().any(|&v| v != 0) as u32;
+            dark += bytes.chunks_exact(4).any(|p| p == [0; 4]) as u32;
+        }
+    }
+    assert!(lit > 50 && dark > 50, "{lit} reads with pixels read and {dark} with pixels left out");
+}
+
+/// How long the pixel paths a program that shows live video takes: a read of 1024 by 576 in RGBA
+/// bytes, the same rectangle copied into a texture, and a texture load of that size by DMA.
+/// `cargo test --release -p iris-kona --lib pixel_path_speed -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn pixel_path_speed() {
+    use crate::defs::pixel::{FORMAT_RGBA, TYPE_UNSIGNED_BYTE};
+    use std::time::Instant;
+    const W: u32 = 1024;
+    const H: u32 = 576;
+    let mut b = KonaBackend::new(KonaConfig::default());
+    command(&mut b, Grammar::Kernel, WINDOW_CLIP_SETUP, &[0, 0, W, H, 0, 0, W, H, 0, 13, 0]);
+    command(&mut b, Grammar::Gl, CONFIGURE_FRAME_BUFFER_LAYOUT, &[0, 8, 0, 1, 0, 0, 24, 0, 0, 0]);
+    command(&mut b, Grammar::Gl, SET_VIEWPORT, &[0, 0, W, H]);
+    let (host, mut core) = crate::tests::bare(&TestHost::new(), test_cfg());
+    let port = BackPort { core: &mut core, host: &host };
+    let ms = |t: Instant, n: u32| t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    const N: u32 = 20;
+    // A read, as a bracketed read builds it.
+    let ds = b.pixel_state(&port);
+    let t = Instant::now();
+    let mut len = 0;
+    for _ in 0..N {
+        let c = b.contexts.select(port.context());
+        let env = gl::pixels::Env { store: &b.store, ds };
+        len = gl::pixels::read_dma(&c.gl, &mut b.pix_counts, &env, &[0, 0, W, H, FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0]).unwrap().2.len();
+    }
+    println!("read {W}x{H} RGBA bytes: {:.2} ms ({len} bytes)", ms(t, N));
+    // A texture load of the same size, by DMA, into a 1024 by 1024 level.
+    let mut hdr = [0u32; 20];
+    hdr[..5].copy_from_slice(&[0x0de1, W, H, FORMAT_RGBA, TYPE_UNSIGNED_BYTE]);
+    hdr[9] = 0x30;
+    hdr[13] = W - 1;
+    hdr[14] = H - 1;
+    hdr[16] = 0xaa;
+    hdr[17] = 0x2200;
+    hdr[18] = 0x1000;
+    let bytes: Vec<u8> = (0..W * H * 4).map(|i| (i * 7 + 3) as u8).collect();
+    let t = Instant::now();
+    for _ in 0..N {
+        let mut store = texture_exclusive(&mut b.tiles, &b.store);
+        assert!(b.contexts.select(port.context()).tex.load(&mut store, &hdr, &bytes, true, &mut b.tex_counts));
+    }
+    println!("texture load {W}x{H} RGBA bytes: {:.2} ms", ms(t, N));
+    drop(port);
+    // The rectangle copied into that level.
+    let args = [0, 0, W, H, 0, 0x30, 0, 0, 0, W - 1, H - 1, 0, 0xaa, 0x2200, 0x1000, 0, 0x1800];
+    let t = Instant::now();
+    for _ in 0..N {
+        command(&mut b, Grammar::Gl, COPY_2D_TEXTURE_IMAGE_FROM_FRAME_BUFFER, &args);
+    }
+    println!("copy {W}x{H} into a texture: {:.2} ms", ms(t, N));
 }
