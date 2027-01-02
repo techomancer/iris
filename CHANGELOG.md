@@ -41,6 +41,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - With `idle-pause`, a one-processor machine no longer crawls for a minute or more at "The system is coming up" or while shutting down.
 - macOS: virtual cameras that give only BGRA pictures work as a video input, and a camera can be chosen by name: `backend = "webcam:NAME"`.
 - macOS: a VPro machine keeps its frame rate better beside other busy programs.
+- Onyx2, Onyx 3000: on the InfiniteReality, a program that reads from another drawable than the one it draws into (`glXMakeCurrentReadSGI`) gets that drawable's pixels, and a window reads its own right buffer after an odd number of swaps.
 - macOS: beside other busy programs the O2's processor no longer stands still for milliseconds while it waits for the graphics engine.
 - macOS: every machine's display refreshes at its own rate again; a 60 Hz one ran at about 52 Hz, and double-buffered programs with it.
 - macOS: sound no longer drops out, or falls up to 90 ms behind, while other programs keep the Mac busy (measured on the Octane).

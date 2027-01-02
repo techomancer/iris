@@ -1376,7 +1376,11 @@ impl KonaBackend {
                             gl.set_index_window(shift);
                         }
                     }
-                    (WINDOW_READ_CLIP_SET_UP, a) if a.len() == 3 => self.contexts.select(port.context()).gl.move_to(a[0] as u16 as i16 as i32, a[1] as u16 as i16 as i32),
+                    // The drawable reads come from, and which of its buffers is shown: the kernel sends
+                    // the pair after every placement (established from a guest's stream: with
+                    // glXMakeCurrentRead the first carries the other drawable's origin).
+                    (WINDOW_READ_CLIP_SET_UP, a) if a.len() == 3 => self.contexts.select(port.context()).gl.set_read(a[0] as u16 as i16 as i32, a[1] as u16 as i16 as i32),
+                    (DISPLAY_BANK_SET_UP, &[window, read]) => self.contexts.select(port.context()).gl.set_banks(window, read),
                     // A swap: the window's id, the display id and the mode. The low bit of
                     // the display's mode byte is the back buffer being shown (the X server's
                     // case split, established); that this command's third word is that same
