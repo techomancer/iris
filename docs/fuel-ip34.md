@@ -5,7 +5,10 @@ emulates it with one 500 MHz R14000 and 512 MiB of RAM in two 256 MiB
 banks, the Bedrock hub chip, two XBridge PCI heads, an IOC3, a
 two-channel ISP12160 SCSI controller, a Lucent OHCI USB controller and
 the L1 system controller, and a VPro graphics board when one is fitted.
-Without one it runs headless on its L1 or IOC3 serial console.
+Without one it runs headless on its L1 or IOC3 serial console. The PROM sets
+`console=g` in a new NVRAM all the same: before installing IRIX on a headless
+Fuel, type `setenv console d` and `init` in the command monitor, or the
+loader on the CD stops with a TLB refill exception.
 
 With PROM 6.210 and an installed IRIX 6.5.30 disk, the PROM reports
 `ALL DIAGS PASSED` and IRIX boots to a serial login. `hinv` lists the 500 MHz R14000 (revision
