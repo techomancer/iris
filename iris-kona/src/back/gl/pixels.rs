@@ -787,6 +787,10 @@ pub fn packed_len(w: usize, h: usize, format: u32, ty: u32, low: u32, rec: &Reco
     if matches!(format, FORMAT_CMYK | FORMAT_CMYKA) {
         return None;
     }
+    // A row length below the width puts the last row's end past the image: no size, as for unpack.
+    if rec.row_length != 0 && (rec.row_length as usize) < w {
+        return None;
+    }
     let p = pixel_bytes(format, ty)? as u64;
     components(format)?;
     let (r, s) = row_bytes(w, format, ty, rec)?;
@@ -1478,6 +1482,15 @@ mod tests {
         assert_eq!(header(100, 4, FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 1).image_words(&rec), None);
         assert!(unpack(&header(100, 4, FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0), &rec, &[0; 2000]).is_none());
         assert_eq!(header(100, 4, FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0).image_words(&Record { row_length: 100, ..Record::default() }), Some(400));
+    }
+
+    /// A pack row length below the width is refused too: packing it indexed past the buffer.
+    #[test]
+    fn a_pack_row_length_below_the_width_is_refused() {
+        let rec = Record { row_length: 1, ..Record::default() };
+        assert_eq!(packed_len(3, 2, FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0, &rec), None);
+        assert!(pack(&colours(), FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0, &rec).is_none());
+        assert!(pack(&colours(), FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0, &Record { row_length: 3, ..Record::default() }).is_some());
     }
 
     fn colours() -> Image {
