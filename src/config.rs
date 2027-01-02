@@ -3898,7 +3898,12 @@ impl MachineConfig {
 
     /// The `camera` entry at the video input, as VINO reads it: no entry, no source.
     pub fn vino(&self) -> VinoConfig {
-        match self.port_device("video") {
+        self.video_at("video")
+    }
+
+    /// The source plugged into the video input at `port`, a machine alias or a path.
+    pub fn video_at(&self, port: &str) -> VinoConfig {
+        match self.port_device(port) {
             Some(DeviceModel::Camera(c)) => {
                 let (source, camera_index) = c.end().expect("camera: parse and set_vino build a valid backend");
                 VinoConfig { source, standard: c.standard, camera_index, fit: c.fit }
@@ -3926,15 +3931,20 @@ impl MachineConfig {
 
     /// Plug `vino`'s source into the video input; `Off` unplugs it.
     pub fn set_vino(&mut self, vino: VinoConfig) {
+        self.set_video_at("video", vino)
+    }
+
+    /// Plug `vino`'s source into the input at `port`; `Off` unplugs it.
+    pub fn set_video_at(&mut self, port: &str, vino: VinoConfig) {
         let backend = match vino.source {
             VinoSource::Camera => format!("webcam:{}", vino.camera_index),
             VinoSource::NamedCamera(name) => format!("webcam:{name}"),
             VinoSource::TestPattern => "test_pattern".into(),
             VinoSource::Syphon(name) => format!("syphon:{name}"),
             VinoSource::Black => "black".into(),
-            VinoSource::Off => return self.set_port_device("video", None),
+            VinoSource::Off => return self.set_port_device(port, None),
         };
-        self.set_port_device("video", Some(DeviceModel::Camera(CameraDevice { backend, standard: vino.standard, fit: vino.fit })));
+        self.set_port_device(port, Some(DeviceModel::Camera(CameraDevice { backend, standard: vino.standard, fit: vino.fit })));
     }
 
     /// The sound port the machine's host output is set at: its sound chip's `audio`, else its first ICE1724 card's.

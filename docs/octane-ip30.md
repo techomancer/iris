@@ -231,7 +231,7 @@ based on, is described at the top of `src/dev/evo.rs` and `src/dev/evo_vgi1.rs`.
 
 SGI's Digital Video Option takes and gives standard-definition serial digital
 video (720 by 486 or 576), without the scaling and filtering of an analog
-input, and does both at the same time.
+input, and does both at the same time. A new Octane made in an iris app has one.
 It fits beside a Personal Video board and a VPro:
 
 ```toml

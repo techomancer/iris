@@ -163,6 +163,62 @@ pub fn takes_fibre_card(p: MachineProfile) -> bool {
     iris::topology::slots_take(&p.slots(), DeviceFamily::Pci) && p != MachineProfile::O2Ip32 && !p.is_ip35_bricks()
 }
 
+/// The boards that carry PCI cards on a machine without PCI slots of its own.
+pub(crate) const CARRIERS: [&str; 2] = ["pci_cage", "pci_shoehorn"];
+
+/// Whether a machine of `p` has somewhere for a `ty` card, with nothing else in it.
+pub fn takes_card(p: MachineProfile, ty: &str) -> bool {
+    let mut cfg = MachineConfig::default();
+    cfg.machine.profile = p;
+    cfg.devices.clear();
+    with_card(&cfg, ty).is_some()
+}
+
+/// `cfg` with a `ty` card in the first slot that takes it, on a PCI module or
+/// shoehorn when the card needs one; none when there is no free slot.
+pub fn with_card(cfg: &MachineConfig, ty: &str) -> Option<MachineConfig> {
+    let fit = |carrier: Option<&str>| {
+        let mut c = cfg.clone();
+        for ty in carrier.into_iter().chain([ty]) {
+            c.set_device(ty, true);
+        }
+        let at = DevicePlacement::new(&c).ok()?.at_text(c.devices.len() - 1)?;
+        // Kept in that slot, so that what is plugged into the card stays with it.
+        let card = c.devices.last_mut()?;
+        card.at = Some(at);
+        // IRIX writes this board's firmware, and is not ready until it has: once, if it is kept.
+        if let iris::devices::DeviceModel::Divo(d) = &mut card.device {
+            d.flash = Some("divo.flash.bin".into());
+        }
+        DevicePlacement::new(&c).is_ok().then_some(c)
+    };
+    fit(None).or_else(|| CARRIERS.iter().filter(|c| !cfg.has_device(c)).find_map(|c| fit(Some(c))))
+}
+
+/// `cfg` without its `ty` cards, what is plugged into them, and a carrier they leave empty.
+pub fn without_card(cfg: &MachineConfig, ty: &str) -> MachineConfig {
+    let places = DevicePlacement::lenient(cfg, &cfg.devices);
+    let path = |i: usize| places.at(i).map(|a| format!("{a}/"));
+    let under = |i: usize, of: &str| path(i).is_some_and(|p| p != of && p.starts_with(of));
+    let all = 0..cfg.devices.len();
+    let is = |i: usize, ty: &str| cfg.devices[i].device.spec().name == ty;
+    let cards: Vec<String> = all.clone().filter(|&i| is(i, ty)).filter_map(path).collect();
+    let mut gone: Vec<bool> = all.clone().map(|i| is(i, ty) || cards.iter().any(|c| under(i, c))).collect();
+    for i in all.clone().filter(|&i| CARRIERS.iter().any(|c| is(i, c))) {
+        let Some(at) = path(i) else { continue };
+        gone[i] = cards.iter().any(|c| c.starts_with(&at)) && !all.clone().any(|j| !gone[j] && under(j, &at));
+    }
+    let mut c = cfg.clone();
+    let mut gone = gone.into_iter();
+    c.devices.retain(|_| !gone.next().unwrap_or(false));
+    c
+}
+
+/// The slot the first `ty` card is in, as a path.
+pub fn card_slot(cfg: &MachineConfig, ty: &str) -> Option<String> {
+    DevicePlacement::lenient(cfg, &cfg.devices).placed().find(|(d, _)| d.device.spec().name == ty).map(|(_, at)| at.to_string())
+}
+
 /// Keep each SCSI device through a profile switch at the same controller and
 /// target, dropping it where the new machine has no such slot. Other devices
 /// keep their slot where they can, else take any, else go.

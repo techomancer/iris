@@ -102,6 +102,12 @@ pub mod field {
     pub const VINO_STANDARD: &str = "settings.video-in.standard";
     pub const VINO_CAMERA: &str = "settings.video-in.camera";
     pub const VINO_SYPHON: &str = "settings.video-in.syphon";
+    pub const CARD_AV: &str = "settings.cards.o2-av";
+    pub const CARD_RAD: &str = "settings.cards.rad";
+    pub const CARD_ICE1724: &str = "settings.cards.ice1724";
+    pub const CARD_PV: &str = "settings.cards.personal-video";
+    pub const CARD_DIVO: &str = "settings.cards.divo";
+    pub const CARD_ULTRA64: &str = "settings.cards.ultra64";
     pub const AFFINITY: &str = "settings.performance.affinity";
     pub const CPU_CORE: &str = "settings.performance.cpu-core";
     pub const REX3_CORE: &str = "settings.performance.rex3-core";
@@ -126,6 +132,60 @@ pub mod field {
     pub const RSH_DIR: &str = "settings.network.rsh-dir";
     pub const TOML: &str = "settings.advanced.toml";
     pub const NOTE: &str = "settings.note";
+}
+
+/// The fields of one video input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoFields {
+    pub source: &'static str,
+    pub standard: &'static str,
+    pub camera: &'static str,
+    pub syphon: &'static str,
+}
+
+/// The Indy's own input.
+const VINO: VideoFields =
+    VideoFields { source: field::VINO_SOURCE, standard: field::VINO_STANDARD, camera: field::VINO_CAMERA, syphon: field::VINO_SYPHON };
+
+/// An option card a switch adds and removes.
+struct Card {
+    /// Its device type in the config.
+    ty: &'static str,
+    field: &'static str,
+    label: fn() -> String,
+    help: fn() -> String,
+    /// Its video input's fields.
+    video: Option<VideoFields>,
+}
+
+macro_rules! video_fields {
+    ($card:literal) => {
+        Some(VideoFields {
+            source: concat!("settings.cards.", $card, ".source"),
+            standard: concat!("settings.cards.", $card, ".standard"),
+            camera: concat!("settings.cards.", $card, ".camera"),
+            syphon: concat!("settings.cards.", $card, ".syphon"),
+        })
+    };
+}
+
+const CARDS: [Card; 6] = [
+    Card { ty: iris::dev::mace_video::NAME, field: field::CARD_AV, label: || t!("config-card-av"), help: || t!("config-card-av-help"), video: video_fields!("o2-av") },
+    Card { ty: iris::dev::evo::NAME, field: field::CARD_PV, label: || t!("config-card-pv"), help: || t!("config-card-pv-help"), video: video_fields!("personal-video") },
+    Card { ty: iris::dev::divo::NAME, field: field::CARD_DIVO, label: || t!("config-card-divo"), help: || t!("config-card-divo-help"), video: video_fields!("divo") },
+    Card { ty: "rad", field: field::CARD_RAD, label: || t!("config-card-rad"), help: || t!("config-card-rad-help"), video: None },
+    Card { ty: "ice1724", field: field::CARD_ICE1724, label: || t!("config-card-ice1724"), help: || t!("config-card-ice1724-help"), video: None },
+    Card { ty: "ultra64", field: field::CARD_ULTRA64, label: || t!("config-card-ultra64"), help: || t!("config-card-ultra64-help"), video: None },
+];
+
+/// The video input whose fields hold `id`, and the port it is at.
+fn video_input(cfg: &MachineConfig, id: &str) -> Option<(VideoFields, String)> {
+    let has = |v: &VideoFields| [v.source, v.standard, v.camera, v.syphon].contains(&id);
+    if has(&VINO) {
+        return Some((VINO, "video".into()));
+    }
+    let card = CARDS.iter().find(|c| c.video.as_ref().is_some_and(has))?;
+    Some((card.video?, format!("{}/video", hardware::card_slot(cfg, card.ty)?)))
 }
 
 /// What a file field picks.
@@ -459,6 +519,7 @@ pub fn action_for(id: &str, value: Value, disk_keys: &[u8], forwards: &[ForwardR
         field::RTC_AT, field::RTC_RESET, field::TFTP_DIR, field::RSH_DIR,
     ]
     .into_iter()
+    .chain(CARDS.iter().flat_map(|c| [Some(c.field), c.video.map(|v| v.source), c.video.map(|v| v.standard), c.video.map(|v| v.camera), c.video.map(|v| v.syphon)]).flatten())
     .find(|x| *x == f)?;
     Some(match (field, row, p, value) {
         (field::BANKS, Some(i), None, Value::Number(mb)) => SettingsAction::Bank { index: i, size: mb as u32 },
@@ -894,79 +955,49 @@ impl SettingsController {
 
         // Video in: the Indy's VINO input.
         if p == MachineProfile::IndyIp24 {
-            let vino = cfg.vino();
-            let mut sources = vec![
-                t!("config-vino-source-off"),
-                t!("config-vino-source-test"),
-                t!("config-vino-source-camera"),
-                t!("config-vino-source-black"),
-            ];
-            let syphon = match &vino.source {
-                VinoSource::Syphon(name) => Some(name.clone()),
-                _ => None,
-            };
-            if syphon.is_some() || iris::dev::camera::SYPHON {
-                sources.push(t!("config-vino-source-syphon"));
-            }
-            let src = match &vino.source {
-                VinoSource::Syphon(_) => VINO_SOURCES.len(),
-                VinoSource::NamedCamera(_) => 2,
-                s => VINO_SOURCES.iter().position(|v| v == s).unwrap_or(0),
-            };
-            let mut f = vec![
-                Field {
-                    id: field::VINO_SOURCE,
-                    label: t!("config-vino-source"),
-                    help: None,
-                    kind: FieldKind::Choice {
-                        options: sources,
-                        selected: src,
-                    },
-                    enabled: at_power_on(),
-                },
-                Field {
-                    id: field::VINO_STANDARD,
-                    label: t!("config-vino-standard"),
-                    help: None,
-                    kind: FieldKind::Choice {
-                        options: vec![t!("config-vino-ntsc"), t!("config-vino-pal")],
-                        selected: usize::from(vino.standard == VinoStandard::Pal),
-                    },
-                    enabled: at_power_on(),
-                },
-            ];
-            if vino.source == VinoSource::Camera {
-                f.push(Field {
-                    id: field::VINO_CAMERA,
-                    label: t!("config-vino-camera"),
-                    help: None,
-                    kind: FieldKind::Number { value: vino.camera_index as f64, min: 0.0, max: 15.0, step: 1.0, unit: String::new() },
-                    enabled: at_power_on(),
-                });
-            }
-            if let VinoSource::NamedCamera(name) = &vino.source {
-                f.push(Field {
-                    id: field::VINO_CAMERA,
-                    label: t!("config-vino-camera-name"),
-                    help: None,
-                    kind: FieldKind::Text { value: name.clone(), placeholder: String::new(), error: None },
-                    enabled: at_power_on(),
-                });
-            }
-            if let Some(value) = syphon {
-                f.push(Field {
-                    id: field::VINO_SYPHON,
-                    label: t!("config-vino-syphon"),
-                    help: Some(t!("config-vino-syphon-help")),
-                    kind: FieldKind::Text { value, placeholder: "App/Server".into(), error: None },
-                    enabled: at_power_on(),
-                });
-            }
+            let f = video_fields(&VINO, &cfg.vino(), &at_power_on);
             out.push(Section {
                 id: "settings.video-in",
                 title: t!("config-tab-video-in"),
                 summary: f[0].kind.choice_label().unwrap_or_default(),
                 icon: Icon::Camera,
+                fields: f,
+            });
+        }
+
+        // Option cards: a switch for each the machine has a slot for, and the
+        // video input of one that is in.
+        let mut f = Vec::new();
+        let mut fitted = Vec::new();
+        for card in &CARDS {
+            let slot = hardware::card_slot(cfg, card.ty);
+            let on = cfg.has_device(card.ty);
+            // The Octane and the Onyx2 have the RAD on board, digital ports and all.
+            let on_board = card.ty == "rad" && matches!(p, MachineProfile::OctaneIp30 | MachineProfile::Onyx2Ip27);
+            if !on && (on_board || !hardware::takes_card(p, card.ty)) {
+                continue;
+            }
+            let label = (card.label)();
+            if on {
+                fitted.push(label.clone());
+            }
+            f.push(Field {
+                id: card.field,
+                label: label.clone(),
+                help: Some((card.help)()),
+                kind: FieldKind::Toggle(on),
+                enabled: if on || hardware::with_card(cfg, card.ty).is_some() { at_power_on() } else { Enabled::No(t!("config-card-no-slot")) },
+            });
+            if let (Some(ids), Some(at)) = (&card.video, slot) {
+                f.extend(video_fields(ids, &cfg.video_at(&format!("{at}/video")), &at_power_on).into_iter().map(|x| Field { label: format!("{label}: {}", x.label), ..x }));
+            }
+        }
+        if !f.is_empty() {
+            out.push(Section {
+                id: "settings.cards",
+                title: t!("config-tab-cards"),
+                summary: if fitted.is_empty() { t!("config-cards-none") } else { fitted.join(", ") },
+                icon: Icon::Extension,
                 fields: f,
             });
         }
@@ -1418,6 +1449,78 @@ fn net_mode_label(m: NetMode) -> String {
 /// The NFS version popup's order.
 const NFS_VERSIONS: [NfsVersion; 3] = [NfsVersion::Auto, NfsVersion::V2, NfsVersion::V3];
 
+/// The fields of a video input: its source, and what that source needs.
+fn video_fields(ids: &VideoFields, vino: &iris::config::VinoConfig, at_power_on: &dyn Fn() -> Enabled) -> Vec<Field> {
+    let mut sources = vec![
+        t!("config-vino-source-off"),
+        t!("config-vino-source-test"),
+        t!("config-vino-source-camera"),
+        t!("config-vino-source-black"),
+    ];
+    let syphon = match &vino.source {
+        VinoSource::Syphon(name) => Some(name.clone()),
+        _ => None,
+    };
+    if syphon.is_some() || iris::dev::camera::SYPHON {
+        sources.push(t!("config-vino-source-syphon"));
+    }
+    let src = match syphon {
+        Some(_) => VINO_SOURCES.len(),
+        None if matches!(vino.source, VinoSource::NamedCamera(_)) => 2,
+        None => VINO_SOURCES.iter().position(|v| *v == vino.source).unwrap_or(0),
+    };
+    let mut f = vec![
+        Field {
+            id: ids.source,
+            label: t!("config-vino-source"),
+            help: None,
+            kind: FieldKind::Choice {
+                options: sources,
+                selected: src,
+            },
+            enabled: at_power_on(),
+        },
+        Field {
+            id: ids.standard,
+            label: t!("config-vino-standard"),
+            help: None,
+            kind: FieldKind::Choice {
+                options: vec![t!("config-vino-ntsc"), t!("config-vino-pal")],
+                selected: usize::from(vino.standard == VinoStandard::Pal),
+            },
+            enabled: at_power_on(),
+        },
+    ];
+    if vino.source == VinoSource::Camera {
+        f.push(Field {
+            id: ids.camera,
+            label: t!("config-vino-camera"),
+            help: None,
+            kind: FieldKind::Number { value: vino.camera_index as f64, min: 0.0, max: 15.0, step: 1.0, unit: String::new() },
+            enabled: at_power_on(),
+        });
+    }
+    if let VinoSource::NamedCamera(name) = &vino.source {
+        f.push(Field {
+            id: ids.camera,
+            label: t!("config-vino-camera-name"),
+            help: None,
+            kind: FieldKind::Text { value: name.clone(), placeholder: String::new(), error: None },
+            enabled: at_power_on(),
+        });
+    }
+    if let Some(value) = syphon {
+        f.push(Field {
+            id: ids.syphon,
+            label: t!("config-vino-syphon"),
+            help: Some(t!("config-vino-syphon-help")),
+            kind: FieldKind::Text { value, placeholder: "App/Server".into(), error: None },
+            enabled: at_power_on(),
+        });
+    }
+    f
+}
+
 /// The Video In source popup's order.
 const VINO_SOURCES: [VinoSource; 4] = [VinoSource::Off, VinoSource::TestPattern, VinoSource::Camera, VinoSource::Black];
 
@@ -1431,19 +1534,61 @@ fn set_num<T: PartialEq>(slot: &mut T, v: T) -> bool {
 }
 
 /// Change the video input's source in place; whether it differs.
-fn edit_vino(cfg: &mut MachineConfig, edit: impl FnOnce(&mut iris::config::VinoConfig)) -> bool {
-    let before = cfg.vino();
+fn edit_vino(cfg: &mut MachineConfig, port: &str, edit: impl FnOnce(&mut iris::config::VinoConfig)) -> bool {
+    let before = cfg.video_at(port);
     let mut vino = before.clone();
     edit(&mut vino);
     let changed = vino != before;
     if changed {
-        cfg.set_vino(vino);
+        cfg.set_video_at(port, vino);
     }
     changed
 }
 
+/// Change a field of the video input at `port`; whether it differs.
+fn set_video(cfg: &mut MachineConfig, ids: &VideoFields, port: &str, field: &str, value: Value) -> bool {
+    match (field, value) {
+        (f, Value::Index(i)) if f == ids.source => match VINO_SOURCES.get(i) {
+            Some(v) => edit_vino(cfg, port, |c| c.source = v.clone()),
+            None if iris::dev::camera::SYPHON && i == VINO_SOURCES.len() && !matches!(cfg.video_at(port).source, VinoSource::Syphon(_)) => {
+                // The first server there is that is not our own output; else
+                // a name to be edited.
+                let servers = iris::dev::camera::syphon_servers();
+                let name = servers.into_iter().find(|s| !s.starts_with("IRIS/") && !s.starts_with('/')).unwrap_or_else(|| "App/Server".into());
+                edit_vino(cfg, port, |c| c.source = VinoSource::Syphon(name))
+            }
+            None => false,
+        },
+        (f, Value::Index(i)) if f == ids.standard => edit_vino(cfg, port, |c| c.standard = if i == 1 { VinoStandard::Pal } else { VinoStandard::Ntsc }),
+        (f, Value::Text(t)) if f == ids.syphon => {
+            let name = t.trim();
+            iris::dev::camera::SYPHON && !name.is_empty() && !name.starts_with('/') && edit_vino(cfg, port, |c| c.source = VinoSource::Syphon(name.into()))
+        }
+        (f, Value::Text(t)) if f == ids.camera && !t.trim().is_empty() => {
+            let name = t.trim();
+            match name.parse() {
+                Ok(n) => edit_vino(cfg, port, |c| (c.source, c.camera_index) = (VinoSource::Camera, n)),
+                // Only there do cameras have names; the config is refused elsewhere.
+                Err(_) => cfg!(target_os = "macos") && edit_vino(cfg, port, |c| c.source = VinoSource::NamedCamera(name.into())),
+            }
+        }
+        (f, Value::Number(n)) if f == ids.camera => edit_vino(cfg, port, |c| c.camera_index = n.round().clamp(0.0, 15.0) as _),
+        _ => false,
+    }
+}
+
 fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
     let p = cfg.machine.profile;
+    if let Some((ids, port)) = video_input(cfg, field) {
+        return set_video(cfg, &ids, &port, field, value);
+    }
+    if let (Some(card), Value::Bool(on)) = (CARDS.iter().find(|c| c.field == field), &value) {
+        if cfg.has_device(card.ty) == *on {
+            return false;
+        }
+        let new = if *on { hardware::with_card(cfg, card.ty) } else { Some(hardware::without_card(cfg, card.ty)) };
+        return new.map(|c| *cfg = c).is_some();
+    }
     match (field, value) {
         // The moment picked is kept as a shift from host time, so a date a
         // whole number of years back stays that many years back as the host
@@ -1561,31 +1706,6 @@ fn set(cfg: &mut MachineConfig, field: &'static str, value: Value) -> bool {
                 Err(_) => false,
             },
         },
-        (field::VINO_SOURCE, Value::Index(i)) => match VINO_SOURCES.get(i) {
-            Some(v) => edit_vino(cfg, |c| c.source = v.clone()),
-            None if iris::dev::camera::SYPHON && i == VINO_SOURCES.len() && !matches!(cfg.vino().source, VinoSource::Syphon(_)) => {
-                // The first server there is that is not our own output; else
-                // a name to be edited.
-                let servers = iris::dev::camera::syphon_servers();
-                let name = servers.into_iter().find(|s| !s.starts_with("IRIS/") && !s.starts_with('/')).unwrap_or_else(|| "App/Server".into());
-                edit_vino(cfg, |c| c.source = VinoSource::Syphon(name))
-            }
-            None => false,
-        },
-        (field::VINO_STANDARD, Value::Index(i)) => edit_vino(cfg, |c| c.standard = if i == 1 { VinoStandard::Pal } else { VinoStandard::Ntsc }),
-        (field::VINO_CAMERA, Value::Text(t)) if !t.trim().is_empty() => {
-            let name = t.trim();
-            match name.parse() {
-                Ok(n) => edit_vino(cfg, |c| (c.source, c.camera_index) = (VinoSource::Camera, n)),
-                // Only there do cameras have names; the config is refused elsewhere.
-                Err(_) => cfg!(target_os = "macos") && edit_vino(cfg, |c| c.source = VinoSource::NamedCamera(name.into())),
-            }
-        }
-        (field::VINO_SYPHON, Value::Text(t)) => {
-            let name = t.trim();
-            iris::dev::camera::SYPHON && !name.is_empty() && !name.starts_with('/') && edit_vino(cfg, |c| c.source = VinoSource::Syphon(name.into()))
-        }
-        (field::VINO_CAMERA, Value::Number(n)) => edit_vino(cfg, |c| c.camera_index = n.round().clamp(0.0, 15.0) as _),
         (field::AFFINITY, Value::Bool(b)) => set_num(&mut cfg.perf.thread_affinity, b),
         // A core this host has: 0 to its count less one.
         (field::CPU_CORE, Value::Number(n)) => set_num(&mut cfg.perf.cpu_core, Some(n.round().clamp(0.0, host_cores() as f64 - 1.0) as u32)),
@@ -1902,6 +2022,55 @@ mod tests {
         // Only the Indy has VINO.
         cfg.machine.profile = MachineProfile::O2Ip32;
         assert!(!c.sections(&cfg, false).iter().any(|x| x.id == "settings.video-in"));
+    }
+
+    #[test]
+    fn cards_go_in_and_out_with_what_they_need() {
+        let shown = |cfg: &MachineConfig| SettingsController::default().sections(cfg, false).into_iter().filter(|s| s.id == "settings.cards").flat_map(|s| s.fields).collect::<Vec<_>>();
+        let set = |cfg: &mut MachineConfig, id, v| SettingsController::default().apply(action_for(id, v, &[], &[]).expect("an action"), cfg, None).0;
+        for p in MachineProfile::ALL {
+            let mut cfg = MachineConfig::default();
+            let from = cfg.machine.profile;
+            cfg.machine.profile = p;
+            hardware::switch_profile(&mut cfg, from);
+            for f in shown(&cfg).into_iter().filter(|f| f.enabled.is_yes() && matches!(f.kind, FieldKind::Toggle(false))) {
+                let mut with = cfg.clone();
+                assert!(set(&mut with, f.id, Value::Bool(true)), "{p:?} {}", f.id);
+                with.validate().unwrap_or_else(|e| panic!("{p:?} {}: {e}", f.id));
+                assert!(!set(&mut with, f.id, Value::Bool(true)), "already in");
+                let video = CARDS.iter().find(|c| c.field == f.id).unwrap().video;
+                if let Some(v) = video {
+                    assert!(set(&mut with, v.source, Value::Index(1)), "{p:?} {}", f.id);
+                    with.validate().unwrap_or_else(|e| panic!("{p:?} {}: {e}", f.id));
+                    let backend = with.devices.iter().find_map(|d| match &d.device {
+                        iris::devices::DeviceModel::Camera(c) => Some(c.backend.as_str()),
+                        _ => None,
+                    });
+                    assert_eq!(backend, Some("test_pattern"));
+                    let kind = shown(&with).into_iter().find(|x| x.id == v.source).unwrap().kind;
+                    assert!(matches!(kind, FieldKind::Choice { selected: 1, .. }));
+                }
+                assert!(set(&mut with, f.id, Value::Bool(false)));
+                assert_eq!(format!("{:?}", with.devices), format!("{:?}", cfg.devices), "{p:?} {}: nothing left behind", f.id);
+            }
+        }
+        let ids = |p| {
+            let mut cfg = MachineConfig::default();
+            cfg.machine.profile = p;
+            cfg.devices.clear();
+            shown(&cfg).into_iter().map(|f| f.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(MachineProfile::O2Ip32), [field::CARD_AV, field::CARD_RAD, field::CARD_ICE1724]);
+        assert_eq!(ids(MachineProfile::OctaneIp30), [field::CARD_PV, field::CARD_DIVO, field::CARD_ICE1724]);
+        // Two video boards keep a source each.
+        let mut cfg = MachineConfig::default();
+        cfg.machine.profile = MachineProfile::OctaneIp30;
+        cfg.devices.clear();
+        assert!(set(&mut cfg, field::CARD_PV, Value::Bool(true)) && set(&mut cfg, field::CARD_DIVO, Value::Bool(true)));
+        assert!(set(&mut cfg, "settings.cards.divo.source", Value::Index(1)) && set(&mut cfg, "settings.cards.personal-video.source", Value::Index(3)));
+        let at = |ty| cfg.video_at(&format!("{}/video", hardware::card_slot(&cfg, ty).unwrap())).source;
+        assert_eq!((at("divo"), at("personal_video")), (VinoSource::TestPattern, VinoSource::Black));
+        cfg.validate().unwrap();
     }
 
     #[test]
