@@ -1409,6 +1409,92 @@ fn a_loaded_and_bound_volume_shows_the_slice_r_names() {
     assert!(text.contains("1 binds (0 refused)") && text.contains("2 volume slice loads, 1 volume binds"), "{text}");
 }
 
+/// A share group as a guest's kernel shows it to the pipe: the first context has its texture region
+/// placed, loads and binds; a second context, made with a share list, has none placed and binds the
+/// same address. Each sees what the other loaded; a context with a region of its own elsewhere does
+/// not.
+#[test]
+fn a_share_groups_textures_are_seen_by_each_member() {
+    use crate::defs::gl::TEXTURE_2D;
+    use super::super::ContextEvent::Activated;
+    fn gl(r: &mut Rig, b: &mut KonaBackend, selector: u32, args: &[u32]) -> Reply {
+        r.send(b, Job::Command { grammar: Grammar::Gl, selector, args, packed: 0, handled: false })
+    }
+    fn enter(r: &mut Rig, b: &mut KonaBackend, slot: usize, fresh: bool) {
+        r.core.current = Some(slot);
+        r.send(b, Job::Context(Activated { slot, fresh }));
+        if fresh {
+            r.x(b, WINDOW_CLIP_SETUP, &[0, 0, 64, 64, 0, 0, 64, 64, 0, 13, 0]);
+            gl(r, b, CONFIGURE_FRAME_BUFFER_LAYOUT, &[0, 8, 0, 1, 0, 0, 24, 0, 0, 0]);
+            gl(r, b, SET_VIEWPORT, &[0, 0, 64, 64]);
+            gl(r, b, SET_CURRENT_COLOUR_4_COMPONENTS_SINGLE_FLOAT, &[1.0f32.to_bits(); 4]);
+            gl(r, b, SET_TEXTURE_ENVIRONMENT_PARAMETER_FLOAT_FORM, &[0x2200, (0x1e01 as f32).to_bits(), 0, 0, 0]);
+            gl(r, b, ENABLE_CAPABILITY, &[TEXTURE_2D]);
+        }
+    }
+    fn load(r: &mut Rig, b: &mut KonaBackend, address: u32, texel: u32) {
+        let mut hdr = [0u32; 20];
+        hdr[..5].copy_from_slice(&[0x0de1, 2, 2, 5, 1]);
+        hdr[9] = 0x30;
+        hdr[13] = 1;
+        hdr[14] = 1;
+        hdr[16] = 0x11;
+        hdr[17] = 0x2200;
+        hdr[18] = address;
+        assert_eq!(gl(r, b, DRAW_TEXELS_INTO_TEXTURE_MEMORY, &hdr), Reply::Data(4));
+        r.send(b, Job::Data { grammar: Grammar::Gl, selector: DRAW_TEXELS_INTO_TEXTURE_MEMORY, args: &hdr, words: &[texel; 4] });
+        gl(r, b, TEXTURE_LOAD_BY_IDENTIFIER, &[0]);
+    }
+    /// Bind the level at `address` and draw the window full of it: the pixel at its middle.
+    fn shown(r: &mut Rig, b: &mut KonaBackend, address: u32) -> u32 {
+        let mut rec = [0u32; 22];
+        rec[0] = 0x44;
+        rec[1] = 0x1010;
+        rec[6] = address;
+        rec[7] = 0xffff_ffff;
+        gl(r, b, BIND_TEXTURE_CURRENT_FORM, &[0xffff_ffff, 2 << 12, 0, 0x0011, 1]);
+        gl(r, b, BIND_2D_MIP_MAPPED_TEXTURE, &rec);
+        gl(r, b, BEGIN_PRIMITIVE_INDEPENDENT_TRIANGLES, &[0]);
+        for (x, y) in [(0.0, 0.0), (64.0, 0.0), (0.0, 64.0), (64.0, 0.0), (64.0, 64.0), (0.0, 64.0)] {
+            gl(r, b, SET_CURRENT_TEXTURE_COORDINATE_2_COMPONENTS_SINGLE_FLOAT, &[0.5f32.to_bits(), 0.5f32.to_bits()]);
+            gl(r, b, SUBMIT_VERTEX_3_COMPONENTS_SINGLE_FLOAT, &[ndc(x), ndc(y), 0.0f32.to_bits()]);
+        }
+        gl(r, b, END_OPEN_PRIMITIVE, &[0]);
+        r.x(b, WINDOW_SYSTEM_PIXEL_PATH_FINISH, &[0]);
+        b.store.read(32, 32, 2)
+    }
+    let (red, green, white) = (0xffff_0000, 0xff00_ff00, 0xffff_ffff);
+    let (mut b, mut r) = (KonaBackend::new(KonaConfig::default()), Rig::new());
+    // The first context: its region at offset 0, a red level at 0x1000.
+    enter(&mut r, &mut b, 2, true);
+    r.x(&mut b, PIPE_MEMORY_RESERVE, &[3, 0, 0, 0x40]);
+    load(&mut r, &mut b, 0x1000, 0xff00_00ff);
+    assert_eq!(shown(&mut r, &mut b, 0x1000), red);
+    // The second, with no region placed: it binds the first one's level, and loads one of its own.
+    enter(&mut r, &mut b, 3, true);
+    assert_eq!(shown(&mut r, &mut b, 0x1000), red, "the share group's level");
+    load(&mut r, &mut b, 0x2000, 0x00ff_00ff);
+    assert_eq!(shown(&mut r, &mut b, 0x2000), green);
+    // Back in the first, whose region the kernel places again: both levels are there.
+    enter(&mut r, &mut b, 2, false);
+    r.x(&mut b, PIPE_MEMORY_RESERVE, &[3, 0, 0, 0x40]);
+    assert_eq!([shown(&mut r, &mut b, 0x2000), shown(&mut r, &mut b, 0x1000)], [green, red]);
+    // A context with a region of its own elsewhere sees neither, and its own level stays its own.
+    enter(&mut r, &mut b, 5, true);
+    r.x(&mut b, PIPE_MEMORY_RESERVE, &[3, 0, 0x100, 0x40]);
+    assert_eq!(shown(&mut r, &mut b, 0x1000), white, "nothing at that address in this region");
+    load(&mut r, &mut b, 0x1000, 0x00ff_00ff);
+    assert_eq!(shown(&mut r, &mut b, 0x1000), green);
+    // The first again, this time with no placement sent: the region at its offset is not the one
+    // placed last, so it keeps what it holds.
+    enter(&mut r, &mut b, 2, false);
+    assert_eq!(shown(&mut r, &mut b, 0x1000), red);
+    // The second member after the first's region is placed once more.
+    r.x(&mut b, PIPE_MEMORY_RESERVE, &[3, 0, 0, 0x40]);
+    enter(&mut r, &mut b, 3, false);
+    assert_eq!([shown(&mut r, &mut b, 0x1000), shown(&mut r, &mut b, 0x2000)], [red, green]);
+}
+
 /// A detail bind (token 0x17d) and a filter-coefficient table (token 0x17e and its 33 words) are kept and counted,
 /// and neither refuses a bind nor draws a flat colour: the base texture stays what is bound.
 #[test]

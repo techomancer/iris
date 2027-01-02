@@ -55,11 +55,14 @@ pub struct Contexts {
     slots: Vec<Option<Box<Context>>>,
     /// The entry the last job named, or None for no context current.
     current: Option<usize>,
+    /// The texture region the kernel placed last, as its offset in granules, and the context that
+    /// holds that region's levels now (see `place_textures`).
+    tex_region: Option<(u32, usize)>,
 }
 
 impl Default for Contexts {
     fn default() -> Self {
-        Contexts { none: Context::new(CONTEXT_SLOTS), slots: Vec::new(), current: None }
+        Contexts { none: Context::new(CONTEXT_SLOTS), slots: Vec::new(), current: None, tex_region: None }
     }
 }
 
@@ -89,10 +92,72 @@ impl Contexts {
     pub fn event(&mut self, e: ContextEvent) {
         match e {
             ContextEvent::Activated { slot, fresh: true } if slot < CONTEXT_SLOTS => {
-                *self.select(Some(slot)) = Context::new(slot);
+                // The planes the slot's texture state held stay its own: after an exchange inside a share
+                // group they are not the slot's by number, and another context holds those.
+                let c = self.select(Some(slot));
+                let planes = c.tex.planes();
+                *c = Context { tex: TexContext::with_planes(planes), ..Context::new(slot) };
+                if self.tex_region.is_some_and(|(_, holder)| holder == slot) {
+                    self.tex_region = None;
+                }
             }
             ContextEvent::WindowReleased { slot } if slot < CONTEXT_SLOTS => self.select(Some(slot)).x.pixel_release(),
             _ => {}
+        }
+    }
+
+    /// The kernel placed a texture region (pipe memory class 3) while context `slot` was current:
+    /// `offset` in granules, `size` zero for a region freed.
+    ///
+    /// Texture addresses count from the region placed last, whichever context sends them
+    /// (established from a guest: the kernel places a context's region again each time the context
+    /// is made current, and a context made with a share list, which sees the first one's textures,
+    /// gets none placed and binds the other's addresses). The model keeps levels with a context, so
+    /// the levels of the region follow the context that uses it: a placement at the offset another
+    /// context holds the levels of takes them over. Approximated: a region is known by its offset,
+    /// so two regions that had the same offset at different times are taken for one, and the levels
+    /// of a share group end with the context that held them last.
+    pub fn place_textures(&mut self, slot: Option<usize>, offset: u32, size: u32) {
+        let Some(slot) = slot.filter(|&s| s < CONTEXT_SLOTS) else { return };
+        if size == 0 {
+            if self.tex_region.is_some_and(|(at, _)| at == offset) {
+                self.tex_region = None;
+            }
+            self.select(Some(slot)).tex.region = None;
+            return;
+        }
+        if let Some((at, holder)) = self.tex_region {
+            if at == offset && holder != slot {
+                self.swap_textures(slot, holder);
+            }
+        }
+        self.select(Some(slot)).tex.region = Some(offset);
+        self.tex_region = Some((offset, slot));
+    }
+
+    /// Before context `slot` loads, binds or reads a texture: if the region placed last is one it
+    /// uses and another context holds its levels, take them. A context uses the region if the
+    /// kernel placed that offset for it, or placed none for it at all.
+    pub fn texture_memory(&mut self, slot: Option<usize>) {
+        let (Some(slot), Some((at, holder))) = (slot.filter(|&s| s < CONTEXT_SLOTS), self.tex_region) else { return };
+        if holder == slot {
+            return;
+        }
+        if self.select(Some(slot)).tex.region.is_none_or(|own| own == at) {
+            self.swap_textures(slot, holder);
+            self.tex_region = Some((at, slot));
+        }
+    }
+
+    /// Exchange the texture memory of two entries, if both are there.
+    fn swap_textures(&mut self, a: usize, b: usize) {
+        if a == b || a.max(b) >= self.slots.len() {
+            return;
+        }
+        let (lo, hi) = (a.min(b), a.max(b));
+        let (left, right) = self.slots.split_at_mut(hi);
+        if let (Some(x), Some(y)) = (left[lo].as_deref_mut(), right[0].as_deref_mut()) {
+            x.tex.swap_memory(&mut y.tex);
         }
     }
 
@@ -120,7 +185,15 @@ impl Contexts {
     /// (the next job names it again).
     pub fn visit<S: crate::stream::Stream>(&mut self, s: &mut S) {
         // Every field is named, so a new one fails to compile until it is saved here or left out on purpose.
-        let Self { none: _, slots: _, current: _ } = self;
+        let Self { none: _, slots: _, current: _, tex_region: _ } = self;
+        let mut region = self.tex_region.map(|(at, holder)| (at, holder as u32));
+        s.opt(&mut region, |s, (at, holder)| {
+            s.u32(at);
+            s.u32(holder);
+        });
+        if s.loading() {
+            self.tex_region = region.map(|(at, holder)| (at, holder as usize));
+        }
         self.none.visit(s);
         let n = s.len(self.slots.len());
         if s.loading() {
