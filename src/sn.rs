@@ -726,6 +726,10 @@ pub struct BoardIo {
     pub ps2: Arc<Ps2Controller>,
     /// Write the NVRAM back to its file.
     pub flush_nvram: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
+    /// Takes the way to reset the machine, for a board that starts a new
+    /// NVRAM on the graphics console (`Timekeeper::restart_on_console`).
+    #[allow(clippy::type_complexity)]
+    pub restart: Option<Box<dyn Fn(Box<dyn Fn() + Send + Sync>) + Send + Sync>>,
     /// The console, when it serves the CI socket.
     pub console: Option<Arc<CiSerialBackend>>,
     /// What the front end types on the console, `--ci` or not.
@@ -903,6 +907,12 @@ impl<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + N
     ) -> Result<Self, String> {
         let cpus: Vec<Arc<dyn CpuDevice>> = node_cpus.iter().flatten().cloned().collect();
         let first = &cpus[0];
+        if let Some(restart) = &io.restart {
+            let resets = resets.clone();
+            restart(Box::new(move || {
+                let _ = resets.send(crate::traits::MachineEvent::HardReset);
+            }));
+        }
         if let Some(status) = &io.status {
             // Every processor's clock is its CP0 Compare: count its matches
             // and publish the rate its deadlines program.

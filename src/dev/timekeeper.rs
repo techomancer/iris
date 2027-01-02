@@ -33,6 +33,14 @@ pub mod reg {
     pub const YEAR: usize = 0x7fff;
 }
 pub const CONTROL: usize = reg::CONTROL;
+/// Where the IP27 and IP35 PROMs keep the letter of their `console` variable:
+/// `d` for the serial port, `g` for the graphics board. Read out of the files
+/// the built-in PROMs write (BaseIO 6.156, IP35 6.210).
+pub const PROM_CONSOLE: usize = 0xf;
+/// How long a new store goes unwritten before the firmware is taken to have
+/// finished writing its defaults. The PROMs write them within a second, each
+/// followed by a read of the whole store for the checksum.
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(2);
 const CENTURY: i64 = 36525 * 86400;
 const MAGIC: &[u8; 8] = b"M48TREF1";
 const NS_PER_SEC: i64 = 1_000_000_000;
@@ -130,7 +138,20 @@ struct State {
     /// The machine clock's reading when the part's seconds started counting.
     /// Signed: a snapshot loaded early in a clock's life puts it before zero.
     born_ns: i64,
+    /// The backing file did not exist, or held nothing, when it was bound:
+    /// the firmware will find the store empty and write its defaults.
+    fresh: bool,
+    /// The console letter the store starts with in place of the firmware's
+    /// `d`, while the store is still as new ([`Timekeeper::restart_on_console`]).
+    console: Option<u8>,
+    /// The firmware is writing its defaults into the new store, the console
+    /// letter among them: when the store was last written (the machine
+    /// clock), for the restart that follows once it has gone quiet.
+    settling: Option<u64>,
+    /// How to reset the machine, and the timers the wait runs on.
+    restart: Option<Restart>,
 }
+type Restart = (Arc<crate::hptimer::TimerManager>, Arc<dyn Fn() + Send + Sync>, std::sync::Weak<Timekeeper>);
 impl State {
     fn running(&self, host: i64) -> i64 {
         self.stopped
@@ -255,6 +276,10 @@ impl Timekeeper {
                 staged: None,
                 file: None,
                 born_ns,
+                fresh: false,
+                console: None,
+                settling: None,
+                restart: None,
             }),
             clock,
         })
@@ -350,6 +375,7 @@ impl Timekeeper {
         if let Some(image) = image.as_ref() {
             self.restore_image_at(image, reference.as_deref(), unix_now())?;
         }
+        self.st.lock().fresh = image.as_ref().is_none_or(|v| v.iter().all(|&b| b == 0));
         use std::io::Write;
         if image.is_none() {
             std::fs::OpenOptions::new()
@@ -369,6 +395,42 @@ impl Timekeeper {
         }
         self.st.lock().file = Some(path.to_path_buf());
         Ok(())
+    }
+    /// A machine with a graphics board and a keyboard leaves the factory with
+    /// its console on them. The IP27 and IP35 PROMs write `console=d` when
+    /// they find the store empty, and a machine then shows its menu on the
+    /// serial port and nothing on the screen until someone types `setenv
+    /// console g` there. So while the store is as new, the `d` the firmware
+    /// writes at [`PROM_CONSOLE`] is kept as `letter`. The PROM works its
+    /// checksum out from what it reads back, so the store stays valid. It
+    /// has chosen its console by then, though, so once it has written the
+    /// rest of its defaults ([`SETTLED`] without a write) the machine is
+    /// reset through `reset`, and comes up on the console the store names.
+    /// A store with anything in it is left alone.
+    pub fn restart_on_console(self: &Arc<Self>, letter: u8, timers: &Arc<crate::hptimer::TimerManager>, reset: Box<dyn Fn() + Send + Sync>) {
+        let mut st = self.st.lock();
+        if st.fresh {
+            st.console = Some(letter);
+            st.restart = Some((timers.clone(), Arc::from(reset), Arc::downgrade(self)));
+        }
+    }
+    /// The firmware wrote the console letter: wait for the store to go quiet,
+    /// then reset the machine.
+    fn settle((timers, reset, me): Restart) {
+        timers.add_one_shot(SETTLED, move || {
+            use crate::hptimer::TimerReturn;
+            let Some(me) = me.upgrade() else { return TimerReturn::Delete };
+            let mut st = me.st.lock();
+            let Some(last) = st.settling else { return TimerReturn::Delete };
+            let quiet = std::time::Duration::from_nanos(me.clock.now().saturating_sub(last));
+            if quiet < SETTLED {
+                return TimerReturn::RescheduleOneShot(SETTLED - quiet);
+            }
+            st.settling = None;
+            drop(st);
+            reset();
+            TimerReturn::Delete
+        });
     }
     pub fn flush_nvram(&self) -> Result<(), String> {
         let st = self.st.lock();
@@ -420,6 +482,7 @@ impl BusDevice for Timekeeper {
         let host = self.host(&st);
         let old_control = st.cells[CONTROL];
         let transfer = a == CONTROL && st.cells[CONTROL] & 0x80 != 0 && val & 0x80 == 0;
+        let mut started = None;
         if a == CONTROL {
             let old = st.cells[a];
             if val & 0x40 != 0 && old & 0x40 == 0 {
@@ -457,7 +520,18 @@ impl BusDevice for Timekeeper {
                 crate::dlog!(crate::devlog::LogModule::Rtc, "Timekeeper: clock write at {a:#x} without write enable");
             }
         } else {
-            st.cells[a] = val;
+            st.cells[a] = match st.console {
+                Some(letter) if a == PROM_CONSOLE && val == b'd' => {
+                    st.console = None;
+                    started = st.restart.take();
+                    st.settling = Some(self.clock.now());
+                    letter
+                }
+                _ => val,
+            };
+            if st.settling.is_some() {
+                st.settling = Some(self.clock.now());
+            }
         }
         if !transfer
             && (a < CONTROL
@@ -481,6 +555,9 @@ impl BusDevice for Timekeeper {
             }
         }
         drop(st);
+        if let Some(restart) = started {
+            Self::settle(restart);
+        }
         if transfer {
             if let Err(e) = self.flush_nvram() {
                 log::error!("Timekeeper: clock save failed: {e}");
@@ -589,6 +666,49 @@ mod tests {
     #[test]
     fn a_gregorian_year_base_is_refused() {
         assert!(Timekeeper::at_on(Clock::stepped(), YearBase::Gregorian, 2026, 1, 1, 0, 0, 0).is_err());
+    }
+
+    /// A new store keeps the console letter it was given where the PROM writes
+    /// its `d`, once, and the machine is reset when the store has gone quiet.
+    /// A store that holds anything keeps what the PROM writes.
+    #[test]
+    fn a_new_store_starts_on_the_console_it_is_given() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        let dir = crate::test_temp::TempPath::dir("timekeeper-console");
+        let timers = Arc::new(crate::hptimer::TimerManager::new());
+        let resets = Arc::new(AtomicU32::new(0));
+        let part = |name: &str, clock: Clock| {
+            let t = Arc::new(Timekeeper::with_nvram_file(&dir.join(name), YearBase::From(1968), clock).unwrap());
+            let resets = resets.clone();
+            t.restart_on_console(b'g', &timers, Box::new(move || {
+                resets.fetch_add(1, SeqCst);
+            }));
+            t
+        };
+        let clock = Clock::stepped();
+        let new = part("new.bin", clock.clone());
+        new.write8(0x10, b'/');
+        new.write8(PROM_CONSOLE as u64, b'd');
+        assert_eq!(new.read8(PROM_CONSOLE as u64).data, b'g');
+        assert_eq!(std::fs::read(dir.join("new.bin")).unwrap()[PROM_CONSOLE], b'g', "the file has what the PROM reads back");
+        new.write8(PROM_CONSOLE as u64, b'd');
+        assert_eq!(new.read8(PROM_CONSOLE as u64).data, b'd', "a later `setenv console d` is the user's");
+        assert_eq!(resets.load(SeqCst), 0, "not while the PROM may still be writing");
+        clock.step(3_000_000_000);
+        let waited = std::time::Instant::now();
+        while resets.load(SeqCst) == 0 && waited.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(resets.load(SeqCst), 1);
+
+        let mut image = vec![0u8; SIZE];
+        image[PROM_CONSOLE] = b'd';
+        std::fs::write(dir.join("used.bin"), &image).unwrap();
+        let used = part("used.bin", Clock::stepped());
+        used.write8(PROM_CONSOLE as u64, b'd');
+        assert_eq!(used.read8(PROM_CONSOLE as u64).data, b'd');
+        std::thread::sleep(SETTLED + std::time::Duration::from_millis(300));
+        assert_eq!(resets.load(SeqCst), 1, "a store in use resets nothing");
     }
 
     /// The guest can freeze, stop, stage, and resume the M48T35 calendar.

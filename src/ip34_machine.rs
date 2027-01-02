@@ -227,6 +227,7 @@ fn build_baseio(
         status: None,
         fasttick: None,
         cpus: None,
+        restart: None,
         gpu_faults: Vec::new(),
         snapshot: Some(snapshot),
     }

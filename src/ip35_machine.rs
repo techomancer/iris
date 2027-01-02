@@ -225,6 +225,7 @@ fn build_baseio(
     let l1 = &l1s[0];
     // IRIX on the IP35 machines counts the Timekeeper's year cell from 1968.
     let timekeeper = Arc::new(Timekeeper::with_nvram_file(Path::new(&cfg.nvram), YearBase::From(1968), timers.clock().clone())?);
+    let restart_clock = cfg.new_nvram_on_graphics_console().then(|| (timekeeper.clone(), timers.clone()));
     let mut resolved = crate::topology::DevicePlacement::new(cfg)?;
     for head in [HEAD_E, HEAD_F] {
         resolved.bind_pci(&format!("xio{head}/pci0"), xbridge.bus(head).clone())?;
@@ -308,6 +309,7 @@ fn build_baseio(
         monitor,
         ps2: ioc3.ps2(),
         flush_nvram: Box::new(move || timekeeper.flush_nvram()),
+        restart: restart_clock.map(|(clock, timers)| Box::new(move |reset| clock.restart_on_console(b'g', &timers, reset)) as Box<dyn Fn(Box<dyn Fn() + Send + Sync>) + Send + Sync>),
         console,
         keys,
         attach_net: Box::new(move |link| eth.attach(link)),

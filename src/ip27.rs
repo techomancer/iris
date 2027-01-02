@@ -442,6 +442,7 @@ pub(crate) fn pci_devices(
     pci.attach(slot(SCSI_DEVICES[1]), scsi[1].clone());
     // The Fuel's M48T35 Timekeeper is the same part; IRIX on the IP27 adds 1970 to its year cell.
     let timekeeper = Arc::new(Timekeeper::with_nvram_file(Path::new(&cfg.nvram), YearBase::From(1970), timers.clock().clone())?);
+    let restart_clock = cfg.new_nvram_on_graphics_console().then(|| (timekeeper.clone(), timers.clone()));
     let ioc3 = Arc::new(Ioc3::new(timers, ioc3_board, cfg.network().mac, ByteBus::M48t35(timekeeper.clone())));
     ioc3.set_heartbeat(heartbeat);
     let eth = ioc3.eth().expect("an IP27 I/O board's IOC3 has Ethernet").clone();
@@ -503,6 +504,7 @@ pub(crate) fn pci_devices(
         monitor,
         ps2,
         flush_nvram: Box::new(move || flush.flush_nvram()),
+        restart: restart_clock.map(|(clock, timers)| Box::new(move |reset| clock.restart_on_console(b'g', &timers, reset)) as Box<dyn Fn(Box<dyn Fn() + Send + Sync>) + Send + Sync>),
         console,
         keys,
         attach_net: Box::new(move |link| eth.attach(link)),
