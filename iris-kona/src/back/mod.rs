@@ -913,6 +913,28 @@ impl KonaBackend {
         Reply::Data(n)
     }
 
+    /// A copy of the read buffer into a texture level (glCopyTexImage2D, glCopyTexSubImage2D): the
+    /// rectangle is read as a pixel read would read it, transfer stages and all, and loaded as a
+    /// texel draw of RGBA bytes with the destination the token carries. Only a colour copy is
+    /// taken. The drawing queued before it is waited for, as for any read.
+    fn texel_copy(&mut self, port: &BackPort<'_>, args: &[u32]) {
+        let &[x, y, w, h, _, ref to @ .., kind] = args else { return };
+        let Ok(to) = <[u32; 11]>::try_from(to) else { return };
+        if kind != crate::defs::pixel::COPY_COLOUR {
+            self.pix_counts.refused += 1;
+            return;
+        }
+        self.drain();
+        let ds = self.pixel_state(port);
+        let c = self.contexts.select(port.context());
+        let Some(bytes) = gl::pixels::copy_texels(&c.gl, &mut self.pix_counts, &gl::pixels::Env { store: &self.store, ds }, [x, y, w, h]) else { return };
+        let mut header = [0u32; 20];
+        header[..7].copy_from_slice(&[crate::defs::gl::TEXTURE_2D, w, h, crate::defs::pixel::FORMAT_RGBA, crate::defs::pixel::TYPE_UNSIGNED_BYTE, 0, 1]);
+        header[9..].copy_from_slice(&to);
+        let mut store = texture_exclusive(&mut self.tiles, &self.store);
+        self.contexts.select(port.context()).tex.load(&mut store, &header, &bytes, true, &mut self.tex_counts);
+    }
+
     /// A texel draw's image words, in the stream, as bytes in the client's order.
     fn texel_words(&mut self, port: &BackPort<'_>, args: &[u32], words: &[u32]) {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
@@ -1307,6 +1329,7 @@ impl KonaBackend {
             Job::Command { grammar: Grammar::Gl, selector: DRAW_TEXELS_INTO_TEXTURE_MEMORY, args, .. } => return self.texel_draw(port, args),
             Job::Data { grammar: Grammar::Gl, selector: DRAW_TEXELS_INTO_TEXTURE_MEMORY, args, words } => self.texel_words(port, args, words),
             Job::Command { grammar: Grammar::Gl, selector: QUERY_TEXTURE_IMAGE, args, .. } => self.texel_read(port, args),
+            Job::Command { grammar: Grammar::Gl, selector: COPY_2D_TEXTURE_IMAGE_FROM_FRAME_BUFFER, args, .. } => self.texel_copy(port, args),
             Job::Command { grammar: Grammar::Gl, selector, args, .. } if gl::class(selector) == gl::Class::Query => {
                 let c = self.contexts.select(port.context());
                 let words = gl::query::answer(&mut c.gl, &mut self.query_counts, selector, args);

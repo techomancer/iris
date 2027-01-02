@@ -1292,6 +1292,71 @@ fn a_loaded_and_bound_texture_shows_on_a_triangle() {
     assert!(text.contains("1 level loads") && text.contains("2 binds (0 refused)"), "{text}");
 }
 
+/// A copy of the frame buffer into a texture level, with the seventeen words IRIX's library sends
+/// for glCopyTexSubImage2D: a 2 x 2 level loaded blue takes two columns of the window, one red
+/// and one green, and a quad drawn with it shows them; a copy into one texel leaves the others.
+#[test]
+fn a_copy_from_the_frame_buffer_fills_a_texture_level() {
+    use crate::defs::gl::TEXTURE_2D;
+    let mut b = gl_window();
+    let mut hdr = [0u32; 20];
+    hdr[..5].copy_from_slice(&[0x0de1, 2, 2, 5, 1]);
+    hdr[9] = 0x30;
+    hdr[13] = 1;
+    hdr[14] = 1;
+    hdr[16] = 0x11;
+    hdr[17] = 0x2200;
+    hdr[18] = 0x1000;
+    assert_eq!(command(&mut b, Grammar::Gl, DRAW_TEXELS_INTO_TEXTURE_MEMORY, &hdr), Reply::Data(4));
+    send(&mut b, Job::Data { grammar: Grammar::Gl, selector: DRAW_TEXELS_INTO_TEXTURE_MEMORY, args: &hdr, words: &[0x0000_ffff; 4] });
+    command(&mut b, Grammar::Gl, TEXTURE_LOAD_BY_IDENTIFIER, &[0]);
+    let mut rec = [0u32; 22];
+    rec[0] = 0x44;
+    rec[1] = 0x1010;
+    rec[6] = 0x1000;
+    rec[7] = 0xffff_ffff;
+    command(&mut b, Grammar::Gl, BIND_TEXTURE_CURRENT_FORM, &[0xffff_ffff, 2 << 12, 0, 0x0011, 1]);
+    command(&mut b, Grammar::Gl, BIND_2D_MIP_MAPPED_TEXTURE, &rec);
+    command(&mut b, Grammar::Gl, SET_TEXTURE_ENVIRONMENT_PARAMETER_FLOAT_FORM, &[0x2200, (0x1e01 as f32).to_bits(), 0, 0, 0]);
+    let quad = |b: &mut KonaBackend, x0: f32, x1: f32| {
+        command(b, Grammar::Gl, BEGIN_PRIMITIVE_INDEPENDENT_TRIANGLES, &[0]);
+        for (x, y, s, t) in [(x0, 0.0, 0.0, 0.0), (x1, 0.0, 1.0, 0.0), (x0, 64.0, 0.0, 1.0), (x1, 0.0, 1.0, 0.0), (x1, 64.0, 1.0, 1.0), (x0, 64.0, 0.0, 1.0)] {
+            command(b, Grammar::Gl, SET_CURRENT_TEXTURE_COORDINATE_2_COMPONENTS_SINGLE_FLOAT, &[(s as f32).to_bits(), (t as f32).to_bits()]);
+            command(b, Grammar::Gl, SUBMIT_VERTEX_3_COMPONENTS_SINGLE_FLOAT, &[ndc(x), ndc(y), 0.0f32.to_bits()]);
+        }
+        command(b, Grammar::Gl, END_OPEN_PRIMITIVE, &[0]);
+    };
+    // The window: red on the left of x = 32, green from there on.
+    let colour = |b: &mut KonaBackend, r: f32, g: f32| command(b, Grammar::Gl, SET_CURRENT_COLOUR_3_COMPONENTS_SINGLE_FLOAT, &[r.to_bits(), g.to_bits(), 0.0f32.to_bits()]);
+    colour(&mut b, 1.0, 0.0);
+    quad(&mut b, 0.0, 32.0);
+    colour(&mut b, 0.0, 1.0);
+    quad(&mut b, 32.0, 64.0);
+    let at = |b: &KonaBackend, x, y| b.store.read(x, y, 2);
+    // The rectangle at (31, 10), 2 x 2, into the whole level: the words after the fifth are the
+    // load header's 9 to 19.
+    let copy = |b: &mut KonaBackend, rect: [u32; 4], first: [u32; 2], last: [u32; 2]| {
+        let args = [rect[0], rect[1], rect[2], rect[3], 0, 0x30, 0, first[0], first[1], last[0], last[1], 0, 0x11, 0x2200, 0x1000, 0, 0x1800];
+        assert_eq!(command(b, Grammar::Gl, COPY_2D_TEXTURE_IMAGE_FROM_FRAME_BUFFER, &args), Reply::Done);
+    };
+    copy(&mut b, [31, 10, 2, 2], [0, 0], [1, 1]);
+    assert_eq!([at(&b, 31, 10), at(&b, 32, 10)], [0xffff_0000, 0xff00_ff00], "the copy waited for the quads");
+    command(&mut b, Grammar::Gl, ENABLE_CAPABILITY, &[TEXTURE_2D]);
+    quad(&mut b, 0.0, 64.0);
+    command(&mut b, Grammar::Kernel, WINDOW_SYSTEM_PIXEL_PATH_FINISH, &[0]);
+    assert_eq!([at(&b, 10, 10), at(&b, 50, 10), at(&b, 10, 50), at(&b, 50, 50)], [0xffff_0000, 0xff00_ff00, 0xffff_0000, 0xff00_ff00], "the level holds the two columns");
+    // One pixel of what is there now (green, at the right) into texel (0, 1): the rest stays.
+    copy(&mut b, [50, 10, 1, 1], [0, 1], [0, 1]);
+    quad(&mut b, 0.0, 64.0);
+    command(&mut b, Grammar::Kernel, WINDOW_SYSTEM_PIXEL_PATH_FINISH, &[0]);
+    assert_eq!([at(&b, 10, 10), at(&b, 50, 10), at(&b, 10, 50), at(&b, 50, 50)], [0xffff_0000, 0xff00_ff00, 0xff00_ff00, 0xff00_ff00], "only texel (0, 1) changed");
+    // Another kind than colour is not taken.
+    let depth = [50, 10, 1, 1, 0, 0x30, 0, 0, 0, 0, 0, 0, 0x11, 0x2200, 0x1000, 0, 0x1801];
+    command(&mut b, Grammar::Gl, COPY_2D_TEXTURE_IMAGE_FROM_FRAME_BUFFER, &depth);
+    let text = run(&mut b, &["gl"]).1;
+    assert!(text.contains("2 copies into textures"), "{text}");
+}
+
 /// A volume through the board: two 2 x 2 slices loaded one command each, bound by the short bind and the
 /// single-level volume record, and drawn with the replace environment under the 3D enable. The texture
 /// coordinate's r picks the slice; with the 3D enable off, the draw is the vertex colour.
