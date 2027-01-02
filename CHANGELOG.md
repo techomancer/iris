@@ -63,6 +63,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - On an Octane with a VPro, the PROM's menu comes back on the screen after a failed start ("Unable to boot; press any
   key to continue"): it had moved to the serial console, and the screen looked frozen.
 - VPro: with more than two drawing threads (`[graphics] threads`), pictures of many small points, lines or triangles are drawn several times faster on the CPU, and others up to a third faster.
+- VPro: scrolling and moving windows, and fills in colour-index windows, are drawn faster on the CPU. An `xterm` that scrolled 24,000 lines in 0.8 to 0.9 s takes under 0.7 s.
 - Onyx2: the X server no longer loses drawing commands while an OpenGL program runs, which could end the desktop session.
 - The RAD's digital sound, stereo AES3 and 8-channel ADAT, in and out: on the Octane and the Onyx2, and with a `rad` card on the O2, Fuel, Tezro and Origin 3000. On macOS each input and output takes any channels of any device of the host.
 - Monitor: `audio status` says for the RAD's digital outputs too how much sound they hold back and how far behind the host's device plays.

@@ -60,3 +60,52 @@ For the interpreter paths: hoist every per-fragment register read and
 every per-pixel multiply that a per-primitive or per-row seed can
 carry, and store runs where the plane layout allows — but never change
 the arithmetic's rounding to get there.
+
+## VPro: the X server's copies and colour-index fills (2027-01-01)
+
+Status: current. Apple M2 Pro, V12 on the CPU unit, IRIX 6.5.30's desktop.
+
+While an `xterm` scrolled, `odyssey-work` was on a core 98 % of the time and
+both guest processors were being refused stores (`Odyssey::write`,
+`RefusalStats::note` on their threads): 40 % in `Rows::fill`, 28 % in
+`copy_block` and `Rows::store_raw`.
+
+- **The fill.** `Rows::fill` stores slice runs for a 3- or 4-byte field at
+  the start of a word's half and went a pixel at a time for everything else.
+  The X server's colour-index windows are a 2-byte field at byte 6 of a
+  16-byte pixel. Now any field that lies in one 64-bit word of a pixel of
+  whole words takes `fill_words_step` with a mask made from where the field
+  is; the older arms are cases of it. `a_fill_is_its_pixels_stores` already
+  compared every position with the per-pixel stores.
+- **The copy.** What the X server sends for a scroll (traced: 295 copies in a
+  second, 256 x 256 to 1235 x 256): memory to memory, raw, no drawable on
+  either side, no mask, no mirror in x, 2-byte fields at byte 6 and 4-byte at
+  byte 4. `copy_block` read each pixel through `load_raw` (bounds, address)
+  into a vector and stored it through `store_raw` (the same, and the written
+  mark), after zeroing a second vector it did not use. That case now reads and
+  writes rows (`Rows::load_raw_row`, `store_raw_row`: bounds once a row, the
+  address once a tile's sixteen pixels, one mark). Every other copy (a
+  drawable side, the id and index masks, mirrors, filters, LUTs, fragments)
+  is as before. `a_row_is_its_pixels_loads_and_stores` compares the two.
+
+In the guest: `xterm` scrolling 24,000 lines 0.77-0.92 s to 0.63-0.70 s;
+`odyssey-work` 98 % to 78 % in a long scroll. What is left is `Rows::fill`
+(28 %): a row of a fill is sixteen pixels in each tile it crosses, 4 KB apart,
+one word of every pixel. Filling a box tile by tile instead of row by row would
+keep it in one page at a time; not tried.
+
+The same pattern by reading, not measured (no IRIX installed for them here):
+
+- **IMPACT.** The board has no copy: a scroll is `get_line` and `put_line`
+  through the host. `get_line` (`rss.rs`) calls `pixel_bytes` a pixel (register
+  reads, format matches, `locate`) in every build; `put_line` without
+  `gr4-jit` tests visibility twice a pixel.
+- **Newport.** `pixel_scr2scr` (`rex3_generic.rs`): address, up to five screen
+  masks, the CID test and a read-modify-write a pixel. The const kernels fold
+  the mode away and keep the loop.
+- **GR2.** `copy_rect` (`re3.rs`): bounds, `clip()` and a masked merge a pixel,
+  with no fast path for a full mask.
+- **KONA's** X path is rows already (`x/pixel.rs` `copy_rows`).
+
+None of these has a copy bench. One like `tiled_copy_speed` for each comes
+before any change.

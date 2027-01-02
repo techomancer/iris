@@ -439,7 +439,20 @@ impl Board {
         }
         // The whole source first, so an overlapping copy reads what was there.
         let n = w as usize * h as usize;
-        let mut words = vec![0u32; n];
+        // Memory to memory, bytes as they are, under no mask: the X server's
+        // scrolls and window moves. A row at a time (Rows::load_raw_row).
+        if raw && ab.is_none() && !dst.drawable && byte_masks.is_none() && index_mask.is_none() && !mirror_x {
+            let mut raws = vec![0u64; n];
+            for (y, row) in raws.chunks_exact_mut(w as usize).enumerate() {
+                from.load_raw_row((src.y + y as u32) as i32 + oy, src.x as i32 + ox, row);
+            }
+            for (y, row) in raws.chunks_exact(w as usize).enumerate() {
+                let to_row = if mirror_y { h - 1 - y as u32 } else { y as u32 };
+                to.store_raw_row((dst.y + to_row) as i32 + dy0, dst.x as i32 + dx0, row);
+            }
+            return;
+        }
+        let mut words = vec![0u32; if raw { 0 } else { n }];
         let mut raws = vec![0u64; if raw { n } else { 0 }];
         for y in 0..h {
             for x in 0..w {
