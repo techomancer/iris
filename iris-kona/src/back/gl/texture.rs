@@ -43,7 +43,9 @@
 //! addresses relative to the owner's block, and a level reloaded at the same place overwrites
 //! it; the entry-to-address tables are per context. Approximated: that the overlap is by the
 //! unit arithmetic above in each bank separately, that the planes are a context's own (the
-//! owner's block offset is not modelled, so contexts neither contend for memory nor alias, so a texture loaded through one member of a share group (contexts the kernel lets see the same physical block) is not visible to a bind from another member),
+//! owner's block offset is not modelled, so contexts neither contend for memory nor alias; the levels of a
+//! share group, whose members bind one region's addresses, move to the member that uses them, see
+//! `Contexts::place_textures`),
 //! and that a context's texture memory is freed when its slot is activated afresh (the kernel's
 //! block release is not read). The clip-map, bicubic, the old-style bind and the load set-up have no
 //! sender in the recordings (or are out of scope) and are counted, not modelled.
@@ -541,9 +543,14 @@ pub struct DetailBind {
 /// One context's texture state.
 #[derive(Default)]
 pub struct TexContext {
-    /// The context slot (the no-context state is `CONTEXT_SLOTS`): which planes of texture memory are the
-    /// context's own.
+    /// Which planes of texture memory the levels here are in: a context slot's (the no-context state is
+    /// `CONTEXT_SLOTS`). It starts as the context's own slot and moves with the levels when a share group's
+    /// texture memory changes hands (`swap_memory`), so each set of planes has one holder.
     slot: usize,
+    /// The offset of the texture region the kernel last placed for this context, in granules; None
+    /// for a context that never had one placed (a member of a share group that made no texture of
+    /// its own, or a context with no texture).
+    pub region: Option<u32>,
     pub unpack: Unpack,
     levels: HashMap<(u8, u32), Level>,
     /// The detail images (target 0x8095), by the bank and address they were loaded to. A detail image
@@ -581,6 +588,25 @@ impl TexContext {
         self.levels.values().chain(self.detail.values()).any(|l| l.raw)
     }
 
+    /// Exchange the texture memory two contexts hold (the levels and the planes they are in): how
+    /// the levels of a share group follow the member that is current. Each context's own binds,
+    /// unpack state and tables stay where they are.
+    pub fn swap_memory(&mut self, other: &mut TexContext) {
+        std::mem::swap(&mut self.slot, &mut other.slot);
+        std::mem::swap(&mut self.levels, &mut other.levels);
+        std::mem::swap(&mut self.detail, &mut other.detail);
+    }
+
+    /// The planes this context's levels are in, by the slot they belong to.
+    pub fn planes(&self) -> usize {
+        self.slot
+    }
+
+    /// A context in its power-on state that keeps the planes `planes` names.
+    pub fn with_planes(planes: usize) -> Self {
+        TexContext::new(planes)
+    }
+
     /// Whether the context holds any level.
     pub fn holds(&self) -> bool {
         !self.levels.is_empty() || !self.detail.is_empty()
@@ -601,7 +627,13 @@ impl TexContext {
     /// bytes.
     pub fn visit<S: Stream>(&mut self, s: &mut S) {
         // Every field is named, so a new one fails to compile until it is saved here or left out on purpose.
-        let Self { slot: _, unpack: _, levels: _, detail: _, filters: _, detail_bind: _, pending: _, bind: _ } = self;
+        let Self { slot: _, region: _, unpack: _, levels: _, detail: _, filters: _, detail_bind: _, pending: _, bind: _ } = self;
+        let mut planes = self.slot as u32;
+        s.u32(&mut planes);
+        if s.loading() {
+            self.slot = (planes as usize).min(CONTEXT_SLOTS);
+        }
+        s.opt(&mut self.region, |s, v| s.u32(v));
         for v in [&mut self.unpack.row_length, &mut self.unpack.skip_rows, &mut self.unpack.skip_pixels, &mut self.unpack.alignment] {
             s.u32(v);
         }

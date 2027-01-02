@@ -895,6 +895,7 @@ impl KonaBackend {
     /// A texel draw's header: the image words that follow in the stream, sized from the
     /// header and the unpack state, or the DMA packet that will carry them.
     fn texel_draw(&mut self, port: &BackPort<'_>, args: &[u32]) -> Reply {
+        self.contexts.texture_memory(port.context());
         let tex = &mut self.contexts.select(port.context()).tex;
         let Some(h) = gl::texture::Header::parse(args) else { return Reply::Done };
         let Some(n) = h.image_words(&tex.unpack) else {
@@ -928,6 +929,8 @@ impl KonaBackend {
             self.pix_counts.refused += 1;
             return;
         }
+        // A load: a member of a share group takes the group's levels first, as the other loads do.
+        self.contexts.texture_memory(port.context());
         self.drain();
         let ds = self.pixel_state(port);
         let c = self.contexts.select(port.context());
@@ -941,6 +944,7 @@ impl KonaBackend {
 
     /// A texel draw's image words, in the stream, as bytes in the client's order.
     fn texel_words(&mut self, port: &BackPort<'_>, args: &[u32], words: &[u32]) {
+        self.contexts.texture_memory(port.context());
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
         let mut store = texture_exclusive(&mut self.tiles, &self.store);
         self.contexts.select(port.context()).tex.load(&mut store, args, &bytes, false, &mut self.tex_counts);
@@ -960,6 +964,7 @@ impl KonaBackend {
     /// makes them, unless the texture holds one channel, which is read as it is (the table: stage selection established,
     /// the clamped sum inferred). Alpha is kept.
     fn texel_read(&mut self, port: &mut BackPort<'_>, args: &[u32]) {
+        self.contexts.texture_memory(port.context());
         use crate::defs::{pixel::*, texture::storage_is_one_channel};
         self.tex_counts.reads += 1;
         let c = self.contexts.select(port.context());
@@ -1027,6 +1032,11 @@ impl KonaBackend {
     /// The texture tokens that are not an image: the load finish, binds and their records,
     /// the pixel-store parameters, and the ones nothing sends.
     fn texture_command(&mut self, port: &BackPort<'_>, selector: u32, args: &[u32]) {
+        // Unpack parameters touch no texture: a context with no region of its own must not
+        // take a group's levels for one.
+        if !matches!(selector, SET_TEXEL_STORE_PARAMETER | SET_PIXEL_STORE_PARAMETER_INTEGER_FORM) {
+            self.contexts.texture_memory(port.context());
+        }
         let c = self.contexts.select(port.context());
         match selector {
             TEXTURE_LOAD_BY_IDENTIFIER => self.tex_counts.finishes += 1,
@@ -1194,6 +1204,10 @@ impl KonaBackend {
     /// sends them). A packet with no write waiting is unclaimed. A read that
     /// fails on the bus faults the packet and draws nothing.
     fn dma_rows(&mut self, port: &mut BackPort<'_>, io: u64, physical: bool, lines: u32, per_line: u32, pitch: u64) -> Reply {
+        // Only a texel draw's rows go into texture memory; a pixel write's do not.
+        if self.contexts.select(port.context()).tex.pending.is_some() {
+            self.contexts.texture_memory(port.context());
+        }
         if let Some(args) = self.contexts.select(port.context()).tex.pending.take() {
             // A texel draw's image: its rows, `per_line` bytes each, exactly.
             let mut bytes = vec![0u8; (lines as u64 * per_line as u64) as usize];
@@ -1396,6 +1410,10 @@ impl KonaBackend {
             }
             Job::Command { grammar: Grammar::Kernel, selector, args, .. } => {
                 self.regions.note(selector, args);
+                // The texture pool is the fourth class (`ident::pools`).
+                if let (PIPE_MEMORY_RESERVE, &[3, _key, offset, size]) = (selector, args) {
+                    self.contexts.place_textures(port.context(), offset, size);
+                }
                 match (selector, args) {
                     // The kernel placing the current context's window: words 0 and 1 are the
                     // origin, 4 to 7 the clip rectangle (origin and size), each a halfword;
