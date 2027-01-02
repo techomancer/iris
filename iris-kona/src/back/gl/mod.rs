@@ -45,13 +45,14 @@
 //!
 //! Not taken, counted by selector: the colour-index write mask, the
 //! generation parameters of the point and line distance planes, colour material by token, the
-//! IRIS GL compatibility tokens, vertex arrays, display-list tokens and the
+//! IRIS GL compatibility tokens, display-list tokens and the
 //! texture commands other than the coordinate and the environment's mode and
 //! colour. Fog is taken: the state is kept, each vertex carries its fog
 //! coordinate and the per-pixel stage applies it. Texture loads and binds are
 //! not this module's: the back end hands them to `texture`, and a bound 1D or 2D
 //! texture is sampled in `raster`.
 
+pub mod arrays;
 pub mod pixels;
 pub mod query;
 pub mod state;
@@ -102,6 +103,8 @@ const CLASSES: usize = 0x200;
 /// tokens, textures, and geometry last. The table is this evaluated once for every selector.
 const fn class_of(selector: u32) -> Class {
     if matches!(selector, CONFIGURE_FRAME_BUFFER_LAYOUT | DRAW_TEXELS_INTO_TEXTURE_MEMORY | QUERY_TEXTURE_IMAGE) {
+        Class::Other
+    } else if arrays::is_token(selector) {
         Class::Other
     } else if query::is_query(selector) {
         Class::Query
@@ -206,6 +209,9 @@ pub struct GlCounts {
     pub rectangles: u64,
     pub texcoord: [u64; 5],
     pub vertices: u64,
+    /// Runs of vertex-array data taken, and packed vertices.
+    pub array_runs: u64,
+    pub packed_vertices: u64,
     pub primitives: u64,
     pub clears: u64,
     /// Primitives the volume clip cut, that vanished in it, that had a vertex

@@ -208,6 +208,8 @@ pub struct Gl {
     pub normal: [f32; 3],
     pub texcoord: [f32; 4],
     pub edge_flag: bool,
+    /// The vertex-array command table the client set last (see `arrays`).
+    pub arrays: u32,
     /// The user clip planes in eye space, and which are enabled (bit n is plane n).
     pub user_plane: [[f32; 4]; gl::CLIP_PLANES],
     pub user_on: u32,
@@ -277,6 +279,7 @@ impl Default for Gl {
             normal: [0.0, 0.0, 1.0],
             texcoord: [0.0, 0.0, 0.0, 1.0],
             edge_flag: true,
+            arrays: 0,
             user_plane: [[0.0; 4]; gl::CLIP_PLANES],
             user_on: 0,
             texgen: TexGen::default(),
@@ -420,7 +423,7 @@ impl Gl {
     /// is made again (`dirty`) on a load.
     pub fn visit<S: Stream>(&mut self, s: &mut S) {
         // Every field is named, so a new one fails to compile until it is saved here or left out on purpose.
-        let Self { mode: _, mv: _, proj: _, tex: _, light: _, normal_stale: _, color: _, index: _, clear_index: _, ci: _, normal: _, texcoord: _, edge_flag: _, user_plane: _, user_on: _, texgen: _, raster: _, in_begin: _, prim: _, error: _, light_bits: _, dirty: _, layout: _, double: _, origin: _, clip: _, placed: _, window_id: _, id_test: _, display_id: _, shown: _, draw: _, clear_colour: _, clear_depth: _, clear_stencil: _, texture: _, pix: _, feed: _, attrib_depth: _, ds: _ } = self;
+        let Self { mode: _, mv: _, proj: _, tex: _, light: _, normal_stale: _, color: _, index: _, clear_index: _, ci: _, normal: _, texcoord: _, edge_flag: _, arrays: _, user_plane: _, user_on: _, texgen: _, raster: _, in_begin: _, prim: _, error: _, light_bits: _, dirty: _, layout: _, double: _, origin: _, clip: _, placed: _, window_id: _, id_test: _, display_id: _, shown: _, draw: _, clear_colour: _, clear_depth: _, clear_stencil: _, texture: _, pix: _, feed: _, attrib_depth: _, ds: _ } = self;
         s.u32(&mut self.mode);
         visit_stack(s, &mut self.mv);
         visit_stack(s, &mut self.proj);
@@ -434,6 +437,7 @@ impl Gl {
         s.f32s(&mut self.normal);
         s.f32s(&mut self.texcoord);
         s.bool(&mut self.edge_flag);
+        s.u32(&mut self.arrays);
         for p in &mut self.user_plane {
             s.f32s(p);
         }
