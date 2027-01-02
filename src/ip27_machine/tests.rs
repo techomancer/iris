@@ -46,6 +46,42 @@ fn a_two_node_reset_returns_both_hubs_to_node_zero_with_the_processor_enabled_an
         m.stop();
     });
 }
+/// The families of the parts on each node's one-wire line, sorted.
+fn line_families(profile: MachineProfile, nodes: u8) -> Vec<Vec<u8>> {
+    big_stack(move || {
+        let (_dir, m) = built(profile, "module-identity", nodes);
+        m.nodes
+            .iter()
+            .map(|node| {
+                let mut families: Vec<u8> = node.chip.md.onewire_roms().iter().map(|r| r[0]).collect();
+                families.sort();
+                families
+            })
+            .collect()
+    })
+}
+
+/// Each node's one-wire line reaches the node board's record and the module's identity part (a
+/// DS2502, family 9), where IRIX reads the module's serial.
+#[test]
+fn the_onyx2s_hub_line_reaches_the_module_identity_part() {
+    assert_eq!(line_families(ONYX2_PROFILE, 1), vec![vec![0x09, 0x0b]]);
+}
+
+#[test]
+fn both_origin_2000_hub_lines_reach_the_module_identity_part() {
+    assert_eq!(line_families(ORIGIN_2000_PROFILE, 2), vec![vec![0x09, 0x0b]; 2]);
+}
+
+/// The module's serial is `K` and the station address's low three bytes as nine decimal digits,
+/// which the identity part takes.
+#[test]
+fn the_module_serial_is_k_and_nine_digits_of_the_station_address() {
+    assert_eq!(super::module_serial([0x08, 0x00, 0x69, 0x12, 0x34, 0x56]), "K001193046");
+    assert_eq!(super::module_serial([0x08, 0x00, 0x69, 0xff, 0xff, 0xff]), "K016777215");
+    assert!(crate::dev::o2000_module::identity_pages(&super::module_serial([0; 6])).is_some());
+}
+
 #[test]
 fn each_node_slot_drives_its_identity_into_the_hub() {
     big_stack(|| {

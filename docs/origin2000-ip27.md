@@ -71,7 +71,10 @@ console works without setup. `io_prom` names an image to use instead.
   the same kind of PROM timeout on host time); that is not specific to pairs.
 - The BaseIO is the only board; the second Crossbow has no widgets but its
   node.
-- The module's midplane one-wire part is not fitted.
+- Each node's one-wire line reaches the module's identity part, where the PROM
+  and IRIX read the module's serial: `K` and nine digits from the station
+  address (K001193046 for the default one; `sysinfo -s` prints 18427974). It is
+  not a real unit's serial. The midplane's own board record is not fitted.
 - A node that holds a nonzero number sends cached references to node zero's
   window beyond its cached alias to the Hub that holds zero, and its own RAM
   is then reached through its own number. Each processor's ppmem window shows
