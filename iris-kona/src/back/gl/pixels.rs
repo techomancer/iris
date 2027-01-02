@@ -951,7 +951,13 @@ fn components8(w: u32) -> [f32; 4] {
 fn read_word(gl: &Gl, ds: &DrawState) -> Option<usize> {
     let l = gl.layout.as_ref()?;
     let mask = gl.pix.read.unwrap_or(if gl.double { 2 } else { 1 });
-    let shown = if gl.double { gl.read_shown.unwrap_or(gl.shown) as u32 } else { 0 };
+    // The bank message's read bank is another drawable's; the window's own front follows its
+    // swaps (`shown`), which the read bank is not told of.
+    let shown = match (gl.double, gl.read_origin) {
+        (false, _) => 0,
+        (true, Some(_)) => gl.read_shown.unwrap_or(gl.shown) as u32,
+        (true, None) => gl.shown as u32,
+    };
     let word = if mask & 1 != 0 { l.colour.start + shown } else { l.colour.start + 1 - shown };
     let _ = ds;
     (word < l.colour.end).then_some(word as usize)
