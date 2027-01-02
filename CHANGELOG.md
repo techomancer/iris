@@ -46,6 +46,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS: other busy programs slow the emulated machine down far less. With 8 busy threads beside it, an Octane sending live pictures went from 7 to 22 a second.
 - macOS: **Full speed while hidden** (`[perf] full_speed_hidden`) keeps a machine's speed and sound steady while its window is covered. Off by default, since it uses more power.
 - O2: video captured straight into OpenGL buffers (Digital Media pbuffers) is no longer black.
+- Onyx2, Onyx 3000: IRIX sees the pixel depth the InfiniteReality holds (medium with one Raster Manager at 1280x1024, large with two) where it saw small, and its X server makes pbuffers, which it refused.
 - VPro: programs that read their picture back (`glReadPixels`) run faster with GPU drawing.
 - O2: IRIX no longer panics at boot ("KERNEL FAULT", "Data Bus Error") with the Analog A/V board (`av1`) fitted.
 - macOS, O2, Octane and Indy: live video to and from other applications through Syphon: `backend = "syphon:App/Server"` for a `camera`, `[graphics] syphon = true` for the screen and single windows.
