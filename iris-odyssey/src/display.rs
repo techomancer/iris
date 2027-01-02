@@ -8,7 +8,9 @@ use super::consts::{
     ODSY_GAMMA_GROUP, ODSY_INDEX_MASK,
 };
 use super::reader::{DisplayRegs, DisplayShared, ScanoutReader};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -31,6 +33,10 @@ pub(super) struct Display {
     /// when the board hands the display out.
     shared: OnceLock<Arc<DisplayShared>>,
     verify: Mutex<iris_display::display::verify::Check>,
+    /// The swaps latched and the stores pushed by the last frame
+    /// (`Scan::settle`).
+    swaps_seen: AtomicU64,
+    drawn_seen: AtomicU64,
 }
 
 impl Display {
@@ -41,6 +47,8 @@ impl Display {
             status,
             shared: OnceLock::new(),
             verify: Mutex::default(),
+            swaps_seen: AtomicU64::new(0),
+            drawn_seen: AtomicU64::new(0),
         }
     }
 
@@ -65,7 +73,8 @@ impl Display {
     /// is composed there and stays there; otherwise it is composed on the
     /// CPU straight into the screen, in its order (the GPU scan-out's
     /// readback comes back in the reader's `frame` and is converted).
-    /// The display takes no board lock and waits for no drawing: it reads
+    /// The display takes no board lock and waits for no drawing here (the
+    /// refresh thread has given it a moment, `Scan::settle`): it reads
     /// memory while the raster unit and the front end write it, as the
     /// board's own scan-out does.
     pub(super) fn compose(&self, shared: &Arc<DisplayShared>, screen: &mut Screen, want: Want) -> Composed {
@@ -138,6 +147,58 @@ pub(super) struct Scan {
     pub display: Arc<Display>,
 }
 
+/// How long no store may come for the drawing to count as done.
+const QUIET: Duration = Duration::from_micros(400);
+/// How often the wait looks.
+const LOOK: Duration = Duration::from_micros(100);
+
+/// Wait until `position` (the command stream's, `None` while drawing is
+/// under way) stands still for `quiet`, for `limit` at most. The position it
+/// ended at; `None` when the limit came first.
+pub(super) fn wait_for_quiet(position: impl Fn() -> Option<u64>, quiet: Duration, limit: Duration) -> Option<u64> {
+    let start = Instant::now();
+    let (mut at, mut since) = (position(), start);
+    loop {
+        std::thread::sleep(LOOK);
+        let now = Instant::now();
+        let p = position();
+        if p.is_none() || p != at {
+            (at, since) = (p, now);
+        } else if now - since >= quiet {
+            return at;
+        }
+        if now - start >= limit {
+            return None;
+        }
+    }
+}
+
+impl Scan {
+    /// A program that repaints wipes and then draws again. The emulated
+    /// processors spread that over more of a refresh than a real one, so a
+    /// frame composed at once can show the wiped state: wait, for half a
+    /// refresh at most, until the drawing pauses. Not after a swap, whose
+    /// picture is whole, nor when nothing was drawn since the last frame.
+    fn settle(&self) {
+        let shared = &self.state.shared;
+        let fifo = &self.state.fifo;
+        let position = || {
+            let retired = fifo.retired();
+            let idle = !fifo.pending() && self.state.raster.pending() == 0 && shared.covered.load(Relaxed) >= retired;
+            idle.then(|| fifo.pushed())
+        };
+        let swaps = shared.swaps.load(Relaxed);
+        let swapped = self.display.swaps_seen.swap(swaps, Relaxed) != swaps;
+        let mut at = position();
+        if !swapped && !shared.gpu_fault.is_set() && at != Some(self.display.drawn_seen.load(Relaxed)) {
+            let limit = Duration::from_nanos(self.display.head.timing().field_period_ns() / 2);
+            at = wait_for_quiet(position, QUIET, limit);
+        }
+        // A frame that caught drawing under way leaves the next one to wait.
+        self.display.drawn_seen.store(at.unwrap_or(u64::MAX), Relaxed);
+    }
+}
+
 impl Head for Scan {
     /// The retrace: the host interface latches the swaps armed and raises
     /// the retrace source. The frame composed after the blank reads the
@@ -163,6 +224,7 @@ impl Head for Scan {
     }
 
     fn compose(&self, screen: &mut Screen, want: Want) -> Composed {
+        self.settle();
         crate::pf_begin!(crate::perfetto::events::ODSY_CAPTURE);
         let composed = self.display.compose(&self.state.shared, screen, want);
         crate::pf_end!(crate::perfetto::events::ODSY_CAPTURE);

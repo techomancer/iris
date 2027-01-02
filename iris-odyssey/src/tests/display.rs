@@ -955,3 +955,30 @@ fn a_store_through_any_view_of_the_memory_composes_a_new_frame() {
     s.vram.ptr_shared().store(0x4000, 4, 2);
     assert_eq!(composes(&mut s), 2);
 }
+
+/// The wait before a frame ends once the drawing has paused, at a pause no
+/// shorter than asked for, and at the limit with drawing that never does.
+#[test]
+fn a_frame_waits_for_a_pause_in_the_drawing_and_no_longer_than_the_limit() {
+    use crate::display::wait_for_quiet;
+    use std::time::{Duration, Instant};
+    let ms = Duration::from_millis;
+
+    let start = Instant::now();
+    assert_eq!(wait_for_quiet(|| Some(7), ms(2), ms(5000)), Some(7));
+    assert!(start.elapsed() >= ms(2));
+
+    // Stores for 10 ms, then the raster unit at work for 10 more.
+    let start = Instant::now();
+    let position = || match start.elapsed() {
+        t if t < ms(10) => Some(t.as_nanos() as u64),
+        t if t < ms(20) => None,
+        _ => Some(9),
+    };
+    assert_eq!(wait_for_quiet(position, ms(5), ms(5000)), Some(9));
+    assert!(start.elapsed() >= ms(25));
+
+    let start = Instant::now();
+    assert_eq!(wait_for_quiet(|| None, ms(2), ms(20)), None);
+    assert!(start.elapsed() >= ms(20));
+}

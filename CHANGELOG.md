@@ -48,6 +48,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - O2: video captured straight into OpenGL buffers (Digital Media pbuffers) is no longer black.
 - VPro: programs that read their picture back (`glReadPixels`) run faster with GPU drawing.
 - O2: IRIX no longer panics at boot ("KERNEL FAULT", "Data Bus Error") with the Analog A/V board (`av1`) fitted.
+- VPro: half-drawn text, such as while `winterm` redraws, reaches the screen less often.
 - macOS, O2, Octane and Indy: live video to and from other applications through Syphon: `backend = "syphon:App/Server"` for a `camera`, `[graphics] syphon = true` for the screen and single windows.
 - Onyx2, Onyx 3000, Origin 3200, Tezro, Fuel: a `divo` entry gives the machine SGI's Digital Video Option, with video in from a `camera` and out to Syphon as on the Octane. `tools/irix/divo/setup.sh` now also writes the two kernel description files the IRIX 6.5.30 update leaves out.
 - macOS: without a window (`headless`, `--ci`), the Syphon screen is found by applications started after it too.
