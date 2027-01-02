@@ -203,6 +203,7 @@ hashes are given where a change is easiest to understand by reading the commit.
   window now snaps to the display and keeps its shape while resized instead of leaving black bars, shows scroll bars when a display at actual size
   doesn't fit, and full screen always scales the display to the screen.
 
+- All apps: a new Fuel, Tezro or Onyx 3000 has the RAD digital audio card in a PCI slot.
 - Monitor text entry preserves backslash and pipe with ISO/JIS host keyboard shapes on machines using PS/2 keyboards.
 - All apps: New Machine and the machine settings choose the number of processors, and of node boards or C-bricks on the Origin 2000, Onyx2, Origin 3200 and Onyx 3000.
 
