@@ -205,6 +205,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 
 - Monitor text entry preserves backslash and pipe with ISO/JIS host keyboard shapes on machines using PS/2 keyboards.
 - All apps: New Machine and the machine settings choose the number of processors, and of node boards or C-bricks on the Origin 2000, Onyx2, Origin 3200 and Onyx 3000.
+- All apps: a new Onyx2 starts with an InfiniteReality3, and a new Fuel or Tezro with a V12. They had no graphics board until one was chosen, and showed a black screen.
 
 - `iris --tui`: `c` opens the file's other settings, every key this machine reads outside its devices and the
   machine form: the PROM, NVRAM and Indigo2 EEPROM files, memory banks, `[rtc_offset]`, ports, logs, networking, NFS,

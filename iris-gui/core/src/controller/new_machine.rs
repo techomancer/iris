@@ -82,7 +82,7 @@ impl NewMachineSpec {
         let mut cfg = MachineConfig::default();
         cfg.machine.profile = p;
         (self.cpus, self.nodes) = (cfg.machine.cpus(), cfg.node_boards() as u8);
-        self.graphics = if p.ip28() { Some(GraphicsBoard::SolidImpact) } else { p.default_board() }.map(BoardConfig::new);
+        self.graphics = starting_board(p).map(BoardConfig::new);
         self.use_embedded_prom = true;
         self.ram_total_mb = ram::default_total(p);
         self.ram_banks = distribute_ram(self.ram_total_mb, p);
@@ -210,6 +210,19 @@ pub mod field {
     pub const NOTE: &str = "new-machine.note";
     /// The Create button.
     pub const CREATE: &str = "new-machine.create";
+}
+
+/// The board a new machine starts with: the machine's own default, or, where the slot is empty
+/// by default, the board that gives it a screen. An Onyx2 without a pipe is an Origin 2000, and a
+/// Fuel or a Tezro without a VPro has only its serial console; the PROM of each then draws
+/// nothing, which in a window looks like a machine that does not start.
+fn starting_board(p: MachineProfile) -> Option<GraphicsBoard> {
+    match p {
+        _ if p.ip28() => Some(GraphicsBoard::SolidImpact),
+        MachineProfile::Onyx2Ip27 => Some(GraphicsBoard::Ir3),
+        MachineProfile::FuelIp34 | MachineProfile::TezroIp53 => Some(GraphicsBoard::V12),
+        _ => p.default_board(),
+    }
 }
 
 fn bank_array(banks: &[u32]) -> [u32; MAX_BANKS] {
@@ -583,6 +596,22 @@ mod tests {
                     cfg.validate().unwrap_or_else(|e| panic!("{p:?} {cpus} x {nodes}: {e}"));
                 }
             }
+        }
+    }
+
+    /// A new Onyx2, Fuel or Tezro has a board to show its PROM on, as the machines that have a
+    /// default board do; the servers have none.
+    #[test]
+    fn a_new_graphics_machine_starts_with_a_board() {
+        use MachineProfile as P;
+        for p in MachineProfile::ALL {
+            let mut s = NewMachineSpec::default();
+            s.set_profile(p);
+            let cfg = s.build();
+            let server = matches!(p, P::Origin200Ip29 | P::Origin2000Ip27 | P::Origin3200Ip35);
+            // The O2's display is built in.
+            assert_eq!(cfg.graphics_entry().is_some(), !server && p != P::O2Ip32, "{p:?}");
+            cfg.validate().unwrap_or_else(|e| panic!("{p:?}: {e}"));
         }
     }
 
