@@ -78,6 +78,11 @@ With PROM 6.210 the graphics diagnostic finds the board and passes. An IRIX
 in `hinv` and brings the X login screen up on it. A disk installed for a
 machine without graphics has no VPro driver in its kernel and runs as before.
 
+IRIX reads the V12's board record from the L1 when the board attaches, and
+`hinv -mv` lists it as `ODY128VERSIONB`, part 030-1611-001: an Octane2 V12's
+record, as on the [Tezro](tezro-ip53.md). What a Fuel's own L1 names the
+board is not established.
+
 ## Digital video
 
 A `divo` entry fits SGI's Digital Video Option: serial digital video in and out,

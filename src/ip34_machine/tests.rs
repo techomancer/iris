@@ -159,6 +159,19 @@ fn the_fuel_takes_the_audio_card_in_a_slot() {
     assert!(id.is_none_or(|id| id == u32::MAX) && !report, "empty without the key");
 }
 
+/// The Fuel's L1 names a fitted V12 in component 3, the one IRIX asks a Fuel for, with the record
+/// the Tezro's uses, so the driver finds the board's name at attach; with no board it names none.
+#[test]
+fn the_fuels_l1_names_its_v12() {
+    let dir = TempPath::dir("fuel-l1-v12");
+    let l1 = |cfg: &crate::config::MachineConfig| crate::ip34_machine::node_specs(cfg).unwrap()[0].l1.clone();
+    let mut cfg = fuel_config(&dir);
+    assert_eq!(l1(&cfg).graphics_board, None);
+    cfg.set_graphics(Some(crate::devices::BoardConfig::new(crate::config::GraphicsBoard::V12)));
+    let config = l1(&cfg);
+    assert_eq!((config.graphics_board.map(|b| b.name), config.graphics_component), (Some("ODY128VERSIONB"), 3));
+}
+
 /// The RAD digital card in the same slot, with its audio report.
 #[test]
 fn the_fuel_takes_the_rad_card_in_a_slot() {

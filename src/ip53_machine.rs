@@ -295,8 +295,8 @@ const fn board(name: &'static str, part: &'static str, revision: &'static str) -
 /// The V12's board record in component 2 of the node's L1. IRIX reads it at attach; without it the
 /// boot logs two ALERT lines. Name, part and revision are an Octane2 `hinv -mv`'s (a Tezro prints
 /// `ODY128B1_2`, which makes the kernel set up a digital output this model lacks); the serial is
-/// synthetic.
-const VPRO_BOARD: BoardIdentity = board("ODY128VERSIONB", "030-1611-001", "C");
+/// synthetic. The Fuel's L1 answers with the same record.
+pub(crate) const VPRO_BOARD: BoardIdentity = board("ODY128VERSIONB", "030-1611-001", "C");
 
 /// The Tezro's node of `cpus` processors of `chip`, with `banks_mib`, the L1's identity and the
 /// boot flash in `flash` or volatile; an error for a population the board cannot hold.

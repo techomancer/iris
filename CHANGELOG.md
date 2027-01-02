@@ -22,6 +22,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - With `jitv2`, IRIX no longer hangs with a busy CPU after an interrupt that ends while it is being handled; seen on the O2 when a video program quit.
 - Octane: IRIX no longer reports "RAD UST not incrementing" at some boots.
 - Octane: restarting IRIX (`shutdown -i6`) no longer stops at "Unable to boot" now and then.
+- Fuel: IRIX no longer logs two `ALERT: odsy_set_gfx_mfg_nic_name` lines at each boot with a V12, and `hinv -mv` lists the board.
 - O2: IRIX's clock no longer stands still for up to 20 ms at a time while an OpenGL program waits for the graphics.
 - Octane, O2, Onyx2: moving the mouse while IRIX starts no longer leaves IRIX without a mouse until the next start.
 - Onyx2: the keyboard is plugged in again. Since the end of November the PROM answered `console=g` with `Cannot connect to keyboard` and kept its menu on the serial port, with the screen black.

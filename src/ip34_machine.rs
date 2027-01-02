@@ -41,7 +41,13 @@ use std::sync::Arc;
 /// The Fuel's one node: its L1 answers with the configured station address,
 /// and a configured revision or brick serial replaces the stock one.
 pub(crate) fn node_specs(cfg: &MachineConfig) -> Result<Vec<NodeSpec>, String> {
-    let mut l1 = L1Config { mac: cfg.network().mac, ..Default::default() };
+    // The V12's board record, which IRIX reads from the L1 at attach: without it the driver logs
+    // two ALERT lines (`odsy_set_gfx_mfg_nic_name fail: NULL nic_info`). IRIX asks a Fuel's L1
+    // for component 3 (four reads of its board area at each boot, established), where a Tezro is
+    // asked for component 2. The record is the Tezro's choice (`ip53_machine::VPRO_BOARD`); what a
+    // Fuel's own L1 names the board is not established.
+    let graphics_board = cfg.graphics_board().is_some_and(|b| b.is_vpro()).then_some(crate::ip53_machine::VPRO_BOARD);
+    let mut l1 = L1Config { mac: cfg.network().mac, graphics_board, graphics_component: 3, ..Default::default() };
     if let Some(revision) = cfg.fuel.l1_revision.as_deref().map(crate::dev::l1::parse_revision).transpose()? {
         l1.revision = Some(revision);
     }
