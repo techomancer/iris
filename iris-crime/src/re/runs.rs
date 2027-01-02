@@ -9,8 +9,11 @@ use super::*;
 /// Off in the tests that compare with the per-pixel code.
 #[cfg(test)]
 pub(super) static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Held by a test while it switches `ENABLED`, which every engine reads.
+#[cfg(test)]
+pub(super) static SWITCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn enabled() -> bool {
+pub(super) fn enabled() -> bool {
     #[cfg(test)]
     return ENABLED.load(std::sync::atomic::Ordering::SeqCst);
     #[cfg(not(test))]
@@ -88,7 +91,127 @@ impl Clip {
     }
 }
 
+/// How a copied word goes into its pixel: through the logic op, the plane
+/// mask and the byte-lane enables, as `CrimeRe::put` takes one pixel.
+pub(super) struct Merge {
+    /// The logic op, unless it is a plain copy (3).
+    op: Option<u32>,
+    /// The bits a pixel takes: the plane mask and the enabled lanes. A
+    /// 32-bit pixel is a word of memory, so the lanes are the same bytes of
+    /// every pixel (lane bit 3 - n for byte n).
+    keep: u32,
+    /// No lane is enabled: nothing is written.
+    none: bool,
+}
+
+impl Merge {
+    pub(super) fn new<R: RegFile + ?Sized>(r: &R) -> Self {
+        let g = |off: u32| r[(off / 4) as usize];
+        let dm = g(DRAWMODE);
+        let op = (dm & draw::LOGIC_OP != 0).then(|| g(LOGIC_OP) & 0xf).filter(|&op| op != 3);
+        let lanes = (dm >> 3) & 0xf;
+        let lane_mask = (0..4).fold(0u32, |m, j| if lanes & (1 << j) != 0 { m | 0xff << (8 * j) } else { m });
+        let planes = if dm & draw::PLANE_MASK != 0 { g(COLOR_MASK) } else { u32::MAX };
+        Merge { op, keep: planes & lane_mask, none: lane_mask == 0 }
+    }
+
+    /// The pixel that holds `old` after `src` is put.
+    #[inline(always)]
+    fn px(&self, src: u32, old: u32) -> u32 {
+        let v = match self.op {
+            Some(op) => CrimeRe::logic(op, src, old),
+            None => src,
+        };
+        old ^ ((old ^ v) & self.keep)
+    }
+
+    /// Put the words of `src` at `o`.
+    fn run(&self, mem: &mut RamWindow, o: usize, src: &[u32]) {
+        if self.none {
+            return;
+        }
+        if self.op.is_none() && self.keep == u32::MAX {
+            return mem.write_words(o, false, src);
+        }
+        // A tile's row at the most.
+        let mut old = [0u32; 128];
+        for (part, at) in src.chunks(old.len()).zip((o..).step_by(4 * old.len())) {
+            let old = &mut old[..part.len()];
+            mem.read_words(at, false, old);
+            match self.op {
+                None => old.iter_mut().zip(part).for_each(|(d, &s)| *d ^= (*d ^ s) & self.keep),
+                Some(_) => old.iter_mut().zip(part).for_each(|(d, &s)| *d = self.px(s, *d)),
+            }
+            mem.write_words(at, false, old);
+        }
+    }
+}
+
+/// Pixel (x, y) of a tiled buffer of 32-bit pixels: its offset (None: not
+/// mapped, or left of or above the buffer) and how many pixels from it on
+/// share that answer and lie next to each other.
+fn tile_run<R: RegFile + ?Sized>(r: &R, mem: &RamWindow, buf: Buf, x: i32, y: i32) -> (Option<usize>, usize) {
+    if x < 0 {
+        return (None, (-x) as usize);
+    }
+    let tw = 512 / buf.bd as i32;
+    let o = if y < 0 { None } else { CrimeRe::locate(r, mem, buf, x as u32, y as u32) };
+    (o, (tw - x % tw) as usize)
+}
+
 impl CrimeRe {
+    /// Whether a copy between these tiled buffers moves whole 32-bit words:
+    /// no blend, and no pixel narrower than its word. The logic op, the
+    /// plane mask and the byte lanes are the same for every word (`Merge`).
+    pub(super) fn word_copy<R: RegFile + ?Sized>(r: &R, src: Buf, dst: Buf) -> bool {
+        let (sm, dm) = (r[(BUFMODE_SRC / 4) as usize], r[(BUFMODE_DST / 4) as usize]);
+        enabled() && src.bd == 4 && dst.bd == 4 && Self::narrow_of(sm) == Narrow::Word && Self::narrow_of(dm) == Narrow::Word && !Self::xfer_blends(r, 4)
+    }
+
+    /// Read the row from pixel (x, y) of tiled buffer `buf` into `out`, in
+    /// the destination's pixel type; 0 where there is no pixel.
+    pub(super) fn read_tiled_row<R: RegFile + ?Sized>(r: &R, mem: &RamWindow, buf: Buf, x: i32, y: i32, out: &mut [u32]) {
+        let mut i = 0;
+        while i < out.len() {
+            let (o, n) = tile_run(r, mem, buf, x + i as i32, y);
+            let n = n.min(out.len() - i);
+            match o {
+                Some(o) => mem.read_words(o, false, &mut out[i..i + n]),
+                None => out[i..i + n].fill(0),
+            }
+            i += n;
+        }
+        Self::convert_run(out, r[(BUFMODE_SRC / 4) as usize], r[(BUFMODE_DST / 4) as usize]);
+    }
+
+    /// Put `row` from pixel (x, y) of tiled buffer `buf` on, x and y not
+    /// negative, where `clip` lets it.
+    pub(super) fn merge_tiled_row<R: RegFile + ?Sized>(r: &R, mem: &mut RamWindow, buf: Buf, clip: &Clip, merge: &Merge, x: i32, y: i32, row: &[u32]) {
+        let mut i = 0;
+        while i < row.len() {
+            let x0 = x + i as i32;
+            let (o, n) = tile_run(r, mem, buf, x0, y);
+            let n = n.min(row.len() - i);
+            let part = &row[i..i + n];
+            if let Some(o) = o {
+                match clip.run(x0, x0 + n as i32 - 1, y) {
+                    Some(true) => merge.run(mem, o, part),
+                    Some(false) => {}
+                    None => {
+                        for (k, &v) in part.iter().enumerate() {
+                            if !merge.none && clip.ok(mem, x0 + k as i32, y) {
+                                let at = o + 4 * k;
+                                let old = mem.get_be(at, 4);
+                                mem.put_be(at, 4, merge.px(v, old));
+                            }
+                        }
+                    }
+                }
+            }
+            i += n;
+        }
+    }
+
     /// Whether a transfer under these registers is one of whole 32-bit words
     /// stored as they come: no blend, logic op, plane mask or byte lanes.
     pub(super) fn word_xfer(r: &[u32]) -> bool {

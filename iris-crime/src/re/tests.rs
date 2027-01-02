@@ -1964,6 +1964,7 @@ fn the_level_of_detail_follows_the_real_o2() {
 /// both TLBs.
 #[test]
 fn row_transfers_match_the_per_pixel_code() {
+    let _switching = super::runs::SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
     use std::sync::atomic::Ordering::SeqCst;
     let mut seed = 0x1234_5678_9abc_def1u64;
     let mut rnd = |n: u32| {
@@ -2086,11 +2087,108 @@ fn row_transfers_match_the_per_pixel_code() {
     assert!(moved >= CASES / 2, "only {moved} of {CASES} cases moved anything");
 }
 
+/// Copies between tiled buffers of 32-bit pixels a row at a time (`runs.rs`)
+/// leave memory exactly as the per-pixel code does: every overlap and
+/// direction, pixel types, logic ops, plane masks, byte lanes, clips and the
+/// clip-ID plane's absence, across tiles and a hole in the TLB, and the
+/// states the row path leaves alone (a blend, a narrow pixel).
+#[test]
+fn tiled_copies_by_rows_match_the_per_pixel_code() {
+    let _switching = super::runs::SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut seed = 0x0fed_cba9_8765_4321u64;
+    let mut rnd = |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        ((seed >> 20) % n as u64) as u32
+    };
+    let rams: Vec<_> = (0..2).map(|_| Arc::new(O2Memory::single(32 << 20))).collect();
+    let res: Vec<_> = rams.iter().map(|m| TestRe::new(m.clone())).collect();
+    let base = 0x1500_0000;
+    let tiles = 0x0010_0000usize;
+    let data: Vec<u8> = (0..32 * 0x10000).map(|_| rnd(256) as u8).collect();
+    let both = |f: &dyn Fn(&TestRe)| res.iter().for_each(f);
+    for m in &rams {
+        m.write(tiles, &data[..8 * 0x10000]);
+    }
+    // Two rows of four tiles, one missing: 512 x 256 pixels.
+    for row in 0..2u64 {
+        let e = |c: u64| if row == 1 && c == 2 { 0 } else { 0x8000 | (tiles as u64 >> 16) + row * 4 + c };
+        let v = e(0) << 48 | e(1) << 32 | e(2) << 16 | e(3);
+        both(&|re| re.write64(base + TLB_A + 32 * row as u32, v));
+    }
+    let mut moved = 0;
+    const CASES: u32 = 600;
+    for case in 0..CASES {
+        let (w, h) = (1 + rnd(300), 1 + rnd(60));
+        let (x, y) = (rnd(512 - w.min(500)), rnd(256 - h));
+        // The source anywhere near, off the left and top edges now and then.
+        let (sx, sy) = (x as i32 + rnd(120) as i32 - 60, y as i32 + rnd(60) as i32 - 30);
+        let (sx, sy) = (if rnd(12) == 0 { sx.min(3) - 5 } else { sx.max(0) }, sy.max(0));
+        let typ = [0, 1, 2, 3][rnd(4) as usize] << 4;
+        let typ2 = if rnd(3) == 0 { [0, 1, 2, 3][rnd(4) as usize] << 4 } else { typ };
+        let extra = rnd(12);
+        // 0x204: a 5,5,5 pixel in half of its word, which the row path leaves.
+        let (smode, dmode) = (0x200 | typ, if extra == 0 { 0x204 | 0x10 } else { 0x200 | typ2 });
+        let draw_bits = match rnd(6) {
+            0 => draw::LOGIC_OP,
+            1 => draw::PLANE_MASK,
+            2 => draw::LOGIC_OP | draw::PLANE_MASK,
+            _ => 0,
+        } | if extra == 1 { draw::BLEND } else { 0 };
+        let lanes = [0xf, 0xf, 0x1, 0x1, 0x8, 0x5, 0x0][rnd(7) as usize];
+        let (op, mask) = ([3, 3, 6, 1, 7, 12, 10][rnd(7) as usize], [0x00ff_f0f0, 0xffff_ffff, 0x0000_00ff][rnd(3) as usize]);
+        let clip_mode = if rnd(3) != 0 { 0 } else { (1 + rnd(31)) << 5 | rnd(32) };
+        let scissor = rnd(6) == 0;
+        let rects: Vec<u32> = (0..10).map(|k| if k % 2 == 0 { rnd(300) << 16 | rnd(120) } else { (150 + rnd(360)) << 16 | (60 + rnd(190)) }).collect();
+        let before = rams[0].raw(tiles, 8 * 0x10000);
+        for (k, re) in res.iter().enumerate() {
+            super::runs::ENABLED.store(k == 0, SeqCst);
+            let w32 = |a: u32, v: u32| re.write32(base + a, v);
+            w32(BUFMODE_SRC, smode);
+            w32(BUFMODE_DST, dmode);
+            w32(DRAWMODE, draw_bits | draw::PIXEL_XFER | lanes << 3 | if scissor { draw::SCISSOR } else { 0 });
+            w32(LOGIC_OP, op);
+            w32(COLOR_MASK, mask);
+            w32(BLEND_FUNC, 0x46);
+            w32(PRIMITIVE, 3 << 24);
+            w32(WINOFFSET_SRC, 0);
+            w32(WINOFFSET_DST, 0);
+            w32(CLIP_MODE, clip_mode);
+            for (n, &v) in rects.iter().enumerate() {
+                w32(CLIP_RECT0 + 4 * n as u32, v);
+            }
+            w32(SCISSOR, rects[0]);
+            w32(SCISSOR + 4, rects[1]);
+            w32(XFER_SRC, (sx as u16 as u32) << 16 | sy as u16 as u32);
+            w32(VERTEX_0, x << 16 | y);
+            w32(VERTEX_1 | 0x800, (x + w - 1) << 16 | (y + h - 1));
+            re.wait_idle();
+        }
+        let (a, b) = (rams[0].raw(tiles, 8 * 0x10000), rams[1].raw(tiles, 8 * 0x10000));
+        if let Some(p) = a.iter().zip(&b).position(|(a, b)| a != b) {
+            panic!("case {case}: tiles differ at {p:#x} ({w}x{h} at {x},{y} from {sx},{sy} modes {smode:#x} {dmode:#x} draw {draw_bits:#x} lanes {lanes:#x} op {op} mask {mask:#x} clip {clip_mode:#x} scissor {scissor})");
+        }
+        moved += (a != before) as u32;
+        if case % 50 == 49 {
+            let from = rnd(16) as usize * 0x10000;
+            for m in &rams {
+                m.write(tiles, &data[from..from + 8 * 0x10000]);
+            }
+        }
+    }
+    super::runs::ENABLED.store(true, SeqCst);
+    // The rest are clipped away, have no lane enabled or hit the missing tile.
+    assert!(moved >= CASES / 2, "only {moved} of {CASES} cases moved anything");
+}
+
 /// How long a 512 x 252 read-back and draw take, a row at a time and pixel by
 /// pixel.
 #[test]
 #[ignore]
 fn transfer_speed() {
+    let _switching = super::runs::SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
     let ram = Arc::new(O2Memory::single(32 << 20));
     let re = TestRe::new(ram.clone());
     let base = 0x1500_0000;
@@ -2123,6 +2221,102 @@ fn transfer_speed() {
                 re.wait_idle();
                 eprintln!("rows {rows:5} to_linear {to_linear:5} same type {same:5}: {:.2} ns/pixel", at.elapsed().as_nanos() as f64 / (400.0 * 512.0 * 63.0));
             }
+        }
+    }
+    super::runs::ENABLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The memory engine's stippled spans of whole 32-bit pixels a word at a
+/// time leave memory as the per-byte code does: aligned and ragged spans,
+/// every pixel size, uniform and uneven byte masks, across tiles.
+#[test]
+fn stippled_spans_by_words_match_the_per_byte_code() {
+    let _switching = super::runs::SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut seed = 0x1357_9bdf_0246_8aceu64;
+    let mut rnd = |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        ((seed >> 20) % n as u64) as u32
+    };
+    let rams: Vec<_> = (0..2).map(|_| Arc::new(O2Memory::single(32 << 20))).collect();
+    let res: Vec<_> = rams.iter().map(|m| TestRe::new(m.clone())).collect();
+    let base = 0x1500_0000;
+    let tiles = 0x0010_0000usize;
+    let data: Vec<u8> = (0..8 * 0x10000).map(|_| rnd(256) as u8).collect();
+    for m in &rams {
+        m.write(tiles, &data);
+    }
+    for row in 0..2u64 {
+        let e = |c: u64| 0x8000 | (tiles as u64 >> 16) + row * 4 + c;
+        let v = e(0) << 48 | e(1) << 32 | e(2) << 16 | e(3);
+        res.iter().for_each(|re| re.write64(base + TLB_A + 32 * row as u32, v));
+    }
+    let mut moved = 0;
+    const CASES: u32 = 800;
+    for case in 0..CASES {
+        // Bytes: mostly whole pixels, now and then ragged at either end.
+        let (x0, len) = (rnd(400) * 4 + if rnd(8) == 0 { rnd(4) } else { 0 }, (1 + rnd(120)) * 4 - if rnd(8) == 0 { rnd(4) } else { 0 });
+        let (y0, rows) = (rnd(200), 1 + rnd(8));
+        let bpp = [2, 2, 2, 1, 0][rnd(5) as usize];
+        let mode = 1 << 10 | bpp << 8;
+        let bytemask = [0x1111_1111, 0xffff_ffff, 0x3333_3333, 0x1111_1110, 0x8888_8888][rnd(5) as usize];
+        let (stipple, fg) = (rnd(0x10000) << 16 | rnd(0x10000), rnd(0x10000) << 16 | rnd(0x10000));
+        let before = rams[0].raw(tiles, 8 * 0x10000);
+        for (k, re) in res.iter().enumerate() {
+            super::runs::ENABLED.store(k == 0, SeqCst);
+            let w32 = |a: u32, v: u32| re.write32(base + a, v);
+            w32(MTE_DST0, x0 << 16 | y0);
+            w32(MTE_DST1, (x0 + len - 1) << 16 | (y0 + rows - 1));
+            w32(MTE_DST_STEP, 1);
+            w32(MTE_FG, fg);
+            w32(MTE_BYTEMASK, bytemask);
+            w32(MTE_STIPPLE, stipple);
+            w32(MTE_MODE | 0x800, mode);
+            re.wait_idle();
+        }
+        let (a, b) = (rams[0].raw(tiles, 8 * 0x10000), rams[1].raw(tiles, 8 * 0x10000));
+        if let Some(p) = a.iter().zip(&b).position(|(a, b)| a != b) {
+            panic!("case {case}: tiles differ at {p:#x} ({len} bytes from {x0},{y0}, {rows} rows, mode {mode:#x} mask {bytemask:#x} stipple {stipple:#x})");
+        }
+        moved += (a != before) as u32;
+    }
+    super::runs::ENABLED.store(true, SeqCst);
+    assert!(moved >= CASES / 2, "only {moved} of {CASES} cases moved anything");
+}
+
+/// How long the X server's scroll takes (a 512 x 240 copy up by 16 rows, the
+/// low byte of each pixel through GXcopy, as IRIX sends it), and the same
+/// with every lane and no logic op, a row at a time and pixel by pixel.
+#[test]
+#[ignore]
+fn tiled_copy_speed() {
+    let _switching = super::runs::SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
+    let ram = Arc::new(O2Memory::single(32 << 20));
+    let re = TestRe::new(ram.clone());
+    let base = 0x1500_0000;
+    for row in 0..2u64 {
+        let e = |c: u64| 0x8010 + row * 4 + c;
+        re.write64(base + TLB_A + 32 * row as u32, e(0) << 48 | e(1) << 32 | e(2) << 16 | e(3));
+    }
+    re.write32(base + BUFMODE_SRC, 0x200);
+    re.write32(base + BUFMODE_DST, 0x200);
+    re.write32(base + LOGIC_OP, 3);
+    re.write32(base + PRIMITIVE, 3 << 24);
+    re.write32(base + XFER_SRC, 16);
+    re.write32(base + VERTEX_0, 0);
+    for rows in [false, true] {
+        super::runs::ENABLED.store(rows, std::sync::atomic::Ordering::SeqCst);
+        for (what, dm) in [("low byte, GXcopy", draw::PIXEL_XFER | draw::LOGIC_OP | 1 << 3), ("whole pixel", draw::PIXEL_XFER | 0xf << 3), ("low byte, xor", draw::PIXEL_XFER | draw::LOGIC_OP | 1 << 3)] {
+            re.write32(base + DRAWMODE, dm);
+            re.write32(base + LOGIC_OP, if what.ends_with("xor") { 6 } else { 3 });
+            let at = std::time::Instant::now();
+            for _ in 0..200 {
+                re.write32(base + (VERTEX_1 | 0x800), 511 << 16 | 239);
+            }
+            re.wait_idle();
+            eprintln!("rows {rows:5} {what:18}: {:.2} ns/pixel", at.elapsed().as_nanos() as f64 / (200.0 * 512.0 * 240.0));
         }
     }
     super::runs::ENABLED.store(true, std::sync::atomic::Ordering::SeqCst);

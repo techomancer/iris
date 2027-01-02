@@ -647,6 +647,27 @@ impl CrimeRe {
                         return None;
                     }
                     let (dxs, dys) = (sx0 - x0, sy0 - y0);
+                    if Self::word_copy(r, src, dst) {
+                        // Whole words, a tile's row at a time (`runs.rs`):
+                        // the X server's scrolls and window moves.
+                        let merge = super::runs::Merge::new(r);
+                        let (w, h) = ((xb - xa + 1) as usize, (yb - ya + 1) as usize);
+                        let s = self.scratch.raster();
+                        let band = (s.len() / w).max(1);
+                        let mut done = 0;
+                        while done < h {
+                            let n = band.min(h - done);
+                            let first = if dys < 0 { h - done - n } else { done };
+                            for j in 0..n {
+                                Self::read_tiled_row(r, mem, src, xa as i32 + dxs, (ya as usize + first + j) as i32 + dys, &mut s[j * w..][..w]);
+                            }
+                            for j in 0..n {
+                                Self::merge_tiled_row(r, mem, dst, &clip, &merge, xa as i32, (ya as usize + first + j) as i32, &s[j * w..][..w]);
+                            }
+                            done += n;
+                        }
+                        return None;
+                    }
                     // Rows in bands: top first when the source is below.
                     self.banded_copy(
                         mem,

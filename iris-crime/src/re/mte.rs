@@ -184,6 +184,14 @@ impl CrimeRe {
                         mem.fill_words_masked(a0, (a1 - a0) / 4, fg, wm);
                         mem.write_span(a1, end - a1, |k| byte(a1 + k));
                     }
+                } else if stippled && bpp == 4 && x0 & 3 == 0 && n & 3 == 0 && bytemask == (bytemask >> 28).wrapping_mul(0x1111_1111) && super::runs::enabled() {
+                    // The X server's text: a stippled span of whole 32-bit
+                    // pixels, the same bytes of each. A word per pixel, its
+                    // stipple bit counted as the bytes' below.
+                    let nib = bytemask >> 28;
+                    let wm = (0..4).fold(0u32, |m, j| if nib & (1 << (3 - j)) != 0 { m | (0xff << (8 * (3 - j))) } else { m });
+                    let first = (x0 - (xa & !31)) as u32 / 4;
+                    mem.fill_words_where(o, n as usize / 4, fg, wm, |i| (stipple >> (31 - (first + i as u32) % 32)) & 1 != 0);
                 } else {
                     mem.write_span(o, n as usize, |k| {
                         let x = x0 + k as i32;
