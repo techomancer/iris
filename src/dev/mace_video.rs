@@ -177,8 +177,13 @@ pub struct MaceVideo {
     st: Mutex<State>,
     irq: Mutex<[bool; 3]>,
     memory: Mutex<()>,
-    /// Told of register writes and of a stop; with `st`.
+    /// Told of a stop, of a write that changes what the thread has to do,
+    /// and, while a field waits for the guest, of every write and status
+    /// read; with `st`.
     changed: Condvar,
+    /// The thread is at the end of a field, waiting for the guest to take
+    /// what the field left.
+    in_field: AtomicBool,
     lines: OnceLock<[IrqLine; 3]>,
     board: OnceLock<Board>,
     ram: Arc<O2Memory>,
@@ -206,6 +211,7 @@ impl MaceVideo {
             irq: Mutex::default(),
             memory: Mutex::default(),
             changed: Condvar::new(),
+            in_field: AtomicBool::new(false),
             lines: OnceLock::new(),
             board: OnceLock::new(),
             ram,
@@ -275,7 +281,9 @@ impl MaceVideo {
                 let v = st.channels[n].read(off, signal);
                 drop(st);
                 if off == reg::STATUS {
-                    self.changed.notify_all();
+                    if self.in_field.load(Ordering::Acquire) {
+                        self.changed.notify_all();
+                    }
                     self.drive_interrupts();
                 }
                 v
@@ -292,11 +300,21 @@ impl MaceVideo {
             Some(Target::MscUst(n)) => self.st.lock().channels[n].set_msc_ust(val),
             Some(Target::I2c(off)) => self.st.lock().i2c.write(off, val as u8),
             Some(Target::Channel(n, off)) => {
-                let stopped = self.st.lock().channels[n].write(off, val);
+                // The thread sleeps while no channel wants fields: IRIX writes
+                // these registers all the time, and only a write that changes
+                // the answer has anything to tell it.
+                let (before, stopped, after) = {
+                    let mut st = self.st.lock();
+                    let before = self.wanted(&st);
+                    let stopped = st.channels[n].write(off, val);
+                    (before, stopped, self.wanted(&st))
+                };
                 if stopped {
                     drop(self.memory.lock());
                 }
-                self.changed.notify_all();
+                if before != after || self.in_field.load(Ordering::Acquire) {
+                    self.changed.notify_all();
+                }
                 self.drive_interrupts();
             }
             None => {}
@@ -422,6 +440,9 @@ impl MaceVideo {
         window.end();
         let end = standard.field_period() * 3 / 4;
         {
+            // Before the lock: a write or a read that comes earlier is seen
+            // by the first check below.
+            self.in_field.store(true, Ordering::Release);
             let mut st = self.st.lock();
             while self.running.load(Ordering::Acquire) {
                 let left = end.saturating_sub(began.elapsed());
@@ -433,6 +454,7 @@ impl MaceVideo {
                     self.changed.wait_for(&mut st, end);
                 }
             }
+            self.in_field.store(false, Ordering::Release);
             for (c, overflow) in st.channels.iter_mut().zip(overflow) {
                 c.finish(overflow);
             }
