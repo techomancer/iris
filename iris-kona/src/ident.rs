@@ -545,6 +545,16 @@ fn pools(cfg: &KonaConfig) -> [Pool; 4] {
     ]
 }
 
+/// The pixel depth code of a managed area: the class of the words a pixel's record may take.
+fn pixel_depth(cfg: &KonaConfig, width: u32, height: u32) -> u32 {
+    match super::back::store::layout::record_words(cfg.rm_count, width, height) {
+        64.. => 3,
+        32.. => 2,
+        16.. => 1,
+        _ => 0,
+    }
+}
+
 /// The configuration block the pipe answers a configuration request with:
 /// every field at the offset the driver's board report reads it from.
 /// `width` and `height` are the managed area's, 1280x1024 until a video
@@ -569,8 +579,13 @@ pub(super) fn config_block(cfg: &KonaConfig, width: u32, height: u32) -> Vec<u8>
     put(&mut b, CFG_OCCUPANCY, OCCUPANCY);
     put(&mut b, CFG_WIDTH, width);
     put(&mut b, CFG_HEIGHT, height);
-    // Small pixel depth.
-    put(&mut b, CFG_PIXEL_DEPTH, 0);
+    // The pixel depth: small, medium, large or extra large, 0 to 3 (256 bits a pixel and double at
+    // each step), the deepest the Raster Managers' memory gives the managed area. It is what the
+    // model's own record bound is, so the X server plans with the words a pixel really has: at
+    // "small" it refuses every pbuffer (a guest's, on one Raster Manager at 1280 by 1024, which
+    // holds a medium depth). Inferred: the codes above 0, from the name the board report prints
+    // for 1.
+    put(&mut b, CFG_PIXEL_DEPTH, pixel_depth(cfg, width, height));
 
     for (i, p) in pools(cfg).iter().enumerate() {
         let at = CFG_POOLS + 0x1c * i;
@@ -685,6 +700,18 @@ pub(in crate) mod tests {
         let dg5_2_gvo = Display { channels: 2, option: 6, colour_map: false, external_gamma: false, high: 0xf9, board: BoardSpec { name: "", part: "030-1242-001", revision: "D" } };
         assert_eq!(dg5_2_gvo.word(), 0xf931_1002);
         assert_eq!(Display { option: 7, ..dg5_2_gvo }.word(), 0xf939_1002);
+    }
+
+    /// One Raster Manager holds 1280 by 1024 at the medium depth and two at the large; a managed
+    /// area of twice the pixels takes a step down.
+    #[test]
+    fn the_pixel_depth_is_what_the_raster_managers_hold() {
+        let depth = |rm_count, w, h| {
+            let block = config_block(&KonaConfig { rm_count, ..KonaConfig::default() }, w, h);
+            u32::from_be_bytes(block[CFG_PIXEL_DEPTH..CFG_PIXEL_DEPTH + 4].try_into().unwrap())
+        };
+        assert_eq!([depth(1, 1280, 1024), depth(2, 1280, 1024), depth(4, 1280, 1024)], [1, 2, 3]);
+        assert_eq!([depth(1, 1920, 1200), depth(2, 1920, 1200), depth(1, 640, 480)], [0, 1, 3]);
     }
 
     #[test]
