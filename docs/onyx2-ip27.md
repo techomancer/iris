@@ -28,6 +28,24 @@ With one node, the board is in slot 1.
 
 A disk installed on an Onyx2 boots; the machine cannot install without a pipe.
 
+## The graphics console
+
+The PROM draws its menu on the pipe when its `console` variable is `g` and a
+keyboard answers. The PROM itself sets `console=d` when it finds the NVRAM
+empty, and would show a new machine's menu on the first serial port and leave
+the screen black. So a new NVRAM file of a machine with a pipe and a keyboard
+starts with `console=g`, as a machine came from the factory: iris keeps `g`
+where the PROM writes its `d`, and restarts the machine once, two seconds
+after the PROM has written the rest of its defaults. The first start therefore
+runs the PROM twice before it ends at the menu on the pipe.
+An NVRAM file that already holds anything is left as it is.
+
+To move the console by hand, choose 5 (Enter Command Monitor) at the menu and
+type `setenv console g` or `setenv console d`, then `init`. With `headless`, or
+`none` at `keyboard`, the keyboard is unplugged: a new NVRAM file starts on the
+serial port, and with `console=g` the PROM prints `Cannot connect to keyboard`
+and keeps its menu there.
+
 ## Limits
 
 - One node boots the stock PROM to the System Maintenance Menu and an

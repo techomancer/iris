@@ -56,6 +56,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - macOS: the MIDI devices on a serial port can be changed while the machine runs, with the monitor's `midi-port`. A `midi_raw` entry's `output` sends MIDI Out to another device than MIDI In.
 - NAT: a guest with its own subnet still reaches the gateway, and the services on it, after a snapshot is loaded.
 - macOS: `[graphics] syphon = true` works on every machine with a graphics board, the Indigo2, Fuel, Tezro, Onyx2 and Onyx 3000 too, and IMPACT and VPro may keep drawing on the GPU.
+- Onyx2, Onyx 3000: a new machine with a pipe and a keyboard shows its PROM menu on the screen. The PROM starts an empty NVRAM on the serial port; iris now starts it on the graphics console and restarts the machine once on the first power-on.
 - Indigo2: IRIX 4.0.5 no longer stands still for seconds at a time, once a minute, after a snapshot is loaded.
 - After a snapshot is loaded, the JIT no longer spends time on code requests left over from before it.
 - Indy and Indigo2: stopping the machine and starting it at once no longer loses about half of the guest's packets now and then.
