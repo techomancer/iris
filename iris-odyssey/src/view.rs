@@ -297,6 +297,59 @@ impl Rows {
         }
     }
 
+    /// load_raw() of the pixels from (x0, y) on, one for each of `out`: a
+    /// tile's row of sixteen is consecutive pixels, so the address is worked
+    /// out once a run and the view's bounds once a row.
+    pub fn load_raw_row(&self, y: i32, x0: i32, out: &mut [u64]) {
+        let Some((lo, hi)) = self.in_view(y, x0, out.len()) else { return out.fill(0) };
+        out[..lo].fill(0);
+        out[hi..].fill(0);
+        let (len, stride) = (self.v.len(), 1u64 << self.v.log2);
+        let mut i = lo;
+        while i < hi {
+            let x = x0.wrapping_add(i as i32);
+            let n = (16 - (x & 15) as usize).min(hi - i);
+            let mut a = self.v.addr(x, y);
+            for o in &mut out[i..i + n] {
+                *o = self.mem.load(a, len);
+                a = a.wrapping_add(stride);
+            }
+            i += n;
+        }
+    }
+
+    /// store_raw() of `src` at the pixels from (x0, y) on, likewise.
+    pub fn store_raw_row(&self, y: i32, x0: i32, src: &[u64]) {
+        let Some((lo, hi)) = self.in_view(y, x0, src.len()) else { return };
+        let (len, stride) = (self.v.len(), 1u64 << self.v.log2);
+        let mut i = lo;
+        while i < hi {
+            let x = x0.wrapping_add(i as i32);
+            let n = (16 - (x & 15) as usize).min(hi - i);
+            let mut a = self.v.addr(x, y);
+            for &v in &src[i..i + n] {
+                self.mem.store_quiet(a, len, v);
+                a = a.wrapping_add(stride);
+            }
+            i += n;
+        }
+        if lo < hi {
+            self.mem.mark_written();
+        }
+    }
+
+    /// Which of the `n` pixels from (x0, y) on are in the view, as a range
+    /// of their numbers; None when the row is not.
+    fn in_view(&self, y: i32, x0: i32, n: usize) -> Option<(usize, usize)> {
+        if self.v.kind == Kind::None || y < 0 || y as u32 >= self.v.height {
+            return None;
+        }
+        let (x0, n) = (x0 as i64, n as i64);
+        let lo = (-x0).clamp(0, n);
+        let hi = (self.v.width as i64 - x0).clamp(lo, n);
+        Some((lo as usize, hi as usize))
+    }
+
     /// Store the same word at pixels x0 to x1 of row y, those in the view.
     /// The word is encoded for the field once, as store_word() encodes it.
     pub fn fill(&self, y: i32, x0: i32, x1: i32, w: u32) {
@@ -332,6 +385,15 @@ impl Rows {
                 (4, 16, 4) => self.mem.fill_words_step(a, seg_len, 2, 0xFFFF_FFFF_0000_0000, v),
                 (3, 8, 0) => self.mem.fill_words_step(a, seg_len, 1, 0x0000_00FF_FFFF_FFFF, v << 40),
                 (3, 16, 0) => self.mem.fill_words_step(a, seg_len, 2, 0x0000_00FF_FFFF_FFFF, v << 40),
+                // Any other field that lies in one word of a pixel of whole
+                // words: the same merge, its mask from where the field is.
+                // The X server's colour-index windows are these (a 2-byte
+                // field at byte 6 of a 16-byte pixel).
+                (1..=7, 8.., _) if (a & 7) as u32 + len <= 8 => {
+                    let shift = 64 - 8 * ((a & 7) as u32 + len);
+                    let m = ((1u64 << (8 * len)) - 1) << shift;
+                    self.mem.fill_words_step(a, seg_len, (stride / 8) as usize, !m, (v << shift) & m)
+                }
                 _ => false,
             };
             if !done {
@@ -439,5 +501,55 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "(len, log2, at, base, fills wrong of 1056): {bad:?}");
+    }
+
+    /// load_raw_row() and store_raw_row() leave and give what load_raw() and
+    /// store_raw() of each pixel do, memory and dirty map, for every field
+    /// position, across tiles and off both edges of the view.
+    #[test]
+    fn a_row_is_its_pixels_loads_and_stores() {
+        let noise: Vec<u64> = (0..1u64 << 12).map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15)).collect();
+        let (mut a, mut b) = (Vram::new(1 << 15), Vram::new(1 << 15));
+        a.track_dirty();
+        b.track_dirty();
+        let (pa, pb) = (a.ptr(), b.ptr());
+        let texel = |bytes| Codec::Texel { bytes, field: FIELD_FOUR };
+        let mut cases = 0;
+        for (codec, len) in [(Codec::Byte, 1u8), (texel(2), 2), (texel(4), 4), (Codec::Lanes, 6), (Codec::Byte, 3)] {
+            for log2 in 0..=5u8 {
+                for at in (0..1u8 << log2).filter(|at| at + len <= 1 << log2 && at % 8 + len <= 8) {
+                    let row = 2 * 256u64 << log2;
+                    for base in [0x100u32, (((1u64 << 15) - row) / UNIT) as u32] {
+                        let s = Surface::new(base, 2, log2);
+                        // 24 pixels wide in a surface of 32: the view ends inside a tile.
+                        let v = if len == 3 { View::of(&s, at, Kind::Z24, 24) } else { View::colour(&s, Field { at, codec }, 24) };
+                        for x0 in [-5, 0, 3, 15, 16, 20, 23, 24, 30] {
+                            for n in [0usize, 1, 2, 13, 16, 17, 33] {
+                                for y in [-1, 0, 15, 23, 24] {
+                                    pa.write_words_untracked(0, &noise);
+                                    pb.write_words_untracked(0, &noise);
+                                    pa.clear_dirty();
+                                    pb.clear_dirty();
+                                    let (ra, rb) = (Rows::new(pa, v), Rows::new(pb, v));
+                                    let mut got = vec![7u64; n];
+                                    ra.load_raw_row(y, x0, &mut got);
+                                    let want: Vec<u64> = (0..n).map(|i| rb.load_raw(x0 + i as i32, y)).collect();
+                                    assert_eq!(got, want, "load len {len} stride {} at {at} x0 {x0} n {n} y {y}", 1 << log2);
+                                    let src: Vec<u64> = (0..n as u64).map(|i| (i + 1).wrapping_mul(0x0123_4567_89ab_cdef)).collect();
+                                    ra.store_raw_row(y, x0, &src);
+                                    for (i, &w) in src.iter().enumerate() {
+                                        rb.store_raw(x0 + i as i32, y, w);
+                                    }
+                                    assert!(pa.words(0, noise.len()) == pb.words(0, noise.len()), "store len {len} stride {} at {at} x0 {x0} n {n} y {y}", 1 << log2);
+                                    assert_eq!(pa.take_dirty_runs(), pb.take_dirty_runs(), "dirty len {len} stride {} at {at} x0 {x0} n {n} y {y}", 1 << log2);
+                                    cases += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cases > 10_000, "{cases}");
     }
 }
