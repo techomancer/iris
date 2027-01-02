@@ -382,6 +382,7 @@ pub(super) const GL: &[Selector] = &[
     Selector::new(VERTEX_ARRAY_SET_UP, 1),
     Selector::new(BEGIN_VERTEX_ARRAY_LOOP, 3),
     Selector::new(VERTEX_ARRAY_TEAR_DOWN, 1),
+    Selector::new(VERTEX_ARRAY_LOOP_ENTRY_0, 0),
     Selector::new(VERTEX_ARRAY_LOOP_ENTRY_1, 0),
     Selector::new(VERTEX_ARRAY_LOOP_ENTRY_2, 0),
     Selector::new(VERTEX_ARRAY_LOOP_ENTRY_3, 0),

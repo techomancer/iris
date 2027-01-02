@@ -151,7 +151,7 @@ impl Element {
         let bits = bytes * 8;
         let signed = (raw << (64 - bits)) as i64 >> (64 - bits);
         let scaled = matches!(self.kind, Kind::Normal | Kind::Colour);
-        let top = ((1u64 << bits) - 1) as f64;
+        let top = (u64::MAX >> (64 - bits)) as f64;
         match self.ty {
             FLOAT => f32::from_bits(raw as u32),
             DOUBLE => f64::from_bits(raw) as f32,
