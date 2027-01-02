@@ -2278,6 +2278,66 @@ mod line_bulk_tests_support {
         assert!(faults > 60 && moved > 60, "vacuous: {faults} faulted, {moved} ran");
     }
 
+    /// Descending transfers only reach the generic engine, so no specialised path checks its
+    /// per-page translation. Walk down across scattered pages, both ways, 4 KB and 16 KB pages,
+    /// and compare with the same transfer untranslated over the pages laid out in a row.
+    #[test]
+    fn a_descending_walk_translates_each_page_it_enters() {
+        const PT: u32 = 0x1000;
+        const V: u32 = 0x0040_0000;
+        const LINEAR: u32 = 0x0030_0000;
+        const N: u32 = 4;
+        for big_pages in [false, true] {
+            let size: u32 = if big_pages { 0x4000 } else { 0x1000 };
+            for to_host in [false, true] {
+                let shape = VdmaJob {
+                    line_count: 2, line_width: size + 0x403, byte_count: size + 0x403,
+                    stride: -0x105, dir_up: false, to_host,
+                    ctl: DMA_CTL_XLATE | if big_pages { 2 } else { 0 }, ..base_job() };
+                let run = |xlate: bool| {
+                    let s = Arc::new(GioSink::new(true));
+                    for p in 0..N {
+                        // Backwards, and with a page between neighbours.
+                        let pa = if xlate { 0x10_0000 + (N - 1 - p) * 2 * size } else { LINEAR + p * size };
+                        s.mem.write32((PT + p * 4) as u64, (pa >> 6) | 6);
+                        if !to_host {
+                            for i in 0..size { s.mem.write8((pa + i) as u64, pattern(p * size + i)); }
+                        }
+                    }
+                    if to_host {
+                        *s.feed.lock().unwrap() = (1..=4096u64).map(|k| k.wrapping_mul(0x9E37_79B9_7F4A_7C15)).collect();
+                    }
+                    let mc = mc_with(s.clone());
+                    {
+                        let mut st = mc.giodma().state.lock();
+                        st.ctl = shape.ctl;
+                        st.tlb_hi[0] = V;
+                        st.tlb_lo[0] = (PT >> 6) | 2;
+                    }
+                    let base = if xlate { V } else { LINEAR };
+                    let job = VdmaJob { xlate, mem_vaddr: base + N * size - 3, ..shape };
+                    let r = mc.dma_generic_bytes(s.as_ref(), &job);
+                    // The buffer by virtual address.
+                    let mem: Vec<u8> = (0..N).flat_map(|p| {
+                        let pa = if xlate { 0x10_0000 + (N - 1 - p) * 2 * size } else { LINEAR + p * size };
+                        let m = &s.mem;
+                        (0..size).map(move |i| m.read8((pa + i) as u64).data).collect::<Vec<_>>()
+                    }).collect();
+                    let wire = s.seen.lock().unwrap().clone();
+                    (r.exc, r.mem_vaddr.wrapping_sub(base), mem, wire)
+                };
+                let (got, want) = (run(true), run(false));
+                let what = format!("16K {big_pages}, to_host {to_host}");
+                assert!(!want.0 && !got.0, "{what}: must not fault");
+                assert_eq!(got.1, want.1, "{what}: final address");
+                assert!(got.2 == want.2, "{what}: memory differs");
+                assert!(got.3 == want.3, "{what}: wire differs");
+                assert!(if to_host { want.2.iter().any(|&b| b != 0) } else { !want.3.is_empty() },
+                        "{what}: nothing moved");
+            }
+        }
+    }
+
     /// A whole 640x480 picture is more than one staging buffer.
     #[test]
     fn a_picture_of_several_chunks_matches_generic() {
