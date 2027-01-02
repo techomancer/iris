@@ -1,11 +1,13 @@
 # The resampler FIR runs four partial sums; exact phases skip the interpolation
 
-Status: current (2027-01-01), branch `perf/audio-pass-clanker-opts`, in
-`iris-audio/src/resample.rs` (the crate keeps its own tree; this note is the
-IRIS-side pointer).
+Status: current (2027-01-01), PR #1096, in `iris-audio/src/resample.rs`
+(iris-audio is its own Cargo workspace inside this tree).
 
-The rate converter's inner loop was one dependent FMA chain per channel —
-48 sequential `acc += x[k] * coef[k]` at FMA latency each — plus a
+Rule: resampled output is not bit-identical to one sequential sum (about
+1e-7 apart). Test it with tolerances, never for equality.
+
+The rate converter's inner loop was one dependent add chain per channel —
+48 sequential `acc += x[k] * coef[k]`, each waiting on the last add — plus a
 48-tap coefficient interpolation (sub+mul+add per tap) on every output
 frame, and a `% TAPS` division-equivalent in `push` per input frame.
 Measured stereo 44.1k→48k at ~70 ns/output frame on an i3-4130 (scalar

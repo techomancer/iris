@@ -245,11 +245,10 @@ Run each with `examples/tone` and record the numbers in the README's
 
 ## Notes between sessions
 
-- 2027-01-01, Linux: the resampler's FIR loop runs four partial sums instead
-  of one dependent chain, exact phases copy the kernel row instead of
-  interpolating, and `push` wraps without a modulo (~70 -> ~61 ns/output
-  frame stereo 44.1k->48k on an i3-4130; the reassociation is orders below
-  the test tolerances). All crate tests pass, debug and release.
+- 2027-01-01: the FIR sums into four partial accumulators, so its output is
+  no longer bit-identical to a single sequential sum (about 1e-7). Don't add
+  exact-equality tests on resampled output. See
+  `clanker/perf/resampler-fir-accumulators.md`.
 
 - 2026-12-21, Windows: the `aaudio` backend (`src/backend/aaudio.rs`) written
   for Android, where it is `BackendChoice::Default`. Checklist steps 1 to 5

@@ -184,11 +184,12 @@ impl Resampler {
             }
             for c in 0..self.channels {
                 let x = &self.hist[c][self.pos..self.pos + TAPS];
-                // Four partial sums: one dependent FMA chain per tap is
-                // latency-bound (a frame is ~48 sequential FMAs); four
+                // Four partial sums: one dependent add chain is
+                // latency-bound (~48 sequential adds a frame); four
                 // independent chains overlap and let the compiler widen
-                // the work. The reassociation is well inside the filter's
-                // own rounding (the tests' tolerances are orders above it).
+                // the work. The output is no longer bit-identical to one
+                // sequential sum (about 1e-7), so resampled output is
+                // tested with tolerances, never for equality.
                 let (mut a0, mut a1, mut a2, mut a3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
                 let mut k = 0;
                 while k + 4 <= TAPS {
