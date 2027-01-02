@@ -663,6 +663,15 @@ pub fn identity_pages(serial: &str) -> Option<[[u8; 32]; 2]> {
     Some(pages)
 }
 
+/// The module's MODULEID part: a DS2502 of family 9 with ROM serial `identity_serial`, its pages
+/// from `module_serial`.
+pub fn identity_part(module_serial: &str, identity_serial: u64) -> Result<w1::Ds2502, String> {
+    let pages = identity_pages(module_serial)
+        .ok_or_else(|| format!("module serial '{module_serial}' is not ten printable non-separator characters"))?;
+    let image: Vec<u8> = pages.iter().flatten().copied().collect();
+    Ok(w1::Ds2502::new(0x09, identity_serial, &image))
+}
+
 pub struct Origin2000Module {
     shared: Arc<Shared>,
     elsc: Arc<Elsc>,

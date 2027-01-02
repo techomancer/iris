@@ -18,8 +18,9 @@
 //!   (Linux names them microcontroller and UART registers). PROM progress codes are not decoded.
 //! - A one-wire slot completes one microsecond after it starts (the hardware
 //!   time is unknown; it only must not finish inside the starting write). A
-//!   write mid-slot starts another. The midplane net an Origin 2000 node's
-//!   line also reaches is not wired.
+//!   write mid-slot starts another. Of the midplane net an Origin 2000 node's
+//!   line also reaches, the machine adds the module's identity part
+//!   (`add_onewire_part`); the midplane's own record is not modelled.
 //! - The ECC and directory back doors keep the low two bytes of each
 //!   eight-byte entry; an empty bank answers a fixed pattern and drops writes.
 //!
@@ -256,6 +257,19 @@ impl Md {
     /// Attach the node's one-wire bus to the master.
     pub fn set_onewire(&self, bus: Bus) {
         self.state.lock().bus = Some(bus);
+    }
+
+    /// Add a part to the line: one of the midplane's, which a node's line also reaches.
+    pub fn add_onewire_part(&self, part: Box<dyn w1::Part>) {
+        if let Some(bus) = self.state.lock().bus.as_mut() {
+            bus.add(part);
+        }
+    }
+
+    /// The ROM codes of the parts on the line.
+    #[cfg(test)]
+    pub fn onewire_roms(&self) -> Vec<[u8; 8]> {
+        self.state.lock().bus.as_ref().map(Bus::roms).unwrap_or_default()
     }
 
     fn mlan_value(&self, s: &State) -> u64 {

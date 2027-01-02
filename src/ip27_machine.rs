@@ -17,7 +17,9 @@
 //!   Onyx2's BaseIO-G adds the MediaIO daughtercard (a second IOC3 at device 6, RAD1 audio at 7,
 //!   its own board record) with no serial backend; which keyboard and mouse connector reaches which
 //!   IOC3 is not known, so the host's keys go to the board IOC3 only.
-//! - The midplane one-wire part is not attached; the Hub's line reaches only the node's own net.
+//! - Each Hub's one-wire line reaches the node board's record and the module's MODULEID part. The
+//!   midplane's own board record is not attached, and the PROM prints `Inventory table ID value
+//!   is 0. Check Midplane NIC`.
 //! - Origin 2000: node 2 has no I/O (its Crossbow carries six XIO slots, none attached); the Bridge
 //!   reaches only node 1's Hub.
 //! - Onyx2: the graphics slot holds an InfiniteReality2, 2E or 3 pipe (a `kona` entry, `model`
@@ -74,9 +76,8 @@ const XBOW_REVISION: u32 = 2;
 const BRIDGE_REVISION: u32 = 4;
 /// The module number the controller's store starts with.
 const MODULE_NUMBER: u8 = 1;
-/// The module's serial and its identity part's ROM serial: synthetic, so an
-/// inventory from the model never reads as a real unit.
-const MODULE_SERIAL: &str = "EMU0000001";
+/// The identity part's ROM serial: synthetic, so an inventory from the model never reads as a
+/// real unit.
 const MODULE_IDENTITY_SERIAL: u64 = 0x5145_4d55_4d00;
 
 /// The BaseIO and BaseIO-G board records on their Bridge's one-wire line, and the MediaIO
@@ -256,11 +257,32 @@ fn controller(nodes: &[NodeBoard<Hub, NodeFlash>], timers: &Arc<TimerManager>, c
     for (i, node) in nodes.iter().enumerate() {
         node.chip.attach_i2c(module.adapter(i));
     }
+    let serial = module_serial(cfg.network().mac);
     module
-        .attach_parts(MODULE_SERIAL, MODULE_IDENTITY_SERIAL, None)
+        .attach_parts(&serial, MODULE_IDENTITY_SERIAL, None)
         .map_err(|e| format!("module identity: {e}"))?;
+    // Each node's own one-wire line reaches the midplane's identity part as well as the node
+    // board's record, and that is where IRIX reads the module's serial: without it, it logs
+    // "Invalid serial number for module 1" and "No serial number found" at every boot. Each line
+    // has its own copy of the part, which nothing writes.
+    for node in nodes {
+        let part = crate::dev::o2000_module::identity_part(&serial, MODULE_IDENTITY_SERIAL).map_err(|e| format!("module identity: {e}"))?;
+        node.chip.md.add_onewire_part(Box::new(part));
+    }
     module.power_on();
     Ok(Arc::new(ModuleManagement { module, adapters: nodes.len() }))
+}
+
+/// The module's serial: `K` and nine decimal digits, the low three bytes of the station address as
+/// a number, so machines with their own addresses have their own serials: 08:00:69:12:34:56 is
+/// K001193046. It is not a real unit's serial.
+///
+/// IRIX makes the system serial number (`sysinfo -s`) of the low four bits of each of the last
+/// eight characters (established: K001193046 gives 18427974, 0x01193046, and K069ABCDEF gives
+/// 0x69123456), so decimal digits are read back as they are written and letters are not. A serial
+/// that does not begin with `K` has no number ("Could not retrieve system serial number").
+fn module_serial(mac: [u8; 6]) -> String {
+    format!("K{:09}", u32::from_be_bytes([0, mac[3], mac[4], mac[5]]))
 }
 
 /// The one-wire line carrying each of `records` with its ROM serial.
