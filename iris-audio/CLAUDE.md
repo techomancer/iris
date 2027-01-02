@@ -245,6 +245,12 @@ Run each with `examples/tone` and record the numbers in the README's
 
 ## Notes between sessions
 
+- 2027-01-01, Linux: the resampler's FIR loop runs four partial sums instead
+  of one dependent chain, exact phases copy the kernel row instead of
+  interpolating, and `push` wraps without a modulo (~70 -> ~61 ns/output
+  frame stereo 44.1k->48k on an i3-4130; the reassociation is orders below
+  the test tolerances). All crate tests pass, debug and release.
+
 - 2026-12-21, Windows: the `aaudio` backend (`src/backend/aaudio.rs`) written
   for Android, where it is `BackendChoice::Default`. Checklist steps 1 to 5
   were run silently and briefly in an x86-64 emulator (6 to 12 s each); see
