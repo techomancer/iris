@@ -749,6 +749,26 @@ impl RamWindow {
             self.touch(page);
         }
     }
+
+    /// As [`Self::fill_words_masked`], for the words `wanted` picks (by
+    /// their number from 0); the others are not touched.
+    pub fn fill_words_where(&mut self, p: usize, words: usize, val: u32, mask: u32, mut wanted: impl FnMut(usize) -> bool) {
+        if words == 0 {
+            return;
+        }
+        assert!(p % 4 == 0 && self.holds(p, 4 * words), "O2 memory fill {p:#x}+{words} words");
+        for i in 0..words {
+            if wanted(i) {
+                unsafe {
+                    let q = self.base.add(p + 4 * i) as *mut u32;
+                    q.write_unaligned((q.read_unaligned() & !mask) | (val & mask));
+                }
+            }
+        }
+        for page in p / PAGE..=(p + 4 * words - 1) / PAGE {
+            self.touch(page);
+        }
+    }
 }
 
 impl RamWindow {
