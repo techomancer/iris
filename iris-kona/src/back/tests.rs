@@ -2540,3 +2540,115 @@ fn the_sample_mask_and_alpha_to_mask_thin_the_coverage() {
     assert_eq!(b.contexts.select(None).gl.error, 0x500);
     command(&mut b, Grammar::Gl, SET_MULTISAMPLE_PATTERN, &[0x80a3]);
 }
+
+/// A read of unsigned bytes whose components are the bytes of the plane's word is built a row at a
+/// time. Over random rectangles (partly outside the clip rectangle, over pixels that are not the
+/// window's), formats, pack records, read buffers and read drawables it gives the bytes of the
+/// read a component at a time; reads it does not take (other types, luminance, transfer stages
+/// that change the colour) among them.
+#[test]
+fn a_read_by_rows_gives_the_bytes_of_a_read_by_components() {
+    use crate::defs::pixel::*;
+    use crate::back::store::DID_PLANE;
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut rnd = move |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        ((seed >> 20) as u32) % n.max(1)
+    };
+    let mut b = KonaBackend::new(KonaConfig::default());
+    // A window of 96 by 64 at (40, 30), clipped to 80 by 50 from (44, 33), that owns the pixels painted 0xe.
+    command(&mut b, Grammar::Kernel, WINDOW_CLIP_SETUP, &[40, 30, 96, 64, 44, 33, 80, 50, 0, 0xe, 1]);
+    command(&mut b, Grammar::Gl, CONFIGURE_FRAME_BUFFER_LAYOUT, &[0, 8, 0, 1, 0, 0, 24, 0, 0, 0]);
+    let (host, mut core) = crate::tests::bare(&TestHost::new(), test_cfg());
+    let port = BackPort { core: &mut core, host: &host };
+    let ds = b.pixel_state(&port);
+    assert!(ds.ownership.is_some());
+    b.store.ensure(DID_PLANE);
+    for y in 0..130 {
+        for x in 0..170 {
+            assert!(b.store.write(x, y, 2, rnd(u32::MAX) | 1) && b.store.write(x, y, 3, rnd(u32::MAX) | 1));
+            assert!(b.store.write(x, y, DID_PLANE, [0xe << 2, 0xe << 2, 0x5 << 2, 0][rnd(4) as usize]));
+        }
+    }
+    let (mut lit, mut dark) = (0u32, 0u32);
+    for case in 0..1200 {
+        let gl = &mut b.contexts.select(port.context()).gl;
+        let format = [FORMAT_RGBA, FORMAT_RGBA, FORMAT_ABGR, FORMAT_RGB, FORMAT_RED, FORMAT_GREEN, FORMAT_BLUE, FORMAT_ALPHA, FORMAT_LUMINANCE][rnd(9) as usize];
+        let ty = if rnd(10) == 0 { TYPE_UNSIGNED_SHORT } else { TYPE_UNSIGNED_BYTE };
+        let (w, h) = (rnd(41), rnd(25));
+        gl.pix.pack = gl::pixels::Record { swap_bytes: rnd(2) == 0, lsb_first: false, row_length: if rnd(3) == 0 { w + rnd(5) } else { 0 }, skip_rows: rnd(3), skip_pixels: rnd(3), alignment: 1 << rnd(4), volume: [0; 4] };
+        gl.pix.read = [None, Some(1), Some(2)][rnd(3) as usize];
+        gl.read_origin = (rnd(4) == 0).then(|| [rnd(150) as i32 - 10, rnd(110) as i32 - 10]);
+        gl.read_shown = (rnd(3) == 0).then(|| rnd(2) as u8);
+        gl.pix.suspended = rnd(4) == 0;
+        gl.pix.scale = if rnd(6) == 0 { [0.5; 4] } else { [1.0; 4] };
+        let rect = [(rnd(120) as i32 - 12) as u32, (rnd(90) as i32 - 12) as u32, w, h];
+        let env = || gl::pixels::Env { store: &b.store, ds };
+        let (mut ca, mut cb) = (gl::pixels::Counts::default(), gl::pixels::Counts::default());
+        let rows = gl::pixels::read_dma_as(gl, &mut ca, &env(), rect, format, ty, true);
+        let comps = gl::pixels::read_dma_as(gl, &mut cb, &env(), rect, format, ty, false);
+        assert_eq!(rows, comps, "case {case}: {rect:?} format {format:#x} type {ty:#x} {:?} read {:?} from {:?}", gl.pix.pack, gl.pix.read, gl.read_origin);
+        assert_eq!(ca.refused, cb.refused, "case {case}");
+        if let Some((_, _, bytes)) = rows.filter(|_| format == FORMAT_RGBA && ty == TYPE_UNSIGNED_BYTE && w * h > 0) {
+            lit += bytes.iter().any(|&v| v != 0) as u32;
+            dark += bytes.chunks_exact(4).any(|p| p == [0; 4]) as u32;
+        }
+    }
+    assert!(lit > 50 && dark > 50, "{lit} reads with pixels read and {dark} with pixels left out");
+}
+
+/// How long the pixel paths a program that shows live video takes: a read of 1024 by 576 in RGBA
+/// bytes, the same rectangle copied into a texture, and a texture load of that size by DMA.
+/// `cargo test --release -p iris-kona --lib pixel_path_speed -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn pixel_path_speed() {
+    use crate::defs::pixel::{FORMAT_RGBA, TYPE_UNSIGNED_BYTE};
+    use std::time::Instant;
+    const W: u32 = 1024;
+    const H: u32 = 576;
+    let mut b = KonaBackend::new(KonaConfig::default());
+    command(&mut b, Grammar::Kernel, WINDOW_CLIP_SETUP, &[0, 0, W, H, 0, 0, W, H, 0, 13, 0]);
+    command(&mut b, Grammar::Gl, CONFIGURE_FRAME_BUFFER_LAYOUT, &[0, 8, 0, 1, 0, 0, 24, 0, 0, 0]);
+    command(&mut b, Grammar::Gl, SET_VIEWPORT, &[0, 0, W, H]);
+    let (host, mut core) = crate::tests::bare(&TestHost::new(), test_cfg());
+    let port = BackPort { core: &mut core, host: &host };
+    let ms = |t: Instant, n: u32| t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    const N: u32 = 20;
+    // A read, as a bracketed read builds it.
+    let ds = b.pixel_state(&port);
+    let t = Instant::now();
+    let mut len = 0;
+    for _ in 0..N {
+        let c = b.contexts.select(port.context());
+        let env = gl::pixels::Env { store: &b.store, ds };
+        len = gl::pixels::read_dma(&c.gl, &mut b.pix_counts, &env, &[0, 0, W, H, FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0]).unwrap().2.len();
+    }
+    println!("read {W}x{H} RGBA bytes: {:.2} ms ({len} bytes)", ms(t, N));
+    // A texture load of the same size, by DMA, into a 1024 by 1024 level.
+    let mut hdr = [0u32; 20];
+    hdr[..5].copy_from_slice(&[0x0de1, W, H, FORMAT_RGBA, TYPE_UNSIGNED_BYTE]);
+    hdr[9] = 0x30;
+    hdr[13] = W - 1;
+    hdr[14] = H - 1;
+    hdr[16] = 0xaa;
+    hdr[17] = 0x2200;
+    hdr[18] = 0x1000;
+    let bytes: Vec<u8> = (0..W * H * 4).map(|i| (i * 7 + 3) as u8).collect();
+    let t = Instant::now();
+    for _ in 0..N {
+        let mut store = texture_exclusive(&mut b.tiles, &b.store);
+        assert!(b.contexts.select(port.context()).tex.load(&mut store, &hdr, &bytes, true, &mut b.tex_counts));
+    }
+    println!("texture load {W}x{H} RGBA bytes: {:.2} ms", ms(t, N));
+    drop(port);
+    // The rectangle copied into that level.
+    let args = [0, 0, W, H, 0, 0x30, 0, 0, 0, W - 1, H - 1, 0, 0xaa, 0x2200, 0x1000, 0, 0x1800];
+    let t = Instant::now();
+    for _ in 0..N {
+        command(&mut b, Grammar::Gl, COPY_2D_TEXTURE_IMAGE_FROM_FRAME_BUFFER, &args);
+    }
+    println!("copy {W}x{H} into a texture: {:.2} ms", ms(t, N));
+}
