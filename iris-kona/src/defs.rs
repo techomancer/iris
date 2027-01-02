@@ -1137,7 +1137,12 @@ pub const QUERY_PIXEL_TRANSFORM_PARAMETERS_INTEGER: u32 = 0x0fa;
 pub const QUERY_PIXEL_TRANSFORM_PARAMETERS_FLOAT: u32 = 0x0fb;
 /// Copy a 1D texture image from the frame buffer.
 pub const COPY_1D_TEXTURE_IMAGE_FROM_FRAME_BUFFER: u32 = 0x0fc;
-/// Copy a 2D texture image from the frame buffer (inferred).
+/// Copy a rectangle of the read buffer into a 2D texture level. IRIX 6.5.30's library sends this
+/// one for glCopyTexImage2D and for glCopyTexSubImage2D alike, with seventeen words: the
+/// rectangle's x, y, width and height, a zero, words 9 to 19 of a texel draw's header (the storage
+/// code, the texture's number, the destination's first and last texel, the slice, the size
+/// exponents, the mode word, the address and its second word) and the copy's kind, 0x1800 for
+/// colour (established from a guest's stream; the fifth word's meaning is unknown).
 pub const COPY_2D_TEXTURE_IMAGE_FROM_FRAME_BUFFER: u32 = 0x0fd;
 /// Copy a 1D texture sub-image from the frame buffer.
 pub const COPY_1D_TEXTURE_SUB_IMAGE_FROM_FRAME_BUFFER: u32 = 0x0fe;

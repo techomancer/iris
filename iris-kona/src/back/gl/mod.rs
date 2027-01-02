@@ -101,7 +101,7 @@ const CLASSES: usize = 0x200;
 /// selectors with arms of their own first, then queries, the select and feedback tokens, pixel
 /// tokens, textures, and geometry last. The table is this evaluated once for every selector.
 const fn class_of(selector: u32) -> Class {
-    if matches!(selector, CONFIGURE_FRAME_BUFFER_LAYOUT | DRAW_TEXELS_INTO_TEXTURE_MEMORY | QUERY_TEXTURE_IMAGE) {
+    if matches!(selector, CONFIGURE_FRAME_BUFFER_LAYOUT | DRAW_TEXELS_INTO_TEXTURE_MEMORY | QUERY_TEXTURE_IMAGE | COPY_2D_TEXTURE_IMAGE_FROM_FRAME_BUFFER) {
         Class::Other
     } else if query::is_query(selector) {
         Class::Query
