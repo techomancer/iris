@@ -1350,11 +1350,16 @@ fn a_copy_from_the_frame_buffer_fills_a_texture_level() {
     quad(&mut b, 0.0, 64.0);
     command(&mut b, Grammar::Kernel, WINDOW_SYSTEM_PIXEL_PATH_FINISH, &[0]);
     assert_eq!([at(&b, 10, 10), at(&b, 50, 10), at(&b, 10, 50), at(&b, 50, 50)], [0xffff_0000, 0xff00_ff00, 0xff00_ff00, 0xff00_ff00], "only texel (0, 1) changed");
+    // A size far past the destination reads only what the destination takes: red into (1, 1).
+    copy(&mut b, [5, 10, u32::MAX, u32::MAX], [1, 1], [1, 1]);
+    quad(&mut b, 0.0, 64.0);
+    command(&mut b, Grammar::Kernel, WINDOW_SYSTEM_PIXEL_PATH_FINISH, &[0]);
+    assert_eq!(at(&b, 50, 50), 0xffff_0000, "texel (1, 1) took the one pixel");
     // Another kind than colour is not taken.
     let depth = [50, 10, 1, 1, 0, 0x30, 0, 0, 0, 0, 0, 0, 0x11, 0x2200, 0x1000, 0, 0x1801];
     command(&mut b, Grammar::Gl, COPY_2D_TEXTURE_IMAGE_FROM_FRAME_BUFFER, &depth);
     let text = run(&mut b, &["gl"]).1;
-    assert!(text.contains("2 copies into textures"), "{text}");
+    assert!(text.contains("3 copies into textures"), "{text}");
 }
 
 /// A volume through the board: two 2 x 2 slices loaded one command each, bound by the short bind and the

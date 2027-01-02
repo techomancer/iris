@@ -920,6 +920,10 @@ impl KonaBackend {
     fn texel_copy(&mut self, port: &BackPort<'_>, args: &[u32]) {
         let &[x, y, w, h, _, ref to @ .., kind] = args else { return };
         let Ok(to) = <[u32; 11]>::try_from(to) else { return };
+        // The size is the guest's, and the level takes no more than its destination rectangle
+        // (header words 11 to 14): read no more than that.
+        let w = w.min((to[4] & 0xffff).saturating_sub(to[2] & 0xffff) + 1);
+        let h = h.min((to[5] & 0xffff).saturating_sub(to[3] & 0xffff) + 1);
         if kind != crate::defs::pixel::COPY_COLOUR {
             self.pix_counts.refused += 1;
             return;
