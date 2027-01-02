@@ -241,6 +241,12 @@ pub struct Gl {
     /// one, and a swap flips them.
     pub display_id: u32,
     pub shown: u8,
+    /// The drawable that reads and copies take their pixels from, when it is not the window drawn
+    /// into (glXMakeCurrentRead): its origin in plane pixels, and which of its colour buffers is
+    /// shown. The kernel sends both after every placement of the window (`set_read`,
+    /// `set_banks`); None is the window itself.
+    pub read_origin: Option<[i32; 2]>,
+    pub read_shown: Option<u8>,
     pub draw: Option<u32>,
     pub clear_colour: [f32; 4],
     pub clear_depth: f32,
@@ -298,6 +304,8 @@ impl Default for Gl {
             id_test: false,
             display_id: u32::MAX,
             shown: 0,
+            read_origin: None,
+            read_shown: None,
             draw: None,
             clear_colour: [0.0; 4],
             clear_depth: 1.0,
@@ -423,7 +431,7 @@ impl Gl {
     /// is made again (`dirty`) on a load.
     pub fn visit<S: Stream>(&mut self, s: &mut S) {
         // Every field is named, so a new one fails to compile until it is saved here or left out on purpose.
-        let Self { mode: _, mv: _, proj: _, tex: _, light: _, normal_stale: _, color: _, index: _, clear_index: _, ci: _, normal: _, texcoord: _, edge_flag: _, arrays: _, user_plane: _, user_on: _, texgen: _, raster: _, in_begin: _, prim: _, error: _, light_bits: _, dirty: _, layout: _, double: _, origin: _, clip: _, placed: _, window_id: _, id_test: _, display_id: _, shown: _, draw: _, clear_colour: _, clear_depth: _, clear_stencil: _, texture: _, pix: _, feed: _, attrib_depth: _, ds: _ } = self;
+        let Self { mode: _, mv: _, proj: _, tex: _, light: _, normal_stale: _, color: _, index: _, clear_index: _, ci: _, normal: _, texcoord: _, edge_flag: _, arrays: _, user_plane: _, user_on: _, texgen: _, raster: _, in_begin: _, prim: _, error: _, light_bits: _, dirty: _, layout: _, double: _, origin: _, clip: _, placed: _, window_id: _, id_test: _, display_id: _, shown: _, read_origin: _, read_shown: _, draw: _, clear_colour: _, clear_depth: _, clear_stencil: _, texture: _, pix: _, feed: _, attrib_depth: _, ds: _ } = self;
         s.u32(&mut self.mode);
         visit_stack(s, &mut self.mv);
         visit_stack(s, &mut self.proj);
@@ -474,6 +482,8 @@ impl Gl {
         s.bool(&mut self.id_test);
         s.u32(&mut self.display_id);
         s.u8(&mut self.shown);
+        s.opt(&mut self.read_origin, |s, v| s.i32s(v));
+        s.opt(&mut self.read_shown, |s, v| s.u8(v));
         s.opt(&mut self.draw, |s, v| s.u32(v));
         s.f32s(&mut self.clear_colour);
         s.f32(&mut self.clear_depth);
@@ -1017,7 +1027,31 @@ impl Gl {
         self.id_test = id_test;
         self.display_id = display_id;
         self.shown = shown;
+        // The read drawable is named after the window, each time.
+        self.read_origin = None;
+        self.read_shown = None;
         self.dirty = true;
+    }
+
+    /// The origin of the drawable reads and copies come from (the kernel's read-clip set-up, which
+    /// follows each placement of the window): the window's own origin means the window itself.
+    pub fn set_read(&mut self, x: i32, y: i32) {
+        self.read_origin = (!self.placed || [x, y] != self.origin).then_some([x, y]);
+    }
+
+    /// The kernel's display-bank set-up: which colour buffer the window shows, and which the read
+    /// drawable does. Inferred from a guest's stream: it follows every placement and precedes every
+    /// swap with the bank the swap will show; with one window the two words are equal, and with a
+    /// read drawable swapped a different number of times they differ. The window's word is taken
+    /// over what the display tables said at the placement, which is stale for a display ID whose
+    /// last window ended on the other buffer.
+    pub fn set_banks(&mut self, window: u32, read: u32) {
+        let window = (window & 1) as u8;
+        if self.shown != window {
+            self.shown = window;
+            self.dirty = true;
+        }
+        self.read_shown = Some((read & 1) as u8);
     }
 
     /// Whether the placed window is a colour index, and how its index sits in the colour word:
@@ -1062,18 +1096,6 @@ impl Gl {
     pub fn swapped(&mut self, id: u32, bank: u8) {
         if self.display_id == id && self.shown != bank {
             self.shown = bank;
-            self.dirty = true;
-        }
-    }
-
-    /// The window moved to `x`, `y`: its origin and its clip rectangle move by the
-    /// same amount.
-    pub fn move_to(&mut self, x: i32, y: i32) {
-        if self.placed {
-            let (dx, dy) = (x.saturating_sub(self.origin[0]), y.saturating_sub(self.origin[1]));
-            self.origin = [x, y];
-            let c = &mut self.clip;
-            *c = Rect { x0: c.x0.saturating_add(dx), y0: c.y0.saturating_add(dy), x1: c.x1.saturating_add(dx), y1: c.y1.saturating_add(dy) };
             self.dirty = true;
         }
     }

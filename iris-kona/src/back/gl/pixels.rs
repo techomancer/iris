@@ -787,6 +787,10 @@ pub fn packed_len(w: usize, h: usize, format: u32, ty: u32, low: u32, rec: &Reco
     if matches!(format, FORMAT_CMYK | FORMAT_CMYKA) {
         return None;
     }
+    // A row length below the width puts the last row's end past the image: no size, as for unpack.
+    if rec.row_length != 0 && (rec.row_length as usize) < w {
+        return None;
+    }
     let p = pixel_bytes(format, ty)? as u64;
     components(format)?;
     let (r, s) = row_bytes(w, format, ty, rec)?;
@@ -920,6 +924,15 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// The plane index of pixel (`x`, `y`) of the drawable reads come from: the window's own
+    /// pixel, or, with a read drawable at `origin`, that one's, which only the screen bounds (its
+    /// size is not sent, and a pixel outside it is undefined to the client).
+    fn read_at(&self, origin: Option<[i32; 2]>, x: i64, y: i64) -> Option<usize> {
+        let Some(o) = origin else { return self.at(x, y) };
+        let (px, py) = (o[0] as i64 + x, o[1] as i64 + y);
+        (px >= 0 && py >= 0 && px < self.pitch as i64 && py < self.store.height() as i64).then(|| py as usize * self.pitch + px as usize)
+    }
+
     fn frag(&self, c: &mut Counts, x: i64, y: i64, colour: [f32; 4], z: u32) {
         if let Some(index) = self.at(x, y) {
             c.fragments += 1;
@@ -942,7 +955,13 @@ fn components8(w: u32) -> [f32; 4] {
 fn read_word(gl: &Gl, ds: &DrawState) -> Option<usize> {
     let l = gl.layout.as_ref()?;
     let mask = gl.pix.read.unwrap_or(if gl.double { 2 } else { 1 });
-    let shown = if gl.double { gl.shown as u32 } else { 0 };
+    // The bank message's read bank is another drawable's; the window's own front follows its
+    // swaps (`shown`), which the read bank is not told of.
+    let shown = match (gl.double, gl.read_origin) {
+        (false, _) => 0,
+        (true, Some(_)) => gl.read_shown.unwrap_or(gl.shown) as u32,
+        (true, None) => gl.shown as u32,
+    };
     let word = if mask & 1 != 0 { l.colour.start + shown } else { l.colour.start + 1 - shown };
     let _ = ds;
     (word < l.colour.end).then_some(word as usize)
@@ -1059,7 +1078,7 @@ fn capture(gl: &Gl, canvas: &Canvas<'_>, x: i32, y: i32, w: usize, h: usize, kin
     let mut zs = Vec::new();
     for j in 0..h {
         for i in 0..w {
-            let at = canvas.at(x as i64 + i as i64, y as i64 + j as i64);
+            let at = canvas.read_at(gl.read_origin, x as i64 + i as i64, y as i64 + j as i64);
             // Each load below is of a pixel `at` found inside the clip rectangle, inside the screen.
             match kind {
                 COPY_COLOUR => col.push(match (at, &colour) {
@@ -1274,7 +1293,8 @@ pub fn plane_command(gl: &mut Gl, c: &mut Counts, env: &Env<'_>, selector: u32, 
             let (dx, dy) = (p.pos.x.floor() as i64, p.pos.y.floor() as i64);
             let (sx, sy) = (x as i32 as i64, y as i32 as i64);
             let (zw, zh) = ((w as f32 * p.zoom[0].abs()) as i64, (h as f32 * p.zoom[1].abs()) as i64);
-            let meets = sx < dx + zw && dx < sx + w as i64 && sy < dy + zh && dy < sy + h as i64;
+            // Another drawable's pixels are never the destination's.
+            let meets = gl.read_origin.is_none() && sx < dx + zw && dx < sx + w as i64 && sy < dy + zh && dy < sy + h as i64;
             let mut reply = vec![0u8; if selector == ASK_WHETHER_CONVOLUTION_COPY_OVERLAPS { 40 } else { 4 }];
             reply[..4].copy_from_slice(&(if meets { OVERLAP_BIT } else { 0 }).to_be_bytes());
             Out::Reply(reply)
@@ -1462,6 +1482,15 @@ mod tests {
         assert_eq!(header(100, 4, FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 1).image_words(&rec), None);
         assert!(unpack(&header(100, 4, FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0), &rec, &[0; 2000]).is_none());
         assert_eq!(header(100, 4, FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0).image_words(&Record { row_length: 100, ..Record::default() }), Some(400));
+    }
+
+    /// A pack row length below the width is refused too: packing it indexed past the buffer.
+    #[test]
+    fn a_pack_row_length_below_the_width_is_refused() {
+        let rec = Record { row_length: 1, ..Record::default() };
+        assert_eq!(packed_len(3, 2, FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0, &rec), None);
+        assert!(pack(&colours(), FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0, &rec).is_none());
+        assert!(pack(&colours(), FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0, &Record { row_length: 3, ..Record::default() }).is_some());
     }
 
     fn colours() -> Image {
