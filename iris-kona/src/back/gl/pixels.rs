@@ -301,6 +301,8 @@ pub struct Counts {
     pub draws: u64,
     pub reads: u64,
     pub copies: u64,
+    /// Copies of the read buffer into a texture level.
+    pub texture_copies: u64,
     pub bitmaps: u64,
     pub accumulations: u64,
     pub fragments: u64,
@@ -334,8 +336,8 @@ pub struct Counts {
 impl Counts {
     pub fn render(&self) -> String {
         format!(
-            "{} draws ({} by DMA), {} reads, {} copies, {} bitmaps, {} accumulations; {} fragments; {} refused, {} with no valid raster position, {} reads by DMA, {} reads too big for the page with no buffer, {} queries answered by the model, {} transfers with post stages not applied, {} index images without a map, {} maps refused, {} unknown names, {} unsent tokens, {} list positions",
-            self.draws, self.dma_draws, self.reads, self.copies, self.bitmaps, self.accumulations, self.fragments, self.refused, self.invalid_position, self.read_by_dma, self.read_no_buffer, self.queries, self.post_stages_ignored, self.index_without_map, self.maps_refused, self.unknown_names, self.unsent, self.list_positions
+            "{} draws ({} by DMA), {} reads, {} copies, {} copies into textures, {} bitmaps, {} accumulations; {} fragments; {} refused, {} with no valid raster position, {} reads by DMA, {} reads too big for the page with no buffer, {} queries answered by the model, {} transfers with post stages not applied, {} index images without a map, {} maps refused, {} unknown names, {} unsent tokens, {} list positions",
+            self.draws, self.dma_draws, self.reads, self.copies, self.texture_copies, self.bitmaps, self.accumulations, self.fragments, self.refused, self.invalid_position, self.read_by_dma, self.read_no_buffer, self.queries, self.post_stages_ignored, self.index_without_map, self.maps_refused, self.unknown_names, self.unsent, self.list_positions
         )
     }
 }
@@ -1128,6 +1130,25 @@ fn read_image(gl: &Gl, c: &mut Counts, canvas: &Canvas<'_>, [x, y, w, h]: [u32; 
         Plane::Index(_) => {}
     }
     Some(img)
+}
+
+/// The rectangle of the read buffer as RGBA bytes, row after row from the lowest with no padding,
+/// after the transfer stages: what a copy into a texture level loads. None for a colour-index
+/// window, whose words are not colours (counted as refused).
+pub fn copy_texels(gl: &Gl, c: &mut Counts, env: &Env<'_>, rect: [u32; 4]) -> Option<Vec<u8>> {
+    c.texture_copies += 1;
+    if gl.ci.is_some() {
+        c.refused += 1;
+        return None;
+    }
+    let canvas = Canvas::new(env.store, env.ds);
+    let img = read_image(gl, c, &canvas, rect, FORMAT_RGBA)?;
+    let rec = Record { swap_bytes: false, lsb_first: false, row_length: 0, skip_rows: 0, skip_pixels: 0, alignment: 1, volume: [0; 4] };
+    let bytes = pack(&img, FORMAT_RGBA, TYPE_UNSIGNED_BYTE, 0, &rec);
+    if bytes.is_none() {
+        c.refused += 1;
+    }
+    bytes
 }
 
 /// A read that goes by DMA: the select-feed bracket the kernel opened holds its destination, so the

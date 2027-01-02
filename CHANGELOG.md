@@ -33,6 +33,7 @@ hashes are given where a change is easiest to understand by reading the commit.
   or in a window with depth and stencil planes.
 - O2: SGI's RAD digital audio card (`rad`) in the PCI slot; IRIX's sound on its AES output is heard on the host.
 - VPro: textures and zoomed pictures take the scale and bias of `glPixelTransfer`.
+- Onyx2, Onyx 3000: on the InfiniteReality, `glCopyTexImage2D` and `glCopyTexSubImage2D` copy the window into a texture. They did nothing, and the words after them were taken for other commands.
 - ARM hosts: on machines with several processors, programs that share memory between them no longer misread or lose something now and then.
 - VPro: small zoomed `glDrawPixels` pictures in RGB or ABGR no longer show the picture drawn before them.
 - With `idle-pause`, an idle O2 or R5000 Indy no longer keeps a host core busy.

@@ -343,6 +343,7 @@ pub(super) const GL: &[Selector] = &[
     Selector::new(BIND_ARM_TEXTURE_CACHE_ENTRY, 1),
     Selector::new(FREE_ARM_TEXTURE_CACHE_ENTRY, 1),
     Selector::new(DRAW_TEXELS_INTO_TEXTURE_MEMORY, 20),
+    Selector::new(COPY_2D_TEXTURE_IMAGE_FROM_FRAME_BUFFER, 17),
     Selector::new(SET_TEXEL_STORE_PARAMETER, 2),
     Selector::new(TEXTURE_LOAD_BY_IDENTIFIER, 1),
     Selector::new(BIND_TEXTURE_BY_IDENTIFIER, 1),
