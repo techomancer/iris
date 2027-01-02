@@ -310,7 +310,7 @@ impl MachineProfile {
             P::TezroIp53 => crate::ip53_machine::slots(&mut s),
             P::Origin3200Ip35 | P::Onyx3000Ip35 => crate::ip35_machine::slots(&mut s, self == P::Onyx3000Ip35),
         }
-        if !matches!(self, P::Origin200Ip29 | P::Origin2000Ip27 | P::Onyx2Ip27) {
+        if !matches!(self, P::Origin200Ip29 | P::Origin2000Ip27) {
             open_slot(&mut s, "keyboard", &[DeviceFamily::Keyboard], &[]);
         }
         // The serial ports a device can take, by the number on the case.
@@ -792,8 +792,9 @@ mod tests {
             let mut cfg = MachineConfig::default();
             cfg.machine.profile = p;
             let at = |cfg: &MachineConfig, devices: &[ConfiguredDevice]| DevicePlacement::lenient(cfg, devices).keyboard().map(|at| at.to_string());
-            // The Origin 200, Origin 2000 and Onyx2 have no keyboard to plug in.
-            let has = !matches!(p, MachineProfile::Origin200Ip29 | MachineProfile::Origin2000Ip27 | MachineProfile::Onyx2Ip27);
+            // The Origin 200 and Origin 2000 have no keyboard to plug in. The Onyx2 has: its
+            // PROM draws on the pipe only once a keyboard answers.
+            let has = !matches!(p, MachineProfile::Origin200Ip29 | MachineProfile::Origin2000Ip27);
             assert_eq!(at(&cfg, &[]).is_some(), has, "{p:?}");
             let unplugged = [ConfiguredDevice::new("keyboard", DeviceModel::Empty)];
             assert_eq!(at(&cfg, &unplugged), None, "{p:?}: none at keyboard");
