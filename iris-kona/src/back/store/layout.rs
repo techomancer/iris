@@ -117,9 +117,9 @@ impl Refusal {
 // `rm_count * 5 * 2^22` words on an InfiniteReality. That the budget counts
 // 32-bit words is inferred; the worked case agrees with it: one raster manager
 // at 1280 x 1024 gives 20,971,520 words over 1,310,720 pixels, 16 words, the
-// published 512 bits per pixel. The back end does not report a class (the guest
-// derives it from the raster manager count and the managed size); the bound only
-// limits the model: a layout that needs more words than it allows is refused.
+// published 512 bits per pixel. The configuration block reports this class as the
+// pixel depth (`ident::config_block`), and the bound limits the model: a layout
+// that needs more words than it allows is refused.
 
 /// The widths the host rounds the managed area's width up to.
 const WIDTH_UNIT: u32 = 160;
