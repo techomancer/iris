@@ -1030,7 +1030,11 @@ impl KonaBackend {
     /// The texture tokens that are not an image: the load finish, binds and their records,
     /// the pixel-store parameters, and the ones nothing sends.
     fn texture_command(&mut self, port: &BackPort<'_>, selector: u32, args: &[u32]) {
-        self.contexts.texture_memory(port.context());
+        // Unpack parameters touch no texture: a context with no region of its own must not
+        // take a group's levels for one.
+        if !matches!(selector, SET_TEXEL_STORE_PARAMETER | SET_PIXEL_STORE_PARAMETER_INTEGER_FORM) {
+            self.contexts.texture_memory(port.context());
+        }
         let c = self.contexts.select(port.context());
         match selector {
             TEXTURE_LOAD_BY_IDENTIFIER => self.tex_counts.finishes += 1,
@@ -1198,7 +1202,10 @@ impl KonaBackend {
     /// sends them). A packet with no write waiting is unclaimed. A read that
     /// fails on the bus faults the packet and draws nothing.
     fn dma_rows(&mut self, port: &mut BackPort<'_>, io: u64, physical: bool, lines: u32, per_line: u32, pitch: u64) -> Reply {
-        self.contexts.texture_memory(port.context());
+        // Only a texel draw's rows go into texture memory; a pixel write's do not.
+        if self.contexts.select(port.context()).tex.pending.is_some() {
+            self.contexts.texture_memory(port.context());
+        }
         if let Some(args) = self.contexts.select(port.context()).tex.pending.take() {
             // A texel draw's image: its rows, `per_line` bytes each, exactly.
             let mut bytes = vec![0u8; (lines as u64 * per_line as u64) as usize];

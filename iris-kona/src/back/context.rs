@@ -123,7 +123,11 @@ impl Contexts {
             if self.tex_region.is_some_and(|(at, _)| at == offset) {
                 self.tex_region = None;
             }
-            self.select(Some(slot)).tex.region = None;
+            // Only the context whose region it was loses it.
+            let c = self.select(Some(slot));
+            if c.tex.region == Some(offset) {
+                c.tex.region = None;
+            }
             return;
         }
         if let Some((at, holder)) = self.tex_region {
