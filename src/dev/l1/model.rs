@@ -95,9 +95,12 @@ pub struct L1Config {
     /// Set on a C-brick: its processor modules at components 1 and 2, with
     /// marked synthetic serials. Needs `node_board`.
     pub compute_node: Option<ComputeNode>,
-    /// The graphics board's identity in component 2's board area, which IRIX reads to name it;
-    /// unset, nothing answers.
+    /// The graphics board's identity in the board area of component `graphics_component`, which
+    /// IRIX reads to name it; unset, nothing answers.
     pub graphics_board: Option<BoardIdentity>,
+    /// The component that holds the graphics board's record: 2 on a Tezro, 3 on a Fuel (each
+    /// established from what IRIX asks its L1 for when the VPro attaches).
+    pub graphics_component: usize,
 }
 
 /// A board's identity as its board area names it: product name, part number
@@ -143,6 +146,7 @@ impl Default for L1Config {
             attached: None,
             compute_node: None,
             graphics_board: None,
+            graphics_component: 2,
         }
     }
 }
@@ -303,7 +307,7 @@ impl State {
             }
         }
         if let Some(graphics) = config.graphics_board {
-            records[2][1] = board(graphics, "EMUN00", None, None);
+            records[config.graphics_component.min(15)][1] = board(graphics, "EMUN00", None, None);
         }
         let powered = config.auto_power;
         let port = config.node_position << 5;

@@ -158,6 +158,9 @@ fn a_named_graphics_board_answers_in_component_2() {
     expected.extend(&area[..first]);
     assert_eq!(request(&l1, 6, &args, 4), encode(&expected));
     assert_eq!(l1.record(2, 1), None);
+    // A Fuel is asked for component 3.
+    let fuel = new_l1(L1Config { graphics_board: Some(v12), graphics_component: 3, ..Default::default() }).unwrap();
+    assert_eq!((fuel.record(3, 2), fuel.record(2, 2)), (Some(area), None));
     assert_eq!(l1.record(1, 2), none.record(1, 2), "component 1 is unchanged");
     assert_eq!(l1.record(4, 2), none.record(4, 2), "component 4 is unchanged");
     assert_eq!(l1.record(0, 2), none.record(0, 2), "component 0 is unchanged");
