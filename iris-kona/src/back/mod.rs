@@ -929,6 +929,8 @@ impl KonaBackend {
             self.pix_counts.refused += 1;
             return;
         }
+        // A load: a member of a share group takes the group's levels first, as the other loads do.
+        self.contexts.texture_memory(port.context());
         self.drain();
         let ds = self.pixel_state(port);
         let c = self.contexts.select(port.context());
