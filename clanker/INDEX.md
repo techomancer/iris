@@ -431,6 +431,7 @@ The InfiniteReality (KONA) graphics pipe's host interface.
 |---|---|---|
 | [front-end.md](kona/front-end.md) | design | The Host Interface Processor: attach interface, the command queue on `GFifo`, which accesses wait, the job seam to a back end, approximations |
 | [token-census.md](kona/token-census.md) | measurement | The token families two recorded streams (the PROM to its graphics menu, IRIX to the 4Dwm desktop) send, how far a replay into `NullBackend` stays exact, and the selectors QEMU's decoder leaves unresolved |
+| [what-a-video-effects-program-needs-probed-live.md](kona/what-a-video-effects-program-needs-probed-live.md) | history | Vertex arrays, copies into a texture, share groups, a read drawable and pbuffers on a live Onyx 3000 guest: what failed, what the guest sends for each, and the results after the fixes |
 | [tile-scheduled-flag-needs-seqcst.md](kona/tile-scheduled-flag-needs-seqcst.md) | rule | The tile scheduler's `tail`/`scheduled` hand-off is a store-buffering pair: SeqCst on all four accesses, or a job is never run and `submit`/`drain` spin forever |
 
 ## hostgl/
@@ -647,6 +648,8 @@ Running IRIX as a guest: install, network setup, shell quirks, X defaults.
 | [fx-label-create-writes-root-and-swap.md](irix/fx-label-create-writes-root-and-swap.md) | measure | `fx` `label/create/all` on a blank disk writes root (XFS type) and a 128 MB swap as well as the volume header and sgiinfo, and nothing else; the miniroot does not create swap, so iris does not pre-provision disks |
 | [cdrom-changer-eject-no-mediad-remount.md](irix/cdrom-changer-eject-no-mediad-remount.md) | open | CD changer `cdrom-eject` does not trigger a `mediad` remount |
 | [sash-draws-on-console-g-without-a-graphics-console.md](irix/sash-draws-on-console-g-without-a-graphics-console.md) | rule | sash64 crashes (TLB refill, null font table) when `console=g` and the PROM has no graphics console: a headless Fuel needs `setenv console d` before Install System Software |
+| [a-disk-from-another-machine-numbers-the-keyboard-second.md](irix/a-disk-from-another-machine-numbers-the-keyboard-second.md) | rule | Dead keys on a working desktop: `/etc/ioconfig.conf` kept number 0 for a keyboard the disk saw in another machine, so X opens the null keyboard; how to see it and the two-line fix |
+| [a-headless-install-needs-its-graphics-files-reinstalled.md](irix/a-headless-install-needs-its-graphics-files-reinstalled.md) | howto | An IRIX installed without graphics has no Xsgi or /usr/gfx: CD images as disks, `install fresh`, Xservers.N, windowsystem on |
 | [delay-loop-calibrated-cold.md](irix/delay-loop-calibrated-cold.md) | open | IRIX calibrates its microsecond delay loop cold, so JIT runs make every delay short (Octane "RAD UST not incrementing") |
 | [default-visual-24bit.md](irix/default-visual-24bit.md) | rule | The ip28 guest's X server defaults to 24-bit TrueColor |
 | [irix-csh-scratch-raw-device-gotchas-when-you-cant-use-iris-ci.md](irix/irix-csh-scratch-raw-device-gotchas-when-you-cant-use-iris-ci.md) | howto | IRIX csh + scratch raw-device gotchas (when you can't use iris-ci) |
