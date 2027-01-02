@@ -630,6 +630,10 @@ impl Saveable for Timekeeper {
             st.stopped = stopped;
             st.frozen = frozen;
             st.staged = staged;
+            // A loaded store is not the new one the firmware would set up.
+            st.fresh = false;
+            st.console = None;
+            st.restart = None;
         }
         self.flush_nvram().map_err(|e| format!("Timekeeper: rewriting the NVRAM file: {e}"))
     }
@@ -666,6 +670,22 @@ mod tests {
     #[test]
     fn a_gregorian_year_base_is_refused() {
         assert!(Timekeeper::at_on(Clock::stepped(), YearBase::Gregorian, 2026, 1, 1, 0, 0, 0).is_err());
+    }
+
+    /// A snapshot loaded into a new store brings a store the firmware has already set
+    /// up: its `d` is the user's, and nothing restarts the machine.
+    #[test]
+    fn a_loaded_store_is_not_new() {
+        let dir = crate::test_temp::TempPath::dir("timekeeper-console-load");
+        let timers = Arc::new(crate::hptimer::TimerManager::new());
+        let saved = Timekeeper::with_nvram_file(&dir.join("old.bin"), YearBase::From(1968), Clock::stepped()).unwrap();
+        saved.write8(PROM_CONSOLE as u64, b'd');
+        let state = saved.save_state();
+        let t = Arc::new(Timekeeper::with_nvram_file(&dir.join("new.bin"), YearBase::From(1968), Clock::stepped()).unwrap());
+        t.restart_on_console(b'g', &timers, Box::new(|| panic!("a loaded store restarts nothing")));
+        t.load_state(&state).unwrap();
+        t.write8(PROM_CONSOLE as u64, b'd');
+        assert_eq!(t.read8(PROM_CONSOLE as u64).data, b'd');
     }
 
     /// A new store keeps the console letter it was given where the PROM writes
