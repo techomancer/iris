@@ -177,6 +177,14 @@ impl NewMachineSpec {
         if p == MachineProfile::OctaneIp30 {
             cfg.octane.flash = Some("flash-ip30.bin".into());
         }
+        if starts_with_rad(p) {
+            // In the first slot that takes it.
+            let mut with = cfg.clone();
+            with.set_device("rad", true);
+            if with.validate().is_ok() {
+                cfg = with;
+            }
+        }
         if p.is_ip35_bricks() {
             if !self.disk_path.is_empty() {
                 // On the I-brick's loop, at loop ID 1.
@@ -231,6 +239,12 @@ fn bank_array(banks: &[u32]) -> [u32; MAX_BANKS] {
         *slot = *b;
     }
     out
+}
+
+/// The machines with PCI slots and no sound of their own, which start with the RAD digital
+/// audio card in one: the Fuel, the Tezro and the Onyx 3000.
+fn starts_with_rad(p: MachineProfile) -> bool {
+    matches!(p, MachineProfile::FuelIp34 | MachineProfile::TezroIp53 | MachineProfile::Onyx3000Ip35)
 }
 
 /// Purposes of the image pickers' answers.
@@ -579,6 +593,23 @@ mod tests {
     }
 
     /// Every count the form offers makes a machine that validates and has them.
+    /// A new Fuel, Tezro or Onyx 3000 has the RAD card, whatever its graphics; the machines with
+    /// sound of their own, and the servers, start without it.
+    #[test]
+    fn a_new_fuel_tezro_or_onyx_3000_has_the_rad_card() {
+        use MachineProfile as P;
+        for p in MachineProfile::ALL {
+            for i in 0..crate::model::hardware::board_choices(p).len().max(1) {
+                let mut s = NewMachineSpec::default();
+                s.set_profile(p);
+                s.apply(field::GRAPHICS, Value::Index(i));
+                let cfg = s.build();
+                assert_eq!(cfg.has_device("rad"), matches!(p, P::FuelIp34 | P::TezroIp53 | P::Onyx3000Ip35), "{p:?} graphics {i}");
+                cfg.validate().unwrap_or_else(|e| panic!("{p:?} graphics {i}: {e}"));
+            }
+        }
+    }
+
     #[test]
     fn every_processor_and_board_count_builds() {
         for p in MachineProfile::ALL {
