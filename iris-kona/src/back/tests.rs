@@ -1423,6 +1423,53 @@ fn a_point_lights_one_pixel_or_a_disc() {
     assert!(lit.iter().all(|&(x, y)| (27..=36).contains(&x) && (27..=36).contains(&y)));
 }
 
+/// A glDrawArrays as IRIX's library sends it: the table, the begin, a loop entry with the first
+/// vertices, the loop with the rest, and the tear-down. Two triangles with a colour array fill the
+/// window's left half in two colours; the packed vertex tokens draw the right half.
+#[test]
+fn vertex_arrays_and_packed_vertices_draw_what_their_vertices_would() {
+    let mut b = gl_window();
+    let f = |v: f32| v.to_bits();
+    // Colour 3 floats, vertex 2 floats: 0x37027. Six vertices, 16 to a pass: entry 32 - 2 * 6.
+    command(&mut b, Grammar::Gl, SET_VERTEX_ARRAY_COMMAND_TABLE, &[0x37027]);
+    command(&mut b, Grammar::Gl, BEGIN_PRIMITIVE_INDEPENDENT_TRIANGLES, &[0]);
+    command(&mut b, Grammar::Gl, VERTEX_ARRAY_SET_UP, &[0]);
+    let vertex = |rgb: [f32; 3], x: f32, y: f32| [f(rgb[0]), f(rgb[1]), f(rgb[2]), ndc(x), ndc(y)];
+    let (red, green) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let lower: Vec<u32> = [vertex(red, 0.0, 0.0), vertex(red, 32.0, 0.0), vertex(red, 0.0, 64.0)].concat();
+    let upper: Vec<u32> = [vertex(green, 32.0, 0.0), vertex(green, 32.0, 64.0), vertex(green, 0.0, 64.0)].concat();
+    let entry = VERTEX_ARRAY_LOOP_ENTRY_0 + 32 - 2 * 3;
+    assert_eq!(command(&mut b, Grammar::Gl, entry, &[]), Reply::Data(15), "three vertices of five words");
+    send(&mut b, Job::Data { grammar: Grammar::Gl, selector: entry, args: &[], words: &lower });
+    let count = [3, 0xdead_beef, 0xdead_beef];
+    assert_eq!(command(&mut b, Grammar::Gl, BEGIN_VERTEX_ARRAY_LOOP, &count), Reply::Data(15));
+    send(&mut b, Job::Data { grammar: Grammar::Gl, selector: BEGIN_VERTEX_ARRAY_LOOP, args: &count, words: &upper });
+    command(&mut b, Grammar::Gl, VERTEX_ARRAY_TEAR_DOWN, &[0]);
+    command(&mut b, Grammar::Gl, END_OPEN_PRIMITIVE, &[0]);
+    // Three floats a vertex go as packed vertices, between their own set-up and clean-up.
+    command(&mut b, Grammar::Gl, SET_CURRENT_COLOUR_3_COMPONENTS_SINGLE_FLOAT, &[f(0.0), f(0.0), f(1.0)]);
+    command(&mut b, Grammar::Gl, PACKED_VERTEX_SET_UP, &[0xc001_0000, 1]);
+    command(&mut b, Grammar::Gl, BEGIN_PRIMITIVE_INDEPENDENT_TRIANGLES, &[0]);
+    for (x, y) in [(32.0, 0.0), (64.0, 0.0), (32.0, 64.0)] {
+        command(&mut b, Grammar::Gl, PACKED_VERTEX_POSITION_3_FLOATS, &[ndc(x), ndc(y), f(0.0)]);
+    }
+    for (x, y) in [(64.0, 0.0), (64.0, 64.0), (32.0, 64.0)] {
+        command(&mut b, Grammar::Gl, PACKED_VERTEX_POSITION_3_FLOATS_TEXTURE_COORDINATE_2_FLOATS, &[ndc(x), ndc(y), f(0.0), f(0.5), f(0.5)]);
+    }
+    command(&mut b, Grammar::Gl, END_OPEN_PRIMITIVE, &[0]);
+    command(&mut b, Grammar::Gl, PACKED_VERTEX_CLEAN_UP, &[0]);
+    command(&mut b, Grammar::Kernel, WINDOW_SYSTEM_PIXEL_PATH_FINISH, &[0]);
+    let at = |b: &KonaBackend, x, y| b.store.read(x, y, 2);
+    assert_eq!([at(&b, 5, 10), at(&b, 26, 54), at(&b, 37, 10), at(&b, 58, 54)], [0xffff_0000, 0xff00_ff00, 0xff00_00ff, 0xff00_00ff]);
+    let text = run(&mut b, &["gl"]).1;
+    assert!(text.contains("12 in 4 primitives") && text.contains("2 runs of vertex arrays, 6 packed vertices"), "{text}");
+    // A table with no vertex array has no data length: the entry is counted, and nothing follows it.
+    command(&mut b, Grammar::Gl, SET_VERTEX_ARRAY_COMMAND_TABLE, &[0x37000]);
+    assert_eq!(command(&mut b, Grammar::Gl, entry, &[]), Reply::Done);
+    let text = run(&mut b, &["gl"]).1;
+    assert!(text.contains(&format!("{entry:#x}")), "{text}");
+}
+
 /// A line of width 1 lights one row, from just past its first end to its last pixel
 /// (the fill rule leaves the left edge out); a wide line lights its width.
 #[test]

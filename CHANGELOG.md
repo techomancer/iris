@@ -27,6 +27,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - Onyx2: the keyboard is plugged in again. Since the end of November the PROM answered `console=g` with `Cannot connect to keyboard` and kept its menu on the serial port, with the screen black.
 - With `jitv2`, IRIX switching between programs no longer keeps a host core busy recompiling the same code; seen on the O2.
 - VPro: large `glDrawPixels` pictures of `GL_STENCIL_INDEX` are stored; they came out as zeros.
+- Onyx2, Onyx 3000: on the InfiniteReality, `glDrawArrays` draws. Its vertices were dropped, and a program that used vertex arrays drew nothing.
 - VPro: Motif slider handles and other small pictures with rows of 15, 31 or 47 pixels are no longer drawn slanted.
 - O2: copying pictures between a window and a program (`glReadPixels`, `glDrawPixels`, X pixmaps) keeps the graphics engine busy for a small part of the time it did.
 - VPro: large `glDrawPixels` pictures are no longer upside down when drawn top down, such as the live video in `videoin`,

@@ -542,7 +542,7 @@ impl KonaBackend {
         writeln!(w, "commands          {}", g.commands)?;
         writeln!(w, "begins by mode    {:?} (points, lines, loop, strip, triangles, tri strip, fan, quads, quad strip, polygon)", g.begins)?;
         writeln!(w, "rectangle begins  {} (drawn as quads)", g.rectangles)?;
-        writeln!(w, "vertices          {} in {} primitives; {} outside a begin", g.vertices, g.primitives, g.stray)?;
+        writeln!(w, "vertices          {} in {} primitives; {} outside a begin; {} runs of vertex arrays, {} packed vertices", g.vertices, g.primitives, g.stray, g.array_runs, g.packed_vertices)?;
         #[cfg(test)]
         writeln!(w, "vertex census     {} inside the window, {} outside it, {} outside the volume, {} behind the eye", g.inside, g.outside_window, g.outside_volume, g.behind)?;
         writeln!(w, "texcoord forms    1f {}, 2f {}, 2s {}, 3f {}, 4f {}", g.texcoord[0], g.texcoord[1], g.texcoord[2], g.texcoord[3], g.texcoord[4])?;
@@ -1260,6 +1260,49 @@ impl KonaBackend {
                 if let Some((level, double, layout, samples)) = self.pending_config.take() {
                     self.contexts.select(port.context()).gl.configure(level, double, layout, samples);
                 }
+            }
+            // Vertex arrays (`gl::arrays`): the table is the context's, the set-up and tear-down
+            // carry nothing, and a loop entry or a loop is followed by its vertices' data.
+            Job::Command { grammar: Grammar::Gl, selector: SET_VERTEX_ARRAY_COMMAND_TABLE, args, .. } => {
+                self.contexts.select(port.context()).gl.arrays = args.first().copied().unwrap_or(0);
+            }
+            Job::Command { grammar: Grammar::Gl, selector: VERTEX_ARRAY_SET_UP | VERTEX_ARRAY_TEAR_DOWN | PACKED_VERTEX_SET_UP | PACKED_VERTEX_CLEAN_UP, .. } => {}
+            Job::Command { grammar: Grammar::Gl, selector: selector @ (BEGIN_VERTEX_ARRAY_LOOP | VERTEX_ARRAY_LOOP_ENTRY_0..=VERTEX_ARRAY_LOOP_ENTRY_31), args, .. } => {
+                let table = self.contexts.select(port.context()).gl.arrays;
+                let words = match selector {
+                    BEGIN_VERTEX_ARRAY_LOOP => gl::arrays::loop_words(table, args.first().copied().unwrap_or(0)),
+                    _ => gl::arrays::entry_words(table, selector - VERTEX_ARRAY_LOOP_ENTRY_0),
+                };
+                match words {
+                    Some(n) if n > 0 => return Reply::Data(n),
+                    Some(_) => {}
+                    // A table the model cannot read, or an entry that is not a vertex's: the data
+                    // that follows has no length here, and its words arrive as fresh ones.
+                    None => self.gl.counts.note(selector),
+                }
+            }
+            Job::Data { grammar: Grammar::Gl, selector: BEGIN_VERTEX_ARRAY_LOOP | VERTEX_ARRAY_LOOP_ENTRY_0..=VERTEX_ARRAY_LOOP_ENTRY_31, words, .. } => {
+                let c = self.contexts.select(port.context());
+                let (path, prims, table) = (&mut self.gl, &mut self.prims, c.gl.arrays);
+                path.counts.array_runs += 1;
+                gl::arrays::commands(table, words, |selector, a| path.command(&mut c.gl, selector, a, 0, prims));
+                self.flush();
+            }
+            // The packed vertices the library sends for a vertex array of three floats alone, or
+            // with two floats of texture coordinate after them (established; the ten other packed
+            // forms were not seen and are not framed).
+            Job::Command { grammar: Grammar::Gl, selector: PACKED_VERTEX_POSITION_3_FLOATS, args, .. } => {
+                let c = self.contexts.select(port.context());
+                self.gl.counts.packed_vertices += 1;
+                self.gl.command(&mut c.gl, SUBMIT_VERTEX_3_COMPONENTS_SINGLE_FLOAT, args, 0, &mut self.prims);
+                self.flush();
+            }
+            Job::Command { grammar: Grammar::Gl, selector: PACKED_VERTEX_POSITION_3_FLOATS_TEXTURE_COORDINATE_2_FLOATS, args, .. } if args.len() == 5 => {
+                let c = self.contexts.select(port.context());
+                self.gl.counts.packed_vertices += 1;
+                self.gl.command(&mut c.gl, SET_CURRENT_TEXTURE_COORDINATE_2_COMPONENTS_SINGLE_FLOAT, &args[3..], 0, &mut self.prims);
+                self.gl.command(&mut c.gl, SUBMIT_VERTEX_3_COMPONENTS_SINGLE_FLOAT, &args[..3], 0, &mut self.prims);
+                self.flush();
             }
             Job::Command { grammar: Grammar::Gl, selector: DRAW_TEXELS_INTO_TEXTURE_MEMORY, args, .. } => return self.texel_draw(port, args),
             Job::Data { grammar: Grammar::Gl, selector: DRAW_TEXELS_INTO_TEXTURE_MEMORY, args, words } => self.texel_words(port, args, words),
