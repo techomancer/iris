@@ -78,6 +78,27 @@ With PROM 6.210 the graphics diagnostic finds the board and passes. An IRIX
 in `hinv` and brings the X login screen up on it. A disk installed for a
 machine without graphics has no VPro driver in its kernel and runs as before.
 
+## Digital video
+
+A `divo` entry fits SGI's Digital Video Option: serial digital video in and out,
+720 by 486 or 576. A Fuel has no XIO slot for it: iris fits the board at a free port of the machine's crossbar, so that a Fuel has a video input and output IRIX has a driver for. This is not a machine SGI built.
+
+```toml
+[[devices]]
+type = "divo"
+at = "xio12"
+flash = "divo.flash.bin"   # keeps what IRIX writes into the board
+
+[[devices]]
+type = "camera"
+at = "xio12/video"
+backend = "webcam:0"       # or test_pattern, syphon:App/Server, black
+```
+
+IRIX needs the board's software, which is not part of a standard install: see
+[the Octane's guide](octane-ip30.md#divo-the-digital-video-board) for the
+package, the set-up script and the test programs. They are the same here.
+
 ## Input
 
 The IOC3 carries a PS/2 keyboard and mouse fed from host input, the

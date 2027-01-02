@@ -79,6 +79,28 @@ pub(crate) fn xbridge_on(bedrock: &Bedrock) -> Arc<XBridge> {
     xbridge
 }
 
+/// The Digital Video Option boards `cfg` places, each for the crossbar port of `bedrock`'s node
+/// its `xioN` slot names: a board's DMA and interrupt packets enter Bedrock as that widget's
+/// inbound traffic. `attach` puts a board's Bridge behind the machine's crossbar and returns what
+/// the node's I/O space reaches it by.
+pub(crate) fn attach_video(
+    cfg: &MachineConfig,
+    bedrock: &Bedrock,
+    mut attach: impl FnMut(u8, &Arc<crate::dev::bridge::Bridge>) -> Result<Arc<dyn BusDevice>, String>,
+) -> Result<Vec<Arc<crate::dev::divo::DivoBoard>>, String> {
+    crate::dev::divo::placed(cfg)?
+        .into_iter()
+        .map(|(widget, camera, flash)| {
+            let port = bedrock.inbound(widget);
+            let up = crate::xtalk::Upstream::single(BEDROCK_PORT, port.clone(), port);
+            let board = Arc::new(crate::dev::divo::DivoBoard::new(widget, up, camera, flash.as_deref())?);
+            bedrock.io.connect_widget(widget, attach(widget, board.bridge())?);
+            eprintln!("iris: {} at crossbar widget {widget}", crate::dev::divo::LABEL);
+            Ok(board)
+        })
+        .collect()
+}
+
 /// The IOC3 of `board` at device 4 of head `pci`, with its SuperIO interrupt.
 pub(crate) fn attach_ioc3(timers: &Arc<TimerManager>, pci: &PciBus, board: &'static Ioc3Board, l1: &Arc<L1>, timekeeper: &Arc<Timekeeper>) -> Arc<Ioc3> {
     let ioc3 = Arc::new(Ioc3::new(timers, board, l1.station_mac(), ByteBus::M48t35(timekeeper.clone())));

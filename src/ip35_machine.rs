@@ -205,6 +205,9 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>, onyx: bool) {
     crate::topology::pci_bus_slots(s, &format!("xio{HEAD_F}/pci0"), "I-brick XBridge head F", HEAD_F_SLOTS);
     crate::topology::loop_slots(s, &fibre_at());
     crate::topology::open_slot(s, &format!("xio{HEAD_F}/pci0/4/ethernet"), &[crate::topology::DeviceFamily::Net], &["ethernet"]);
+    // A Digital Video Option goes in an X-brick's XIO slot. No X-brick is modelled: the board
+    // is a widget of the I-brick's crossbar, as the pipe is.
+    crate::topology::open_slot(s, &format!("xio{VIDEO_WIDGET}"), &[crate::topology::DeviceFamily::DigitalVideo], &[]);
     if onyx {
         graphics_slots(s);
     }
@@ -332,6 +335,8 @@ fn build_baseio(
 /// Where an InfiniteReality pipe sits: widget 11 of the I-brick's XBridge,
 /// its port B.
 pub(crate) const PIPE_WIDGET: u8 = SPARE_PORT;
+/// Where a Digital Video Option sits on the I-brick's crossbar: the model's choice.
+pub(crate) const VIDEO_WIDGET: u8 = 12;
 
 /// The rack bay the I-brick's controller reports for the G-brick: a choice, as no inventory places
 /// one (the C-brick is at bay 4, the I-brick at 14).
@@ -442,8 +447,10 @@ fn build_bricks(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>], l1s: &
     // CPU 0's tick counter is its Compare count, wired with the CPUs (`sn`).
     let status = crate::status::MachineStatus::without_ticks(heartbeat.clone());
     status.set_scsi_wide(true);
+    // Digital Video Option boards, at a port of the I-brick's crossbar.
+    let video = crate::ip35::attach_video(cfg, &nodes[0].chip, |widget, bridge| Ok(xbridge.attach_bridge(widget, bridge)))?;
     if cfg.machine.profile != MachineProfile::Onyx3000Ip35 {
-        let mut io = build_baseio(cfg, l1s, &xbridge, timers, clock, heartbeat, |_| {})?;
+        let mut io = build_baseio(cfg, l1s, &xbridge, timers, clock, heartbeat, |_| {})?.with_video_boards(video);
         io.status = Some(status);
         return Ok(io);
     }
@@ -514,6 +521,7 @@ fn build_bricks(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>], l1s: &
         build_baseio(cfg, l1s, &xbridge, timers, clock, heartbeat, |_| {})?
     };
     attach_board(&mut io);
+    let mut io = io.with_video_boards(video);
     io.status = Some(status);
     // A graphics brick's own XBridge after the board behind it.
     if let Some(s) = io.snapshot.as_mut().filter(|_| !on_ibrick) {

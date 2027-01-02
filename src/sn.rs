@@ -859,6 +859,29 @@ impl BoardIo {
     }
 }
 
+impl BoardIo {
+    /// Run, reset and save `boards`, the Digital Video Option boards on the machine's crossbar,
+    /// with the board's other devices.
+    pub fn with_video_boards(mut self, boards: Vec<Arc<crate::dev::divo::DivoBoard>>) -> Self {
+        if boards.is_empty() {
+            return self;
+        }
+        for board in &boards {
+            self.devices.extend(board.pipes().iter().map(|p| p.clone() as Arc<dyn Device>));
+            if let Some(s) = self.snapshot.as_mut() {
+                // Leaves: before the part that sends the node its interrupts.
+                s.parts.insert(0, (format!("divo{}", board.widget()).into(), board.clone() as Arc<dyn Saveable + Send + Sync>));
+            }
+        }
+        let reset = std::mem::replace(&mut self.reset, Box::new(|| {}));
+        self.reset = Box::new(move || {
+            reset();
+            boards.iter().for_each(|b| b.power_on());
+        });
+        self
+    }
+}
+
 /// One IP27 or IP35 machine: its node boards, L1s, processors and board I/O. Each family builds it
 /// with its own `machine` function (`ip27.rs`, `ip35.rs`).
 pub struct Machine<C: Device + Resettable + NodeSnapshot + 'static, F: Device + Resettable + NodeSnapshot + 'static> {

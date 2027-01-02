@@ -251,9 +251,11 @@ and `videod` does without the board in both. With the file kept, the board is
 there from the third start on.
 
 IRIX 6.5.30 has only an update of the board's software, `divo_6530m` in
-`dist/unbundled` on the second overlay disc. Install it, then run
-`tools/irix/divo/setup.sh` once as root and reboot; it makes up the files
-that SGI's first DIVO CD would have brought. Then `hinv` lists
+`dist/unbundled` on the second overlay disc. Install it (in `inst`, type
+`set rulesoverride on` before `from`: the update wants a base product the
+discs do not have), then run `tools/irix/divo/setup.sh` once as root and
+restart twice; it makes up the files that SGI's first DIVO CD would have
+brought, and the first restart builds a kernel with the driver. Then `hinv` lists
 `DIVO Video: controller 0 unit 0: Input, Output`, and `vlinfo` has `DIVO_0`.
 
 SGI's test programs are in `/usr/dmedia/bin/DIVO`:
@@ -262,6 +264,10 @@ SGI's test programs are in `/usr/dmedia/bin/DIVO`:
 divo_vidtomem -c 2 -F 3 -f picture     # two frames, to picture_00000.rgba and on
 divo_memtovid -c 1 -F 1 -f picture -l  # picture_00000.rgb to the output, until stopped
 ```
+
+The board also fits the [Onyx2](onyx2-ip27.md#digital-video), the
+[Onyx 3000](onyx3000-ip35.md#digital-video) and Origin 3200, the
+[Tezro](tezro-ip53.md#digital-video) and the [Fuel](fuel-ip34.md#digital-video).
 
 What goes to the output is the Syphon server `DIVO` on macOS. Not modelled: the
 board's sound, compressed video (DV, DVCPRO, SDTI, Rice), 10- and 12-bit pixels,

@@ -26,7 +26,7 @@ use crate::dev::battery_clock::YearBase;
 use crate::dev::timekeeper::Timekeeper;
 use crate::dev::xbridge::{XBridge, HEAD_E, HEAD_F, PCI_ROUTING};
 use crate::hptimer::TimerManager;
-use crate::ip35::{attach_ioc3, attach_usb, attach_vpro, xbridge_on};
+use crate::ip35::{attach_ioc3, attach_usb, attach_video, attach_vpro, xbridge_on};
 use crate::ip35::node::NodeSpec;
 use crate::dev::serial_dev::connect_l1_board;
 use crate::sn::BoardIo;
@@ -75,7 +75,8 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
         .map(|_| attach_vpro(cfg, bedrock, WIDGET_VPRO, bedrock.interrupt_sender(WIDGET_VPRO, None), &status, |vpro| Ok(xbridge.attach_widget(WIDGET_VPRO, vpro))))
         .transpose()?;
     eprintln!("iris: {}", graphics.map_or("no graphics", GraphicsBoard::label));
-    let mut io = build_baseio(cfg, &l1s[0], &xbridge, clock, timers, heartbeat, vpro.clone())?;
+    let video = attach_video(cfg, bedrock, |widget, bridge| Ok(xbridge.attach_bridge(widget, bridge)))?;
+    let mut io = build_baseio(cfg, &l1s[0], &xbridge, clock, timers, heartbeat, vpro.clone())?.with_video_boards(video);
     if let (Some(s), Some(v)) = (io.snapshot.as_mut(), &vpro) {
         s.vpro.push(("vpro".into(), v.clone()));
     }
@@ -117,6 +118,9 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
     crate::topology::open_slot(s, &format!("xio{WIDGET_VPRO}"), &[crate::topology::DeviceFamily::Gfx], &["graphics"]);
     crate::topology::boards(s, &format!("xio{WIDGET_VPRO}"), &[GraphicsBoard::V10, GraphicsBoard::V12], None);
     crate::topology::sole_board(s, &format!("xio{WIDGET_VPRO}"), "a Fuel has one graphics slot and no external XIO port (007-4480-001 p. 26)");
+    // Not a slot of the machine: a port of its crossbar that iris fits a Digital Video Option
+    // to, so that a Fuel has a video input and output IRIX has a driver for.
+    crate::topology::open_slot(s, &format!("xio{WIDGET_VIDEO}"), &[crate::topology::DeviceFamily::DigitalVideo], &[]);
     crate::topology::pci_bus_slots(s, &format!("xio{HEAD_E}/pci0"), "Fuel XBridge head E", HEAD_E_SLOTS);
     crate::topology::pci_bus_slots(s, &format!("xio{HEAD_F}/pci0"), "Fuel XBridge head F", HEAD_F_SLOTS);
     // The ISP12160's two channels.
@@ -248,6 +252,8 @@ const FUEL_BANKS_MIB: [u32; 2] = [256, 256];
 /// The crossbar widget of the Fuel's graphics slot: a Fuel IRIX inventory
 /// lists its VPro under xtalk/13, and OpenBSD finds Odyssey at widget 13.
 pub const WIDGET_VPRO: u8 = 13;
+/// The crossbar port iris gives a Digital Video Option: the model's choice among the free ones.
+pub const WIDGET_VIDEO: u8 = 12;
 
 #[cfg(test)]
 mod tests;
