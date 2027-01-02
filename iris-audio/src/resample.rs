@@ -137,7 +137,10 @@ impl Resampler {
             self.hist[c][self.pos] = frame[c];
             self.hist[c][self.pos + TAPS] = frame[c];
         }
-        self.pos = (self.pos + 1) % TAPS;
+        self.pos += 1;
+        if self.pos == TAPS {
+            self.pos = 0;
+        }
     }
 
     /// Produce up to `frames` output frames, each handed to `emit` with its
@@ -169,17 +172,37 @@ impl Resampler {
             let row = (p as usize).min(PHASES - 1);
             let t = (p - row as f64) as f32;
             let a = &self.kernel[row * TAPS..(row + 1) * TAPS];
-            let b = &self.kernel[(row + 1) * TAPS..(row + 2) * TAPS];
-            for k in 0..TAPS {
-                coef[k] = a[k] + (b[k] - a[k]) * t;
+            if t == 0.0 {
+                // Exactly on a row (every frame at an integer ratio, e.g.
+                // 96k -> 48k): the interpolation is the row itself.
+                coef.copy_from_slice(a);
+            } else {
+                let b = &self.kernel[(row + 1) * TAPS..(row + 2) * TAPS];
+                for k in 0..TAPS {
+                    coef[k] = a[k] + (b[k] - a[k]) * t;
+                }
             }
             for c in 0..self.channels {
                 let x = &self.hist[c][self.pos..self.pos + TAPS];
-                let mut acc = 0.0f32;
-                for k in 0..TAPS {
-                    acc += x[k] * coef[k];
+                // Four partial sums: one dependent FMA chain per tap is
+                // latency-bound (a frame is ~48 sequential FMAs); four
+                // independent chains overlap and let the compiler widen
+                // the work. The reassociation is well inside the filter's
+                // own rounding (the tests' tolerances are orders above it).
+                let (mut a0, mut a1, mut a2, mut a3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                let mut k = 0;
+                while k + 4 <= TAPS {
+                    a0 += x[k] * coef[k];
+                    a1 += x[k + 1] * coef[k + 1];
+                    a2 += x[k + 2] * coef[k + 2];
+                    a3 += x[k + 3] * coef[k + 3];
+                    k += 4;
                 }
-                out[c] = acc;
+                while k < TAPS {
+                    a0 += x[k] * coef[k];
+                    k += 1;
+                }
+                out[c] = (a0 + a1) + (a2 + a3);
             }
             emit(n, &out);
             self.frac += step;
