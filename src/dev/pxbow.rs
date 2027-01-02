@@ -94,6 +94,12 @@ impl Pxbow {
         self.xbow.connect_host(xtalk, host);
     }
 
+    /// Serve an option board's own Bridge behind port `widget` ([`Xbow::serve_bridge`]); the
+    /// board's XIO space is attached with [`Pxbow::attach_widget`].
+    pub fn serve_bridge(&self, widget: u8, bridge: &Arc<crate::dev::bridge::Bridge>) {
+        self.xbow.serve_bridge(widget, bridge);
+    }
+
     /// Put `device` behind the switch as `widget` and bring its link up.
     /// The PIC's own endpoint is set this way too.
     pub fn attach_widget(&self, widget: u8, device: Arc<dyn BusDevice>) -> Result<(), AttachError> {

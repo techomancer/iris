@@ -46,6 +46,27 @@ type `setenv console g` or `setenv console d`, then `init`. With `headless`, or
 serial port (as it does under `--ci` without `--ci-display`), and with `console=g` the PROM prints `Cannot connect to keyboard`
 and keeps its menu there.
 
+## Digital video
+
+A `divo` entry fits SGI's Digital Video Option: serial digital video in and out,
+720 by 486 or 576. It goes in any of the deskside's four free XIO slots (`xio11` to `xio14`), as on the machine itself.
+
+```toml
+[[devices]]
+type = "divo"
+at = "xio12"
+flash = "divo.flash.bin"   # keeps what IRIX writes into the board
+
+[[devices]]
+type = "camera"
+at = "xio12/video"
+backend = "webcam:0"       # or test_pattern, syphon:App/Server, black
+```
+
+IRIX needs the board's software, which is not part of a standard install: see
+[the Octane's guide](octane-ip30.md#divo-the-digital-video-board) for the
+package, the set-up script and the test programs. They are the same here.
+
 ## Limits
 
 - One node boots the stock PROM to the System Maintenance Menu and an

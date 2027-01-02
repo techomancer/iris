@@ -820,6 +820,23 @@ impl DivoBoard {
     }
 }
 
+/// The boards `cfg` places, for a machine that has them on a crossbar: each one's widget (the
+/// number of its `xioN` slot), the camera at its input and the file its flash is kept in.
+pub fn placed(cfg: &crate::config::MachineConfig) -> Result<Vec<(u8, Option<CameraDevice>, Option<String>)>, String> {
+    let resolved = crate::topology::DevicePlacement::new(cfg)?;
+    let boards = resolved.placed().filter_map(|(d, at)| match &d.device {
+        crate::devices::DeviceModel::Divo(board) => {
+            let camera = match resolved.port(&format!("{at}/video")).map(|(_, d)| &d.device) {
+                Some(crate::devices::DeviceModel::Camera(c)) => Some(c.clone()),
+                _ => None,
+            };
+            Some((at.last_number()?, camera, board.flash.clone()))
+        }
+        _ => None,
+    });
+    Ok(boards.collect())
+}
+
 impl Resettable for DivoBoard {
     fn power_on(&self) {
         self.bridge.reset();

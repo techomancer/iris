@@ -19,6 +19,9 @@ pub enum DeviceFamily {
     Pci,
     /// An XIO option board: the PCI shoehorn.
     Xio,
+    /// The Digital Video Option, the one XIO board that is not the Octane's alone: it has its
+    /// driver for the Origin, Onyx2 and IP35 machines as well.
+    DigitalVideo,
     /// The Octane's PCI module, which has a port of its own.
     Cage,
     Gio,
@@ -44,6 +47,7 @@ impl DeviceFamily {
             DeviceFamily::Scsi | DeviceFamily::Disk => "scsi devices",
             DeviceFamily::Pci => "pci cards",
             DeviceFamily::Xio => "xio boards",
+            DeviceFamily::DigitalVideo => "a digital video board",
             DeviceFamily::Cage => "a pci module",
             DeviceFamily::Gio => "gio cards",
             DeviceFamily::Gfx => "a graphics board",
@@ -993,6 +997,27 @@ mod tests {
 
     fn placed(devs: &[ConfiguredDevice], p: MachineProfile) -> Vec<String> {
         place(devs, &fill(p)).unwrap().into_iter().map(|l| l.unwrap().to_string()).collect()
+    }
+
+    /// The Digital Video Option has a place on every machine with a crossbar and a driver for
+    /// it, with the camera at its input; the Octane's other XIO boards stay the Octane's, and a
+    /// machine with no place for the board says so.
+    #[test]
+    fn the_digital_video_option_has_a_slot_on_the_crossbar_machines() {
+        use MachineProfile::*;
+        let entry = |text: &str| ConfiguredDevice::from_table(toml::from_str(text).unwrap()).unwrap();
+        for (p, want) in [(Onyx2Ip27, "xio11"), (Onyx3000Ip35, "xio12"), (Origin3200Ip35, "xio12"), (FuelIp34, "xio12"), (TezroIp53, "xio13")] {
+            let devs = [entry("type = \"divo\""), entry(&format!("type = \"camera\"\nat = \"{want}/video\"\nbackend = \"test_pattern\""))];
+            assert_eq!(placed(&devs, p), [want.to_string(), format!("{want}/video")], "{p:?}");
+            let e = place(&[entry("type = \"personal_video\"")], &fill(p)).unwrap_err();
+            assert!(e.contains("personal_video"), "{p:?}: {e}");
+        }
+        // Any of an Onyx2's four free XIO slots, by name.
+        assert_eq!(placed(&[entry("type = \"divo\"\nat = \"xio13\"")], Onyx2Ip27), ["xio13"]);
+        assert_eq!(placed(&[entry("type = \"divo\"\nat = \"io6\"")], Onyx2Ip27), ["xio12"]);
+        for p in [Origin2000Ip27, Origin200Ip29, IndyIp24, O2Ip32] {
+            assert!(place(&[entry("type = \"divo\"")], &fill(p)).is_err(), "{p:?}");
+        }
     }
 
     #[test]

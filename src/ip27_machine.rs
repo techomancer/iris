@@ -414,9 +414,18 @@ fn onyx2(
     let hubs: Vec<_> = nodes.iter().zip([10, 9]).collect();
     // Either Hub's processor reaches the BaseIO, and the Bridge's DMA and interrupts go to the Hub
     // at the guest's widget.
-    let xbow = build_crossbow(&hubs.iter().map(|&(n, w)| (n, w)).collect::<Vec<_>>(), 1 << ONYX2_BASEIO_WIDGET | 1 << GRAPHICS_WIDGET);
+    // The Digital Video Option boards in the other XIO slots, each a Bridge on its own port.
+    let video = crate::dev::divo::placed(cfg)?;
+    let video_links = video.iter().fold(0u16, |m, (w, ..)| m | 1 << w);
+    let xbow = build_crossbow(&hubs.iter().map(|&(n, w)| (n, w)).collect::<Vec<_>>(), 1 << ONYX2_BASEIO_WIDGET | 1 << GRAPHICS_WIDGET | video_links);
     let owner_widget = hubs[hubs.len() - 1].1;
     let upstream = || xbow.upstream(hubs.iter().map(|(n, w)| n.chip.host_port(*w)).collect());
+    let video = video.into_iter().map(|(w, camera, flash)| -> Result<_, String> {
+        let board = Arc::new(crate::dev::divo::DivoBoard::new(w, upstream(), camera, flash.as_deref())?);
+        xbow.serve_bridge(w, board.bridge());
+        eprintln!("iris: {} in XIO slot {w}", crate::dev::divo::LABEL);
+        Ok(board)
+    }).collect::<Result<Vec<_>, _>>()?;
     let (bridge, flash) = build_baseio(cfg, upstream(), &[(BASEIO_G_RECORD, BASEIO_G_SERIAL), (MIO_RECORD, MIO_SERIAL)])?;
     xbow.serve_bridge(ONYX2_BASEIO_WIDGET, &bridge);
 
@@ -456,6 +465,11 @@ fn onyx2(
         };
         hub.io.connect_widget(GRAPHICS_WIDGET, xbow.attach_widget(GRAPHICS_WIDGET, slot));
         hub.io.connect_widget(ONYX2_BASEIO_WIDGET, xbow.attach_widget(ONYX2_BASEIO_WIDGET, bridge.clone()));
+        // The whole of the board's XIO space: the driver maps its two 128 MiB BARs through a big
+        // window, past the small window the Bridge answers by itself.
+        for board in &video {
+            hub.io.connect_widget(board.widget(), xbow.attach_widget(board.widget(), board.bridge().huge_window()));
+        }
         for &(n, w) in &hubs {
             hub.io.connect_widget(w, xbow.attach_widget(w, n.chip.widget_port()));
         }
@@ -473,6 +487,7 @@ fn onyx2(
     }
     status.set_scsi_wide(true);
     io.status = Some(status);
+    let mut io = io.with_video_boards(video);
     if let Some(p) = pipe {
         io.displays.push(p.display());
         io.devices.push(p.clone());

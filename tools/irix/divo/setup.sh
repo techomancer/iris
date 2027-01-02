@@ -13,6 +13,16 @@ if [ ! -d $u ]; then
     echo "Install divo_6530m from the IRIX 6.5.30 overlays first."
     exit 1
 fi
+# The kernel's description of the two drivers: the update brings the drivers and
+# the line that asks for them, and not these. The next start builds a kernel
+# with them.
+m=${DIVO_MASTER:-/var/sysgen/master.d}
+if [ -d $m -a ! -f $m/divo ]; then
+    printf '* DIVO, written for IRIS\nsc divo_ - - kdsp,dms\n$$$\n' > $m/divo && echo "made $m/divo"
+fi
+if [ -d $m -a ! -f $m/divo_al ]; then
+    printf '* DIVO audio, written for IRIS\nsc divo_al_ - - divo,kdsp\n$$$\n' > $m/divo_al && echo "made $m/divo_al"
+fi
 if [ ! -f $u/rpc_in.mcs -a -f $u/rpc2_in.mcs ]; then
     cp $u/rpc2_in.mcs $u/rpc_in.mcs && echo "made rpc_in.mcs"
 fi

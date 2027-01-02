@@ -126,6 +126,27 @@ The PROM keeps that choice in the flash, so set `flash` or it is lost on the
 next start. `nvram` names the 32 KiB DS1744 store; its clock
 reference is kept beside it with a `.clock` suffix.
 
+## Digital video
+
+A `divo` entry fits SGI's Digital Video Option: serial digital video in and out,
+720 by 486 or 576. It goes in the interface board's optional XIO slot, where a second V12 otherwise goes. SGI did not sell the board for the Tezro; IRIX's driver for the IP35 machines runs it all the same.
+
+```toml
+[[devices]]
+type = "divo"
+at = "xio13"
+flash = "divo.flash.bin"   # keeps what IRIX writes into the board
+
+[[devices]]
+type = "camera"
+at = "xio13/video"
+backend = "webcam:0"       # or test_pattern, syphon:App/Server, black
+```
+
+IRIX needs the board's software, which is not part of a standard install: see
+[the Octane's guide](octane-ip30.md#divo-the-digital-video-board) for the
+package, the set-up script and the test programs. They are the same here.
+
 ## Firmware inputs
 
 The PROM is the IP35 PROM 6.210 payload: the copy built into iris, or a file

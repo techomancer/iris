@@ -154,6 +154,14 @@ impl XBridge {
         self.xbow.attach_widget(widget, board)
     }
 
+    /// Attach an option board's own Bridge at crossbar port `widget`: it sends only over live
+    /// links and a reset of its link resets it, as the heads do. What the host connects at the
+    /// port is returned: the whole of the board's XIO space, which its large BARs are mapped in.
+    pub fn attach_bridge(&self, widget: u8, bridge: &Arc<Bridge>) -> Arc<dyn BusDevice> {
+        self.xbow.serve_bridge(widget, bridge);
+        self.attach_widget(widget, bridge.huge_window())
+    }
+
     /// Told of each port's link reset, after a head's own reset and RST# on
     /// its bus and with no chip lock held: the board resets the engines it
     /// attached behind that port.

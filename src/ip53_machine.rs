@@ -95,7 +95,13 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
     // The interface board's two XIO slots: the VPro's and the optional one (007-4564-001 p. 38).
     for w in [VPRO_WIDGET, OPTION_WIDGET] {
         let at = format!("xio{w}");
-        crate::topology::open_slot(s, &at, &[crate::topology::DeviceFamily::Gfx], if w == VPRO_WIDGET { &["graphics"] } else { &[] });
+        // The optional slot also takes a Digital Video Option: an XIO board in an XIO slot,
+        // though not one SGI sold for the Tezro.
+        if w == VPRO_WIDGET {
+            crate::topology::open_slot(s, &at, &[crate::topology::DeviceFamily::Gfx], &["graphics"]);
+        } else {
+            crate::topology::open_slot(s, &at, &[crate::topology::DeviceFamily::Gfx, crate::topology::DeviceFamily::DigitalVideo], &[]);
+        }
         crate::topology::boards(s, &at, &[GraphicsBoard::V12], None);
     }
     crate::topology::pci_bus_slots(s, &format!("xio{IO9_WIDGET}/pci0"), "Tezro IO9 PIC, bus 0", IO9_BUS0_SLOTS);
@@ -380,6 +386,11 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
             Ok((at, board))
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let video = crate::ip35::attach_video(cfg, bedrock, |widget, bridge| {
+        pxbow.attach_widget(widget, bridge.huge_window()).map_err(|e| format!("Tezro Digital Video Option: {e:?}"))?;
+        pxbow.serve_bridge(widget, bridge);
+        Ok(pxbow.route(widget))
+    })?;
     let pics = if cpus == 1 {
         vec![io9.clone()]
     } else {
@@ -503,7 +514,8 @@ pub(crate) fn build_io(cfg: &MachineConfig, nodes: &[NodeBoard<Bedrock, Flash>],
             cpu_eth.set_cpu_cycles(all.iter().map(|c| c.cycles_ptr()).collect());
         })),
     }
-    .with_cards(&cards))
+    .with_cards(&cards)
+    .with_video_boards(video))
 }
 
 /// Where the V12 sits: widget 12 behind the PIC that owns widget 0 (QEMU's graphics slot). On the

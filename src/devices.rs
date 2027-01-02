@@ -154,7 +154,7 @@ pub const DEVICE_TYPES: &[DeviceTypeSpec] = &[
     DeviceTypeSpec { name: "pci_cage", family: DeviceFamily::Cage, keys: &[], parse: |_, _| Ok(DeviceModel::XioBoard(Kind::Cage)), slots: Some(|_, at, s| pci_bus_slots(s, &at.pci(0).to_string(), "PCI module", CAGE_SLOTS)) },
     DeviceTypeSpec { name: "pci_shoehorn", family: DeviceFamily::Xio, keys: &[], parse: |_, _| Ok(DeviceModel::XioBoard(Kind::Shoehorn)), slots: Some(|_, at, s| pci_bus_slots(s, &at.pci(0).to_string(), "PCI shoehorn", SHOEHORN_SLOTS)) },
     DeviceTypeSpec { name: crate::dev::evo::NAME, family: DeviceFamily::Xio, keys: &[], parse: |_, _| Ok(DeviceModel::PersonalVideo), slots: Some(|_, at, s| open_slot(s, &format!("{at}/video"), &[DeviceFamily::Video], &[])) },
-    DeviceTypeSpec { name: crate::dev::divo::NAME, family: DeviceFamily::Xio, keys: &["flash"], parse: |_, o| options(o).map(DeviceModel::Divo), slots: Some(|_, at, s| open_slot(s, &format!("{at}/video"), &[DeviceFamily::Video], &[])) },
+    DeviceTypeSpec { name: crate::dev::divo::NAME, family: DeviceFamily::DigitalVideo, keys: &["flash"], parse: |_, o| options(o).map(DeviceModel::Divo), slots: Some(|_, at, s| open_slot(s, &format!("{at}/video"), &[DeviceFamily::Video], &[])) },
     DeviceTypeSpec { name: crate::dev::mace_video::NAME, family: DeviceFamily::AvBoard, keys: &[], parse: |_, _| Ok(DeviceModel::AnalogAv), slots: Some(|_, at, s| open_slot(s, &format!("{at}/video"), &[DeviceFamily::Video], &[])) },
     // One slot behind it, device 0, where iris has always put a card.
     DeviceTypeSpec { name: "pci_bridge", family: DeviceFamily::Pci, keys: &[], parse: |_, _| Ok(DeviceModel::PciBridge), slots: Some(|_, at, s| pci_bus_slots(s, &at.pci(0).to_string(), "pci bridge", &[(0, MachineSlotKind::PCI_SLOT, None)])) },

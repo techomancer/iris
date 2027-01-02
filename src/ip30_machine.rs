@@ -90,7 +90,7 @@ pub(crate) fn slots(s: &mut Vec<crate::topology::MachineSlot>) {
         crate::topology::open_slot(s, &format!("xio{}/pci0/3/{port}", crate::ip30::WIDGET_BRIDGE), &[DeviceFamily::Audio], &[port]);
     }
     for (w, aliases) in XIO_SLOTS {
-        crate::topology::open_slot(s, &format!("xio{w}"), &[DeviceFamily::Xio, DeviceFamily::Gfx], aliases);
+        crate::topology::open_slot(s, &format!("xio{w}"), &[DeviceFamily::Xio, DeviceFamily::DigitalVideo, DeviceFamily::Gfx], aliases);
     }
     // Any graphics board goes in any XIO slot. With no slot named an IMPACT is the machine's own board in A
     // (007-3531-002) and a VPro in B, where a measured Octane2 has it.

@@ -49,6 +49,7 @@ hashes are given where a change is easiest to understand by reading the commit.
 - VPro: programs that read their picture back (`glReadPixels`) run faster with GPU drawing.
 - O2: IRIX no longer panics at boot ("KERNEL FAULT", "Data Bus Error") with the Analog A/V board (`av1`) fitted.
 - macOS, O2, Octane and Indy: live video to and from other applications through Syphon: `backend = "syphon:App/Server"` for a `camera`, `[graphics] syphon = true` for the screen and single windows.
+- Onyx2, Onyx 3000, Origin 3200, Tezro, Fuel: a `divo` entry gives the machine SGI's Digital Video Option, with video in from a `camera` and out to Syphon as on the Octane. `tools/irix/divo/setup.sh` now also writes the two kernel description files the IRIX 6.5.30 update leaves out.
 - macOS: without a window (`headless`, `--ci`), the Syphon screen is found by applications started after it too.
 - macOS: the O2, Octane and Onyx2 record sound from the host: choose any input device in the Mac app's toolbar, with the monitor's `audio-source`, or as `input` of the `audio` entry. Off by default.
 - macOS: a picture that another application takes from IRIS through Syphon is now rarely made of two.
