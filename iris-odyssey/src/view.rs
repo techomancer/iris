@@ -515,14 +515,16 @@ mod tests {
         let (pa, pb) = (a.ptr(), b.ptr());
         let texel = |bytes| Codec::Texel { bytes, field: FIELD_FOUR };
         let mut cases = 0;
-        for (codec, len) in [(Codec::Byte, 1u8), (texel(2), 2), (texel(4), 4), (Codec::Lanes, 6), (Codec::Byte, 3)] {
+        // A raw row moves len() bytes: all 8 of a Lanes field, not its 6 value bytes.
+        for (codec, len) in [(Codec::Byte, 1u8), (texel(2), 2), (texel(4), 4), (Codec::Lanes, 8), (Codec::Byte, 3)] {
             for log2 in 0..=5u8 {
                 for at in (0..1u8 << log2).filter(|at| at + len <= 1 << log2 && at % 8 + len <= 8) {
                     let row = 2 * 256u64 << log2;
                     for base in [0x100u32, (((1u64 << 15) - row) / UNIT) as u32] {
                         let s = Surface::new(base, 2, log2);
                         // 24 pixels wide in a surface of 32: the view ends inside a tile.
-                        let v = if len == 3 { View::of(&s, at, Kind::Z24, 24) } else { View::colour(&s, Field { at, codec }, 24) };
+                        let mut v = if len == 3 { View::of(&s, at, Kind::Z24, 24) } else { View::colour(&s, Field { at, codec }, 24) };
+                        v.width = 24;
                         for x0 in [-5, 0, 3, 15, 16, 20, 23, 24, 30] {
                             for n in [0usize, 1, 2, 13, 16, 17, 33] {
                                 for y in [-1, 0, 15, 23, 24] {
