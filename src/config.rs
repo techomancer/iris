@@ -3248,13 +3248,14 @@ impl MachineConfig {
     }
 
     /// Whether a new NVRAM for this machine starts with the PROM's console on
-    /// the graphics board: an Onyx2 or Onyx 3000 with a board and a keyboard
-    /// to work it with. Their PROMs would start a new store on the serial
-    /// port (`Timekeeper::start_on_console`); the Fuel's and the Tezro's
+    /// the graphics board: an Onyx2 or Onyx 3000 with a board, a keyboard
+    /// to work it with, and a window to show it in. Their PROMs would start a new store on the serial
+    /// port (`Timekeeper::restart_on_console`); the Fuel's and the Tezro's
     /// choose the graphics console themselves when they find a keyboard.
     pub fn new_nvram_on_graphics_console(&self) -> bool {
         matches!(self.machine.profile, MachineProfile::Onyx2Ip27 | MachineProfile::Onyx3000Ip35)
             && !self.headless
+            && (!self.ci || self.ci_display)
             && self.graphics_board().is_some()
             && crate::topology::DevicePlacement::lenient(self, &self.devices).keyboard().is_some()
     }

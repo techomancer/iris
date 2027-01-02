@@ -43,7 +43,7 @@ An NVRAM file that already holds anything is left as it is.
 To move the console by hand, choose 5 (Enter Command Monitor) at the menu and
 type `setenv console g` or `setenv console d`, then `init`. With `headless`, or
 `none` at `keyboard`, the keyboard is unplugged: a new NVRAM file starts on the
-serial port, and with `console=g` the PROM prints `Cannot connect to keyboard`
+serial port (as it does under `--ci` without `--ci-display`), and with `console=g` the PROM prints `Cannot connect to keyboard`
 and keeps its menu there.
 
 ## Limits
