@@ -9,7 +9,7 @@ use iris::dev::ng1::vc2_timings::NewportResolution;
 
 use super::settings::{Field, Value};
 use super::{Answer, Effect, Enabled, PickSpec, Severity};
-use crate::model::hardware::{default_name, distribute_ram};
+use crate::model::hardware::{default_name, distribute_ram, with_card};
 use crate::model::{machines, ram};
 
 /// The choices in the dialog. Plain data: a shell edits it, then asks
@@ -173,9 +173,13 @@ impl NewMachineSpec {
                 _ => distribute_ram(self.ram_total_mb, p),
             }
         };
-        // Keep the Octane PROM's flash records between runs.
         if p == MachineProfile::OctaneIp30 {
+            // Keep the PROM's flash records between runs.
             cfg.octane.flash = Some("flash-ip30.bin".into());
+            // One video board, which both takes and gives a picture.
+            if let Some(with) = with_card(&cfg, iris::dev::divo::NAME) {
+                cfg = with;
+            }
         }
         if starts_with_rad(p) {
             // In the first slot that takes it.
@@ -557,6 +561,27 @@ mod tests {
         let cfg = s.build();
         assert_eq!(cfg.banks.iter().sum::<u32>(), 1024);
         cfg.validate().unwrap();
+    }
+
+    /// A new Octane has the DIVO whatever its graphics, and no second video
+    /// board; the board keeps its firmware. Other machines start without one.
+    #[test]
+    fn a_new_octane_has_the_divo_as_its_one_video_board() {
+        use iris::devices::DeviceModel;
+        for p in MachineProfile::ALL {
+            for i in 0..crate::model::hardware::board_choices(p).len().max(1) {
+                let mut s = NewMachineSpec::default();
+                s.set_profile(p);
+                s.apply(field::GRAPHICS, Value::Index(i));
+                let cfg = s.build();
+                let boards = [iris::dev::divo::NAME, iris::dev::evo::NAME].map(|ty| cfg.has_device(ty));
+                assert_eq!(boards, [p == MachineProfile::OctaneIp30, false], "{p:?} graphics {i}");
+                for d in &cfg.devices {
+                    assert!(!matches!(&d.device, DeviceModel::Divo(d) if d.flash.is_none()), "{p:?} graphics {i}");
+                }
+                cfg.validate().unwrap_or_else(|e| panic!("{p:?} graphics {i}: {e}"));
+            }
+        }
     }
 
     #[test]

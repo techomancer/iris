@@ -350,6 +350,24 @@ config-vino-test = Test camera…
 config-vino-test-subtitle =
 config-vino-permission-subtitle =
 
+## Option cards
+
+config-tab-cards = Cards
+config-cards-none = None
+config-card-no-slot = No free slot takes this card.
+config-card-av = Analog A/V
+config-card-av-help = The O2's video board: composite and S-Video in and out.
+config-card-pv = Octane Personal Video
+config-card-pv-help = Video in and out for the Octane. IRIX needs the Personal Video software.
+config-card-divo = DIVO digital video
+config-card-divo-help = Digital video in and out. IRIX needs the DIVO software.
+config-card-rad = RAD digital audio
+config-card-rad-help = Stereo AES and 8-channel ADAT. Choose the sound devices in the toolbar's Audio menu.
+config-card-ice1724 = ICE1724 audio
+config-card-ice1724-help = A PCI sound card, for machines with no sound of their own.
+config-card-ultra64 = Ultra64 development board
+config-card-ultra64-help = Nintendo 64 development hardware for the Indy.
+
 ## Build features
 
 config-build = Build features

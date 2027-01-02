@@ -3,7 +3,7 @@
 //! is refitted when the profile changes. No UI.
 
 use iris::config::*;
-use iris::devices::{BoardConfig, DeviceModel};
+use iris::devices::{BoardConfig, ConfiguredDevice, DeviceModel};
 use iris::topology::{scsi_target, scsi_target_slot, DeviceFamily, DevicePlacement, MachineSlotKind};
 
 /// The Indy and Indigo2 family: the machines built around the MC memory
@@ -148,6 +148,11 @@ pub fn switch_profile(cfg: &mut MachineConfig, from: MachineProfile) {
     if !matches!(p, MachineProfile::FuelIp34 | MachineProfile::TezroIp53) {
         cfg.machine.emu_id = 0;
     }
+    (cfg.machine.prid, cfg.machine.fpu_prid, cfg.machine.clock_multiplier) = (None, None, None);
+    if !mc_machine(p) {
+        cfg.machine.gio_timeout_aborts = None;
+        cfg.cheritest_dump_hook = false;
+    }
     if mc_machine(p) && ethernet(cfg).mode == NetMode::Off {
         cfg.set_net(NetMode::Nat, None);
     }
@@ -161,6 +166,64 @@ pub fn switch_profile(cfg: &mut MachineConfig, from: MachineProfile) {
 /// on the O2, and not on the I-brick, whose adapter is built in.
 pub fn takes_fibre_card(p: MachineProfile) -> bool {
     iris::topology::slots_take(&p.slots(), DeviceFamily::Pci) && p != MachineProfile::O2Ip32 && !p.is_ip35_bricks()
+}
+
+/// The boards that carry PCI cards on a machine without PCI slots of its own.
+pub(crate) const CARRIERS: [&str; 2] = ["pci_cage", "pci_shoehorn"];
+
+/// Whether a machine of `p` has somewhere for a `ty` card, with nothing else in it.
+pub fn takes_card(p: MachineProfile, ty: &str) -> bool {
+    let mut cfg = MachineConfig::default();
+    cfg.machine.profile = p;
+    cfg.devices.clear();
+    with_card(&cfg, ty).is_some()
+}
+
+/// `cfg` with a `ty` card in the first slot that takes it, on a PCI module or
+/// shoehorn when the card needs one; none when there is no free slot, or when
+/// the type has an option it cannot be without.
+pub fn with_card(cfg: &MachineConfig, ty: &str) -> Option<MachineConfig> {
+    ConfiguredDevice::from_table(toml::Table::from_iter([("type".into(), ty.into())])).ok()?;
+    let fit = |carrier: Option<&str>| {
+        let mut c = cfg.clone();
+        for ty in carrier.into_iter().chain([ty]) {
+            c.set_device(ty, true);
+        }
+        let at = DevicePlacement::new(&c).ok()?.at_text(c.devices.len() - 1)?;
+        // Kept in that slot, so that what is plugged into the card stays with it.
+        let card = c.devices.last_mut()?;
+        card.at = Some(at);
+        // IRIX writes this board's firmware, and is not ready until it has: once, if it is kept.
+        if let iris::devices::DeviceModel::Divo(d) = &mut card.device {
+            d.flash = Some("divo.flash.bin".into());
+        }
+        DevicePlacement::new(&c).is_ok().then_some(c)
+    };
+    fit(None).or_else(|| CARRIERS.iter().filter(|c| !cfg.has_device(c)).find_map(|c| fit(Some(c))))
+}
+
+/// `cfg` without its `ty` cards, what is plugged into them, and a carrier they leave empty.
+pub fn without_card(cfg: &MachineConfig, ty: &str) -> MachineConfig {
+    let places = DevicePlacement::lenient(cfg, &cfg.devices);
+    let path = |i: usize| places.at(i).map(|a| format!("{a}/"));
+    let under = |i: usize, of: &str| path(i).is_some_and(|p| p != of && p.starts_with(of));
+    let all = 0..cfg.devices.len();
+    let is = |i: usize, ty: &str| cfg.devices[i].device.spec().name == ty;
+    let cards: Vec<String> = all.clone().filter(|&i| is(i, ty)).filter_map(path).collect();
+    let mut gone: Vec<bool> = all.clone().map(|i| is(i, ty) || cards.iter().any(|c| under(i, c))).collect();
+    for i in all.clone().filter(|&i| CARRIERS.iter().any(|c| is(i, c))) {
+        let Some(at) = path(i) else { continue };
+        gone[i] = cards.iter().any(|c| c.starts_with(&at)) && !all.clone().any(|j| !gone[j] && under(j, &at));
+    }
+    let mut c = cfg.clone();
+    let mut gone = gone.into_iter();
+    c.devices.retain(|_| !gone.next().unwrap_or(false));
+    c
+}
+
+/// The slot the first `ty` card is in, as a path.
+pub fn card_slot(cfg: &MachineConfig, ty: &str) -> Option<String> {
+    DevicePlacement::lenient(cfg, &cfg.devices).placed().find(|(d, _)| d.device.spec().name == ty).map(|(_, at)| at.to_string())
 }
 
 /// Keep each SCSI device through a profile switch at the same controller and
@@ -253,7 +316,6 @@ pub fn parse_complete(text: &str) -> Result<MachineConfig, String> {
 mod tests {
     use super::*;
     use iris::dev::xio_pci::Kind;
-    use iris::devices::ConfiguredDevice;
     use iris::topology::scsi_buses;
 
     /// Choosing Stream writes an entry with no peer yet; the mode must read back as Stream so the peer can be typed.
@@ -289,6 +351,27 @@ mod tests {
             cfg.validate()
                 .unwrap_or_else(|e| panic!("switch to {p:?}: {e}"));
         }
+    }
+
+    /// The Indy's memory controller is the Indigo2's too, and no other machine's.
+    #[test]
+    fn a_memory_controller_option_goes_along_to_an_indigo2_alone() {
+        let mut cfg = MachineConfig::default();
+        cfg.machine.gio_timeout_aborts = Some(false);
+        switch(&mut cfg, MachineProfile::Indigo2Ip22);
+        assert_eq!(cfg.machine.gio_timeout_aborts, Some(false));
+        cfg.validate().unwrap();
+        switch(&mut cfg, MachineProfile::O2Ip32);
+        assert_eq!(cfg.machine.gio_timeout_aborts, None);
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn a_card_that_cannot_be_without_an_option_is_no_card_to_add() {
+        let mut cfg = MachineConfig::default();
+        switch(&mut cfg, MachineProfile::OctaneIp30);
+        assert!(with_card(&cfg, "ice1724").is_some());
+        assert!(with_card(&cfg, "nvme").is_none(), "it needs a path");
     }
 
     #[test]
